@@ -272,6 +272,18 @@ impl<'a> Key<'a> {
             out[i] = self.code(out[i]);
         }
     }
+
+    /// The codes of rows `0 .. m`.
+    fn dense(&self, m: usize) -> Vec<u64>
+        requires { specs.key-fit self.now m }
+        ensures { result ≡ specs.span (specs.key-at-row self.now) 0 m }
+    {
+        let mut o = dense(&self.c, m);
+        for i in 0..m {
+            o[i] = self.code(o[i]);
+        }
+        o
+    }
 }
 
 /// The word of a raw key at `kind`.
@@ -326,6 +338,39 @@ impl<'a> Cells<'a> {
         } else {
             s..e
         }
+    }
+
+    /// The working key of rows `0 .. m`: the rank of each row's cell, the first element that differs deciding, else a proper prefix
+    /// first. The payload rows are ranked once, and only the distinct spans, off one grade of `(lo, hi)`, are ranked as cells.
+    pub fn codes(&self, threads: u32, m: usize) -> Result<Vec<u64>, NoRoom>
+        requires fits { specs.cells-fit self.now m }
+        requires small { m < 2 ^ 62 }
+        ensures long { (o : _) → result ≡ Ok o → length o ≡ m }
+        ensures orders { (o : _) → result ≡ Ok o → specs.Orders (λ i. get_or o i 0) (specs.cells-cmp self.now) m }
+    {
+        let (r, ix) = (rank(threads, &self.els, self.c)?, self.ix.dense(m));
+        let (mut lo, mut hi) = (vec![0u64; m], vec![0u64; m]);
+        for i in 0..m {
+            let s = self.span(ix[i] as usize);
+            lo[i] = s.start as u64;
+            hi[i] = s.end as u64;
+        }
+        let vs = vec![lo, hi];
+        let p = lsd(threads, &vs, m)?;
+        let (mut id, mut u) = (vec![0u64; m], Vec::new());
+        for w in 0..m {
+            let i = at(&p, w, m);
+            if w == 0 || !same(&vs, i, at(&p, w - 1, m), m) {
+                u.push((vs[0][i] as usize, vs[1][i] as usize));
+            }
+            id[i] = (u.len() - 1) as u64;
+        }
+        let rk = lex_ranks(threads, &r, &u)?;
+        let mut o = vec![0u64; m];
+        for i in 0..m {
+            o[i] = rk[id[i] as usize];
+        }
+        Ok(o)
     }
 }
 
@@ -820,4 +865,119 @@ pub fn grade(threads: u32, ks: &[Key], m: usize) -> Result<Option<Vec<i64>>, NoR
         });
     }
     Ok(p)
+}
+
+/// Row `w` of the order `p`.
+fn at(p: &Option<Vec<i64>>, w: usize, m: usize) -> usize
+    requires { w < m }
+    requires rows { specs.rows-in p.now m }
+    ensures { result ≡ specs.src-row p.now w }
+{
+    match p {
+        None => w,
+        Some(p) => p[w] as usize,
+    }
+}
+
+/// Rows `i` and `j` have the same keys.
+fn same(vs: &[Vec<u64>], i: usize, j: usize, m: usize) -> bool
+    requires columns { specs.Columns vs.now m }
+    requires rows { (i < m) × (j < m) }
+    ensures yes { result ≡ true → specs.lex-key vs.now i ≡ specs.lex-key vs.now j }
+    ensures no { result ≡ false → specs.lex-key vs.now i ≢ specs.lex-key vs.now j }
+{
+    for c in 0..vs.len() {
+        if vs[c][i] != vs[c][j] {
+            return false;
+        }
+    }
+    true
+}
+
+/// Column `c`'s working keys at rows `0 .. m`: one code a row whose order is `c`'s order; a `Nul` atom two, `0` at a null and
+/// `1` elsewhere, so a null sorts first as in q, then its code with `0` at a null, so all nulls are one value.
+pub fn work(threads: u32, c: &Col, m: usize) -> Result<Vec<Vec<u64>>, NoRoom>
+    requires fits { specs.col-fit c.now m }
+    requires small { m < 2 ^ 62 }
+    ensures columns { (vs : _) → result ≡ Ok vs → specs.Columns vs m }
+    ensures orders { (vs : _) → result ≡ Ok vs → specs.Orders (specs.lex-key vs) (specs.col-cmp c.now) m }
+{
+    match c {
+        Col::Atom(k) => Ok(vec![k.dense(m)]),
+        Col::Pos => Ok(vec![Ix::Pos.dense(m)]),
+        Col::Cells(a) => Ok(vec![a.codes(threads, m)?]),
+        Col::Nul(k, b) => {
+            let (mut c, mut f) = (k.dense(m), vec![0u64; m]);
+            for i in 0..m {
+                if is_nul(b, i) {
+                    c[i] = 0;
+                } else {
+                    f[i] = 1;
+                }
+            }
+            Ok(vec![f, c])
+        }
+    }
+}
+
+/// `work` of every column, flattened: the working keys of `cs` in `lexLe` order.
+fn works(threads: u32, cs: &[Col], m: usize) -> Result<Vec<Vec<u64>>, NoRoom>
+    requires fits { specs.cols-fit cs.now m }
+    requires small { m < 2 ^ 62 }
+    ensures columns { (vs : _) → result ≡ Ok vs → specs.Columns vs m }
+    ensures orders { (vs : _) → result ≡ Ok vs → specs.Orders (specs.lex-key vs) (specs.cols-cmp cs.now) m }
+{
+    let mut vs = Vec::new();
+    for i in 0..cs.len() {
+        vs.append(&mut work(threads, &cs[i], m)?);
+    }
+    Ok(vs)
+}
+
+/// A number for each of rows `0 .. m` that orders them as `cs` do: one column's codes as they are, else the dense rank, equal rows
+/// one rank, the least 0.
+pub fn rank(threads: u32, cs: &[Col], m: usize) -> Result<Vec<u64>, NoRoom>
+    requires fits { specs.cols-fit cs.now m }
+    requires small { m < 2 ^ 62 }
+    ensures long { (r : _) → result ≡ Ok r → length r ≡ m }
+    ensures orders { (r : _) → result ≡ Ok r → specs.Orders (λ i. get_or r i 0) (specs.cols-cmp cs.now) m }
+{
+    let mut vs = works(threads, cs, m)?;
+    if vs.len() == 1 {
+        return Ok(vs.swap_remove(0));
+    }
+    let p = lsd(threads, &vs, m)?;
+    let mut r = vec![0u64; m];
+    for w in 1..m {
+        let (a, b) = (at(&p, w - 1, m), at(&p, w, m));
+        r[b] = r[a] + !same(&vs, a, b, m) as u64;
+    }
+    Ok(r)
+}
+
+/// Below this many cells still tied, a comparison sort of each tied group costs less than another radix round.
+const TIED: usize = 64;
+
+/// The words of span `k`.
+fn cell<'a>(r: &'a [u64], u: &[(usize, usize)], k: usize) -> &'a [u64]
+    requires spans { specs.CellSpans r.now u.now }
+    requires { k < length u.now }
+    ensures { result.now ≡ specs.cell-of r.now u.now k }
+{
+    &r[u[k].0..u[k].1]
+}
+
+/// The dense ranks of the cells `r[s..e]`, `(s, e)` of `u`, in `lex` order, equal contents one rank.
+fn lex_ranks(threads: u32, r: &[u64], u: &[(usize, usize)]) -> Result<Vec<u64>, NoRoom>
+    requires spans { specs.CellSpans r.now u.now }
+    requires small { (length r.now < 2 ^ 62) × (length u.now < 2 ^ 62) }
+    ensures long { (k : _) → result ≡ Ok k → length k ≡ length u.now }
+    ensures orders {
+        (k : _) → result ≡ Ok k
+          → specs.Orders (λ i. get_or k i 0) (λ i j. specs.word-order (specs.cell-of r.now u.now i) (specs.cell-of r.now u.now j))
+            (length u.now)
+    }
+    ensures dense { (k : _) → result ≡ Ok k → specs.Dense k }
+{
+    Ok(vec![0u64; u.len()])
 }
