@@ -1,6 +1,9 @@
 //! Rows joined on their key columns, as rel's `crate/src/join.rs`: over the concatenation of `R`'s rows `[0, n)` and
 //! `S`'s `[n, nn)`, the `S` row that each `R` row meets, or `None` where two `S` rows are the same.
+use crate::asc::{self, Col};
+use crate::blocks::Blocks;
 use crate::pod::{self, NoRoom};
+use crate::sink::{Enc, Sink, SinkErr};
 use crate::pool::{self, Fill};
 use core::cmp::Ordering;
 ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌^◌ };
@@ -268,4 +271,84 @@ pub fn hits(threads: u32, vs: &[Vec<u64>], nn: usize, n: usize) -> Result<Option
     let f = Matches { t: &t, k: &k, n, nn };
     pool::run_map(threads, &mut hit, n, 1, pool::COST_ARITH, 32, &f);
     Ok(Some(hit))
+}
+
+/// Why `join1` has no answer: more `R` rows than rows, or what its columns or its answer met.
+pub enum JoinErr {
+    Past(usize, usize),
+    Write(SinkErr),
+}
+
+/// The column of the words `v`.
+fn words(v: &[u64]) -> Result<Enc, SinkErr>
+    requires { length v.now < 2 ^ 62 }
+    ensures stored { (e : types.sink-Enc) → result ≡ Ok e → specs.Stored false (2 ^ 63) [] v.now (specs.ofEnc e) }
+{
+    let sink = Sink::new(v.len())?;
+    let src = Blocks::dense(v);
+    sink.answer(&src)
+}
+
+/// `kjoin1` past its column checks, on the key columns `ks` at `nn` rows of which the first `n` are `R`'s: `None` where
+/// two `S` rows are the same, else `(m, iR, iS)`, the `m` rows of `R` that meet one and the rows of `S` they meet.
+pub fn join1(threads: u32, ks: &[Col], nn: usize, n: usize) -> Result<Option<(usize, Enc, Enc)>, JoinErr>
+    requires fits { specs.cols-fit ks.now nn }
+    requires small { nn < 2 ^ 62 }
+    ensures past { (a : ℕ) (b : ℕ) → result ≡ Err (types.Past a b) → (a ≡ n) × (b ≡ nn) × (nn < n) }
+    ensures repeated {
+        result ≡ Ok None → (vs : List (List ℕ)) × specs.JoinKeys ks.now nn vs × specs.Repeated vs n nn
+    }
+    ensures joined {
+        (m : ℕ) (r : types.sink-Enc) (s : types.sink-Enc) → result ≡ Ok (Some (m, r, s))
+          → (vs : List (List ℕ)) × (hit : List ℕ) × specs.JoinKeys ks.now nn vs × specs.Distinct vs n nn
+            × (length hit ≡ n) × ((i : ℕ) → i < n → specs.Hit vs n nn i (get_or hit i 0))
+            × (m ≡ length (specs.rows-met hit n))
+            × specs.Stored false (2 ^ 63) [] (specs.rows-met hit n) (specs.ofEnc r)
+            × specs.Stored false (2 ^ 63) [] (specs.rows-partners hit n n) (specs.ofEnc s)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if n > nn {
+        return Err(JoinErr::Past(n, nn));
+    }
+    let vs = match asc::works(threads, ks, nn) {
+        Ok(vs) => vs,
+        Err(e) => return Err(JoinErr::Write(SinkErr::Room(e))),
+    };
+    let hit = match hits(threads, &vs, nn, n) {
+        Ok(Some(hit)) => hit,
+        Ok(None) => return Ok(None),
+        Err(e) => return Err(JoinErr::Write(SinkErr::Room(e))),
+    };
+    let mut ir = Vec::new();
+    let mut is = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let r = hit[i];
+        if r != 0 {
+            ir.push(i as u64);
+            is.push(r - 1 - n as u64);
+        }
+        i += 1;
+    }
+    let m = ir.len();
+    let first = if m == n {
+        // Every row of `R` meets one, so `iR` is the positions, which no residual stores.
+        let sink = match Sink::new(n) {
+            Ok(sink) => sink,
+            Err(e) => return Err(JoinErr::Write(e)),
+        };
+        let src: Blocks<i64> = Blocks::pos(n);
+        sink.answer(&src)
+    } else {
+        words(&ir)
+    };
+    let first = match first {
+        Ok(first) => first,
+        Err(e) => return Err(JoinErr::Write(e)),
+    };
+    match words(&is) {
+        Ok(second) => Ok(Some((m, first, second))),
+        Err(e) => Err(JoinErr::Write(e)),
+    }
 }

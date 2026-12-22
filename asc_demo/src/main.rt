@@ -1,0 +1,252 @@
+//! Runs `asc::grade_cols` and `asc::answers` on the shapes of the crate's tests and on u64 keys on both sides of 2^63:
+//! the grade is a stable serial sort's, and each answer column is, field by field, the column that encodes it.
+
+#![dialect(Rust)]
+
+use relk::asc::{self, Cells, Col, Ix, Key};
+use relk::blocks::Blocks;
+use relk::sink::{Enc, Sink};
+
+fn xs(s: &mut u64) -> u64 {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    *s
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ty {
+    I64,
+    U64,
+    I32,
+    F64,
+}
+
+fn order(t: Ty) -> (usize, bool, bool) {
+    match t {
+        Ty::I64 => (8, false, true),
+        Ty::U64 => (8, false, false),
+        Ty::I32 => (4, false, true),
+        Ty::F64 => (8, true, false),
+    }
+}
+
+/// The unsigned word that orders as the value of type `t` in `x` does.
+fn code(t: Ty, x: u64) -> u64 {
+    match t {
+        Ty::U64 => x,
+        Ty::I64 => x ^ (1 << 63),
+        Ty::I32 => (x & 0xffff_ffff) ^ 0x8000_0000,
+        Ty::F64 => if x >> 63 == 1 { !x } else { x ^ (1 << 63) },
+    }
+}
+
+/// A column as the serial definition reads it, beside its encoding: `on` the null bits, none where empty.
+struct Plain {
+    t: Ty,
+    ws: Vec<u64>,
+    on: Vec<u8>,
+    e: Enc,
+}
+
+fn encode(ws: &[u64], on: &[u8]) -> Enc {
+    let Ok(s) = Sink::new(ws.len()) else { panic!("no sink") };
+    let Ok(e) = s.answer_nul(&Blocks::<u64>::dense(ws), on) else { panic!("no column") };
+    e
+}
+
+fn plain(t: Ty, ws: Vec<u64>, on: Vec<u8>) -> Plain {
+    let e = encode(&ws, &on);
+    Plain { t, ws, on, e }
+}
+
+fn nul(on: &[u8], i: usize) -> bool {
+    i / 8 < on.len() && on[i / 8] >> (i % 8) & 1 != 0
+}
+
+fn cmp_atom(c: &Plain, i: usize, j: usize) -> core::cmp::Ordering {
+    let key = |i: usize| if nul(&c.on, i) { (0, 0) } else { (1, code(c.t, c.ws[i])) };
+    key(i).cmp(&key(j))
+}
+
+fn same(a: &Enc, b: &Enc) -> bool {
+    a.n == b.n && a.step == b.step && a.base == b.base && a.maxv == b.maxv && a.off == b.off && a.bsum == b.bsum && a.width == b.width
+        && a.pack == b.pack
+}
+
+/// `ws` and its null bits at the rows `p`.
+fn moved(ws: &[u64], on: &[u8], p: &[usize]) -> Enc {
+    let mut to = Vec::with_capacity(p.len());
+    let mut bits = vec![0u8; if on.is_empty() { 0 } else { (p.len() + 7) / 8 }];
+    for i in 0..p.len() {
+        to.push(ws[p[i]]);
+        if nul(on, p[i]) {
+            bits[i / 8] |= 1u8 << (i % 8);
+        }
+    }
+    encode(&to, &bits)
+}
+
+/// The grade against `want`, `None` standing for rows already in order.
+fn check_grade(what: &str, t: u32, ks: &[Col], want: &[usize]) {
+    let Ok(got) = asc::grade_cols(t, ks, want.len()) else { panic!("no room") };
+    let ok = match got {
+        None => want.iter().enumerate().all(|(i, &p)| i == p),
+        Some(p) => p.len() == want.len() && (0..p.len()).all(|i| p[i] == want[i] as i64) && want.iter().enumerate().any(|(i, &p)| i != p),
+    };
+    assert!(ok, "grade_cols {what}: n {}, {t} threads", want.len());
+}
+
+fn check_answers(what: &str, t: u32, ks: &[Col], cs: &[Ix], words: &[(&[u64], &[u8])], want: &[usize]) {
+    let Ok((vs, perm)) = asc::answers(t, ks, cs, want.len()) else { panic!("answers {what}: no answer") };
+    assert!(vs.len() == words.len(), "answers {what}: {} columns", vs.len());
+    for i in 0..words.len() {
+        let (ws, on) = words[i];
+        assert!(same(&vs[i], &moved(ws, on, want)), "answers {what}: column {i}, n {}, {t} threads", want.len());
+    }
+    let mut at = Vec::with_capacity(want.len());
+    for &p in want {
+        at.push(p as u64);
+    }
+    assert!(same(&perm, &encode(&at, &[])), "answers {what}: the permutation, n {}, {t} threads", want.len());
+}
+
+/// One atom column `x`, alone, then before a `pos` column and a carried one.
+fn atom(runs: &mut usize, what: &str, x: &Plain, carried: &Plain) {
+    let n = x.ws.len();
+    let mut want: Vec<usize> = (0..n).collect();
+    want.sort_by(|&i, &j| cmp_atom(x, i, j));
+    let mut pos = Vec::with_capacity(n);
+    for i in 0..n {
+        pos.push(i as u64);
+    }
+    let key = || {
+        if x.on.is_empty() {
+            Col::Atom(Key::new(x.e.coc(), order(x.t)))
+        } else {
+            Col::Nul(Key::new(x.e.coc(), order(x.t)), x.on.clone())
+        }
+    };
+    for t in [1u32, 3, 8] {
+        let ks = [key()];
+        check_grade(what, t, &ks, &want);
+        check_answers(what, t, &ks, &[Ix::of(Some(x.e.coc()))], &[(&x.ws, &x.on)], &want);
+        let ks = [key(), Col::Pos, Col::Atom(Key::new(carried.e.coc(), order(carried.t)))];
+        check_grade(what, t, &ks, &want);
+        let cs = [Ix::of(Some(x.e.coc())), Ix::Pos, Ix::of(Some(carried.e.coc()))];
+        check_answers(what, t, &ks, &cs, &[(&x.ws, &x.on), (&pos, &[]), (&carried.ws, &carried.on)], &want);
+        *runs += 1;
+    }
+}
+
+fn words(n: usize, f: impl FnMut(usize) -> u64) -> Vec<u64> {
+    let mut f = f;
+    let mut o = Vec::with_capacity(n);
+    for i in 0..n {
+        o.push(f(i));
+    }
+    o
+}
+
+/// Two key columns, the first tied often.
+fn pair(runs: &mut usize, s: &mut u64, n: usize) {
+    let a = plain(Ty::U64, words(n, |_| (xs(s) % 3).wrapping_add((1 << 63) - 1)), Vec::new());
+    let b = plain(Ty::F64, words(n, |_| if xs(s) % 4 == 0 { 1 << 63 } else { xs(s) }), Vec::new());
+    let mut want: Vec<usize> = (0..n).collect();
+    want.sort_by(|&i, &j| cmp_atom(&a, i, j).then(cmp_atom(&b, i, j)));
+    for t in [1u32, 8] {
+        let ks = [Col::Atom(Key::new(a.e.coc(), order(a.t))), Col::Atom(Key::new(b.e.coc(), order(b.t)))];
+        check_grade("pair", t, &ks, &want);
+        let cs = [Ix::of(Some(a.e.coc())), Ix::of(Some(b.e.coc()))];
+        check_answers("pair", t, &ks, &cs, &[(&a.ws, &a.on), (&b.ws, &b.on)], &want);
+        *runs += 1;
+    }
+}
+
+/// A `cells` column: `m` rows naming one of `m` cells, each cell a span of `c` payload symbols.
+fn cells(runs: &mut usize, s: &mut u64, m: usize, len: u64, alpha: u64) {
+    let mut els = Vec::new();
+    let (mut lo, mut hi) = (Vec::with_capacity(m), Vec::with_capacity(m));
+    for _ in 0..m {
+        lo.push(els.len() as u64);
+        let l = xs(s) % (len + 1);
+        for _ in 0..l {
+            els.push(xs(s) % alpha);
+        }
+        hi.push(els.len() as u64);
+    }
+    let ix = plain(Ty::I64, words(m, |_| xs(s) % m as u64), Vec::new());
+    let (lows, highs) = (plain(Ty::I64, lo, Vec::new()), plain(Ty::I64, hi, Vec::new()));
+    let payload = plain(Ty::I64, els, Vec::new());
+    let c = payload.ws.len();
+    let cell = |i: usize| {
+        let at = ix.ws[i] as usize;
+        &payload.ws[lows.ws[at] as usize..highs.ws[at] as usize]
+    };
+    let mut want: Vec<usize> = (0..m).collect();
+    want.sort_by(|&i, &j| cell(i).cmp(cell(j)));
+    for t in [1u32, 8] {
+        let ks = [Col::Cells(Cells {
+            ix: Ix::of(Some(ix.e.coc())),
+            c,
+            lo: Ix::of(Some(lows.e.coc())),
+            hi: Ix::of(Some(highs.e.coc())),
+            els: vec![Col::Atom(Key::new(payload.e.coc(), order(Ty::I64)))],
+        })];
+        check_grade("cells", t, &ks, &want);
+        check_answers("cells", t, &ks, &[Ix::of(Some(ix.e.coc()))], &[(&ix.ws, &ix.on)], &want);
+        *runs += 1;
+    }
+}
+
+fn main() {
+    let mut runs = 0;
+    let mut s = 0x9e3779b97f4a7c15u64;
+    for n in [0usize, 1, 2, 1023, 1024, 1025, 5000, 70001] {
+        let carried = plain(Ty::I64, words(n, |_| (xs(&mut s) as i64 >> 20) as u64), Vec::new());
+        for bits in [1u32, 8, 33, 45, 46, 47, 48, 63, 64] {
+            let x = plain(Ty::I64, words(n, |_| xs(&mut s) >> (64 - bits)), Vec::new());
+            atom(&mut runs, "random bits", &x, &carried);
+        }
+        // Both sides of 2^63 in one block and across blocks: unsorted, ascending, descending.
+        for shape in 0..3 {
+            let mut w = words(n, |_| xs(&mut s) >> (xs(&mut s) % 3));
+            if shape > 0 {
+                w.sort();
+            }
+            if shape == 2 {
+                w.reverse();
+            }
+            atom(&mut runs, "u64 past 2^63", &plain(Ty::U64, w, Vec::new()), &carried);
+        }
+        let near = words(n, |_| (1u64 << 63).wrapping_add(xs(&mut s) % 7).wrapping_sub(3));
+        atom(&mut runs, "u64 near 2^63", &plain(Ty::U64, near, Vec::new()), &carried);
+        let shapes = [
+            words(n, |_| 7),
+            words(n, |i| ((i * 7919 + 3) % n) as u64),
+            words(n, |i| (i / 3 * 100_000) as u64),
+            words(n, |i| ((n - i) * 100_000) as u64),
+            words(n, |i| ((i ^ 1) * 100_000) as u64),
+            words(n, |_| xs(&mut s) % 5),
+        ];
+        for w in shapes {
+            atom(&mut runs, "shape", &plain(Ty::I64, w, Vec::new()), &carried);
+        }
+        atom(&mut runs, "i32", &plain(Ty::I32, words(n, |_| (xs(&mut s) as i32) as i64 as u64), Vec::new()), &carried);
+        atom(&mut runs, "f64", &plain(Ty::F64, words(n, |_| if xs(&mut s) % 8 == 0 { 1 << 63 } else { xs(&mut s) }), Vec::new()), &carried);
+        let mut on = vec![0u8; (n + 7) / 8];
+        for i in 0..n {
+            if i % 7 == 0 {
+                on[i / 8] |= 1u8 << (i % 8);
+            }
+        }
+        if n > 0 {
+            atom(&mut runs, "nulls", &plain(Ty::I64, words(n, |_| xs(&mut s) % 9), on), &carried);
+        }
+        pair(&mut runs, &mut s, n);
+    }
+    for (m, len, alpha) in [(1usize, 0u64, 1u64), (300, 6, 2), (3000, 12, 3), (3000, 5, 1 << 40), (70001, 3, 4)] {
+        cells(&mut runs, &mut s, m, len, alpha);
+    }
+    println!("{runs} runs agree with the serial definition");
+}
