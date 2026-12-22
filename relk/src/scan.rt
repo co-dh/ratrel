@@ -1,14 +1,15 @@
 //! crate/src/scan.rs: the running scans over a dense payload or an encoded one, and the block skips of the latter.
 //!
 //! `pow`, `exp`, `log` and the trigonometric ops (codes 24 and 30 to 37) have no meaning in Rattle's floats, so no word
-//! op has them; `op_code` reads a Lean object and has no counterpart.
+//! op has them; `op_code` and `Col::of` read a Lean object and have no counterpart: a column here is a `Coc` value. The
+//! free `ends` is `Col::ends`.
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 use crate::simd::prefix_add;
 use crate::blocks::{Blocks, Grid, Src};
 use crate::cocops::{EQ, GE, GT, LE, LT, NE};
 use crate::codec::{blk_cmp, mask_blk};
-use crate::coc::Coc;
+use crate::coc::{Coc, Meta};
 use crate::enc::{Producer, ScaledBlock, movable, shiftable};
 use crate::pod::{Elt, Scr};
 use crate::pool::{self, Fill};
@@ -716,16 +717,17 @@ enum SegCls { None, All, Mixed }
 
 /// `kscan`'s columns, read a block of rows at a time, and the carry into each block (`carry[b]`, the answer of the row the
 /// fold reaches the block from: `lo - 1`, or `lo + nb` under `rev`). `fill` is the word standing for a null row of a column.
+/// `'a` is the sources' own, so that an answer may borrow from them (`Shared`); the list of the columns is `kscan`'s.
 #[derive(Drop)]
-struct Scan<'a> {
+struct Scan<'a, 'b> {
     op: u8,
     rev: bool,
     n: usize,
     seg: Option<Col<'a>>,
     seed: Col<'a>,
-    xs: &'a [Col<'a>],
-    pre: &'a [(u8, u64)],
-    pre_divisors: &'a [ChainDivisor],
+    xs: &'b [Col<'a>],
+    pre: &'b [(u8, u64)],
+    pre_divisors: &'b [ChainDivisor],
     fill: Option<u64>,
     carry: Vec<u64>,
     seg_cls: Vec<(SegCls, bool)>,
@@ -1451,7 +1453,7 @@ fn low_bits(s: &Col, b: usize, lo: usize, nb: usize) -> Seg
     g
 }
 
-impl<'a> Scan<'a> {
+impl<'a> Scan<'a, '_> {
     /// A folded column's words in `[lo, hi]` after `pre`: the range through the chain; a constant the chain has no shape
     /// for is evaluated.
     #[inline(always)]
@@ -2460,7 +2462,7 @@ impl<'a> Scan<'a> {
 /// The closure of `carried`'s `run_map`.
 #[derive(Drop)]
 struct Moving<'a, 'b> {
-    s: &'b Scan<'a>,
+    s: &'b Scan<'a, 'b>,
     e: u64,
 }
 
@@ -2581,11 +2583,48 @@ fn on_step(o: &[u64], step: u64) -> bool
     true
 }
 
+/// An answer that owns its blocks' ends and sums, and reads its offsets, widths and residuals where its source holds them.
+#[derive(Drop)]
+struct Shared<'a> {
+    base: Vec<i64>,
+    maxv: Vec<i64>,
+    bsum: Vec<i64>,
+    off: &'a [u64],
+    width: &'a [u8],
+    pack: &'a [u8],
+    step: u64,
+    n: usize,
+    ghost shape: { specs.Shape (specs.col base maxv off.now bsum width.now step 10 n (length base) (length base) []) },
+    ghost inside: { specs.AllInside (specs.col base maxv off.now bsum width.now step 10 n (length base) (length base) pack.now) },
+}
+
+impl Shared<'_> {
+    /// The column as every reader takes it.
+    fn coc<'s>(&'s self) -> Coc<'s>
+        ensures { specs.of result ≡ specs.ofShared self.now }
+    {
+        let nblk = self.base.len();
+        let meta = Meta {
+            base: self.base.as_slice(),
+            maxv: self.maxv.as_slice(),
+            off: self.off,
+            bsum: self.bsum.as_slice(),
+            width: self.width,
+            step: self.step,
+            lg: DEFAULT_LG,
+            n: self.n,
+            nblk,
+            mblk: nblk,
+        };
+        Coc { meta, pack: self.pack }
+    }
+}
+
 /// What `kscan` writes. The crate's `fin` and `off`, cells that its producer sets on the way, have no counterpart: the
 /// last row is read off the answer, and a block with a word off the step is refused.
 #[derive(Clone, Copy)]
 struct ScanProd<'a, 'b> {
-    r: &'b Scan<'a>,
+    r: &'b Scan<'a, 'b>,
     post: &'b [(u8, u64)],
     post_divisors: &'b [ChainDivisor],
     low: u64,
@@ -2704,10 +2743,96 @@ impl ScanProd<'_, '_> {
                   (specs.words (signed 64) (specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
         }
     {
-        let Some((col, s)) = self.r.block_span(i, b, self.post) else { return None };
-        let Some((src, c, d)) = self.r.aff_of(col, s) else { return None };
-        if c == 0 || c == 1 || !movable::<u64>(&src, b, b, self.r.n) { return None }
-        Some(ScaledBlock { src, c, d, min: s.lo, max: s.hi })
+        let Some(src) = self.source(i) else { return None };
+        let Some(s) = self.mapped(i, b, src) else { return None };
+        if s.c == 0 || s.c == 1 { None } else { Some(s) }
+    }
+}
+
+impl<'a> ScanProd<'a, '_> {
+    /// The words of operand `i` (0 the seed, 1 the one folded column) where an encoded column holds them.
+    fn source(&self, i: usize) -> Option<Coc<'a>>
+        ensures {
+            (k : _) → result ≡ Some k
+              → (b : ℕ) (c t : _) → specs.BlockSpan self.now.r.now i b self.now.post.now c t → specs.Worded c k
+        }
+    {
+        if i == 0 { return self.r.seed.words() }
+        let [x] = self.r.xs else { return None };
+        x.words()
+    }
+
+    /// Block `b` as that of operand `i`'s words `src`, each times a number and more by another.
+    fn mapped(&self, i: usize, b: usize, src: Coc<'a>) -> Option<ScaledBlock<'a>>
+        requires whole { self.now.low ≡ 2 ^ 64 - 1 }
+        requires block { b * 1024 < self.now.r.now.n }
+        requires source { (c t : _) → specs.BlockSpan self.now.r.now i b self.now.post.now c t → specs.Worded c src }
+        ensures {
+            (s : _) → result ≡ Some s
+              → (s.src ≡ src)
+                × (pos 0 ≤ℤ s.c → unsigned 64 s.min ≡ specs.image s.c s.d (unsigned 64 (specs.baseAt (specs.of src) b)))
+                × specs.ScaledTo s b
+                    (specs.words (signed 64) (specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
+        }
+    {
+        let Some((_, s)) = self.r.block_span(i, b, self.post) else { return None };
+        let Shape::Aff(c, d) = s.shape else { return None };
+        if movable::<u64>(&src, b, b, self.r.n) { Some(ScaledBlock { src, c, d, min: s.lo, max: s.hi }) } else { None }
+    }
+
+    /// The whole answer as operand `i`'s column times one number, each block then more by its own: new metadata over the
+    /// residuals as they lie. None where a block is no such map, or one at another step than the answer's; and where `no_min`
+    /// forbids the word that a block's minimum is, so that the `Sink` names the row.
+    fn share(&self, i: usize, no_min: bool) -> Option<Shared<'a>>
+        ensures stored {
+            (c : _) → result ≡ Some c
+              → specs.Stored false (2 ^ 63) []
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) (specs.ofShared c)
+        }
+        ensures clean {
+            (c : _) → result ≡ Some c → no_min ≡ true
+              → specs.Without [] (2 ^ 63) 0
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low))
+        }
+    {
+        let n = self.r.n;
+        let nblk = n.div_ceil(BLK);
+        let Some(src) = self.source(i) else { return None };
+        let m = src.meta;
+        if self.low != u64::MAX || self.step >= 1 << 63 { return None }
+        if m.lg != DEFAULT_LG || m.n != n || m.nblk != nblk || m.mblk != nblk {
+            return None;
+        }
+        let (mut base, mut maxv, mut bsum) = (Vec::new(), Vec::new(), Vec::new());
+        for b in 0..nblk {
+            let Some(s) = self.mapped(i, b, src) else { return None };
+            if s.c < 1 { return None }
+            let Some(k) = s.c.cast_unsigned().checked_mul(m.step) else { return None };
+            if k != self.step || (no_min && s.min == i64::MIN) { return None }
+            base.push(s.min);
+            maxv.push(s.max);
+            bsum.push(s.sum(b, (n - b * BLK).min(BLK)));
+        }
+        Some(Shared { base, maxv, bsum, off: m.off, width: m.width, pack: src.pack, step: self.step, n })
+    }
+
+    /// The whole answer over a source's own residuals, where `share` finds one.
+    fn try_share_shift(&self, no_min: bool) -> Option<Shared<'a>>
+        ensures stored {
+            (c : _) → result ≡ Some c
+              → specs.Stored false (2 ^ 63) []
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) (specs.ofShared c)
+        }
+        ensures clean {
+            (c : _) → result ≡ Some c → no_min ≡ true
+              → specs.Without [] (2 ^ 63) 0
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low))
+        }
+    {
+        match self.share(0, no_min) {
+            Some(c) => Some(c),
+            None => self.share(1, no_min),
+        }
     }
 }
 
@@ -2861,7 +2986,7 @@ fn blank(k: &Seg) -> bool
     true
 }
 
-impl Scan<'_> {
+impl Scan<'_, '_> {
     /// Whether the last row that the fold reaches in block `b` ends a segment: its neighbour is the row that the fold
     /// enters the next block by, whose bit `seg_cls` holds.
     fn edge_ends(&self, b: usize, lo: usize, nb: usize) -> bool
@@ -3272,15 +3397,15 @@ fn answer_step(r: &Scan, post: &[(u8, u64)], t: u8, stream: bool, nul: &[u8]) ->
 }
 
 /// The scan of the columns, before its carries.
-fn scanned<'a>(
+fn scanned<'a, 'b>(
     op: u8,
     rev: bool,
     n: usize,
     seg: Option<Col<'a>>,
-    cols: &'a [Col<'a>],
-    pre: &'a [(u8, u64)],
-    pre_divisors: &'a [ChainDivisor],
-) -> Result<Scan<'a>, ScanErr>
+    cols: &'b [Col<'a>],
+    pre: &'b [(u8, u64)],
+    pre_divisors: &'b [ChainDivisor],
+) -> Result<Scan<'a, 'b>, ScanErr>
     requires meant { (specs.meant op ≡ true) × specs.AllMeant pre.now }
     requires prepared { pre_divisors.now ≡ specs.preparedAll pre.now }
     requires divides { 0 < n → specs.Divides op → length cols.now ≤ 1 }
@@ -3320,10 +3445,10 @@ fn scan_cols<'a>(
     t: u8,
     n: usize,
     seg: Option<Col<'a>>,
-    cols: &'a [Col<'a>],
+    cols: &[Col<'a>],
     stream: bool,
-    pre: &'a [(u8, u64)],
-    post: &'a [(u8, u64)],
+    pre: &[(u8, u64)],
+    post: &[(u8, u64)],
     ends: bool,
     no_min: bool,
     threads: u32,
