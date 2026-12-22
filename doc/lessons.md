@@ -55,6 +55,36 @@ copying values. Sorting, joining and sharing a `let` come first when the columns
   reading still type checks in some places.
 - A notation with several names needs a fixity line, `infixl 95 ◌⟪◌⟫`. `use ◌+◌ as other` loses the fixity.
 
+## Laws over any allegory (`Core/Allegory/Basic`)
+- A structure is a record over the hom family, and a parameter of the block that proves its laws; record and block share
+  a name. It is not an instance argument: AnTT can't read it back from `≤`. The richer ones are records over one `𝒜`:
+  `DistributiveAllegory 𝒜`, `DivisionAllegory 𝒜`, `PowerObjects 𝒜`, `PowerAllegory 𝒜`.
+
+```
+pub mod Allegory {ℓo ℓh} {O : Type ℓo} {◌⟶◌ : O → O → Type ℓh} (𝒜 : Allegory ◌⟶◌) where
+  open 𝒜.category use …          -- ≫ 𝟙 assoc id_comp comp_id
+  open 𝒜.ordered use …           -- ≤ le_refl le_trans le_antisymm comp_mono
+  open 𝒜 use …                   -- ⊓ ° and their axioms
+  from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of_eq, ◌=⟨◌⟩◌, ◌■, ◌≤⟨◌⟩◌
+```
+
+- To use the laws at our relations, change nothing: the header of `Core/Allegory` passes the block on at `relations El`,
+  `pub from Rattle.rel.specs.Core.Allegory.Basic.Allegory (Rattle.rel.specs.Core.Allegory.Model.Relations.relations El)
+  use …`, a definition by `unfoldable pub from … use dom`. Add the name of a new law to that list. There is one text of
+  each law. `≫`, `°`, `≤` are the operators of `Core/Rel` there, without a conversion.
+- A chain of inclusions is `calc R ≤⟨ h ⟩ S =⟨ e ⟩ T ■`, over a structure and at our relations. An equality step is
+  `simp (assoc, recip_comp, …)`, a monotone step `comp_mono h (le_refl _)`. A `ruleset` can't hold names that `open`
+  brings in: list them in the call.
+- The path of a block is written in full: `Ordered 𝒜.ordered` alone, or a block in a `use` list, is refused. `open` of a
+  parameter needs the block or an enclosing `mod _`; inside a record it stands directly under the field that it opens.
+- `where` takes no `abbrev`, no `unfolding` and no `_` in a type: unfold on the enclosing signature.
+- An implicit is named as in the law's own signature, and the abstract laws use rel's `X Y Z`: `recip_id {X = C}`.
+- lean's `≫` binds tighter than `⊓` and `⊔`; ours are all `infixl 50`: put the parentheses in.
+- At `Obj`, `P` holds finite sets. `PowerObjects` holds there (`Λ R` simple, unique, `Λ R ≫ ∋ ≡ dom (Λ R) ≫ R`).
+  `PowerAllegory` asks also that `Λ R` is entire, which fails for an `R` with an infinite image: state such a law over
+  `PowerObjects` with `𝟙 ≤ Λ R ≫ Λ R °` as a hypothesis. `Core/Allegory/Model` has the full `PowerAllegory` for the
+  relations between all types, given small propositions (`SmallProp`).
+
 ## Implicit arguments
 - Implicit binders stand in the leading telescope only. Give one by name, `f {A = A}`: `f {A}` is read as a level.
 - An object that signatures use is an `abbrev`. A law that has no `{A}` in its type stands outside `mod _ {A : Obj}`.
