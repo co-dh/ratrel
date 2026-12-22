@@ -469,6 +469,109 @@ impl<'a> Col<'a> {
         }
     }
 
+    /// The first null row of the column's `n` rows, read a block at a time.
+    fn first_nul(&self, n: usize) -> Option<usize>
+        requires { specs.Reads self.now n }
+        ensures some {
+            (r : ℕ) → result ≡ Some r
+              → (r < n) × (specs.colNul self.now r ≡ true) × ((i : ℕ) → i < r → specs.colNul self.now i ≡ false)
+        }
+        ensures none { result ≡ None → (i : ℕ) → i < n → specs.colNul self.now i ≡ false }
+    {
+        if !self.has_nul() {
+            return None;
+        }
+        let g = Grid { n, lg: DEFAULT_LG };
+        let mut st = Scr::<u64, 1024>::new();
+        for b in 0..g.nblk() {
+            let (lo, nb) = g.span(b);
+            let v = st.uninit(nb);
+            self.nuls(lo, v);
+            for k in 0..nb {
+                if v[k] != 0 {
+                    return Some(lo + k);
+                }
+            }
+        }
+        None
+    }
+
+    /// The frame-of-reference column behind block `b` of the writer's grid where its metadata are its rows' words read as
+    /// `i64`: 8 bytes, or a block whose minimum is at least 0, where zero- and sign-extension agree; under a mask, only where
+    /// `maxv` is within it. A null-flagged block is left out, so a shortcut never skips a null.
+    #[inline]
+    fn coc(&self, b: usize) -> Option<Coc<'a>>
+        requires { (n : ℕ) × specs.Reads self.now n }
+        ensures { (c : _) → result ≡ Some c → specs.Behind self.now b c }
+    {
+        let Col::One(Raw::Blk(bl, w, m)) = *self else { return None };
+        let Src::For(c) = bl.src else { return None };
+        if c.meta.lg != DEFAULT_LG || b >= c.meta.mblk || c.meta.nul(b) {
+            return None;
+        }
+        let (lo, hi) = (c.meta.base[b], c.meta.maxv[b].cast_unsigned());
+        if hi > m || w != 8 && (lo < 0 || hi > (1 << (8 * w)) - 1) {
+            return None;
+        }
+        Some(c)
+    }
+
+    /// Block `b`'s one word where its metadata say every row holds it.
+    fn konst(&self, b: usize) -> Option<u64>
+        requires { (n : ℕ) × specs.Reads self.now n }
+        ensures { (v : ℕ) → result ≡ Some v → specs.AllHold self.now b v }
+    {
+        let Some(c) = self.coc(b) else { return None };
+        if c.meta.base[b] == c.meta.maxv[b] { Some(c.meta.base[b].cast_unsigned()) } else { None }
+    }
+
+    /// Block `b` of the positions on the writer's grid: its first row and row count.
+    fn pos_blk(&self, b: usize) -> Option<(usize, usize)>
+        ensures { (lo nb : ℕ) → result ≡ Some (lo, nb) → specs.Positions self.now b lo nb }
+    {
+        let Col::One(Raw::Blk(bl, _, _)) = *self else { return None };
+        let Src::Pos = bl.src else { return None };
+        if bl.g.lg == DEFAULT_LG && b < bl.g.nblk() { Some(bl.g.span(b)) } else { None }
+    }
+
+    /// Block `b`'s least and greatest word from metadata alone: a frame-of-reference block's `[base, maxv]` (`coc`), the
+    /// positions' first and last row.
+    fn ends(&self, b: usize) -> Option<(i64, i64)>
+        requires { (n : ℕ) × specs.Reads self.now n }
+        ensures {
+            (lo hi : ℤ) → result ≡ Some (lo, hi)
+              → (n : ℕ) → specs.AsWritten self.now n → b * 1024 < n → specs.Bounded self.now b n lo hi
+        }
+    {
+        if let Some((lo, nb)) = self.pos_blk(b) {
+            return Some(((lo as u64).cast_signed(), ((lo + nb - 1) as u64).cast_signed()));
+        }
+        let Some(c) = self.coc(b) else { return None };
+        Some((c.meta.base[b], c.meta.maxv[b]))
+    }
+
+    /// Block `b`'s rows as the run `a + c·k` (`k` the row within the block) where metadata alone give it: a constant
+    /// block (`c = 0`) or the positions (`c = 1`, `a` the block's first row).
+    fn run(&self, b: usize) -> Option<(i64, i64)>
+        requires { (n : ℕ) × specs.Reads self.now n }
+        ensures { (a c : ℤ) → result ≡ Some (a, c) → specs.Runs self.now b a c }
+    {
+        if let Some((lo, _)) = self.pos_blk(b) {
+            return Some(((lo as u64).cast_signed(), 1));
+        }
+        let Some(v) = self.konst(b) else { return None };
+        Some((v.cast_signed(), 0))
+    }
+
+    /// The column of 8-byte words on the writer's grid, whose blocks a map may move whole.
+    fn words(&self) -> Option<Coc<'a>>
+        ensures { (c : _) → result ≡ Some c → specs.Worded self.now c }
+    {
+        let Col::One(Raw::Blk(bl, w, _)) = *self else { return None };
+        let Src::For(c) = bl.src else { return None };
+        if w == 8 && c.meta.lg == DEFAULT_LG { Some(c) } else { None }
+    }
+
     /// Whether some block of the column is flagged as holding a null: the metadata only, no row read.
     fn has_nul(&self) -> bool
         ensures { result ≡ false → (i : ℕ) → specs.colNul self.now i ≡ false }
