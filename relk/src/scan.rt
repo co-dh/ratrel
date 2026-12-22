@@ -10,6 +10,7 @@ use crate::cocops::{EQ, GE, GT, LE, LT, NE};
 use crate::codec::{blk_cmp, mask_blk};
 use crate::coc::Coc;
 use crate::pod::{Elt, Scr};
+use crate::pool::{self, Fill};
 use crate::DEFAULT_LG;
 
 ghost { from Prim.Native.Nat use bit_and, ℕ };
@@ -21,7 +22,7 @@ ghost { from native.Bool use eqb };
 ghost { from native.List use drop, length };
 ghost { from std.Option use none, some };
 ghost { from Rattle.relk.types use Aff };
-ghost { from std.Bool use not, ◌||◌ };
+ghost { from std.Bool use false, not, true, ◌&&◌, ◌||◌ };
 ghost { from std.List use map };
 ghost { from std.Logic use ◌⊎◌ };
 
@@ -1352,6 +1353,45 @@ fn put(k: u64, f: &[u64], out: &mut [u64])
     }
 }
 
+/// Sets bit `k` where `x` is 1.
+#[inline(always)]
+fn mark(g: &mut Seg, k: usize, x: u64)
+    requires row { k < 1024 }
+    requires bit { x < 2 }
+    ensures { (i : ℕ) → i < 1024 → specs.bitOf g.new i ≡ (specs.bitOf g.old i || (eqb i k && eqb x 1)) }
+{
+    g[k >> 6] |= x << (k & 63);
+}
+
+/// The low bits of the `nb` words of `s` from row `lo`, the first of block `b`.
+fn low_bits(s: &Col, b: usize, lo: usize, nb: usize) -> Seg
+    requires written { (n : ℕ) × specs.AsWritten s.now n × (lo + nb ≤ n) }
+    requires reads { specs.Reads s.now (lo + nb) }
+    requires at { lo ≡ b * 1024 }
+    requires block { nb ≤ 1024 }
+    ensures { specs.Flags (λ i. eqb (specs.rawAt s.now (lo + i) % 2) 1) nb result }
+{
+    if let Some(v) = s.konst(b) {
+        return if v & 1 == 1 { [!0; 16] } else { [0; 16] };
+    }
+    let mut g = [0; 16];
+    if let Some(c) = s.coc(b) {
+        if let Some(p) = c.bit_blk(b) {
+            for i in 0..nb.div_ceil(64) {
+                g[i] = crate::bitblk::word(p, i);
+            }
+            return g;
+        }
+    }
+    let mut sv = Scr::<u64>::new();
+    let v = sv.uninit(nb);
+    s.load(lo, v);
+    for k in 0..nb {
+        mark(&mut g, k, v[k] & 1);
+    }
+    g
+}
+
 impl<'a> Scan<'a> {
     /// A folded column's words in `[lo, hi]` after `pre`: the range through the chain; a constant the chain has no shape
     /// for is evaluated.
@@ -1599,8 +1639,8 @@ impl<'a> Scan<'a> {
         }
     }
 
-    /// `kscanRow` over one block at the op `OP`: the shapes that need no per-row `seg` test (every row a segment, or none)
-    /// and one folded column are loops of their own, so the map shape vectorises.
+    /// `kscanRow` over one block at the op `OP`: the shapes that need no per-row `seg` test (every row a segment, or
+    /// none) and one folded column are loops of their own, so the map shape vectorises.
     #[inline(always)]
     fn fold<const OP: u8>(&self, cls: SegCls, g: &Seg, lo: usize, c: u64, out: &mut [u64])
         requires meant { specs.meant self.now.op ≡ true }
@@ -1635,6 +1675,244 @@ impl<'a> Scan<'a> {
                     fold_many::<OP>(self.op, self.rev, cls, g, sd, xr, rest.len(), c, out)
                 }
             }
+        }
+    }
+
+    /// The `seg` bits of the `nb` rows from `lo` (block `b` of the writer's grid), the first row the fold reaches
+    /// always a segment start (`kscanRow`'s `0 < i`): row 0, or row `n - 1` under `rev`.
+    fn seg_bits(&self, b: usize, lo: usize, nb: usize) -> Seg
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires block { (0 < nb) × (nb ≤ 1024) × (lo + nb ≤ self.now.n) }
+        ensures {
+            (i : ℕ) → i < 64 * specs.ceil nb 6 → specs.bitOf result i ≡ (ltb i nb && specs.scanStarts self.now (lo + i))
+        }
+    {
+        // without a `seg` every row starts a segment
+        let mut g = match &self.seg { Some(s) => low_bits(s, b, lo, nb), None => [!0; 16] };
+        if nb & 63 != 0 {
+            g[nb >> 6] &= !0 >> (64 - (nb & 63));
+        }
+        if self.rev {
+            if lo + nb == self.n {
+                mark(&mut g, nb - 1, 1);
+            }
+        } else if lo == 0 {
+            mark(&mut g, 0, 1);
+        }
+        g
+    }
+
+    /// `classify_seg` of one block.
+    fn class_of(&self, seg: &Col, b: usize, lo: usize, nb: usize) -> (SegCls, bool)
+        requires seg { self.now.seg ≡ Some seg.now }
+        requires written { specs.AsWritten seg.now self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires block { (0 < nb) × (nb ≤ 1024) × (lo + nb ≤ self.now.n) }
+        ensures { specs.Class (specs.scanStarts self.now) self.now.rev lo nb result }
+    {
+        if let Some(v) = seg.konst(b) {
+            if v & 1 == 1 {
+                return (SegCls::All, true);
+            }
+            let scan_first = if self.rev { lo + nb == self.n } else { lo == 0 };
+            return if scan_first {
+                (if nb == 1 { SegCls::All } else { SegCls::Mixed }, true)
+            } else {
+                (SegCls::None, false)
+            };
+        }
+        let g = self.seg_bits(b, lo, nb);
+        // only words that hold rows are read: `seg_bits` says nothing of the others
+        let (mut none, mut all) = (true, true);
+        for k in 0..nb.div_ceil(64) {
+            none &= g[k] == 0;
+            all &= g[k] == crate::bitblk::live(nb, k);
+        }
+        let first = begins(SegCls::Mixed, &g, if self.rev { nb - 1 } else { 0 });
+        (if all { SegCls::All } else if none { SegCls::None } else { SegCls::Mixed }, first)
+    }
+
+    /// Classify every block's effective `seg` bits once (`SegCls` and whether the fold's entry row starts a segment),
+    /// skipping decoding on constant `seg` blocks.
+    fn classify_seg(&mut self)
+        requires written { (c : _) → self.old.seg ≡ Some c → specs.AsWritten c self.old.n }
+        ensures same { specs.SameScan self.old self.new }
+        ensures carry { self.new.carry ≡ self.old.carry }
+        ensures classes { specs.Classed self.new self.new.seg_cls }
+    {
+        let grid = Grid { n: self.n, lg: DEFAULT_LG };
+        let mut cs = Vec::new();
+        for b in 0..grid.nblk() {
+            let (lo, nb) = grid.span(b);
+            cs.push(match &self.seg { Some(seg) => self.class_of(seg, b, lo, nb), None => (SegCls::All, true) });
+        }
+        self.seg_cls = cs;
+    }
+
+    /// `kscanRow` over the rows of one block from `lo` on, from the carry `c`.
+    fn block(&self, lo: usize, c: u64, out: &mut [u64])
+        requires ready { specs.Foldable self.now }
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires at { lo % 1024 ≡ 0 }
+        requires block { (0 < length out.old) × (length out.old ≤ 1024) × (lo + length out.old ≤ self.now.n) }
+        ensures {
+            out.new ≡ specs.kscanIn self.now.rev self.now.op c (specs.scanRows self.now lo (length out.old))
+        }
+    {
+        let b = lo >> DEFAULT_LG;
+        let cls = self.seg_cls[b].0;
+        let g = match cls { SegCls::Mixed => self.seg_bits(b, lo, out.len()), _ => [0; 16] };
+        by_op!(self.op, OP => self.fold::<OP>(cls, &g, lo, c, out))
+    }
+
+    /// The `j`-th block that the fold walks.
+    fn at(&self, j: usize) -> usize
+        requires { j < length self.now.seg_cls }
+        ensures { result ≡ specs.walk self.now.rev (length self.now.seg_cls) j }
+    {
+        if self.rev { self.seg_cls.len() - 1 - j } else { j }
+    }
+
+    fn next(&self, b: usize) -> Option<usize>
+        requires { b < length self.now.seg_cls }
+        ensures { result ≡ specs.nextOf self.now.rev (length self.now.seg_cls) b }
+    {
+        if self.rev { b.checked_sub(1) } else if b + 1 < self.seg_cls.len() { Some(b + 1) } else { None }
+    }
+
+    /// Block `b`'s last row in the fold's order from `c`, where the next block's row continues it (`None` where `seg`
+    /// starts a segment there, the carry then unread).
+    fn moved(&self, b: usize, c: u64, tmp: &mut [u64]) -> Option<u64>
+        requires ready { specs.Foldable self.now }
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires block { b < specs.ceil self.now.n 10 }
+        requires room { specs.blockRows self.now.n b ≤ length tmp.old }
+        ensures some { (v : _) → result ≡ Some v → v ≡ specs.blockCarry self.now b c }
+        ensures none { result ≡ None → specs.Unread self.now b }
+        ensures length { length tmp.new ≡ length tmp.old }
+    {
+        let Some(x) = self.next(b) else { return None };
+        if self.seg_cls[x].1 {
+            return None;
+        }
+        let (lo, nb) = Grid { n: self.n, lg: DEFAULT_LG }.span(b);
+        let tmp = &mut tmp[..nb];
+        if let SegCls::None = self.seg_cls[b].0 {
+            if let Some(v) = self.reduce(lo, c, tmp) {
+                return Some(v);
+            }
+        }
+        self.block(lo, c, tmp);
+        Some(tmp[if self.rev { 0 } else { nb - 1 }])
+    }
+
+    /// The carry's monoid `(e, m)` where the fold's step is an action of one: a block no row of which starts a segment
+    /// moves the carry `c` to `m(c, t)`, `t` the block folded from `e` (`-` moves it by `+` of `e - Σx`); any other
+    /// block sets it, whatever `c` was. `None` where the step is no such action (`div`, a compare, a float op).
+    fn monoid(&self) -> Option<(u64, u8)>
+        ensures { (e m : _) → result ≡ Some (e, m) → specs.Monoid self.now e m }
+    {
+        if self.xs.is_empty() {
+            return Some((0, 18));
+        }
+        match self.op {
+            0 | 1 => Some((0, 0)),
+            2 => Some((1, 2)),
+            5 => Some((i64::MAX.cast_unsigned(), 5)),
+            6 => Some((i64::MIN.cast_unsigned(), 6)),
+            15 => Some((!0, 15)),
+            16 => Some((0, 16)),
+            18 | NULL => Some((0, 18)),
+            _ => None,
+        }
+    }
+
+    /// Each block's carry in, in the fold's order (the blocks walked backwards under `rev`). Where the step is a
+    /// monoid's action, every block's move is found on the pool from `e` (`moved`), and the moves are then composed in
+    /// order, one word a block; otherwise each block is moved from the carry before it, one after the other.
+    fn carried(&self, threads: u32) -> Vec<u64>
+        requires ready { specs.Foldable self.now }
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires small { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) self.now.xs.now }
+        ensures { specs.Carries self.now result }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let nblk = self.seg_cls.len();
+        let mut cs = vec![0; nblk];
+        // a segment start takes the seed, so no block can read a carry when they all start segments
+        let mut all = true;
+        for b in 0..nblk {
+            all &= self.seg_cls[b].1;
+        }
+        if all {
+            return cs;
+        }
+        let mut c = 0;
+        let Some((e, m)) = self.monoid() else {
+            let mut st = Scr::<u64>::new();
+            let tmp = st.uninit(self.n.min(BLK));
+            for j in 0..nblk {
+                let b = self.at(j);
+                cs[b] = c;
+                if let Some(t) = self.moved(b, c, tmp) {
+                    c = t;
+                }
+            }
+            return cs;
+        };
+        // the `j`-th block's move as two words: `(1, v)` sets the carry to `v`, `(0, t)` moves it to `m(c, t)`; `(0,
+        // e)` keeps it
+        let mut mv = vec![0; 2 * nblk];
+        pool::run_map(threads, &mut mv, nblk, 2, pool::COST_ARITH, 8 << DEFAULT_LG, &Moving { s: self, e });
+        for j in 0..nblk {
+            cs[self.at(j)] = c;
+            let t = mv[2 * j + 1];
+            c = if mv[2 * j] != 0 { t } else { op_word(m, c, t) };
+        }
+        cs
+    }
+
+    fn carries(&mut self, threads: u32)
+        requires op { (specs.meant self.old.op ≡ true) × (length self.old.xs.now * 1024 < 2 ^ 63) }
+        requires written { (c : _) → self.old.seg ≡ Some c → specs.AsWritten c self.old.n }
+        requires small { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) self.old.xs.now }
+        ensures same { specs.SameScan self.old self.new }
+        ensures classes { specs.Classed self.new self.new.seg_cls }
+        ensures carry { specs.Carries self.new self.new.carry }
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.classify_seg();
+        self.carry = self.carried(threads);
+    }
+}
+
+/// The closure of `carried`'s `run_map`.
+#[derive(Drop)]
+struct Moving<'a, 'b> {
+    s: &'b Scan<'a>,
+    e: u64,
+}
+
+impl Fill<u64> for Moving<'_, '_> {
+    ghost len = { λ it. 2 * specs.ceil it.s.now.n 10 };
+    ghost units = { λ it. specs.ceil it.s.now.n 10 };
+    ghost start = { λ it j. j * 2 };
+    ghost ready = {
+        λ it. specs.Foldable it.s.now × ((c : types.scan-Col) → it.s.now.seg ≡ some c → specs.AsWritten c it.s.now.n)
+    };
+    ghost done = { λ it i x. specs.Move it.s.now it.e i x };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [u64]) {
+        let s = self.s;
+        let mut st = Scr::<u64>::new();
+        let tmp = st.uninit(s.n.min(BLK));
+        for j in lo..hi {
+            let b = s.at(j);
+            let sets = match s.seg_cls[b].0 { SegCls::None => 0, _ => 1 };
+            let (set, t) = match s.moved(b, self.e, tmp) { Some(t) => (sets, t), None => (0, self.e) };
+            out[2 * (j - lo)] = set;
+            out[2 * (j - lo) + 1] = t;
         }
     }
 }
