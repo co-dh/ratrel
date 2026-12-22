@@ -94,11 +94,11 @@ select error((select count(*) from wrong) || ' problems') from range(1) where ex
 create table cell as
     select module, l1, c1, short as a, case when len(ours) = 0 then '-' else array_to_string(ours, ', ') end as b,
         case when clause = '' then 'same' else clause end as c from line;
-create table wide as select module, max(length(a)) as a, max(length(b)) as b, max(length(c)) as c from cell group by module;
+create table wide as select module, max(length(a))::int as a, max(length(b))::int as b, max(length(c))::int as c from cell group by module;
 .print # Where each declaration of rel is in our specs
 .print
 .print Written by tools/port-table.sh from rel's index, antt's answer and the file of answers beside this one. Don't edit it.
-.print "same" is a statement that says the same, up to notation. A clause says how ours differs, or why there is none.
+.print 'In the third column, "same" is a statement equal up to notation. A clause says how ours differs, or why there is none.'
 select text from (
     select module, 0 as part, 0 as l1, 0 as c1, chr(10) || '## ' || module || chr(10) || chr(10) || '| ' || rpad('rel', a, ' ') || ' | '
         || rpad('ours', b, ' ') || ' | ' || rpad('statement', c, ' ') || ' |' || chr(10) || '|' || repeat('-', a + 2) || '|'
@@ -106,8 +106,8 @@ select text from (
     union all
     select module, 1, l1, c1, '| ' || rpad(cell.a, wide.a, ' ') || ' | ' || rpad(cell.b, wide.b, ' ') || ' | ' || rpad(cell.c, wide.c, ' ') || ' |'
     from cell join wide using (module)) order by module, part, l1, c1, text;
-select chr(10) || '## Counts' || chr(10) || chr(10) || '| ' || rpad('what', 58, ' ') || ' | count |' || chr(10) || '|' || repeat('-', 60) || '|------:|';
-select '| ' || rpad(what, 58, ' ') || ' | ' || lpad(n::varchar, 5, ' ') || ' |' from (values
+select chr(10) || '## Counts' || chr(10) || chr(10) || '| ' || rpad('what', 60, ' ') || ' | count |' || chr(10) || '|' || repeat('-', 62) || '|------:|';
+select '| ' || rpad(what, 60, ' ') || ' | ' || lpad(n::varchar, 5, ' ') || ' |' from (values
     (1, 'same', (select count(*) from line where clause = '')),
     (2, 'the statement differs', (select count(*) from line where clause <> '' and len(ours) > 0)),
     (3, 'no counterpart', (select count(*) from line where len(ours) = 0)),
