@@ -1,0 +1,202 @@
+//! Column (a), reduce.rs: the bit-row folds of a segmented matrix (`kbitrows`).
+
+use crate::blocks::Blocks;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+
+ghost { from native.List use drop, length };
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
+
+/// 64 bits of the bitmap `m` from bit `bit`, whose byte and the 8 after it lie in `m` (`col_bits`' padding).
+pub fn load64(m: &[u8], bit: usize) -> u64
+    requires word { bit / 8 + 8 ≤ length m.now }
+    requires over { bit % 8 ≢ 0 → bit / 8 + 9 ≤ length m.now }
+    ensures { result ≡ specs.bits (of_little_endian m.now) bit 64 }
+{
+    let (b, s) = (bit >> 3, bit & 7);
+    let lo = u64::from_le_bytes(copy_chunk_at(m, b));
+    if s == 0 { lo } else { (lo >> s) | ((m[b + 8] as u64) << (64 - s)) }
+}
+
+/// A block source read at ascending elements, one decoded block at a time: the walk `bit_rows` makes over `ends` and
+/// `idx`, which never holds more of either than one block.
+pub struct Seq<'s, 'a> {
+    src: &'s Blocks<'a, i64>,
+    b: usize,
+    buf: Vec<i64>,
+    ghost held: { specs.Buffered src.now b buf },
+}
+
+impl<'s, 'a> Seq<'s, 'a> {
+    pub fn new(src: &'s Blocks<'a, i64>) -> Self
+        ensures { result.src ≡ src }
+    {
+        let mut buf = Vec::new();
+        buf.resize_with_copies(src.g.blk(), 0i64);
+        Seq { src, b: usize::MAX, buf }
+    }
+
+    pub fn get(&mut self, k: usize) -> i64
+        requires inside { k < self.old.src.now.g.n }
+        ensures same { self.new.src ≡ self.old.src }
+        ensures at { result ≡ specs.elemAt self.old.src.now k }
+        ensures block { self.new.b ≡ k / 2 ^ self.old.src.now.g.lg }
+    {
+        let b = k >> self.src.g.lg;
+        if b != self.b {
+            let nb = self.src.g.span(b).1;
+            self.src.load(b, nb, &mut self.buf.as_mut_slice()[..nb]);
+            self.b = b;
+        }
+        self.buf[k - (b << self.src.g.lg)]
+    }
+
+    /// Elements `k ..` up to `end` or the end of `k`'s block, whichever is first.
+    pub fn rest<'t>(&'t mut self, k: usize, end: usize) -> &'t [i64]
+        requires inside { k < self.old.src.now.g.n }
+        requires order { k ≤ end }
+        ensures same { self.new.src ≡ self.old.src }
+        ensures part { result.now ≡ specs.restOf self.old.src.now k end }
+    {
+        self.get(k);
+        let at = k - (self.b << self.src.g.lg);
+        &self.buf[at..at + (end - k).min(self.src.g.span(self.b).1 - at)]
+    }
+}
+
+/// The low `run` bits of every `period` bits of a word.
+pub fn every(run: u32, period: u32) -> u64
+    requires run_small { run < 64 }
+    requires inside { run ≤ period }
+    requires power { specs.PowerUpTo period 6 }
+    ensures { specs.Every result run period 64 }
+{
+    let mut m = (1u64 << run) - 1;
+    let mut p = period;
+    while p < 64 {
+        m |= m << p;
+        p *= 2;
+    }
+    m
+}
+
+/// The OR of each `K`-bit field of `x`, field `f` at bit `f` of the answer; `K` a power of two, at most 64.
+pub fn or_fields<const K: u32>(mut x: u64) -> u64
+    requires power { specs.PowerUpTo K 6 }
+    ensures { specs.OrFields result x K }
+{
+    if K == 1 {
+        return x;
+    }
+    let mut t = 1u32;
+    while t < K {
+        x |= x >> t;
+        t *= 2;
+    }
+    x &= every(1, K);
+    // close the gaps: runs of `run` answer bits every `run * K` pair up
+    let mut run = 1u32;
+    while run * K < 64 {
+        x = (x | (x >> (run * (K - 1)))) & every(2 * run, 2 * run * K);
+        run *= 2;
+    }
+    x
+}
+
+/// The answers of `n` segments of `K` bits each, from bit `s` of `m`, 64 to a word of `o`: `K` input words make one,
+/// AND as the complement of the OR of the complements.
+pub fn fixed<const K: u32>(m: &[u8], s: usize, n: usize, all: bool, o: &mut [u8])
+    requires power { specs.PowerUpTo K 6 }
+    requires padded { 0 < n → (s + n * K - 1) / 8 + 9 ≤ length m.now }
+    requires small { s + n * K < 2 ^ 64 }
+    requires room { (n + 63) / 64 * 8 ≤ length o.old }
+    ensures rows { specs.RowBits (of_little_endian o.new) (of_little_endian m.now) all s K n ((n + 63) / 64 * 64) }
+    ensures kept { drop ((n + 63) / 64 * 8) o.new ≡ drop ((n + 63) / 64 * 8) o.old }
+{
+    let (k, flip) = (K as usize, 0u64.wrapping_sub(all as u64));
+    for j in 0..n.div_ceil(64) {
+        let (c, at) = ((n - 64 * j).min(64), s + 64 * j * k);
+        let mut v = 0u64;
+        for i in 0..(c * k).div_ceil(64) {
+            v |= or_fields::<K>(load64(m, at + 64 * i) ^ flip) << (i as u32 * (64 / K));
+        }
+        *chunk_at_mut(o, 8 * j) = ((v ^ flip) & (!0u64 >> (64 - c))).to_le_bytes();
+    }
+}
+
+/// The low `nbits` of `v` at bit `bit` of `o`.
+pub fn store(o: &mut [u8], bit: usize, v: u64, nbits: u32)
+    requires low { v < 2 ^ nbits }
+    requires width { 0 < nbits }
+    requires word { nbits ≤ 64 }
+    requires fits { (bit + nbits + 7) / 8 ≤ length o.old }
+    ensures { of_little_endian o.new ≡ specs.bitOr (of_little_endian o.old) (v * 2 ^ bit) }
+{
+    let (b, s) = (bit >> 3, (bit & 7) as u32);
+    let x = (v as u128) << s;
+    for t in 0..(s + nbits).div_ceil(8) as usize {
+        o[b + t] |= ((x >> (8 * t)) & 0xff) as u8
+    }
+}
+
+/// The AND (`all`) or OR of bits `k0 .. k1` of the bitmap `m`, a word at a time.
+pub fn span(m: &[u8], k0: usize, k1: usize, all: bool) -> bool
+    requires padded { k0 < k1 → (k1 - 1) / 8 + 9 ≤ length m.now }
+    ensures { result ≡ specs.folded all (specs.bits (of_little_endian m.now) k0 (k1 - k0)) (k1 - k0) }
+{
+    let mut p = k0;
+    while p < k1 {
+        let c = (k1 - p).min(64);
+        let x = load64(m, p);
+        let mask = ((1u128 << c) - 1) as u64;
+        if all {
+            if x & mask != mask {
+                return false;
+            }
+        } else if x & mask != 0 {
+            return true;
+        }
+        p += c;
+    }
+    all
+}
+
+/// The first element of `idx` not below `na` (as a word), with its row: a block whose metadata bounds it below `na`
+/// (`Blocks::bounds`) is passed unread, and only a block the metadata cannot clear is decoded, to find the row. It passes a
+/// block by the writer's `maxv`, so it asks `ColWritten` of it.
+pub fn idx_over<'a>(idx: &Blocks<'a, i64>, na: usize) -> Option<(usize, u64)>
+    requires written { specs.ColWritten idx.now }
+    ensures some {
+        (k i : ℕ) → result ≡ Some (k, i)
+          → (k < idx.now.g.n) × (i ≡ specs.rowWord idx.now k) × (na ≤ i) × specs.NoneReach idx.now na k
+    }
+    ensures none { result ≡ None → specs.NoneReach idx.now na idx.now.g.n }
+{
+    let mut buf = Vec::new();
+    for b in 0..idx.g.nblk() {
+        let (lo, nb) = idx.g.span(b);
+        if let Some((l, h)) = idx.bounds(b) {
+            if l.max(h) < na as u64 {
+                continue;
+            }
+        }
+        buf.resize_with_copies(nb, 0i64);
+        idx.load(b, nb, buf.as_mut_slice());
+        if let Some(j) = first_over(buf.as_slice(), na) {
+            return Some((lo + j, buf[j].cast_unsigned()));
+        }
+    }
+    None
+}
+
+/// The first place of `x` whose word is not below `na`.
+fn first_over(x: &[i64], na: usize) -> Option<usize>
+    ensures some { (j : ℕ) → result ≡ Some j → (j < length x.now) × (na ≤ specs.elemWord x.now j) × specs.AllBelow x.now na j }
+    ensures none { result ≡ None → specs.AllBelow x.now na (length x.now) }
+{
+    for j in 0..x.len() {
+        if x[j].cast_unsigned() >= na as u64 {
+            return Some(j);
+        }
+    }
+    None
+}
