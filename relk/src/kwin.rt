@@ -1,0 +1,80 @@
+//! sort.rs: an encoded column's keys and its key range, from its metadata.
+
+use crate::coc::Coc;
+use crate::key::{SK_C8, SK_F32, SK_F64, SK_I16, SK_I32, SK_I64, SK_I8, SK_U64, SK_U8};
+ghost { from RattleIntegers.Integer use pos };
+ghost { from std.Option use none, some };
+
+/// `sk_dense_width` (coc.rs) in bits; only these kinds have one, which an encoded column always has.
+pub fn dense_bits(kind: u8) -> u32
+    requires { (1 ≤ kind) × (kind ≤ 9) }
+    ensures { result ≡ specs.dense-bits kind }
+{
+    match kind {
+        SK_U8 | SK_C8 | SK_I8 => 8,
+        SK_I16 => 16,
+        SK_I32 | SK_F32 => 32,
+        SK_I64 | SK_F64 | SK_U64 => 64,
+        _ => unreachable!("qlean: an encoded column is never a bit or key payload"),
+    }
+}
+
+/// sort.rs: the bit `keys_of` flips at `kind`'s width.
+pub fn key_flip(kind: u8) -> u64
+    ensures { result ≡ specs.key-flip kind }
+{
+    match kind { SK_I8 => 0x80, SK_I16 => 0x8000, SK_I32 => 0x8000_0000, SK_I64 => 0x8000_0000_0000_0000, _ => 0 }
+}
+
+pub fn mask(kind: u8) -> u64
+    requires { (1 ≤ kind) × (kind ≤ 9) }
+    ensures { result ≡ 2 ^ specs.dense-bits kind - 1 }
+{
+    let w = dense_bits(kind);
+    if w == 64 { !0 } else { (1 << w) - 1 }
+}
+
+/// Block `b`'s least and greatest word as signed metadata bounds them. A flagged block's base is one below its least
+/// value (an all-null block, width 0, has base = max = 0).
+pub fn ends(c: &Coc, b: usize) -> (i64, i64)
+    requires { b < (specs.of c.now).mblk }
+    ensures low { result.0 ≡ specs.low-end (specs.of c.now) b }
+    ensures high { result.1 ≡ specs.high-end (specs.of c.now) b }
+{
+    (c.meta.base[b].wrapping_add((c.meta.nul(b) && c.meta.w(b) != 0) as i64), c.meta.maxv[b])
+}
+
+/// Block `b`'s least and greatest key at `kind`, or None where the metadata cannot bound them: the writer's base and
+/// maximum are signed, so an `SK_U64` block holding words on both sides of `2^63` has its unsigned ends elsewhere.
+pub fn key_ends(kind: u8, c: &Coc, b: usize) -> Option<(u64, u64)>
+    requires kinds { (1 ≤ kind) × (kind ≤ 9) }
+    requires block { b < (specs.of c.now).mblk }
+    ensures {
+        result
+          ≡ (let d = specs.of c.now in
+             cond (specs.ends-order kind (specs.low-end d b) (specs.high-end d b))
+               (some (specs.word-key kind (specs.low-end d b), specs.word-key kind (specs.high-end d b))) none)
+    }
+{
+    let ((lo, hi), mask, flip) = (ends(c, b), mask(kind), key_flip(kind));
+    (kind != SK_U64 || (lo < 0) == (hi < 0)).then_some(((lo.cast_unsigned() & mask) ^ flip, (hi.cast_unsigned() & mask) ^ flip))
+}
+
+/// `range_foR` (sort.rs): the least and greatest key, from the bases and the maxima (`key_ends`; every key of the
+/// width where a block has none).
+pub fn range(kind: u8, c: &Coc) -> (u64, u64)
+    requires { (1 ≤ kind) × (kind ≤ 9) }
+    ensures low {
+        result.0 ≡ specs.least (specs.block-low kind (specs.of c.now)) (specs.ceil (specs.of c.now).n (specs.of c.now).lg)
+    }
+    ensures high {
+        result.1 ≡ specs.greatest (specs.block-high kind (specs.of c.now)) (specs.ceil (specs.of c.now).n (specs.of c.now).lg)
+    }
+{
+    let (mut mn, mut mx) = (!0u64, 0u64);
+    for b in 0..c.meta.n.div_ceil(c.meta.blk()) {
+        let (lo, hi) = key_ends(kind, c, b).unwrap_or((0, mask(kind)));
+        (mn, mx) = (mn.min(lo), mx.max(hi));
+    }
+    (mn, mx)
+}
