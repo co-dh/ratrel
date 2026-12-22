@@ -6,6 +6,8 @@ use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 use crate::simd::prefix_add;
 use crate::blocks::{Blocks, Grid, Src};
+use crate::cocops::{EQ, GE, GT, LE, LT, NE};
+use crate::codec::{blk_cmp, mask_blk};
 use crate::coc::Coc;
 use crate::pod::{Elt, Scr};
 use crate::DEFAULT_LG;
@@ -1292,6 +1294,43 @@ fn fold_many<const OP: u8>(
     })
 }
 
+/// The comparison `x op v` that a chain of one compare is.
+fn compare_of(pre: &[(u8, u64)]) -> Option<(i32, i64)>
+    ensures {
+        (op v : _) → result ≡ Some (op, v)
+          → specs.IsOp op × ((x : ℕ) → x < 2 ^ 64 → specs.chainAll pre.now x ≡ specs.bit (specs.cmp op (signed 64 x) v))
+    }
+{
+    let &[(o, v)] = pre else { return None };
+    let op = match o { 9 => EQ, 10 => NE, 11 => GT, 12 => GE, 13 => LT, 14 => LE, _ => return None };
+    Some((op, v.cast_signed()))
+}
+
+/// The rows of block `b` that pass `x op v`.
+fn count_blk(k: &Coc, b: usize, nb: usize, op: i32, v: i64) -> u64
+    requires code { specs.IsOp op }
+    requires grid { k.now.meta.lg ≡ 10 }
+    requires block { b < k.now.meta.mblk }
+    requires rows { (nb ≤ 1024) × (b * 1024 + nb ≤ k.now.meta.n) }
+    requires plain { specs.nulAt (specs.of k.now) b ≡ false }
+    requires promised { specs.Promised (specs.of k.now) b }
+    ensures { result ≡ specs.total (specs.span (specs.flagged (specs.wordRow (specs.of k.now) b op v)) 0 nb) }
+{
+    match blk_cmp(op, k.meta.base[b], k.meta.maxv[b], v, v) {
+        0 => 0,
+        1 => nb as u64,
+        _ => {
+            let (mut ws, mut sc) = (Scr::<u64, 16>::new(), Scr::<u8, 8192>::new());
+            let w64 = ws.uninit(16);
+            w64.fill(0);
+            mask_blk(k, b, nb, op, v, w64, sc.uninit(8192));
+            let mut n = 0u64;
+            for i in 0..nb.div_ceil(64) { n += w64[i].count_ones() as u64; }
+            n
+        }
+    }
+}
+
 /// The words of `v` folded into `e` at the op `F`, each op its own loop.
 #[inline(always)]
 fn gather<const F: u8>(e: u64, v: &[u64]) -> u64
@@ -1421,6 +1460,71 @@ impl<'a> Scan<'a> {
             None => s,
         };
         match chain_span(post, s) { Some(t) => Some((col, t)), None => None }
+    }
+
+    /// The word by which block `b`'s words of `x` through `pre` move a carry at `+` and `-`, from metadata: `c·bsum + d·nb` at
+    /// an affine `pre`, the count of a single-compare one.
+    fn sum_blk(&self, x: &Col, b: usize, nb: usize) -> Option<u64>
+        requires op { (self.now.op ≡ 0) ⊎ (self.now.op ≡ 1) }
+        requires reads { specs.Reads x.now self.now.n }
+        requires written { specs.AsWritten x.now self.now.n }
+        requires block { b * 1024 < self.now.n }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        ensures { (v : ℕ) → result ≡ Some v → specs.MovedBy self.now x.now b v }
+    {
+        let Some(k) = x.coc(b) else { return None };
+        if let Some((op, v)) = compare_of(self.pre) { return Some(count_blk(&k, b, nb, op, v)) }
+        let Some(s) = self.pre_span((k.meta.base[b], k.meta.maxv[b])) else { return None };
+        match s.shape {
+            Shape::Aff(c, d) => Some(
+                c.cast_unsigned().wrapping_mul(k.meta.bsum[b].cast_unsigned())
+                    .wrapping_add(d.cast_unsigned().wrapping_mul(nb as u64)),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The one word by which block `b`'s words of `x` move a carry at `min`, `max`, and, on 0/1 words, `and` and `or`: an end
+    /// of their image. An envelope's ends need not be words of the block.
+    fn end_blk(&self, x: &Col, b: usize) -> Option<u64>
+        requires reads { specs.Reads x.now self.now.n }
+        requires written { specs.AsWritten x.now self.now.n }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : ℕ) → result ≡ Some v → specs.MovedBy self.now x.now b v }
+    {
+        let Some(e) = x.ends(b) else { return None };
+        let Some(s) = self.pre_span(e) else { return None };
+        match s.shape { Shape::Env => return None, _ => () }
+        match self.op {
+            5 => Some(s.lo.cast_unsigned()),
+            6 => Some(s.hi.cast_unsigned()),
+            15 => if s.lo >= 0 && s.hi <= 1 { Some(s.lo.cast_unsigned()) } else { None },
+            16 => if s.lo >= 0 && s.hi <= 1 { Some(s.hi.cast_unsigned()) } else { None },
+            _ => None,
+        }
+    }
+
+    /// Block `b`'s last row from `c` where no row of it starts a segment and the folded columns' metadata give it through
+    /// `pre`: `+` and `-` move the carry by the block's sum, `min`, `max`, `and` and `or` by an end of its image; `first` and
+    /// an empty fold leave it.
+    fn summary(&self, b: usize, nb: usize, c: u64) -> Option<u64>
+        requires reads { specs.All (λ x. specs.Reads x self.now.n) self.now.xs.now }
+        requires written { specs.All (λ x. specs.AsWritten x self.now.n) self.now.xs.now }
+        requires block { b * 1024 < self.now.n }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        ensures {
+            (r : ℕ) → result ≡ Some r → specs.Quiet (specs.scanStarts self.now) (b * 1024) nb
+                → specs.kscanCarry self.now.rev self.now.op c (specs.scanRows self.now (b * 1024) nb) ≡ r
+        }
+    {
+        if self.xs.is_empty() || self.op == 18 { return Some(c) }
+        let sums = match self.op { 0 | 1 => true, 5 | 6 | 15 | 16 => false, _ => return None };
+        let mut a = c;
+        for x in self.xs.iter() {
+            let Some(t) = (if sums { self.sum_blk(x, b, nb) } else { self.end_blk(x, b) }) else { return None };
+            a = op_word(self.op, a, t);
+        }
+        Some(a)
     }
 
     /// A block's last row from `c` where no row of it starts a segment and one column is folded at a `MONOID` op: the
