@@ -1,4 +1,13 @@
-//! Operations on a coc column that read its blocks' metadata first, after `cocops.rs`.
+//! Operations on a coc column that read its blocks' metadata first, after `cocops.rs`. `prefetch` has no counterpart: it is
+//! a hint to the cache with no answer, and Rattle has no such instruction.
+
+use crate::by_width;
+use crate::coc::{Coc, Meta, WIDTH_MASK};
+use crate::ids::lane;
+use crate::res::res_get_in;
+
+ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
+ghost { from native.List use drop, length };
 
 /// Comparisons, as `c.rs` numbers them.
 pub const EQ: i32 = 0;
@@ -7,3 +16,114 @@ pub const LT: i32 = 2;
 pub const LE: i32 = 3;
 pub const GT: i32 = 4;
 pub const GE: i32 = 5;
+
+impl<'a> Coc<'a> {
+    /// Element `i`; a null reads as its block's base.
+    #[inline(always)]
+    pub fn get(&self, i: usize) -> i64
+        requires row { i < self.now.meta.n }
+        ensures { result ≡ signed 64 (specs.word (specs.of self.now) i) }
+    {
+        let (b, j) = (i >> self.meta.lg, i & (self.meta.blk() - 1));
+        self.meta.base[b].cast_unsigned().wrapping_add(self.meta.step.wrapping_mul(self.res(b, j))).cast_signed()
+    }
+
+    /// The residual of row `j` of block `b`, Lean `resAt`.
+    #[inline(always)]
+    fn res(&self, b: usize, j: usize) -> u64
+        requires block { b < self.now.meta.mblk }
+        requires row { j < 2 ^ self.now.meta.lg }
+        ensures { result ≡ specs.resOf (specs.of self.now) b j }
+    {
+        let p = self.pack.split_at(self.meta.off[b] as usize).1;
+        res_get_in(p, self.meta.w(b), j, p.len())
+    }
+
+    /// Lean `foRNul`: row `i` is the null of a nullable column, tested on the encoding: its block flagged, its residual 0.
+    pub fn is_nul(&self, i: usize) -> bool
+        requires row { i < self.now.meta.n }
+        ensures { result ≡ specs.nul (specs.of self.now) i }
+    {
+        let (b, j) = (i >> self.meta.lg, i & (self.meta.blk() - 1));
+        self.meta.nul(b) && self.res(b, j) == 0
+    }
+
+    /// The first word of rows `0 .. n`, as `u64`, at least `k`: a block whose `[base, maxv]` lies in `[0, k)` passes on its
+    /// metadata. A null reads as its block's base.
+    pub fn first_ge(&self, k: u64) -> Option<u64>
+        requires ends { (u : Bool) × ((b : ℕ) → b < self.now.meta.nblk → specs.Ends u (specs.of self.now) b) }
+        requires nulls { (b : ℕ) → b < self.now.meta.nblk → specs.NulBelow (specs.of self.now) b }
+        ensures some { (r : ℕ) → result ≡ Some r → specs.FirstGe (specs.of self.now) k r }
+        ensures none { result ≡ None → specs.Under (specs.of self.now) k self.now.meta.n }
+    {
+        let m = &self.meta;
+        for b in 0..m.nblk.min(m.mblk) {
+            if m.base[b] < 0 || m.maxv[b].cast_unsigned() >= k {
+                for i in b << m.lg..((b + 1) << m.lg).min(m.n) {
+                    let r = self.get(i).cast_unsigned();
+                    if r >= k {
+                        return Some(r);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// `get` for a column whose every block has residual width `uw` (`one_width`) and whose blocks lie one after another.
+    #[inline(always)]
+    pub fn get_w(&self, uw: u8, i: usize) -> i64
+        requires row { i < self.now.meta.n }
+        requires flat { uw ≢ 255 → specs.Flat (specs.of self.now) uw }
+        requires small { uw ≢ 255 → i * uw < 2 ^ 64 }
+        ensures { result ≡ signed 64 (specs.word (specs.of self.now) i) }
+    {
+        let (base, step, p) = (self.meta.base[i >> self.meta.lg].cast_unsigned(), self.meta.step, self.pack);
+        if uw == 255 {
+            return self.get(i);
+        }
+        // a lane width through `by_width!`; an odd width is flat too, so the residual is read at `i * uw` bits of the pack
+        let r = if uw <= 64 && uw & uw.wrapping_sub(1) == 0 { by_width!(uw, lane(p, i)) } else { res_get_in(p, uw, i, p.len()) };
+        base.wrapping_add(step.wrapping_mul(r)).cast_signed()
+    }
+
+    /// The width every block shares, 255 when they differ, 0 when there is none.
+    pub fn one_width(&self) -> u8
+        ensures same { result ≢ 255 → (b : ℕ) → b < self.now.meta.nblk → specs.widthAt (specs.of self.now) b ≡ result }
+        ensures differ {
+            result ≡ 255
+              → (b : ℕ) × (b < self.now.meta.nblk) × (specs.widthAt (specs.of self.now) b ≢ specs.widthAt (specs.of self.now) 0)
+        }
+        ensures none { self.now.meta.nblk ≡ 0 → result ≡ 0 }
+    {
+        if self.meta.nblk == 0 {
+            return 0;
+        }
+        let w0 = self.meta.w(0);
+        for b in 1..self.meta.nblk {
+            if self.meta.w(b) != w0 {
+                return 255;
+            }
+        }
+        w0
+    }
+}
+
+impl<'a> Meta<'a> {
+    /// Each block's byte offset in the pack from the widths, blocks one after another; answers where the residuals end.
+    pub fn offsets(lg: u32, width: &[u8], nblk: usize, off: &mut [u64]) -> u64
+        requires size { lg ≤ 16 }
+        requires widths { nblk ≤ length width.now }
+        requires room { nblk ≤ length off.old }
+        requires fits { specs.startOf lg width.now nblk < 2 ^ 64 }
+        ensures offs { off.new ≡ specs.span (specs.startOf lg width.now) 0 nblk ++ drop nblk off.old }
+        ensures end { result ≡ specs.startOf lg width.now nblk }
+    {
+        let mut at = 0u64;
+        for b in 0..nblk {
+            off[b] = at;
+            at += (1u64 << lg) * (width[b] & WIDTH_MASK) as u64 / 8;
+        }
+        at
+    }
+}
