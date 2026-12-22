@@ -12,6 +12,7 @@ use crate::coc::Coc;
 use crate::enc::{Producer, ScaledBlock, movable, shiftable};
 use crate::pod::{Elt, Scr};
 use crate::pool::{self, Fill};
+use crate::sink::{Enc, Sink, SinkErr};
 use crate::DEFAULT_LG;
 
 ghost { from Prim.Native.Nat use bit_and, ℕ };
@@ -2758,5 +2759,241 @@ impl Producer<u64> for ScanProd<'_, '_> {
         if self.has_nul || self.step != 1 || !self.post.is_empty() || r.op < 9 || r.op > 14 { return false }
         let mut st = Scr::<u8, 8192>::new();
         r.cmp_blk(b, nb, bits, st.uninit((nb + 7) / 8 * 64))
+    }
+}
+
+/// Why `kscan` has no answer.
+#[derive(Clone, Copy)]
+pub enum ScanErr {
+    /// `rdiv` or `rmod` over folded columns, or a chain step that fails at some word (`div`, `mod`, `rdiv`/`rmod` by 0).
+    Fails,
+    /// An op without a meaning here (24, 30 to 37).
+    Op(u8),
+    /// A column that holds no raw elements at its type, not this many.
+    Raw(usize),
+    /// The row counts of the sources are not this one, or do not add up to it.
+    Rows(usize),
+    /// A null, which names no row.
+    Null(usize),
+    /// No column, where the first is the seed; or so many that a block of their rows passes 2^63 words.
+    Cols(usize),
+    /// What a division by 0 in a folded column says.
+    Zero(&'static str),
+    /// An answer type without a fixed width.
+    Type(u8),
+    Sink(SinkErr),
+}
+
+/// Whether the op has a meaning here.
+fn known(op: u8) -> bool
+    ensures { result ≡ specs.meant op }
+{
+    !(op == 24 || (op >= 30 && op <= 37))
+}
+
+/// `rawAll t n e` (Rel/Kernel/Scan.lean): `e` read as `Enc.raw t n`, whose every arm holds `n` words but the `#[]` ones,
+/// which are the refusal unless `n = 0`. `Col::of` is the match's first two arms.
+pub fn raw_all<'a>(t: u8, n: usize, e: Src<'a, u64>) -> Result<Raw<'a>, ScanErr>
+    ensures reads { (c : _) → result ≡ Ok c → specs.ReadsAs t n e c }
+    ensures small { (c : _) → result ≡ Ok c → (i : ℕ) → specs.rowAt c i < 2 ^ 64 }
+    ensures written { (c : _) → result ≡ Ok c → specs.SrcWritten n e → specs.AsWritten (types.One c) n }
+    ensures refused { (r : _) → result ≡ Err r → (r ≡ types.Raw n) × (0 < n) × ¬ (specs.HasRaw t n e) }
+{
+    match (e, qtype_width(t)) {
+        (Src::For(c), Some(w)) if c.meta.n == n => {
+            Ok(Raw::Blk(Blocks::new(e, n), w, if t == QT_BOOLEAN { 1 } else { !0 }))
+        }
+        // `pos` is `raw`'s at `i64` (type 4) only: the loop index
+        (Src::Pos, _) if t == 4 => Ok(Raw::Blk(Blocks::new(e, n), 8, !0)),
+        _ if n == 0 => Ok(Raw::Dense(&[], 8)),
+        _ => Err(ScanErr::Raw(n)),
+    }
+}
+
+/// `bits` with the bit `j` appended, `j` bits before it.
+fn push_bit(bits: &mut Vec<u8>, j: usize, v: bool)
+    requires long { length bits.old ≡ specs.ceil j 3 }
+    ensures long { length bits.new ≡ specs.ceil (j + 1) 3 }
+    ensures bits { (i : ℕ) → specs.bitIn bits.new i ≡ (specs.bitIn bits.old i || (eqb i j && v)) }
+{
+    if j & 7 == 0 {
+        bits.push(0);
+    }
+    bits[j >> 3] |= (v as u8) << (j & 7);
+}
+
+/// The bits of the first `nw` words of `g`, each one place lower: bit `i` is bit `i + 1` of `g`, and the last bit is 0.
+fn lowered(g: &Seg, nw: usize) -> Seg
+    requires { nw ≤ 16 }
+    ensures {
+        (i : ℕ) → i < 64 * nw → specs.bitOf result i ≡ (ltb (i + 1) (64 * nw) && specs.bitOf g.now (i + 1))
+    }
+{
+    let mut k = [0; 16];
+    for w in 0..nw {
+        k[w] = g[w] >> 1 | if w + 1 < nw { g[w + 1] << 63 } else { 0 };
+    }
+    k
+}
+
+/// The bits of the first `nw` words of `g`, each one place higher: bit `i + 1` is bit `i` of `g`, and bit 0 is 0.
+fn raised(g: &Seg, nw: usize) -> Seg
+    requires { nw ≤ 16 }
+    ensures { (i : ℕ) → i < 64 * nw → specs.bitOf result i ≡ (not (eqb i 0) && specs.bitOf g.now (i - 1)) }
+{
+    let mut k = [0; 16];
+    for w in 0..nw {
+        k[w] = g[w] << 1 | if w > 0 { g[w - 1] >> 63 } else { 0 };
+    }
+    k
+}
+
+/// Whether no bit of `k` is set.
+fn blank(k: &Seg) -> bool
+    ensures { result ≡ true → (i : ℕ) → specs.bitOf k.now i ≡ false }
+{
+    for w in 0..16 {
+        if k[w] != 0 { return false }
+    }
+    true
+}
+
+impl Scan<'_> {
+    /// Whether the last row that the fold reaches in block `b` ends a segment: its neighbour is the row that the fold
+    /// enters the next block by, whose bit `seg_cls` holds.
+    fn edge_ends(&self, b: usize, lo: usize, nb: usize) -> bool
+        requires classes { specs.Classed self.now self.now.seg_cls }
+        requires at { lo ≡ b * 1024 }
+        requires block { (lo < self.now.n) × (nb ≡ specs.blockRows self.now.n b) }
+        ensures { result ≡ specs.rowEnds self.now (lo + cond self.now.rev 0 (nb - 1)) }
+    {
+        if self.rev { lo == 0 || self.seg_cls[b - 1].1 } else { lo + nb == self.n || self.seg_cls[b + 1].1 }
+    }
+
+    /// The rows of block `b` that end a segment: the row after each (before it under `rev`) starts one, or there is none.
+    fn kept(&self, b: usize, lo: usize, nb: usize) -> Seg
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires classes { specs.Classed self.now self.now.seg_cls }
+        requires at { lo ≡ b * 1024 }
+        requires block { (lo < self.now.n) × (nb ≡ specs.blockRows self.now.n b) }
+        ensures { specs.Flags (λ i. specs.rowEnds self.now (lo + i)) nb result }
+    {
+        let edge = self.edge_ends(b, lo, nb);
+        // where no row starts a segment only the edge row can end one: no row walked, so a fold of one segment reads
+        // headers only
+        let none = match self.seg_cls[b].0 { SegCls::None => true, _ => false };
+        if none && !edge {
+            return [0; 16];
+        }
+        let g = self.seg_bits(b, lo, nb);
+        let nw = nb.div_ceil(64);
+        let mut k = if self.rev { raised(&g, nw) } else { lowered(&g, nw) };
+        if nb & 63 != 0 {
+            k[nb >> 6] &= !0 >> (64 - (nb & 63));
+        }
+        if edge {
+            mark(&mut k, if self.rev { 0 } else { nb - 1 }, 1);
+        }
+        k
+    }
+}
+
+impl ScanProd<'_, '_> {
+    /// The rows of one block that `k` marks, after those of the blocks before it.
+    fn keep(&self, k: &Seg, lo: usize, o: &[u64], nul: &[u8], words: &mut Vec<u64>, bits: &mut Vec<u8>)
+        requires flags { specs.Flags (λ i. specs.rowEnds self.now.r.now (lo + i)) (length o.now) k.now }
+        requires block { (length o.now ≤ 1024) × (lo + length o.now ≤ self.now.r.now.n) }
+        requires rows {
+            (i : ℕ) → i < length o.now
+              → specs.nth 0 o.now i
+                ≡ specs.nth 0 (specs.answers self.now.r.now self.now.post.now self.now.low) (lo + i)
+        }
+        requires nulls { (nul.now ≡ []) ⊎ (length nul.now ≡ specs.ceil self.now.r.now.n 3) }
+        requires before { specs.KeptTo self.now nul.now lo words.old bits.old }
+        ensures { specs.KeptTo self.now nul.now (lo + length o.now) words.new bits.new }
+    {
+        for i in 0..o.len() {
+            if k[i >> 6] >> (i & 63) & 1 == 1 {
+                if !nul.is_empty() {
+                    push_bit(bits, words.len(), nul[(lo + i) >> 3] >> ((lo + i) & 7) & 1 == 1);
+                }
+                words.push(o[i]);
+            }
+        }
+    }
+
+    /// The answer words of the rows that end a segment, and their null bits, none where `nul` is empty. Only the blocks
+    /// holding such a row are folded, from their carry.
+    fn kept_rows(&self, nul: &[u8]) -> (Vec<u64>, Vec<u8>)
+        requires nulls { (nul.now ≡ []) ⊎ (length nul.now ≡ specs.ceil self.now.r.now.n 3) }
+        ensures { specs.KeptTo self.now nul.now self.now.r.now.n result.0 result.1 }
+    {
+        let r = self.r;
+        let g = Grid { n: r.n, lg: DEFAULT_LG };
+        let (mut words, mut bits) = (Vec::new(), Vec::new());
+        let mut st = Scr::<u64>::new();
+        for b in 0..g.nblk() {
+            let (lo, nb) = g.span(b);
+            let k = r.kept(b, lo, nb);
+            if blank(&k) {
+                continue;
+            }
+            let o = st.uninit(nb);
+            // the words are the answers whether or not they lie on the step
+            self.rows(b, lo, o);
+            self.keep(&k, lo, o, nul, &mut words, &mut bits);
+        }
+        (words, bits)
+    }
+
+    /// The answer's column, its null rows the set bits of `nul`.
+    fn write(&self, nul: &[u8], no_min: bool) -> Result<Enc, SinkErr>
+        requires step { (self.now.step ≡ 1) ⊎ (nul.now ≡ []) }
+        ensures stored {
+            (c : _) → result ≡ Ok c
+              → specs.Stored false (2 ^ 63) nul.now
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) (specs.ofEnc c)
+        }
+        ensures clean {
+            (c : _) → result ≡ Ok c → no_min ≡ true
+              → specs.Without nul.now (2 ^ 63) 0
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low))
+        }
+        ensures first {
+            (h : _) → result ≡ Err (types.Row h)
+              → (no_min ≡ true)
+                × specs.FirstWith nul.now (2 ^ 63) 0
+                  (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) h.row
+        }
+        ensures refused { result ≡ Err types.Producer → ¬ (self.now.step ≡ 1) }
+    {
+        let s = Sink::new(self.r.n)?.step(self.step)?;
+        (if no_min { s.no_min("kscan") } else { s }).answer_nul(self, nul)
+    }
+
+    /// The answer word of the row that the fold ends at, cut to `keep`; none where there is no row.
+    fn last(&self, keep: u64) -> Option<u64>
+        ensures none { self.now.r.now.n ≡ 0 → result ≡ None }
+        ensures some {
+            0 < self.now.r.now.n
+              → result
+                ≡ Some
+                  (bit_and
+                    (specs.nth 0 (specs.answers self.now.r.now self.now.post.now self.now.low)
+                      (specs.lastRow self.now.r.now.rev self.now.r.now.n))
+                    keep)
+        }
+    {
+        let r = self.r;
+        if r.n == 0 {
+            return None;
+        }
+        let i = if r.rev { 0 } else { r.n - 1 };
+        let (lo, nb) = Grid { n: r.n, lg: DEFAULT_LG }.span(i >> DEFAULT_LG);
+        let mut st = Scr::<u64>::new();
+        let o = st.uninit(nb);
+        // the words are the answers whether or not they lie on the step
+        self.rows(i >> DEFAULT_LG, lo, o);
+        Some(o[i - lo] & keep)
     }
 }
