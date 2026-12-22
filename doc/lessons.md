@@ -68,6 +68,12 @@ pub mod Allegory {ℓo ℓh} {O : Type ℓo} {◌⟶◌ : O → O → Type ℓh}
   from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of_eq, ◌=⟨◌⟩◌, ◌■, ◌≤⟨◌⟩◌
 ```
 
+- Bazel refuses a named module with a body inside another file ("this module needs a file of its own"), which `antt check`
+  accepts. So such a block is a file: `mod NAME PARAMS where` below the imports, then the declarations at column 0, and
+  `pub mod NAME` in the parent file. Its path is that of the block. `mod _ PARAMS where` may stay in a file.
+- A child file may not have the name of a record that its parent declares or takes by `use`: keep the record elsewhere.
+- A law in the module of a record (`Tabulates.swap_eq`) is no field: `from …Tabulates use swap_eq`, then `swap_eq 𝒜 h`.
+- A hypothesis inside a signature has explicit binders only: `(T : O) (f g : T ⟶ A) → …`.
 - To use the laws at our relations, change nothing: the header of `Core/Allegory` passes the block on at `relations El`,
   `pub from Rattle.rel.specs.Core.Allegory.Basic.Allegory (Rattle.rel.specs.Core.Allegory.Model.Relations.relations El)
   use …`, a definition by `unfoldable pub from … use dom`. Add the name of a new law to that list. There is one text of
