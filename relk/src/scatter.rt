@@ -1,7 +1,59 @@
-//! Writing to computed positions.
-use crate::old_scan::{Op, op_word};
-ghost { from native.List use get_elem? };
+//! `scatter`, the primitive that writes data to computed positions: `out[ix[k]] := op(out[ix[k]], e[k])` in row order over `n`
+//! cells that start as `fill`, `op` an `Op` constructor index (`scan::op_eval`); `last` (19) is the plain write. Its arguments
+//! are read a block at a time. A clause speaks of `specs.cells`, the cells after a list of rows.
+use crate::blocks::Blocks;
+use crate::old_scan::{op_word as old_word, Op};
+use crate::scan::op_word;
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from native.List use get_elem?, length };
 ghost { from std.Option use some };
+
+/// Elements `lo .. lo + nb` of `bl`: a block of its own grid as `view` has it, any other span cut from the blocks it crosses.
+fn rows<'a, 'b>(bl: &Blocks<'a, u64>, lo: usize, nb: usize, buf: &'b mut [u64]) -> &'b [u64]
+where
+    'a: 'b,
+    requires inside { lo + nb ≤ bl.now.g.n }
+    requires room { (nb ≤ length buf.old) × (2 ^ bl.now.g.lg ≤ length buf.old) }
+    ensures { result.now ≡ specs.part (specs.words bl.now) lo nb }
+{
+    let b = lo >> bl.g.lg;
+    if nb > 0 && bl.g.span(b) == (lo, nb) { bl.view(b, buf) } else { bl.range(lo, nb, buf) }
+}
+
+/// The rows `(is[j], es[j])` folded in order into the cells from `i0` on.
+fn fold_rows(op: u8, is: &[u64], es: &[u64], i0: usize, o: &mut [u64])
+    requires meant { specs.meant op ≡ true }
+    requires rows { length es.now ≡ length is.now }
+    requires inside { (j i : ℕ) → get_elem? is.now j ≡ some i → (i0 ≤ i) × (i < i0 + length o.old) }
+    ensures { o.new ≡ specs.cells (specs.eval op) (specs.pairs is.now es.now) i0 o.old }
+{
+    for j in 0..is.len() {
+        let c = is[j] as usize - i0;
+        o[c] = op_word(op, o[c], es[j]);
+    }
+}
+
+/// Rows `r0 .. r1` folded into the cells from `i0` on, read on `ix`'s own grid.
+fn fold_range(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, r0: usize, r1: usize, i0: usize, bi: &mut [u64], be: &mut [u64], o: &mut [u64])
+    requires meant { specs.meant op ≡ true }
+    requires range { (r0 ≤ r1) × (r1 ≤ ix.now.g.n) × (ix.now.g.n ≡ e.now.g.n) }
+    requires room {
+        (2 ^ ix.now.g.lg ≤ length bi.old) × (2 ^ ix.now.g.lg ≤ length be.old) × (2 ^ e.now.g.lg ≤ length be.old)
+    }
+    requires inside {
+        (r i : ℕ) → r0 ≤ r → r < r1 → get_elem? (specs.words ix.now) r ≡ some i → (i0 ≤ i) × (i < i0 + length o.old)
+    }
+    ensures {
+        o.new ≡ specs.cells (specs.eval op) (specs.cutRows (specs.pairs (specs.words ix.now) (specs.words e.now)) r0 r1) i0 o.old
+    }
+{
+    for b in r0 >> ix.g.lg..r1.div_ceil(ix.g.blk()) {
+        let (_, s, t) = ix.g.tile(b, r0, r1);
+        let is = rows(ix, s, t - s, bi);
+        let es = rows(e, s, t - s, be);
+        fold_rows(op, is, es, i0, o);
+    }
+}
 
 /// `out[ix[k]] = op(out[ix[k]], e[k])`, rows in order.
 pub fn scatter(op: Op, ix: &[usize], e: &[i64], out: &mut [i64])
@@ -12,7 +64,7 @@ pub fn scatter(op: Op, ix: &[usize], e: &[i64], out: &mut [i64])
     let mut k = 0;
     while k < ix.len() {
         let i = ix[k];
-        out[i] = op_word(op, out[i], e[k]);
+        out[i] = old_word(op, out[i], e[k]);
         k += 1;
     }
 }
