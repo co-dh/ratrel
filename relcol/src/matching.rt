@@ -1,25 +1,101 @@
 //! The rows of one column that are equal to a row of another.
-use crate::col::{append, size, Col};
-use crate::keys::{keys, ranks};
+use crate::calc::joined;
+use crate::col::{append, size, take, Col};
+use crate::grade::bounds;
+use crate::keys::{keys, packed, ranks};
 use crate::look::look;
-use crate::nums::Nums;
+use crate::nums::{Nums, Stored};
+use crate::picks::{constant, Picks};
 use crate::places::Places;
 use crate::runs::Runs;
+use std::sync::Arc;
 ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
 ghost { from native.List use drop, length, take };
-ghost { from std.List use List };
+ghost { from std.Bool use Bool };
+ghost { from std.List use List, [] };
+ghost { from std.Logic use ◌⊎◌ };
 
 /// `look` with the first `m` keys for the table's and the rest for those that are sought.
-fn parted(ks: &[i64], m: usize, threads: u32) -> Option<(Runs, Places)>
-    requires { m ≤ length ks.now }
+fn parted(ks: &Stored, m: usize, threads: u32) -> Option<(Runs, Places)>
+    requires { (m ≤ length ks.now) × (length ks.now < 9223372036854775808) }
     ensures {
         (at : List ℕ × List ℕ) → result ≡ Some at
           → specs.Looked (take m ks.now) (drop m ks.now) at.0 at.1 (length (drop m ks.now))
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let (l, r) = ks.split_at(m);
-    look(&Nums::of(l.to_vec()), &Nums::of(r.to_vec()), threads)
+    let c = Col::Long(Nums::Stored(ks.share()));
+    match (take(&c, Places::Span(0, m), threads), take(&c, Places::Span(m, ks.len()), threads)) {
+        (Col::Long(l), Col::Long(r)) => look(&l, &r, threads),
+        _ => None,
+    }
+}
+
+/// Ends around both ranges.
+fn hull(a: (i64, i64), b: (i64, i64)) -> (i64, i64)
+    ensures { (v : ℤ) → ((a.0 ≤ℤ v) × (v ≤ℤ a.1)) ⊎ ((b.0 ≤ℤ v) × (v ≤ℤ b.1)) → (result.0 ≤ℤ v) × (v ≤ℤ result.1) }
+{
+    (a.0.min(b.0), a.1.max(b.1))
+}
+
+/// Keys of each column alone that compare as the rows do: two pairs of keys are packed by the same ends. None where no such
+/// keys fit, or the columns aren't pairs of numbers.
+fn apart(b: &Col, x: &Col, threads: u32) -> Option<(Nums, Nums)>
+    requires { specs.Fine b.now × specs.Fine x.now }
+    ensures { (at : List ℤ × List ℤ) → result ≡ Some at → specs.Crossed b.now x.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    match (b, x) {
+        (Col::Long(ks), Col::Long(xs)) => Some((ks.share(), xs.share())),
+        (Col::Pair(a, c), Col::Pair(y, z)) => {
+            let (l, r) = apart(a, y, threads)?;
+            let (m, s) = apart(c, z, threads)?;
+            let (l, r) = (l.stored(threads), r.stored(threads));
+            let (m, s) = (m.stored(threads), s.stored(threads));
+            let p = hull(bounds(&l), bounds(&r));
+            let q = hull(bounds(&m), bounds(&s));
+            Some((Nums::Stored(packed(&l, &m, p, q, threads)?), Nums::Stored(packed(&r, &s, p, q, threads)?)))
+        }
+        _ => None,
+    }
+}
+
+/// The number that every row is, by the numbers of the blocks alone. None where they don't say so.
+fn fixed(xs: &Nums) -> Option<i64>
+    ensures { (v : ℤ) → result ≡ Some v → (i : ℕ) → i < length xs.now → specs.num xs.now i ≡ v }
+{
+    match xs {
+        Nums::Stored(s) | Nums::At { xs: s, .. } => constant(s),
+        Nums::Due(_) => None,
+    }
+}
+
+/// Whether every row of `b` is equal to every row of `x`, or none to any. No row is read: None where the blocks don't say so.
+fn settled(b: &Col, x: &Col) -> Option<bool>
+    requires { specs.Fine b.now × specs.Fine x.now }
+    ensures {
+        (e : Bool) → result ≡ Some e → (j i : ℕ) → j < specs.size b.now → i < specs.size x.now → specs.same-row b.now x.now i j ≡ e
+    }
+{
+    match (b, x) {
+        (Col::One(_), Col::One(_)) => Some(true),
+        (Col::Long(ks), Col::Long(xs)) => Some(fixed(ks)? == fixed(xs)?),
+        (Col::Pair(a, c), Col::Pair(y, z)) => match (settled(a, y), settled(c, z)) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// No row for each of `n`.
+fn nothing(n: usize) -> (Runs, Places)
+    ensures { specs.Runs 0 (λ _. []) result.0 result.1 n }
+{
+    let r = Picks::of(n, vec![0; n.div_ceil(64)]);
+    (Runs::Picked { p: Arc::new(Picks::all(n)), r: Arc::new(r) }, Places::Span(0, 0))
 }
 
 /// For each row of `x`, the rows of `b` that are equal to it, in order. None where there is no key for both.
@@ -28,17 +104,46 @@ pub fn matching(b: &Col, x: &Col, threads: u32) -> Option<(Runs, Places)>
     ensures { (at : List ℕ × List ℕ) → result ≡ Some at → specs.Matched b.now x.now at.0 at.1 }
     total_if { 2 < this-call.lock_limit }
 {
-    // Two columns of numbers are their own keys, each in the form it has.
-    if let (Col::Long(ks), Col::Long(xs)) = (b, x) {
-        if let Some(at) = look(ks, xs, threads) {
-            return Some(at);
+    if size(b) == 0 {
+        return Some(nothing(size(x)));
+    }
+    if let Some(false) = settled(b, x) {
+        return Some(nothing(size(x)));
+    }
+    // A part that is one value in all rows of both decides no comparison.
+    if let (Col::Pair(a, c), Col::Pair(y, z)) = (b, x) {
+        if let Some(true) = settled(a, y) {
+            return matching(c, z, threads);
+        }
+        if let Some(true) = settled(c, z) {
+            return matching(a, y, threads);
         }
     }
+    searched(b, x, threads)
+}
+
+/// `matching` by a search for each row.
+fn searched(b: &Col, x: &Col, threads: u32) -> Option<(Runs, Places)>
+    requires { specs.Fine b.now × specs.Fine x.now × (specs.size b.now + specs.size x.now < 9223372036854775808) }
+    ensures { (at : List ℕ × List ℕ) → result ≡ Some at → specs.Matched b.now x.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
     let m = size(b);
-    let ks = keys(&append(b, x))?.whole();
-    if let Some(at) = parted(&ks, m, threads) {
-        return Some(at);
-    }
+    let ks = match apart(b, x, threads) {
+        Some((l, r)) => {
+            if let Some(at) = look(&l, &r, threads) {
+                return Some(at);
+            }
+            joined(&l, &r, threads).stored(threads)
+        }
+        None => {
+            let ks = keys(&append(b, x, threads), threads)?.stored(threads);
+            if let Some(at) = parted(&ks, m, threads) {
+                return Some(at);
+            }
+            ks
+        }
+    };
     // The ranks lie as close together as there are rows.
-    parted(&ranks(&ks), m, threads)
+    parted(&ranks(&ks, threads)?, m, threads)
 }
