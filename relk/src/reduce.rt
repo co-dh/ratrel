@@ -2,6 +2,8 @@
 
 use crate::blocks::{Blocks, Src};
 use crate::coc::Coc;
+use crate::pool::{cut, worth, COST_MATH};
+use std::thread;
 use crate::res::res_get;
 use core::slice::{chunk_at_mut, copy_chunk_at};
 
@@ -476,7 +478,7 @@ fn rows_decoded<'a>(
 }
 
 /// The answers of `bit_rows_decoded`, on positions at `w = 1` from the metadata alone where `bit_rows_fixed` can.
-pub fn bit_rows<'a>(all: bool, w: usize, na: usize, ends: &Blocks<'a, i64>, idx: &Blocks<'a, i64>, m: &[u8])
+pub fn bit_rows<'a>(threads: u32, all: bool, w: usize, na: usize, ends: &Blocks<'a, i64>, idx: &Blocks<'a, i64>, m: &[u8])
     -> Result<Vec<u8>, RowsError>
     requires written { specs.ColWritten idx.now }
     requires room { na * w / 8 + 9 ≤ length m.now }
@@ -500,6 +502,7 @@ pub fn bit_rows<'a>(all: bool, w: usize, na: usize, ends: &Blocks<'a, i64>, idx:
             → specs.GoodSegs ends.now idx.now.g.n 0 ends.now.g.n × (k < idx.now.g.n)
               × (i ≡ specs.rowWord idx.now k) × (na ≤ i) × specs.NoneReach idx.now na k × (bound ≡ na)
     }
+    total_if { 2 < this-call.lock_limit }
 {
     let pos = match idx.src {
         Src::Pos => true,
@@ -510,7 +513,107 @@ pub fn bit_rows<'a>(all: bool, w: usize, na: usize, ends: &Blocks<'a, i64>, idx:
             return Ok(out);
         }
     }
-    bit_rows_decoded(all, w, na, ends, idx, m)
+    bit_rows_decoded(threads, all, w, na, ends, idx, m)
+}
+
+/// `rows_decoded` over the slices from `k` on of the `units`, a thread each; `o` holds their answer bytes.
+fn rows_split<'a>(
+    all: bool, w: usize, na: usize, skip: bool, ends: &Blocks<'a, i64>, idx: &Blocks<'a, i64>, m: &[u8], parts: u32, k: u32,
+    units: usize, o: &mut [u8],
+) -> Option<usize>
+    requires part { k < parts }
+    requires begun { (specs.sliceStart units parts k < units) ⊎ (k ≡ 0) }
+    requires all_units { units ≡ (ends.now.g.n + 63) / 64 }
+    requires wide { skip ≡ false → 0 < w }
+    requires below { skip ≡ false → specs.NoneReach idx.now na idx.now.g.n }
+    requires room { skip ≡ false → na * w / 8 + 9 ≤ length m.now }
+    requires rest { length o.old + specs.sliceStart units parts k * (8 * w) ≡ units * (8 * w) }
+    requires zeros { of_little_endian o.old ≡ 0 }
+    requires bits_small { na * w < 2 ^ 63 }
+    requires run_small { (ends.now.g.n + 63) / 64 * 64 * w < 2 ^ 62 }
+    requires rows_small { ends.now.g.n < 2 ^ 62 }
+    ensures length { length o.new ≡ length o.old }
+    ensures done {
+        specs.RowsDone all (of_little_endian m.now) w ends.now idx.now skip (specs.sliceStart units parts k * 64)
+            ends.now.g.n (of_little_endian o.new) result
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (lo, hi) = cut(units, parts, k);
+    if hi == units {
+        return rows_decoded(all, w, na, skip, ends, idx, m, lo, hi, o);
+    }
+    let (front, back) = o.split_at_mut((hi - lo) * (8 * w));
+    let (a, b) = thread::join(
+        move ||
+            requires {
+                specs.Slice ((ends.now.g.n + 63) / 64) lo hi × (skip ≡ false → 0 < w)
+                  × (skip ≡ false → specs.NoneReach idx.now na idx.now.g.n)
+                  × (skip ≡ false → na * w / 8 + 9 ≤ length m.now) × ((hi - lo) * (8 * w) ≤ length front.old)
+                  × (of_little_endian front.old ≡ 0) × (na * w < 2 ^ 63)
+                  × ((ends.now.g.n + 63) / 64 * 64 * w < 2 ^ 62) × (ends.now.g.n < 2 ^ 62)
+            }
+            ensures {
+                (length front.new ≡ length front.old)
+                  × (result ≡ None → specs.GoodSegs ends.now idx.now.g.n (lo * 64) (min (hi * 64) ends.now.g.n))
+                  × (result ≡ None → skip ≡ false
+                      → specs.RowAnswers all (of_little_endian m.now) w ends.now idx.now (lo * 64)
+                          (min (hi * 64) ends.now.g.n - lo * 64) (of_little_endian front.new))
+                  × ((r : ℕ) → result ≡ Some r
+                      → (lo * 64 ≤ r) × (r < min (hi * 64) ends.now.g.n) × (¬ specs.GoodSeg ends.now idx.now.g.n r)
+                        × specs.GoodSegs ends.now idx.now.g.n (lo * 64) r)
+            }
+        { rows_decoded(all, w, na, skip, ends, idx, m, lo, hi, front) },
+        move ||
+            requires {
+                (k + 1 < parts) × ((specs.sliceStart units parts (k + 1) < units) ⊎ (k + 1 ≡ 0))
+                  × (units ≡ (ends.now.g.n + 63) / 64) × (skip ≡ false → 0 < w)
+                  × (skip ≡ false → specs.NoneReach idx.now na idx.now.g.n)
+                  × (skip ≡ false → na * w / 8 + 9 ≤ length m.now)
+                  × (length back.old + specs.sliceStart units parts (k + 1) * (8 * w) ≡ units * (8 * w))
+                  × (of_little_endian back.old ≡ 0) × (na * w < 2 ^ 63)
+                  × ((ends.now.g.n + 63) / 64 * 64 * w < 2 ^ 62) × (ends.now.g.n < 2 ^ 62)
+            }
+            ensures {
+                (length back.new ≡ length back.old)
+                  × specs.RowsDone all (of_little_endian m.now) w ends.now idx.now skip
+                      (specs.sliceStart units parts (k + 1) * 64) ends.now.g.n (of_little_endian back.new) result
+            }
+            total_if { 2 < this-call.lock_limit }
+        { rows_split(all, w, na, skip, ends, idx, m, parts, k + 1, units, back) },
+    );
+    // the first bad segment is the front's if it has one
+    match a {
+        Some(r) => Some(r),
+        None => b,
+    }
+}
+
+/// Every unit into `o`: on the threads where the pass is worth them.
+fn rows_all<'a>(
+    threads: u32, all: bool, w: usize, na: usize, skip: bool, ends: &Blocks<'a, i64>, idx: &Blocks<'a, i64>, m: &[u8],
+    units: usize, o: &mut [u8],
+) -> Option<usize>
+    requires all_units { units ≡ (ends.now.g.n + 63) / 64 }
+    requires wide { skip ≡ false → 0 < w }
+    requires below { skip ≡ false → specs.NoneReach idx.now na idx.now.g.n }
+    requires room { skip ≡ false → na * w / 8 + 9 ≤ length m.now }
+    requires fits { length o.old ≡ units * (8 * w) }
+    requires zeros { of_little_endian o.old ≡ 0 }
+    requires bits_small { na * w < 2 ^ 63 }
+    requires run_small { (ends.now.g.n + 63) / 64 * 64 * w < 2 ^ 62 }
+    requires rows_small { ends.now.g.n < 2 ^ 62 }
+    ensures length { length o.new ≡ length o.old }
+    ensures done {
+        specs.RowsDone all (of_little_endian m.now) w ends.now idx.now skip 0 ends.now.g.n (of_little_endian o.new) result
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if worth(threads, units, COST_MATH, w.div_ceil(64).saturating_mul(8 * 64)) {
+        rows_split(all, w, na, skip, ends, idx, m, threads, 0, units, o)
+    } else {
+        rows_decoded(all, w, na, skip, ends, idx, m, 0, units, o)
+    }
 }
 
 /// What `bit_rows` refuses, with the values its message names.
@@ -523,7 +626,7 @@ pub enum RowsError {
 
 /// `bit_rows` on any input: the first segment out of order, then the first row number not below `na`, is the error;
 /// else bit `r * w + j` of the answer is the AND (`all`) or OR of bit `idx[k] * w + j` of `m` over `k` in segment `r`.
-pub fn bit_rows_decoded<'a>(all: bool, w: usize, na: usize, ends: &Blocks<'a, i64>, idx: &Blocks<'a, i64>, m: &[u8])
+pub fn bit_rows_decoded<'a>(threads: u32, all: bool, w: usize, na: usize, ends: &Blocks<'a, i64>, idx: &Blocks<'a, i64>, m: &[u8])
     -> Result<Vec<u8>, RowsError>
     requires written { specs.ColWritten idx.now }
     requires room { na * w / 8 + 9 ≤ length m.now }
@@ -547,6 +650,7 @@ pub fn bit_rows_decoded<'a>(all: bool, w: usize, na: usize, ends: &Blocks<'a, i6
             → specs.GoodSegs ends.now idx.now.g.n 0 ends.now.g.n × (k < idx.now.g.n)
               × (i ≡ specs.rowWord idx.now k) × (na ≤ i) × specs.NoneReach idx.now na k × (bound ≡ na)
     }
+    total_if { 2 < this-call.lock_limit }
 {
     let (g, ni) = (ends.g.n, idx.g.n);
     let over = idx_over(idx, na);
@@ -555,7 +659,7 @@ pub fn bit_rows_decoded<'a>(all: bool, w: usize, na: usize, ends: &Blocks<'a, i6
     out.resize_with_copies(units * 8 * w, 0u8);
     // no answer is read once a row number fails, so none is computed
     let skip = over.is_some() || w == 0;
-    if let Some(r) = rows_decoded(all, w, na, skip, ends, idx, m, 0, units, out.as_mut_slice()) {
+    if let Some(r) = rows_all(threads, all, w, na, skip, ends, idx, m, units, out.as_mut_slice()) {
         let mut es = Seq::new(ends);
         let lo = if r == 0 { 0 } else { es.get(r - 1).cast_unsigned() };
         let hi = es.get(r).cast_unsigned();
