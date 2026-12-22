@@ -121,6 +121,12 @@ copying values. Sorting, joining and sharing a `let` come first when the columns
 - Give the program rel's own text: then a word costs one line. Another text costs a proof about lists; keep it only
   where the evaluator can't list rel's.
 - State a word's tie for a list of any length and for every parameter. A bound `U` needs `core U ≤ 𝟙`.
+- One tie for every size of a program: `mod _ (z : typed.Size) (fair : Fair z.game) where`, with the size's `-means`
+  after it. `Fair` holds what the proof reads off the data, as `Bool` functions that `refl` settles for each size.
+- The fields of a record that other modules read are `pub` in its declaration (`pub side : ℕ`).
+- A list whose length is a parameter doesn't unfold: rewrite by `subst` along the theorem of its size
+  (`counting-size` in `Prelude/MeantRounds.antt`).
+- A guard on small data can be a theorem: `run (erase typed.X) (key A x) ≡ …` by `refl` (`edit/programs/specs/Guards.antt`).
 - With a parameter such as a board, fix it and work on its fibre: one combinator for each operator
   (`Prelude/MeantFam`).
 - `Λ R` has a value when `R` is finite: `fin-comp`, `fin-pair`, `fin-join` follow the program's shape
