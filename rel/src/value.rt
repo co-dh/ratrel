@@ -1,14 +1,20 @@
 use core::cmp::Ordering;
 use core::marker::Model;
 use core::mem;
+use std::sync::Arc;
 
-/// A value of any object. A list is `Nil` or `Cons`, and a set is the ascending list of its members.
+ghost { from Rattle.rel.specs.Lemmas.Sorted use place };
+
+/// A value of any object. A list is `Nil`, or a member before a list, and a set is the ascending list of its members.
+/// Each part is shared, so that a copy costs one count.
 pub enum Value {
     One,
     Int(i64),
     Nil,
-    Pair(Box<Value>, Box<Value>),
-    Cons(Box<Value>, Box<Value>),
+    Pair(Arc<Value>, Arc<Value>),
+    Cons(Arc<Value>, Arc<Value>),
+    /// A list that ascends, side by side, so that a search finds a member or a key without a walk.
+    Set(Arc<Sorted>),
 }
 
 impl Model for Value {
@@ -18,6 +24,20 @@ impl Model for Value {
     ghost Nil = { specs.nil };
     ghost Pair = { specs.pair };
     ghost Cons = { specs.cons };
+    ghost Set = { λ sorted. specs.listed sorted };
+}
+
+/// Values that ascend.
+#[derive(Drop)]
+pub struct Sorted {
+    items: Vec<Value>,
+    ghost ascends: { specs.Ascending items },
+}
+
+impl Model for Sorted {
+    ghost Value = { List specs.Val };
+    ghost any = { [] };
+    ghost Sorted = { λ items. items };
 }
 
 impl Drop for Value {
@@ -35,15 +55,17 @@ impl Drop for Value {
     }
 }
 
-/// Takes the rest off a list, unless it is empty.
+/// Takes the rest off a list, unless the rest is no longer a list or has another owner, who then frees it.
 #[total]
 fn cut(list: &mut Value) -> Option<Value>
     ensures cut { (rest : specs.Val) → result ≡ Some rest → (first : specs.Val) × (list.old ≡ specs.cons first rest) × (list.new ≡ specs.cons first specs.nil) }
     ensures whole { result ≡ None → list.new ≡ list.old }
 {
     if let Value::Cons(_, rest) = list {
-        if let Value::Cons(_, _) = &**rest {
-            return Some(mem::replace(&mut **rest, Value::Nil));
+        if let Some(rest) = Arc::get_mut(rest) {
+            if let Value::Cons(_, _) = rest {
+                return Some(mem::replace(rest, Value::Nil));
+            }
         }
     }
     None
@@ -52,13 +74,13 @@ fn cut(list: &mut Value) -> Option<Value>
 pub fn pair(a: Value, b: Value) -> Value
     ensures { result ≡ specs.pair a b }
 {
-    Value::Pair(Box::new(a), Box::new(b))
+    Value::Pair(Arc::new(a), Arc::new(b))
 }
 
 pub fn cons(a: Value, b: Value) -> Value
     ensures { result ≡ specs.cons a b }
 {
-    Value::Cons(Box::new(a), Box::new(b))
+    Value::Cons(Arc::new(a), Arc::new(b))
 }
 
 pub fn copy(v: &Value) -> Value
@@ -68,8 +90,81 @@ pub fn copy(v: &Value) -> Value
         Value::One => Value::One,
         Value::Int(n) => Value::Int(*n),
         Value::Nil => Value::Nil,
-        Value::Pair(a, b) => pair(copy(a), copy(b)),
-        Value::Cons(a, b) => cons(copy(a), copy(b)),
+        Value::Pair(a, b) => Value::Pair(a.clone(), b.clone()),
+        Value::Cons(a, b) => Value::Cons(a.clone(), b.clone()),
+        Value::Set(s) => Value::Set(s.clone()),
+    }
+}
+
+/// What is left of a walk along a list.
+#[derive(Clone, Copy)]
+pub enum Rest<'a> {
+    Cell(&'a Value),
+    Run(&'a [Value]),
+}
+
+impl<'a> Model for Rest<'a> {
+    ghost Value = { specs.Val };
+    ghost Cell = { λ v. v.now };
+    ghost Run = { λ values. specs.listed values.now };
+}
+
+impl<'a> Rest<'a> {
+    pub fn of(v: &'a Value) -> Rest<'a>
+        ensures { result ≡ v.now }
+    {
+        if let Value::Set(s) = v { Rest::Run(&s.items) } else { Rest::Cell(v) }
+    }
+
+    /// The next member, if there is one.
+    pub fn next(&mut self) -> Option<&'a Value>
+        ensures {
+            elim result [
+                | Some x ↦ self.old ≡ specs.cons x.now self.new
+                | None ↦ (self.new ≡ self.old) × (specs.members self.old ≡ [])
+            ]
+        }
+    {
+        let values: &'a [Value] = match self {
+            Rest::Cell(v) => {
+                let v: &'a Value = *v;
+                match v {
+                    Value::Cons(first, more) => {
+                        *self = Rest::of(more);
+                        return Some(first);
+                    }
+                    Value::Set(s) => &s.items,
+                    _ => return None,
+                }
+            }
+            Rest::Run(values) => *values,
+        };
+        if values.is_empty() {
+            return None;
+        }
+        *self = Rest::Run(&values[1..]);
+        Some(&values[0])
+    }
+
+    /// Whether nothing is left, not even a rest that is no list.
+    pub fn is_nil(&self) -> bool
+        ensures { result ≡ true ↔ self.now ≡ specs.nil }
+    {
+        match self {
+            Rest::Cell(Value::Nil) => true,
+            Rest::Cell(Value::Set(s)) => s.items.is_empty(),
+            Rest::Cell(_) => false,
+            Rest::Run(values) => values.is_empty(),
+        }
+    }
+
+    pub fn value(&self) -> Value
+        ensures { result ≡ self.now }
+    {
+        match self {
+            Rest::Cell(v) => copy(v),
+            Rest::Run(values) => packed(values),
+        }
     }
 }
 
@@ -82,6 +177,7 @@ fn rank(v: &Value) -> u64
         Value::Nil => 2,
         Value::Pair(_, _) => 3,
         Value::Cons(_, _) => 4,
+        Value::Set(s) => if s.items.is_empty() { 2 } else { 4 },
     }
 }
 
@@ -95,45 +191,97 @@ pub fn compare(v: &Value, w: &Value) -> Ordering
             Ordering::Equal => compare(b, d),
             other => other,
         },
-        (Value::Cons(a, b), Value::Cons(c, d)) => match compare(a, c) {
-            Ordering::Equal => compare(b, d),
-            other => other,
-        },
-        _ => rank(v).cmp(&rank(w)),
+        _ => {
+            let (m, n) = (rank(v), rank(w));
+            if m == 4 && n == 4 { compare_lists(v, w) } else { m.cmp(&n) }
+        }
     }
 }
 
-/// Puts `v` into an ascending list, unless it is there.
-pub fn insert(v: Value, mut list: Value) -> Value
-    ensures { result ≡ specs.insert v list }
+fn compare_lists(v: &Value, w: &Value) -> Ordering
+    requires { specs.rank v.now ≡ 4 }
+    ensures { result ≡ specs.order v.now w.now }
 {
-    match &mut list {
-        Value::Cons(first, rest) => match compare(&v, first) {
-            Ordering::Less => {}
-            Ordering::Equal => return list,
-            Ordering::Greater => {
-                let more = mem::replace(&mut **rest, Value::Nil);
-                **rest = insert(v, more);
-                return list;
-            }
-        },
-        _ => return cons(v, Value::Nil),
+    let (mut a, mut b) = (Rest::of(v), Rest::of(w));
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) => match compare(x, y) {
+                Ordering::Equal => {}
+                other => return other,
+            },
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return match (a, b) {
+                (Rest::Cell(x), Rest::Cell(y)) => compare(x, y),
+                (Rest::Cell(x), Rest::Run(_)) => rank(x).cmp(&2),
+                (Rest::Run(_), Rest::Cell(y)) => 2.cmp(&rank(y)),
+                (Rest::Run(_), Rest::Run(_)) => Ordering::Equal,
+            },
+        }
     }
-    cons(v, list)
+}
+
+/// Whether each value comes before the next one.
+fn ascend(values: &[Value]) -> bool
+    ensures { result ≡ true → specs.Ascending values.now }
+{
+    let mut i = values.len();
+    while i > 1 {
+        i -= 1;
+        if let Ordering::Less = compare(&values[i - 1], &values[i]) {
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn copies(values: &[Value]) -> Vec<Value>
+    ensures { result ≡ values.now }
+{
+    let mut out = Vec::with_capacity(values.len());
+    for v in values {
+        out.push(copy(v));
+    }
+    out
+}
+
+/// The values, ascending and each once.
+pub fn sorted(values: &[Value]) -> Vec<Value>
+    ensures { result ≡ specs.members (specs.gather values.now specs.nil) }
+{
+    let mut all = copies(values);
+    if ascend(&all) {
+        return all;
+    }
+    all.sort_by(compare);
+    let mut out: Vec<Value> = Vec::new();
+    for v in all {
+        let again = if let Some(last) = out.last() {
+            if let Ordering::Less = compare(last, &v) { false } else { true }
+        } else {
+            false
+        };
+        if !again {
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// The list of values that ascend.
+fn set(items: Vec<Value>) -> Value
+    requires { specs.Ascending items }
+    ensures { result ≡ specs.listed items }
+{
+    if items.is_empty() { Value::Nil } else { Value::Set(Arc::new(Sorted { items })) }
 }
 
 /// The set of some values.
 pub fn collect(values: &[Value]) -> Value
     ensures { result ≡ specs.gather values.now specs.nil }
 {
-    // From the end, so that values which already ascend each go to the front at once.
-    let mut out = Value::Nil;
-    let mut i = values.len();
-    while i > 0 {
-        i -= 1;
-        out = insert(copy(&values[i]), out);
-    }
-    out
+    set(sorted(values))
 }
 
 /// The members of a list, in order. Any other value has none.
@@ -141,10 +289,9 @@ pub fn members(list: &Value) -> Vec<Value>
     ensures { result ≡ specs.members list.now }
 {
     let mut out = Vec::new();
-    let mut rest = list;
-    while let Value::Cons(first, more) = rest {
+    let mut rest = Rest::of(list);
+    while let Some(first) = rest.next() {
         out.push(copy(first));
-        rest = more;
     }
     out
 }
@@ -162,34 +309,41 @@ pub fn listed(values: &[Value]) -> Value
     out
 }
 
+/// The same list, side by side if it ascends.
+pub fn packed(values: &[Value]) -> Value
+    ensures { result ≡ specs.listed values.now }
+{
+    if ascend(values) { set(copies(values)) } else { listed(values) }
+}
+
 /// The first `size` members and the rest, if there are so many.
 pub fn starts(list: &Value, size: u64) -> Option<(Value, Value)>
     ensures { result ≡ specs.parts size list.now }
 {
     let mut first = Vec::new();
-    let mut rest = list;
+    let mut rest = Rest::of(list);
     let mut left = size;
     while left > 0 {
-        if let Value::Cons(x, more) = rest {
+        if let Some(x) = rest.next() {
             first.push(copy(x));
-            rest = more;
             left -= 1;
         } else {
             return None;
         }
     }
-    Some((listed(&first), copy(rest)))
+    Some((listed(&first), rest.value()))
 }
 
 /// Whether a value is a list to its end.
 pub fn is_list(v: &Value) -> bool
     ensures { result ≡ specs.is_list v.now }
 {
-    match v {
-        Value::Nil => true,
-        Value::Cons(_, rest) => is_list(rest),
-        _ => false,
+    let mut rest = Rest::of(v);
+    if let Rest::Run(_) = rest {
+        return true;
     }
+    while let Some(_) = rest.next() {}
+    rest.is_nil()
 }
 
 pub fn contains(values: &[Value], v: &Value) -> bool
@@ -201,4 +355,66 @@ pub fn contains(values: &[Value], v: &Value) -> bool
         }
     }
     false
+}
+
+/// The same for values that ascend, by search.
+pub fn found(values: &[Value], v: &Value) -> bool
+    requires { specs.Ascending values.now }
+    ensures { result ≡ specs.contains values.now v.now }
+{
+    let at = values.partition_point(
+        move |w| -> bool ensures { result ≡ specs.typed.is_less (specs.order w.now v.now) } {
+            if let Ordering::Less = compare(w, v) { true } else { false }
+        },
+    );
+    if at < values.len() { if let Ordering::Equal = compare(&values[at], v) { true } else { false } } else { false }
+}
+
+/// Where a member of a relation lies in the order, seen from the pairs that start at `x`.
+fn place(p: &Value, x: &Value) -> Ordering
+    ensures { result ≡ place p.now x.now }
+{
+    match p {
+        Value::Pair(a, _) => compare(a, x),
+        Value::Cons(_, _) => Ordering::Greater,
+        Value::Set(s) => if s.items.is_empty() { Ordering::Less } else { Ordering::Greater },
+        _ => Ordering::Less,
+    }
+}
+
+/// What the pairs of a finite relation give at `x`.
+pub fn look(x: &Value, table: &Value) -> Vec<Value>
+    ensures { result ≡ specs.spread (specs.look x.now) (specs.members table.now) }
+{
+    let mut out = Vec::new();
+    if let Value::Set(s) = table {
+        let items: &[Value] = &s.items;
+        let mut at = items.partition_point(
+            move |p| -> bool ensures { result ≡ specs.typed.is_less (place p.now x.now) } {
+                if let Ordering::Less = place(p, x) { true } else { false }
+            },
+        );
+        while at < items.len() {
+            if let Value::Pair(a, b) = &items[at] {
+                if let Ordering::Equal = compare(a, x) {
+                    out.push(copy(b));
+                } else {
+                    return out;
+                }
+            } else {
+                return out;
+            }
+            at += 1;
+        }
+        return out;
+    }
+    let mut rest = Rest::of(table);
+    while let Some(p) = rest.next() {
+        if let Value::Pair(a, b) = p {
+            if let Ordering::Equal = compare(a, x) {
+                out.push(copy(b));
+            }
+        }
+    }
+    out
 }
