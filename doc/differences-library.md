@@ -1,6 +1,7 @@
 # Differences between rel's statements and ours: the library (Lang, Lang/Laws, Programs/Prelude)
 
-The programs and Aop are in differences.md, and Core is in core-of-rel.md, declaration by declaration. A name with a counterpart that is not here is the same up to notation.
+The programs and Aop are in differences.md, and Core is in core-of-rel.md, declaration by declaration.
+A name with a counterpart that is not here is the same up to notation.
 Read by lane frames: every pair with the same last name part. Read by lane lists: the pairs where ours has another name, and
 again both statements of the weaker, stronger and defective ones below.
 
