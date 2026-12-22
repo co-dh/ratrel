@@ -1,16 +1,33 @@
 //! crate/src/scan.rs: the running scans over a dense payload or an encoded one, and the block skips of the latter.
 //!
 //! `pow`, `exp`, `log` and the trigonometric ops (codes 24 and 30 to 37) have no meaning in Rattle's floats, so no word
-//! op has them; `op_code` reads a Lean object and has no counterpart.
+//! op has them; `op_code` and `Col::of` read a Lean object and have no counterpart: a column here is a `Coc` value. The
+//! free `ends` is `Col::ends`.
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
+use crate::simd::prefix_add;
+use crate::blocks::{Blocks, Grid, Src};
+use crate::cocops::{EQ, GE, GT, LE, LT, NE};
+use crate::codec::{blk_cmp, mask_blk};
+use crate::coc::{Coc, Meta};
+use crate::enc::{Producer, ScaledBlock, movable, shiftable};
+use crate::pod::{Elt, Scr};
+use crate::pool::{self, Fill};
+use crate::sink::{Enc, Sink, SinkErr};
+use crate::DEFAULT_LG;
 
-ghost { from Prim.Native.Nat use ℕ };
+ghost { from Prim.Native.Nat use bit_and, ℕ };
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
 ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
-ghost { from RattleIeee.Float use canonicalize };
-ghost { from RattleIntegers.Integer use pos };
+ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
+ghost { from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌ };
 ghost { from native.Bool use eqb };
-ghost { from std.Bool use ◌||◌ };
+ghost { from native.List use drop, get_elem?, length, get_or };
+ghost { from std.Option use none, some };
+ghost { from Rattle.relk.types use Aff, All };
+ghost { from std.Bool use false, not, true, ◌&&◌, ◌||◌ };
+ghost { from std.List use map, ◌∷◌ };
+ghost { from std.Logic use ◌⊎◌ };
 
 /// `QAtomicType`'s constructor index of a boolean.
 pub const QT_BOOLEAN: u8 = 0;
@@ -173,6 +190,8 @@ pub fn op_word(op: u8, a: u64, x: u64) -> u64
         27 => x ^ 0x8000_0000_0000_0000,
         28 => x & 0x7fff_ffff_ffff_ffff,
         29 => ar(f(x).sqrt(), x, x),
+        38 => crate::ew::floor64(f64::from_bits(x)).to_bits(),
+        39 => crate::ew::round_even(x),
         40 => (f(a) == f(x)) as u64,
         41 => (f(a) != f(x)) as u64,
         42 => (f(a) < f(x)) as u64,
@@ -182,7 +201,7 @@ pub fn op_word(op: u8, a: u64, x: u64) -> u64
         46 => widen32(x),
         49 => mix_word(x),
         NULL => a,
-        _ => fto_word(op - FTO, x),
+        _ => if op >= FTO { fto_word(op - FTO, x) } else { cast_word(op, x) },
     }
 }
 
@@ -207,12 +226,14 @@ pub const CAST: u8 = 51;
 /// The code of `Op.fto t` is `FTO + t` (`t` a `QAtomicType` index), past every cast's code.
 pub const FTO: u8 = CAST + 13 * 13;
 
+/// The word of a number that an atom does not hold.
+const NONE: u64 = 1 << 63;
+
 /// The `f64` word `x` as the word of the float atom `t` nearest it, a zero as `+0`; `2^63` at a NaN or a `t`
 /// holding no float.
 pub fn fto_word(t: u8, x: u64) -> u64
     ensures { result ≡ specs.ftoWord t x }
 {
-    const NONE: u64 = 1 << 63;
     let v = f64::from_bits(x);
     if v.is_nan() {
         return NONE;
@@ -225,4 +246,3354 @@ pub fn fto_word(t: u8, x: u64) -> u64
         }
         _ => NONE,
     }
+}
+
+/// The number that a word stands for, before it is written at another atom.
+#[derive(Clone, Copy)]
+enum V {
+    I(i64),
+    F(f64),
+}
+
+/// The number atom that holds an atom's words: `char` a `u8`, `date` an `i32`, `datetime` an `i64`.
+fn store(a: u8) -> u8
+    ensures { result ≡ specs.numberAtom a }
+{
+    match a { 7 => 1, 10 => 3, 11 => 4, a => a }
+}
+
+fn int(k: i64, nul: i64) -> Option<V>
+    ensures { specs.IsRead result (cond (eqb_ℤ k nul) none (some (specs.exact k))) }
+{
+    if k == nul { None } else { Some(V::I(k)) }
+}
+
+/// The number that the word `x` stands for at the number atom `s`: none at a null, an infinity, a NaN, or an `s` of no
+/// numbers.
+fn cast_read(s: u8, x: u64) -> Option<V>
+    ensures { specs.IsRead result (specs.castRead s x) }
+{
+    match s {
+        1 => Some(V::I((x & 0xff) as i64)),
+        8 => int(((x & 0xff) as u8).cast_signed() as i64, i8::MIN as i64),
+        2 => int(((x & 0xffff) as u16).cast_signed() as i64, i16::MIN as i64),
+        3 => int(((x & 0xffff_ffff) as u32).cast_signed() as i64, i32::MIN as i64),
+        4 => int(x.cast_signed(), i64::MIN),
+        5 => {
+            let v = f32::from_bits((x & 0xffff_ffff) as u32);
+            if !v.is_finite() { return None }
+            let f: f64 = FloatCast::cast(v);
+            Some(V::F(f))
+        }
+        6 => {
+            let f = f64::from_bits(x);
+            if f.is_finite() { Some(V::F(f)) } else { None }
+        }
+        _ => None,
+    }
+}
+
+/// The word of the number `v` at an integer atom of the range `lo ..= hi`, which leaves out `i64::MIN`.
+fn at(v: V, lo: i64, hi: i64) -> u64
+    requires { (specs.finite (specs.valueOf v) ≡ true) × (leb_ℤ (neg_ℤ (specs.most 64)) lo ≡ true) }
+    ensures { result ≡ specs.wholeWord lo hi (specs.valueOf v) }
+{
+    let k = match v {
+        V::I(k) => k,
+        // `f as i64` is exact below 2^63 in magnitude; converting back tests that `f` is whole.
+        V::F(f) => {
+            if !(-9223372036854775808.0 <= f && f < 9223372036854775808.0) { return NONE }
+            let k: i64 = FloatCast::cast(f);
+            let back: MaybeNan<f64> = FloatCast::cast(k);
+            if back != MaybeNan::<f64>::new(f) { return NONE }
+            k
+        }
+    };
+    if lo <= k && k <= hi { k.cast_unsigned() } else { NONE }
+}
+
+/// The word of the number `v` as an `f32`, where an `f32` is `v`.
+fn to_f32(v: V) -> u64
+    requires { specs.finite (specs.valueOf v) ≡ true }
+    ensures { result ≡ specs.floatWord binary32 (specs.valueOf v) }
+{
+    let g = match v {
+        V::I(k) => {
+            let g: MaybeNan<f32> = FloatCast::cast(k);
+            let back: i128 = FloatCast::cast(g);
+            if back != k as i128 { return NONE }
+            g
+        }
+        V::F(f) => {
+            // Where `g` is an infinity it differs from `f`, which is none.
+            let f = MaybeNan::<f64>::new(f);
+            let g: MaybeNan<f32> = FloatCast::cast(f);
+            let back: MaybeNan<f64> = FloatCast::cast(g);
+            if back != f { return NONE }
+            g
+        }
+    };
+    if g == MaybeNan::<f32>::new(0.0) { 0 } else { g.to_bits() as u64 }
+}
+
+fn to_f64(v: V) -> u64
+    requires { specs.finite (specs.valueOf v) ≡ true }
+    ensures { result ≡ specs.floatWord binary64 (specs.valueOf v) }
+{
+    let g = match v {
+        V::I(k) => {
+            let g: MaybeNan<f64> = FloatCast::cast(k);
+            let back: i128 = FloatCast::cast(g);
+            if back != k as i128 { return NONE }
+            g
+        }
+        V::F(f) => MaybeNan::<f64>::new(f),
+    };
+    if g == MaybeNan::<f64>::new(0.0) { 0 } else { g.to_bits() }
+}
+
+/// `Op.cast s t` at the code `CAST + 13 s + t`: the word `x` read at `s`, and the word of `t` holding exactly that
+/// number, `+0` the one zero; `2^63` where there is none.
+pub fn cast_word(code: u8, x: u64) -> u64
+    requires { 51 ≤ code }
+    ensures { result ≡ specs.castWord code x }
+{
+    let (s, t) = (store((code - CAST) / 13), store((code - CAST) % 13));
+    let v = match cast_read(s, x) { Some(v) => v, None => return NONE };
+    match t {
+        1 => at(v, 0, 255),
+        8 => at(v, -(i8::MAX as i64), i8::MAX as i64),
+        2 => at(v, -(i16::MAX as i64), i16::MAX as i64),
+        3 => at(v, -(i32::MAX as i64), i32::MAX as i64),
+        4 => at(v, -i64::MAX, i64::MAX),
+        5 => to_f32(v),
+        6 => to_f64(v),
+        _ => NONE,
+    }
+}
+
+/// The writer's block size, `kscan`'s answer grid: a block of rows is computed whole in one scratch of this many words.
+const BLK: usize = 1 << DEFAULT_LG;
+
+/// One column of `kscan` as `Enc.raw s n` reads it, a block of rows at a time: a dense payload of `w`-byte elements,
+/// or a block source of `w`-byte elements cut by the mask `m` (`!0`, or `1` for a boolean `foR`, which `raw` reads at
+/// its one bit). Each form reads 0 past what it holds, as `raw` does. The crate's `Dense` and `Blk` are `Col`'s own arms;
+/// a type that holds a slice of itself has no transparent model in Rattle, and no `Cat` holds a `Cat`, so they stand apart.
+/// A block source is of words here, cut to `w` bytes after it is read, so `load` takes no scratch.
+#[derive(Clone, Copy)]
+pub enum Raw<'a> {
+    Dense(&'a [u8], usize),
+    Blk(Blocks<'a, u64>, usize, u64),
+}
+
+/// A column, or sources read one after the other: rows `a .. e` of the stream are rows `0 ..` of its source, so a `kscan`
+/// stream is read a block at a time like one column.
+#[derive(Clone, Copy)]
+pub enum Col<'a> {
+    One(Raw<'a>),
+    Cat(&'a [(usize, usize, Raw<'a>)]),
+}
+
+impl<'a> Raw<'a> {
+    /// `Col::load` of one source.
+    pub fn load(&self, lo: usize, out: &mut [u64])
+        requires { specs.Wide self.now }
+        ensures { out.new ≡ specs.span (specs.rowAt self.now) lo (length out.old) }
+    {
+        match *self {
+            Raw::Dense(p, w) => widen(&p[lo.saturating_mul(w).min(p.len())..], w, out),
+            Raw::Blk(bl, w, m) => load_blk(&bl, w, m, lo, out),
+        }
+    }
+
+    /// `Col::nuls` of one source.
+    fn nuls(&self, lo: usize, out: &mut [u64])
+        ensures { out.new ≡ specs.span (λ i. specs.bit (specs.rowNul self.now i)) lo (length out.old) }
+    {
+        match *self {
+            Raw::Dense(_, _) => zero(out),
+            Raw::Blk(bl, _, _) => match bl.src { Src::For(c) => nul_rows(&c, lo, out), _ => zero(out) },
+        }
+    }
+
+    /// `Col::has_nul` of one source.
+    fn has_nul(&self) -> bool
+        ensures { result ≡ false → (i : ℕ) → specs.rowNul self.now i ≡ false }
+    {
+        match *self {
+            Raw::Dense(_, _) => false,
+            Raw::Blk(bl, _, _) => match bl.src {
+                Src::For(c) => {
+                    for b in 0..c.meta.mblk {
+                        if c.meta.nul(b) {
+                            return true;
+                        }
+                    }
+                    false
+                }
+                _ => false,
+            },
+        }
+    }
+}
+
+impl<'a> Col<'a> {
+    /// Rows `lo .. lo + out.len()` as words into `out`, each zero-extended from its width.
+    pub fn load(&self, lo: usize, out: &mut [u64])
+        requires { specs.Reads self.now (lo + length out.old) }
+        ensures { out.new ≡ specs.span (specs.rawAt self.now) lo (length out.old) }
+    {
+        match *self {
+            Col::One(c) => c.load(lo, out),
+            Col::Cat(segs) => {
+                'seg: for &(a, e, c) in segs {
+                    let (x, y) = (a.saturating_sub(lo), e.saturating_sub(lo).min(out.len()));
+                    if x < y {
+                        c.load(lo.saturating_sub(a), &mut out[x..y]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Rows `lo .. lo + out.len()`'s null flags as words: 1 at a null (residual 0 of a flagged block, only a flagged block
+    /// read), 0 elsewhere and in every column that is no frame of reference.
+    pub fn nuls(&self, lo: usize, out: &mut [u64])
+        requires { specs.Reads self.now (lo + length out.old) }
+        ensures { out.new ≡ specs.span (λ i. specs.bit (specs.colNul self.now i)) lo (length out.old) }
+    {
+        match *self {
+            Col::One(c) => c.nuls(lo, out),
+            Col::Cat(segs) => {
+                'seg: for &(a, e, c) in segs {
+                    let (x, y) = (a.saturating_sub(lo), e.saturating_sub(lo).min(out.len()));
+                    if x < y {
+                        c.nuls(lo.saturating_sub(a), &mut out[x..y]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The first null row of the column's `n` rows, read a block at a time.
+    fn first_nul(&self, n: usize) -> Option<usize>
+        requires { specs.Reads self.now n }
+        ensures some {
+            (r : ℕ) → result ≡ Some r
+              → (r < n) × (specs.colNul self.now r ≡ true) × ((i : ℕ) → i < r → specs.colNul self.now i ≡ false)
+        }
+        ensures none { result ≡ None → (i : ℕ) → i < n → specs.colNul self.now i ≡ false }
+    {
+        if !self.has_nul() {
+            return None;
+        }
+        let g = Grid { n, lg: DEFAULT_LG };
+        let mut st = Scr::<u64, 1024>::new();
+        for b in 0..g.nblk() {
+            let (lo, nb) = g.span(b);
+            let v = st.uninit(nb);
+            self.nuls(lo, v);
+            for k in 0..nb {
+                if v[k] != 0 {
+                    return Some(lo + k);
+                }
+            }
+        }
+        None
+    }
+
+    /// The frame-of-reference column behind block `b` of the writer's grid where its metadata are its rows' words read as
+    /// `i64`: 8 bytes, or a block whose minimum is at least 0, where zero- and sign-extension agree; under a mask, only where
+    /// `maxv` is within it. A null-flagged block is left out, so a shortcut never skips a null.
+    #[inline]
+    fn coc(&self, b: usize) -> Option<Coc<'a>>
+        requires { (n : ℕ) × specs.Reads self.now n }
+        ensures { (c : _) → result ≡ Some c → specs.Behind self.now b c }
+    {
+        let Col::One(Raw::Blk(bl, w, m)) = *self else { return None };
+        let Src::For(c) = bl.src else { return None };
+        if c.meta.lg != DEFAULT_LG || b >= c.meta.mblk || c.meta.nul(b) {
+            return None;
+        }
+        let (lo, hi) = (c.meta.base[b], c.meta.maxv[b].cast_unsigned());
+        if hi > m || w != 8 && (lo < 0 || hi > (1 << (8 * w)) - 1) {
+            return None;
+        }
+        Some(c)
+    }
+
+    /// Block `b`'s one word where its metadata say every row holds it.
+    fn konst(&self, b: usize) -> Option<u64>
+        requires { (n : ℕ) × specs.Reads self.now n }
+        ensures { (v : ℕ) → result ≡ Some v → specs.AllHold self.now b v }
+    {
+        let Some(c) = self.coc(b) else { return None };
+        if c.meta.base[b] == c.meta.maxv[b] { Some(c.meta.base[b].cast_unsigned()) } else { None }
+    }
+
+    /// Block `b` of the positions on the writer's grid: its first row and row count.
+    fn pos_blk(&self, b: usize) -> Option<(usize, usize)>
+        ensures { (lo nb : ℕ) → result ≡ Some (lo, nb) → specs.Positions self.now b lo nb }
+    {
+        let Col::One(Raw::Blk(bl, _, _)) = *self else { return None };
+        let Src::Pos = bl.src else { return None };
+        if bl.g.lg == DEFAULT_LG && b < bl.g.nblk() { Some(bl.g.span(b)) } else { None }
+    }
+
+    /// Block `b`'s least and greatest word from metadata alone: a frame-of-reference block's `[base, maxv]` (`coc`), the
+    /// positions' first and last row.
+    fn ends(&self, b: usize) -> Option<(i64, i64)>
+        requires { (n : ℕ) × specs.Reads self.now n }
+        ensures {
+            (lo hi : ℤ) → result ≡ Some (lo, hi)
+              → (n : ℕ) → specs.AsWritten self.now n → b * 1024 < n → specs.Extrema self.now b n lo hi
+        }
+    {
+        if let Some((lo, nb)) = self.pos_blk(b) {
+            return Some(((lo as u64).cast_signed(), ((lo + nb - 1) as u64).cast_signed()));
+        }
+        let Some(c) = self.coc(b) else { return None };
+        Some((c.meta.base[b], c.meta.maxv[b]))
+    }
+
+    /// Block `b`'s rows as the run `a + c·k` (`k` the row within the block) where metadata alone give it: a constant
+    /// block (`c = 0`) or the positions (`c = 1`, `a` the block's first row).
+    fn run(&self, b: usize) -> Option<(i64, i64)>
+        requires { (n : ℕ) × specs.Reads self.now n }
+        ensures { (a c : ℤ) → result ≡ Some (a, c) → specs.Sloped self.now b a c }
+    {
+        if let Some((lo, _)) = self.pos_blk(b) {
+            return Some(((lo as u64).cast_signed(), 1));
+        }
+        let Some(v) = self.konst(b) else { return None };
+        Some((v.cast_signed(), 0))
+    }
+
+    /// The column of 8-byte words on the writer's grid, whose blocks a map may move whole.
+    fn words(&self) -> Option<Coc<'a>>
+        ensures { (c : _) → result ≡ Some c → specs.Worded self.now c }
+    {
+        let Col::One(Raw::Blk(bl, w, _)) = *self else { return None };
+        let Src::For(c) = bl.src else { return None };
+        if w == 8 && c.meta.lg == DEFAULT_LG { Some(c) } else { None }
+    }
+
+    /// Whether some block of the column is flagged as holding a null: the metadata only, no row read.
+    fn has_nul(&self) -> bool
+        ensures { result ≡ false → (i : ℕ) → specs.colNul self.now i ≡ false }
+    {
+        match *self {
+            Col::One(c) => c.has_nul(),
+            Col::Cat(segs) => {
+                'seg: for &(_, _, c) in segs {
+                    if c.has_nul() {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+}
+
+fn zero(out: &mut [u64])
+    ensures { out.new ≡ specs.span (λ _. 0) 0 (length out.old) }
+{
+    for i in 0..out.len() {
+        out[i] = 0;
+    }
+}
+
+/// `Col::nuls` of a frame-of-reference source: only a flagged block is read, by one compare on its packed residuals.
+fn nul_rows(c: &Coc, lo: usize, out: &mut [u64])
+    ensures { out.new ≡ specs.span (λ i. specs.bit (specs.forNul (specs.of c.now) i)) lo (length out.old) }
+{
+    let g = Grid { n: c.meta.n, lg: c.meta.lg };
+    let hi = lo.saturating_add(out.len()).min(g.n);
+    zero(out);
+    for b in lo >> g.lg..hi.div_ceil(g.blk()) {
+        if c.meta.nul(b) {
+            let (mut ws, mut sc) = (Scr::<u64, 1024>::new(), Scr::<u8, 8192>::new());
+            let w = c.res_words(b, g.n, (0, 0, false), &mut ws, &mut sc);
+            let (at, from, to) = g.tile(b, lo, hi);
+            for i in from..to {
+                out[i - lo] = w[(i - at) >> 6] >> ((i - at) & 63) & 1;
+            }
+        }
+    }
+}
+
+/// `Col::load` of a block source.
+fn load_blk(bl: &Blocks<u64>, w: usize, m: u64, lo: usize, out: &mut [u64])
+    requires { specs.IsBytes w }
+    ensures { out.new ≡ specs.span (specs.rowAt (types.Blk bl.now w m)) lo (length out.old) }
+{
+    let got = bl.g.n.saturating_sub(lo).min(out.len());
+    if got != 0 {
+        load_held(bl, w, m, lo, &mut out[..got]);
+    }
+    for i in got..out.len() {
+        out[i] = 0;
+    }
+}
+
+/// `load_blk` of rows that the source holds. One on the writer's grid is decoded straight into `out`; a source's rows
+/// start mid-block in a stream, so only a block-aligned `lo` is on the grid.
+fn load_held(bl: &Blocks<u64>, w: usize, m: u64, lo: usize, out: &mut [u64])
+    requires wide { specs.IsBytes w }
+    requires some { 0 < length out.old }
+    requires held { lo + length out.old ≤ bl.now.g.n }
+    ensures { out.new ≡ specs.span (specs.rowAt (types.Blk bl.now w m)) lo (length out.old) }
+{
+    let got = out.len();
+    if bl.g.lg == DEFAULT_LG && lo & (BLK - 1) == 0 && got <= BLK {
+        bl.load(lo >> bl.g.lg, got, out);
+    } else {
+        let mut st = Scr::<u64>::new();
+        out.copy_from_slice(bl.range(lo, got, st.uninit(got)));
+    }
+    cut(if w == 8 { m } else { m & ((1 << (8 * w)) - 1) }, out);
+}
+
+/// Every word of `out` cut to the bits of `keep`.
+fn cut(keep: u64, out: &mut [u64])
+    ensures { out.new ≡ specs.span (λ i. bit_and (specs.nth 0 out.old i) keep) 0 (length out.old) }
+{
+    if keep == !0 {
+        return;
+    }
+    for i in 0..out.len() {
+        out[i] &= keep;
+    }
+}
+
+/// The `w`-byte elements of `x` zero-extended into `out`, 0 past `x`; an element `x` cuts short reads its low bytes, as
+/// `raw`'s `rd` does.
+fn widen(x: &[u8], w: usize, out: &mut [u64])
+    requires { specs.IsBytes w }
+    ensures { out.new ≡ specs.span (specs.bytesAt x.now w) 0 (length out.old) }
+{
+    let mut k = (x.len() / w).min(out.len());
+    match w {
+        1 => widen_at::<u8>(x, k, out),
+        2 => widen_at::<u16>(x, k, out),
+        4 => widen_at::<u32>(x, k, out),
+        _ => widen_at::<u64>(x, k, out),
+    }
+    if k < out.len() {
+        out[k] = short(&x[k * w..]);
+        k += 1;
+    }
+    for i in k..out.len() {
+        out[i] = 0;
+    }
+}
+
+/// The number of at most 8 bytes.
+fn short(x: &[u8]) -> u64
+    requires { length x.now ≤ 8 }
+    ensures { result ≡ of_little_endian x.now }
+{
+    let mut a = [0; 8];
+    a[..x.len()].copy_from_slice(x);
+    u64::from_le_bytes(a)
+}
+
+/// The first `k` elements of `x` zero-extended into `out`.
+#[inline(always)]
+fn widen_at<T: Elt>(x: &[u8], k: usize, out: &mut [u64])
+    requires room { k ≤ length out.old }
+    requires inside { k * T-Elt.W ≤ length x.now }
+    ensures { out.new ≡ specs.span (specs.bytesAt x.now T-Elt.W) 0 k ++ drop k out.old }
+{
+    for i in 0..k {
+        out[i] = T::load(x, i * T::W).bits();
+    }
+}
+
+/// How a block's rows start segments, once the scan's first row is made to start one.
+#[derive(Clone, Copy)]
+enum SegCls { None, All, Mixed }
+
+/// `kscan`'s columns, read a block of rows at a time, and the carry into each block (`carry[b]`, the answer of the row the
+/// fold reaches the block from: `lo - 1`, or `lo + nb` under `rev`). `fill` is the word standing for a null row of a column.
+/// `'a` is the sources' own, so that an answer may borrow from them (`Shared`); the list of the columns is `kscan`'s.
+#[derive(Drop)]
+struct Scan<'a, 'b> {
+    op: u8,
+    rev: bool,
+    n: usize,
+    seg: Option<Col<'a>>,
+    seed: Col<'a>,
+    xs: &'b [Col<'a>],
+    pre: &'b [(u8, u64)],
+    pre_divisors: &'b [ChainDivisor],
+    fill: Option<u64>,
+    carry: Vec<u64>,
+    seg_cls: Vec<(SegCls, bool)>,
+    ghost reads: { specs.ScanReads seg seed xs.now n },
+    ghost meant: { specs.AllMeant pre.now },
+    ghost prepared: { pre_divisors.now ≡ specs.preparedAll pre.now },
+}
+
+/// How `min` (5) and `max` (6) order null: the op folding the null flags (`or` 16, `and` 15) and the identity word a
+/// null row is read as; `None` where the op refuses a null row.
+fn nul_fold(op: u8) -> Option<(u8, u64)>
+    ensures { result ≡ specs.nulFold op }
+{
+    match op { 5 => Some((16, i64::MAX.cast_unsigned())), 6 => Some((15, i64::MIN.cast_unsigned())), _ => None }
+}
+
+/// What a step (or a chain) does on the words `[lo, hi]` read as `i64`: `Aff(c, d)` is `c·x + d`, `Up`/`Down` are
+/// monotone (both: `lo`, `hi` of the image are values it takes), `Env` only bounds the image.
+#[derive(Clone, Copy)]
+enum Shape {
+    Aff(i64, i64),
+    Up,
+    Down,
+    Env,
+}
+
+/// The image's bounds and the shape from the words the first step read.
+#[derive(Clone, Copy)]
+struct Span {
+    lo: i64,
+    hi: i64,
+    shape: Shape,
+}
+
+fn down(s: Shape) -> bool
+    ensures { result ≡ specs.downOf s }
+{
+    match s { Shape::Aff(c, _) => c < 0, Shape::Down => true, _ => false }
+}
+
+impl Span {
+    fn of(lo: i64, hi: i64) -> Span
+        ensures lo { result.lo ≡ lo }
+        ensures hi { result.hi ≡ hi }
+        ensures shape { result.shape ≡ Aff (pos 1) (pos 0) }
+    {
+        Span { lo, hi, shape: Shape::Aff(1, 0) }
+    }
+
+    /// `self` then the step `span(op, acc, k, ..)`.
+    #[inline(always)]
+    fn then(self, op: u8, acc: bool, k: u64) -> Option<Span>
+        requires { self.lo ≤ℤ self.hi }
+        ensures ordered { specs.MayOrder result }
+        ensures image {
+            (lo hi : ℤ) (g : ℤ → ℤ) → lo ≤ℤ hi → specs.Imaged self lo hi g
+                → specs.MayImage result lo hi (λ x. specs.stepAt op acc k (g x))
+        }
+    {
+        let t = match span(op, acc, k, self.lo, self.hi) { Some(t) => t, None => return None };
+        let mono = if down(self.shape) != down(t.shape) { Shape::Down } else { Shape::Up };
+        let shape = match (self.shape, t.shape) {
+            (Shape::Env, _) => Shape::Env,
+            (_, Shape::Env) => Shape::Env,
+            (Shape::Aff(c, d), Shape::Aff(e, g)) => both(c, d, e, g, mono),
+            _ => mono,
+        };
+        Some(Span { lo: t.lo, hi: t.hi, shape })
+    }
+}
+
+/// The line `e·(c·x + d) + g` where an `i64` holds both its numbers, and `mono` where not.
+#[inline(always)]
+fn both(c: i64, d: i64, e: i64, g: i64, mono: Shape) -> Shape
+    ensures { (result ≡ Aff (e *ℤ c) (e *ℤ d +ℤ g)) ⊎ (result ≡ mono) }
+{
+    let Some(m) = e.checked_mul(c) else { return mono };
+    let Some(n) = e.checked_mul(d) else { return mono };
+    let Some(n) = n.checked_add(g) else { return mono };
+    Shape::Aff(m, n)
+}
+
+/// One step on a word read as `i64`.
+#[inline(always)]
+fn step(op: u8, acc: bool, k: u64, x: i64) -> i64
+    requires { specs.meant op ≡ true }
+    ensures { result ≡ specs.stepAt op acc k x }
+{
+    (if acc { op_word(op, x.cast_unsigned(), k) } else { op_word(op, k, x.cast_unsigned()) }).cast_signed()
+}
+
+/// An end past `i64`, or at `i64::MIN`, gives no shape.
+#[inline(always)]
+fn end(v: i128) -> Option<i64>
+    ensures { specs.Ending result v }
+{
+    if -9223372036854775808 < v && v <= 9223372036854775807 { Some(v as i64) } else { None }
+}
+
+/// The words of `c·x + d` on `[lo, hi]`.
+#[inline(always)]
+fn aff(c: i64, d: i128, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires small { (neg_ℤ (pos (2 ^ 65)) ≤ℤ d) × (d ≤ℤ pos (2 ^ 65)) }
+    ensures {
+        (g : ℤ → ℤ) → ((x : ℤ) → specs.In lo hi x → g x ≡ signed 64 (unsigned 64 (c *ℤ x +ℤ d)))
+            → specs.MayImage result lo hi g
+    }
+{
+    if c == 1 && d == 0 { return Some(Span::of(lo, hi)) }
+    let Some(a) = end(c as i128 * lo as i128 + d) else { return None };
+    let Some(b) = end(c as i128 * hi as i128 + d) else { return None };
+    let shape = if i64::MIN as i128 <= d && d <= i64::MAX as i128 { Shape::Aff(c, d as i64) }
+        else if c < 0 { Shape::Down }
+        else { Shape::Up };
+    Some(if c < 0 { Span { lo: b, hi: a, shape } } else { Span { lo: a, hi: b, shape } })
+}
+
+/// A step that is monotone on `[lo, hi]`, by its words at the ends.
+#[inline(always)]
+fn mono(op: u8, acc: bool, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires meant { specs.meant op ≡ true }
+    requires ordered { lo ≤ℤ hi }
+    ensures {
+        (¬ (specs.stepAt op acc k lo ≡ specs.lowest) → ¬ (specs.stepAt op acc k hi ≡ specs.lowest)
+            → specs.Ways lo hi (specs.stepAt op acc k)) → specs.MayImage result lo hi (specs.stepAt op acc k)
+    }
+{
+    let (a, b) = (step(op, acc, k, lo), step(op, acc, k, hi));
+    if a == i64::MIN || b == i64::MIN { return None }
+    Some(if a < b { Span { lo: a, hi: b, shape: Shape::Up } }
+        else if a > b { Span { lo: b, hi: a, shape: Shape::Down } }
+        else { Span { lo: a, hi: a, shape: Shape::Aff(0, a) } })
+}
+
+/// The step `x mod k`: a line where the whole interval has one quotient.
+#[inline(always)]
+fn rem_span(k: i64, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires least { neg_ℤ (pos (2 ^ 63)) <ℤ lo }
+    requires nonzero { ¬ (k ≡ pos 0) }
+    ensures { specs.MayImage result lo hi (λ x. signed 64 (unsigned 64 (specs.fmod x k))) }
+{
+    let q = fdivmod(lo, k).0;
+    if q == fdivmod(hi, k).0 { aff(1, -(k as i128 * q.cast_signed() as i128), lo, hi) }
+    else if k > 0 { Some(Span { lo: 0, hi: k - 1, shape: Shape::Env }) }
+    else { None }
+}
+
+/// Whether the atom's words are whole numbers.
+fn whole(t: u8) -> bool
+    ensures { result ≡ not (eqb t 5 || eqb t 6) }
+{
+    !(t == 5 || t == 6)
+}
+
+/// The step `x ↦ o.eval k x` (`acc = false`, a chain's step) or `a ↦ o.eval a k` (`acc = true`) on `[lo, hi]`, `None`
+/// where nothing is known.
+#[inline(always)]
+fn span(op: u8, acc: bool, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires { lo ≤ℤ hi }
+    ensures { specs.MayImage result lo hi (specs.stepAt op acc k) }
+{
+    let z = k.cast_signed();
+    let bit = 0 <= lo && hi <= 1;
+    match op {
+        0 => aff(1, z as i128, lo, hi),
+        1 => if acc { aff(1, -(z as i128), lo, hi) } else { aff(-1, z as i128, lo, hi) },
+        2 => aff(z, 0, lo, hi),
+        3 => if acc { div_span(3, true, k, lo, hi) } else { rdiv_span(3, false, k, lo, hi) },
+        47 => if acc { rdiv_span(47, true, k, lo, hi) } else { div_span(47, false, k, lo, hi) },
+        4 => if acc && z != 0 && lo != i64::MIN { rem_span(z, lo, hi) } else { None },
+        48 => if !acc && z != 0 && lo != i64::MIN { rem_span(z, lo, hi) } else { None },
+        5 => if lo >= z { aff(0, z as i128, lo, hi) } else if hi <= z { Some(Span::of(lo, hi)) }
+            else { mono(5, acc, k, lo, hi) },
+        6 => if hi <= z { aff(0, z as i128, lo, hi) } else if lo >= z { Some(Span::of(lo, hi)) }
+            else { mono(6, acc, k, lo, hi) },
+        7 => if acc { None } else { aff(-1, 0, lo, hi) },
+        8 => if acc { None } else if lo >= 0 { Some(Span::of(lo, hi)) } else if hi <= 0 { aff(-1, 0, lo, hi) }
+            else { abs_span(lo, hi) },
+        9 => eq_span(9, acc, k, lo, hi),
+        10 => eq_span(10, acc, k, lo, hi),
+        11 => mono(11, acc, k, lo, hi),
+        12 => mono(12, acc, k, lo, hi),
+        13 => mono(13, acc, k, lo, hi),
+        14 => mono(14, acc, k, lo, hi),
+        // `and -1` and `or 0` keep every word; the other constants are decided on 0/1 words only
+        15 => if z == -1 || (bit && z == 1) { Some(Span::of(lo, hi)) } else if bit && z == 0 { aff(0, 0, lo, hi) }
+            else { None },
+        16 => if z == 0 { Some(Span::of(lo, hi)) } else if bit && z == 1 { aff(0, 1, lo, hi) } else { None },
+        17 => if bit && !acc { aff(-1, 1, lo, hi) } else { None },
+        18 => if acc { Some(Span::of(lo, hi)) } else { aff(0, z as i128, lo, hi) },
+        19 => if acc { aff(0, z as i128, lo, hi) } else { Some(Span::of(lo, hi)) },
+        // between integer atoms the words a cast keeps are an interval, so its ends decide (not so a float's, 5 and 6)
+        _ => if CAST <= op && op < FTO && !acc { cast_span(op, k, lo, hi) } else { None },
+    }
+}
+
+/// The varying word is the dividend.
+#[inline(always)]
+fn div_span(op: u8, acc: bool, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires op { ((op ≡ 3) × (acc ≡ true)) ⊎ ((op ≡ 47) × (acc ≡ false)) }
+    ensures { specs.MayImage result lo hi (specs.stepAt op acc k) }
+{
+    let z = k.cast_signed();
+    if z == 0 { None } else if z == 1 { Some(Span::of(lo, hi)) } else { mono(op, acc, k, lo, hi) }
+}
+
+/// The varying word is the divisor.
+#[inline(always)]
+fn rdiv_span(op: u8, acc: bool, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires op { ((op ≡ 3) × (acc ≡ false)) ⊎ ((op ≡ 47) × (acc ≡ true)) }
+    ensures { specs.MayImage result lo hi (specs.stepAt op acc k) }
+{
+    if lo > 0 || hi < 0 { mono(op, acc, k, lo, hi) } else { None }
+}
+
+/// `abs` on an interval with 0 inside.
+#[inline(always)]
+fn abs_span(lo: i64, hi: i64) -> Option<Span>
+    requires { (lo <ℤ pos 0) × (pos 0 <ℤ hi) }
+    ensures { (k : ℕ) → specs.MayImage result lo hi (specs.stepAt 8 false k) }
+{
+    if lo == i64::MIN { return None }
+    Some(Span { lo: 0, hi: if hi < -lo { -lo } else { hi }, shape: Shape::Env })
+}
+
+/// `=` and `≠` against a constant.
+#[inline(always)]
+fn eq_span(op: u8, acc: bool, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires op { (op ≡ 9) ⊎ (op ≡ 10) }
+    ensures { specs.MayImage result lo hi (specs.stepAt op acc k) }
+{
+    let z = k.cast_signed();
+    if z < lo || z > hi { aff(0, step(op, acc, k, lo) as i128, lo, hi) }
+    else if z == lo || z == hi { mono(op, acc, k, lo, hi) }
+    else { Some(Span { lo: 0, hi: 1, shape: Shape::Env }) }
+}
+
+/// A cast between integer atoms that keeps both ends.
+#[inline(always)]
+fn cast_span(op: u8, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires op { (51 ≤ op) × (op < 220) }
+    ensures { specs.MayImage result lo hi (specs.stepAt op false k) }
+{
+    if lo != i64::MIN && whole((op - CAST) / 13) && whole((op - CAST) % 13)
+        && step(op, false, k, lo) == lo && step(op, false, k, hi) == hi { Some(Span::of(lo, hi)) } else { None }
+}
+
+/// `chainAll`'s steps over a span, each step's condition read on the span it receives.
+#[inline(always)]
+fn chain_span(steps: &[(u8, u64)], s: Span) -> Option<Span>
+    requires { s.lo ≤ℤ s.hi }
+    ensures {
+        (lo hi : ℤ) (g : ℤ → ℤ) → lo ≤ℤ hi → specs.Imaged s lo hi g
+            → specs.MayImage result lo hi (λ x. specs.chained steps.now (g x))
+    }
+{
+    let mut s = s;
+    for &(o, k) in steps {
+        s = match s.then(o, false, k) { Some(t) => t, None => return None };
+    }
+    Some(s)
+}
+
+/// Bit `i` of `bits` as the word `i`: 0 or 1.
+fn cmp_words(bits: &Seg, out: &mut [u64])
+    requires { length out.old ≤ 1024 }
+    ensures { out.new ≡ specs.span (λ i. specs.bit (specs.bitOf bits.now i)) 0 (length out.old) }
+{
+    for k in 0..out.len().div_ceil(64) {
+        let word = bits[k];
+        for i in k << 6..((k << 6) + 64).min(out.len()) {
+            out[i] = word >> (i & 63) & 1;
+        }
+    }
+}
+
+/// A reciprocal for a constant divisor in `rdiv` or `rmod`.
+#[derive(Drop)]
+pub struct ChainDivisor { divisor: i64, reciprocal: u64 }
+
+/// Words in [0, 2^51) take an f64 quotient, off by at most one.
+#[inline(always)]
+fn small_quotient(n: u64, d: u64, inv: MaybeNan<f64>) -> (u64, u64)
+    requires small { n < 2 ^ 51 }
+    requires some { 0 < d }
+    requires short { d ≤ 2 ^ 63 }
+    requires inverse { inv ≡ specs.inverse d }
+    ensures { (result.0 ≡ n / d) × (result.1 ≡ n % d) }
+{
+    // Both conversions go through 2^52's exponent bits, as `as` between f64 and integers does not vectorise
+    const M: u64 = 0x4330_0000_0000_0000;
+    let m = MaybeNan::<f64>::new(f64::from_bits(M));
+    let q = ((MaybeNan::<f64>::new(f64::from_bits(n | M)) - m) * inv + m).to_bits().wrapping_sub(M);
+    let r = n.wrapping_sub(q.wrapping_mul(d));
+    let lo = (r.cast_signed() < 0) as u64;
+    let (q, r) = (q.wrapping_sub(lo), r.wrapping_add(lo.wrapping_mul(d)));
+    let hi = (r >= d) as u64;
+    (q.wrapping_add(hi), r.wrapping_sub(hi.wrapping_mul(d)))
+}
+
+/// floor((2^64-1)/d) gives a quotient at most one below the exact quotient.
+#[inline(always)]
+fn wide_quotient(n: u64, d: u64, reciprocal: u64) -> (u64, u64)
+    requires some { 0 < d }
+    requires reciprocal { reciprocal ≡ (2 ^ 64 - 1) / d }
+    ensures { (result.0 ≡ n / d) × (result.1 ≡ n % d) }
+{
+    let q = ((n as u128 * reciprocal as u128) >> 64) as u64;
+    let r = n.wrapping_sub(q.wrapping_mul(d));
+    let adjust = (r >= d) as u64;
+    (q.wrapping_add(adjust), r.wrapping_sub(adjust.wrapping_mul(d)))
+}
+
+/// One word of `ChainDivisor::map`: the floored remainder or quotient by a divisor of magnitude `d`.
+#[inline(always)]
+fn divided<const REM: bool, const SMALL: bool>(divisor: i64, d: u64, reciprocal: u64, inv: MaybeNan<f64>, x: u64) -> u64
+    requires some { ¬ (divisor ≡ pos 0) }
+    requires magnitude { d ≡ specs.magnitude divisor }
+    requires reciprocal { reciprocal ≡ (2 ^ 64 - 1) / d }
+    requires inverse { inv ≡ specs.inverse d }
+    requires small { SMALL ≡ true → x < 2 ^ 51 }
+    ensures { result ≡ specs.divided REM divisor x }
+{
+    // Work with x when nonnegative and -x-1 otherwise. This also handles i64::MIN.
+    let sign = if x.cast_signed() < 0 { u64::MAX } else { 0 };
+    let n = x ^ sign;
+    let (q, r) = if SMALL { small_quotient(n, d, inv) } else { wide_quotient(n, d, reciprocal) };
+    // For x = -n-1, floor(x/d) = -floor(n/d)-1, and the remainder is d-1-r.
+    let r = (r ^ sign).wrapping_add(d & sign);
+    if REM {
+        if divisor < 0 && r != 0 { r.wrapping_sub(d) } else { r }
+    } else {
+        let q = q ^ sign;
+        if divisor < 0 { q.wrapping_neg().wrapping_sub((r != 0) as u64) } else { q }
+    }
+}
+
+impl ChainDivisor {
+    fn prepare(steps: &[(u8, u64)]) -> Vec<Self>
+        ensures { result ≡ specs.preparedAll steps.now }
+    {
+        let mut out = Vec::new();
+        for &(op, word) in steps {
+            if reads_divisor(op) {
+                // A zero divisor is rejected for nonempty scans. Match op_word's stand-in for empty scans.
+                let divisor = (word | (word == 0) as u64).cast_signed();
+                out.push(ChainDivisor { divisor, reciprocal: u64::MAX / divisor.unsigned_abs() });
+            }
+        }
+        out
+    }
+
+    fn apply<const REM: bool>(&self, v: &mut [u64])
+        requires some { ¬ (self.now.divisor ≡ pos 0) }
+        requires reciprocal { self.now.reciprocal ≡ specs.reciprocalOf self.now.divisor }
+        ensures { v.new ≡ map (specs.divided REM self.now.divisor) v.old }
+    {
+        // Words in [0, 2^51) take an f64 quotient, off by at most one, so the loop vectorises: no u128 product
+        let mut a = 0;
+        for &x in v.iter() { a |= x; }
+        if a >> 51 == 0 { self.map::<REM, true>(v) } else { self.map::<REM, false>(v) }
+    }
+
+    #[inline(always)]
+    fn map<const REM: bool, const SMALL: bool>(&self, v: &mut [u64])
+        requires some { ¬ (self.now.divisor ≡ pos 0) }
+        requires reciprocal { self.now.reciprocal ≡ specs.reciprocalOf self.now.divisor }
+        requires small { SMALL ≡ true → specs.All (λ x. x < 2 ^ 51) v.old }
+        ensures { v.new ≡ map (specs.divided REM self.now.divisor) v.old }
+    {
+        let d = self.divisor.unsigned_abs();
+        let dividend: MaybeNan<f64> = MaybeNan::<f64>::new(1.0);
+        let rounded: MaybeNan<f64> = FloatCast::cast(d);
+        let inv = dividend / rounded;
+        for x in v.iter_mut() { *x = divided::<REM, SMALL>(self.divisor, d, self.reciprocal, inv, *x); }
+    }
+}
+
+// One loop per op, so that no loop tests the op of its words; the casts share `CAST`'s.
+macro_rules! by_op { ($op:expr, $k:ident => $body:expr) => { by_op!(@ $op, $k, $body; 0 1 2 3 4 5 6 7 8 9 10 11 12 13
+    14 15 16 17 18 19 20 21 22 23 25 26 27 28 29 38 39 40 41 42 43 44 45 46 47 48) };
+    (@ $op:expr, $k:ident, $body:expr; $($n:literal)*) => {
+        match $op { $($n => { const $k: u8 = $n; $body })* _ => { const $k: u8 = CAST; $body } }
+    }
+}
+
+/// `op_word` over a block. `OP` is `op`, or `CAST` for every cast.
+#[inline(always)]
+fn each<const OP: u8>(op: u8, k: u64, v: &mut [u64])
+    requires meant { specs.meant op ≡ true }
+    requires code { (OP ≡ op) ⊎ (OP ≡ specs.CAST) }
+    ensures { v.new ≡ map (specs.eval op k) v.old }
+{
+    let o = if OP == CAST { op } else { OP };
+    for x in v.iter_mut() { *x = op_word(o, k, *x); }
+}
+
+fn chain_step(op: u8, k: u64, v: &mut [u64])
+    requires meant { specs.meant op ≡ true }
+    ensures { v.new ≡ map (specs.eval op k) v.old }
+{
+    by_op!(op, OP => each::<OP>(op, k, v))
+}
+
+/// Every word through the steps, a step at a time.
+fn chain(c: &[(u8, u64)], divisors: &[ChainDivisor], v: &mut [u64])
+    requires meant { specs.AllMeant c.now }
+    requires divisors { divisors.now ≡ specs.preparedAll c.now }
+    ensures { v.new ≡ map (specs.chainAll c.now) v.old }
+{
+    let mut divisors = divisors.iter();
+    for &(op, k) in c {
+        if reads_divisor(op) {
+            let d = divisors.next().unwrap();
+            if op == 48 { d.apply::<true>(v) } else { d.apply::<false>(v) }
+        } else {
+            chain_step(op, k, v)
+        }
+    }
+}
+
+// The rows of a block in the fold's order.
+macro_rules! rows { ($rev:expr, $n:expr, $i:ident => $body:block) => {
+    if $rev {
+        let mut $i = $n;
+        while $i > 0 {
+            $i -= 1;
+            $body
+        }
+    } else {
+        let mut $i = 0;
+        while $i < $n {
+            $body
+            $i += 1;
+        }
+    }
+} }
+
+/// A bit for each row of a block: whether the row starts a segment.
+type Seg = [u64; 16];
+
+/// Whether row `i` of a block starts a segment.
+#[inline(always)]
+fn begins(cls: SegCls, g: &Seg, i: usize) -> bool
+    requires { i < 1024 }
+    ensures { result ≡ specs.begins cls g.now i }
+{
+    match cls {
+        SegCls::None => false,
+        SegCls::All => true,
+        SegCls::Mixed => g[i >> 6] >> (i & 63) & 1 == 1,
+    }
+}
+
+/// `fold` of no column: a row answers its segment's seed.
+fn fold_none(rev: bool, cls: SegCls, g: &Seg, sd: &[u64], c: u64, out: &mut [u64])
+    requires block { length out.old ≤ 1024 }
+    requires seeds { (cls ≡ types.None) ⊎ (length sd.now ≡ length out.old) }
+    ensures {
+        (op : ℕ)
+          → out.new ≡ specs.kscanIn rev op c (specs.span (specs.segRow cls g.now sd.now (λ _. [])) 0 (length out.old))
+    }
+{
+    let mut c = c;
+    match cls {
+        SegCls::None => {
+            for o in out.iter_mut() { *o = c; }
+        }
+        SegCls::All => out.copy_from_slice(sd),
+        SegCls::Mixed => rows!(rev, out.len(), i => {
+            if begins(cls, g, i) { c = sd[i]; }
+            out[i] = c;
+        }),
+    }
+}
+
+/// `fold` of one column, whose words are in `out`. `SEG` is false where no row starts a segment.
+#[inline(always)]
+fn fold_run<const OP: u8, const SEG: bool>(op: u8, rev: bool, cls: SegCls, g: &Seg, sd: &[u64], c: u64, out: &mut [u64])
+    requires meant { specs.meant op ≡ true }
+    requires code { (OP ≡ op) ⊎ (OP ≡ specs.CAST) }
+    requires block { length out.old ≤ 1024 }
+    requires none { SEG ≡ false → cls ≡ types.None }
+    requires seeds { (cls ≡ types.None) ⊎ (length sd.now ≡ length out.old) }
+    ensures {
+        out.new
+          ≡ specs.kscanIn rev op c
+              (specs.span (specs.segRow cls g.now sd.now (λ i. specs.nth 0 out.old i ∷ [])) 0 (length out.old))
+    }
+{
+    let o = if OP == CAST { op } else { OP };
+    let mut c = c;
+    rows!(rev, out.len(), i => {
+        c = op_word(o, if SEG && begins(cls, g, i) { sd[i] } else { c }, out[i]);
+        out[i] = c;
+    })
+}
+
+/// `fold` of one column: the shapes that need no test of a row are loops of their own, so the map shape vectorises.
+#[inline(always)]
+fn fold_one<const OP: u8>(op: u8, rev: bool, cls: SegCls, g: &Seg, sd: &[u64], c: u64, out: &mut [u64])
+    requires meant { specs.meant op ≡ true }
+    requires code { (OP ≡ op) ⊎ (OP ≡ specs.CAST) }
+    requires block { length out.old ≤ 1024 }
+    requires seeds { (cls ≡ types.None) ⊎ (length sd.now ≡ length out.old) }
+    ensures {
+        out.new
+          ≡ specs.kscanIn rev op c
+              (specs.span (specs.segRow cls g.now sd.now (λ i. specs.nth 0 out.old i ∷ [])) 0 (length out.old))
+    }
+{
+    match cls {
+        SegCls::All => {
+            let o = if OP == CAST { op } else { OP };
+            for i in 0..out.len() { out[i] = op_word(o, sd[i], out[i]); }
+        }
+        SegCls::None => if OP == 0 || OP == 1 { prefix_add(rev, OP == 1, out, c) }
+            else { fold_run::<OP, false>(op, rev, cls, g, sd, c, out) },
+        SegCls::Mixed => fold_run::<OP, true>(op, rev, cls, g, sd, c, out),
+    }
+}
+
+/// Row `i` of the `m` columns of `xr`, `nb` words a column, folded into `a`.
+#[inline(always)]
+fn fold_rest<const OP: u8>(op: u8, xr: &[u64], nb: usize, m: usize, i: usize, a: u64) -> u64
+    requires meant { specs.meant op ≡ true }
+    requires code { (OP ≡ op) ⊎ (OP ≡ specs.CAST) }
+    requires inside { i < nb }
+    requires room { m * nb ≤ length xr.now }
+    ensures { result ≡ specs.foldWords op a (specs.strided xr.now nb m i) }
+{
+    let o = if OP == CAST { op } else { OP };
+    let mut a = a;
+    for k in 0..m { a = op_word(o, a, xr[k * nb + i]); }
+    a
+}
+
+/// `fold` of a column, whose words are in `out`, and the `m` columns of `xr` after it.
+#[inline(always)]
+fn fold_many<const OP: u8>(
+    op: u8, rev: bool, cls: SegCls, g: &Seg, sd: &[u64], xr: &[u64], m: usize, c: u64, out: &mut [u64],
+)
+    requires meant { specs.meant op ≡ true }
+    requires code { (OP ≡ op) ⊎ (OP ≡ specs.CAST) }
+    requires block { length out.old ≤ 1024 }
+    requires seeds { (cls ≡ types.None) ⊎ (length sd.now ≡ length out.old) }
+    requires room { m * length out.old ≤ length xr.now }
+    ensures {
+        out.new
+          ≡ specs.kscanIn rev op c
+              (specs.span
+                (specs.segRow cls g.now sd.now
+                  (λ i. specs.nth 0 out.old i ∷ specs.strided xr.now (length out.old) m i)) 0
+                (length out.old))
+    }
+{
+    let o = if OP == CAST { op } else { OP };
+    let nb = out.len();
+    let mut c = c;
+    rows!(rev, nb, i => {
+        let a = op_word(o, if begins(cls, g, i) { sd[i] } else { c }, out[i]);
+        c = fold_rest::<OP>(op, xr, nb, m, i, a);
+        out[i] = c;
+    })
+}
+
+/// The comparison `x op v` that a chain of one compare is.
+fn compare_of(pre: &[(u8, u64)]) -> Option<(i32, i64)>
+    ensures {
+        (op v : _) → result ≡ Some (op, v)
+          → specs.IsOp op × ((x : ℕ) → x < 2 ^ 64 → specs.chainAll pre.now x ≡ specs.bit (specs.cmp op (signed 64 x) v))
+    }
+{
+    let &[(o, v)] = pre else { return None };
+    let op = match o { 9 => EQ, 10 => NE, 11 => GT, 12 => GE, 13 => LT, 14 => LE, _ => return None };
+    Some((op, v.cast_signed()))
+}
+
+/// The comparison of the seed's word with a folded one that the step `op` is.
+fn compare_code(op: u8) -> Option<i32>
+    ensures {
+        (r : _) → result ≡ Some r
+          → (¬ (op ≡ 50)) × specs.IsOp r
+            × ((a x : ℕ) → a < 2 ^ 64 → x < 2 ^ 64 → specs.eval op a x ≡ specs.bit (specs.cmp r (signed 64 a) (signed 64 x)))
+    }
+{
+    match op { 9 => Some(EQ), 10 => Some(NE), 11 => Some(LT), 12 => Some(LE), 13 => Some(GT), 14 => Some(GE), _ => None }
+}
+
+/// The rows of block `b` that pass `x op v`.
+fn count_blk(k: &Coc, b: usize, nb: usize, op: i32, v: i64) -> u64
+    requires code { specs.IsOp op }
+    requires grid { k.now.meta.lg ≡ 10 }
+    requires block { b < k.now.meta.mblk }
+    requires rows { (nb ≤ 1024) × (b * 1024 + nb ≤ k.now.meta.n) }
+    requires plain { specs.nulAt (specs.of k.now) b ≡ false }
+    requires promised { specs.Promised (specs.of k.now) b }
+    ensures { result ≡ specs.total (specs.span (specs.flagged (specs.wordRow (specs.of k.now) b op v)) 0 nb) }
+{
+    match blk_cmp(op, k.meta.base[b], k.meta.maxv[b], v, v) {
+        0 => 0,
+        1 => nb as u64,
+        _ => {
+            let (mut ws, mut sc) = (Scr::<u64, 16>::new(), Scr::<u8, 8192>::new());
+            let w64 = ws.uninit(16);
+            w64.fill(0);
+            mask_blk(k, b, nb, op, v, w64, sc.uninit(8192));
+            let mut n = 0u64;
+            for i in 0..nb.div_ceil(64) { n += w64[i].count_ones() as u64; }
+            n
+        }
+    }
+}
+
+/// The words of `v` folded into `e` at the op `F`, each op its own loop.
+#[inline(always)]
+fn gather<const F: u8>(e: u64, v: &[u64]) -> u64
+    requires { specs.meant F ≡ true }
+    ensures { result ≡ specs.foldWords F e v.now }
+{
+    let mut a = e;
+    for &x in v.iter() { a = op_word(F, a, x); }
+    a
+}
+
+/// `k` at every row that `f` flags.
+fn put(k: u64, f: &[u64], out: &mut [u64])
+    requires { length f.now ≡ length out.old }
+    ensures { out.new ≡ specs.span (λ i. cond (eqb (specs.nth 0 f.now i) 0) (specs.nth 0 out.old i) k) 0 (length out.old) }
+{
+    for i in 0..out.len() {
+        out[i] = if f[i] != 0 { k } else { out[i] };
+    }
+}
+
+/// Sets bit `k` where `x` is 1.
+#[inline(always)]
+fn mark(g: &mut Seg, k: usize, x: u64)
+    requires row { k < 1024 }
+    requires bit { x < 2 }
+    ensures { (i : ℕ) → i < 1024 → specs.bitOf g.new i ≡ (specs.bitOf g.old i || (eqb i k && eqb x 1)) }
+{
+    g[k >> 6] |= x << (k & 63);
+}
+
+/// `Col::nuls` of each of `cs`, `nb` words a column.
+fn nul_cols(cs: &[Col], lo: usize, nb: usize, out: &mut [u64])
+    requires reads { specs.All (λ c. specs.Reads c (lo + nb)) cs.now }
+    requires room { length out.old ≡ length cs.now * nb }
+    ensures { out.new ≡ specs.laid (map specs.flagsOf cs.now) lo nb }
+{
+    for k in 0..cs.len() {
+        cs[k].nuls(lo, &mut out[k * nb..k * nb + nb]);
+    }
+}
+
+/// Sets bit `lo + i` of a bitmap where `v[i]` is not 0; whether it set one.
+fn put_bits(lo: usize, v: &[u64], bits: &mut [u8]) -> bool
+    requires room { lo + length v.now ≤ 8 * length bits.old }
+    requires fits { lo + length v.now < 2 ^ 64 }
+    ensures length { length bits.new ≡ length bits.old }
+    ensures bits {
+        (j : ℕ) → specs.bitIn bits.new j
+          ≡ (specs.bitIn bits.old j || (leb lo j && not (eqb (specs.nth 0 v.now (j - lo)) 0)))
+    }
+    ensures seen { result ≡ true → (i : ℕ) × (i < length v.now) × (eqb (specs.nth 0 v.now i) 0 ≡ false) }
+    ensures none { result ≡ false → (i : ℕ) → i < length v.now → eqb (specs.nth 0 v.now i) 0 ≡ true }
+{
+    let mut seen = false;
+    for i in 0..v.len() {
+        if v[i] != 0 { bits[(lo + i) >> 3] |= 1 << ((lo + i) & 7); seen = true; }
+    }
+    seen
+}
+
+/// Whether bit `k` is the only one set.
+fn alone(g: &Seg, k: usize) -> bool
+    requires row { k < 1024 }
+    ensures { result ≡ true → (i : ℕ) → i < 1024 → specs.bitOf g.now i ≡ eqb i k }
+{
+    let mut one: Seg = [0; 16];
+    mark(&mut one, k, 1);
+    let mut j = 0;
+    while j < 16 {
+        if g[j] != one[j] { return false }
+        j += 1;
+    }
+    true
+}
+
+/// The low bits of the `nb` words of `s` from row `lo`, the first of block `b`.
+fn low_bits(s: &Col, b: usize, lo: usize, nb: usize) -> Seg
+    requires written { (n : ℕ) × specs.AsWritten s.now n × (lo + nb ≤ n) }
+    requires reads { specs.Reads s.now (lo + nb) }
+    requires at { lo ≡ b * 1024 }
+    requires block { nb ≤ 1024 }
+    ensures { specs.Flags (λ i. eqb (specs.rawAt s.now (lo + i) % 2) 1) nb result }
+{
+    if let Some(v) = s.konst(b) {
+        return if v & 1 == 1 { [!0; 16] } else { [0; 16] };
+    }
+    let mut g = [0; 16];
+    if let Some(c) = s.coc(b) {
+        if let Some(p) = c.bit_blk(b) {
+            for i in 0..nb.div_ceil(64) {
+                g[i] = crate::bitblk::word(p, i);
+            }
+            return g;
+        }
+    }
+    let mut sv = Scr::<u64>::new();
+    let v = sv.uninit(nb);
+    s.load(lo, v);
+    for k in 0..nb {
+        mark(&mut g, k, v[k] & 1);
+    }
+    g
+}
+
+impl<'a> Scan<'a, '_> {
+    /// A folded column's words in `[lo, hi]` after `pre`: the range through the chain; a constant the chain has no shape
+    /// for is evaluated.
+    #[inline(always)]
+    fn pre_span(&self, e: (i64, i64)) -> Option<Span>
+        requires { e.0 ≤ℤ e.1 }
+        ensures { specs.MayImage result e.0 e.1 (specs.chained self.now.pre.now) }
+    {
+        match chain_span(self.pre, Span::of(e.0, e.1)) {
+            Some(s) => Some(s),
+            None => {
+                if e.0 != e.1 { return None }
+                let mut a = e.0.cast_unsigned();
+                for &(o, k) in self.pre {
+                    a = op_word(o, k, a);
+                }
+                let v = a.cast_signed();
+                Some(Span { lo: v, hi: v, shape: Shape::Aff(0, v) })
+            }
+        }
+    }
+
+    /// The one word that the range `e` takes after `pre`.
+    #[inline(always)]
+    fn konst_in(&self, e: (i64, i64)) -> Option<u64>
+        requires { e.0 ≤ℤ e.1 }
+        ensures { (v : _) → result ≡ Some v → specs.OneWord e.0 e.1 v (specs.chained self.now.pre.now) }
+    {
+        let Some(s) = self.pre_span(e) else { return None };
+        if s.lo == s.hi { Some(s.lo.cast_unsigned()) } else { None }
+    }
+
+    /// Block `b`'s single constant word after `self.pre`, where metadata prove every row holds it.
+    fn col_konst(&self, col: &Col, b: usize) -> Option<u64>
+        requires reads { specs.Reads col.now self.now.n }
+        requires written { specs.AsWritten col.now self.now.n }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.MapsTo self.now col.now b (λ _. signed 64 v) }
+    {
+        let Some(e) = col.ends(b) else { return None };
+        self.konst_in(e)
+    }
+
+    /// `col`'s block `b` after `pre` as the run `a + c·k` (`Col::run`), where `pre` is affine on the block's words: every
+    /// row's word is then that integer, none wrapping (`span` keeps an affine image's ends inside `i64`).
+    fn pre_run(&self, col: &Col, b: usize) -> Option<(i64, i64)>
+        requires reads { specs.Reads col.now self.now.n }
+        requires written { specs.AsWritten col.now self.now.n }
+        requires block { b * 1024 < self.now.n }
+        ensures { (a c : _) → result ≡ Some (a, c) → specs.MapsTo self.now col.now b (λ k. a +ℤ c *ℤ pos k) }
+    {
+        let Some((a, c)) = col.run(b) else { return None };
+        let Some(e) = col.ends(b) else { return None };
+        let Some(s) = self.pre_span(e) else { return None };
+        match s.shape {
+            Shape::Aff(p, q) => {
+                let Some(from) = end(p as i128 * a as i128 + q as i128) else { return None };
+                let Some(by) = p.checked_mul(c) else { return None };
+                Some((from, by))
+            }
+            _ => None,
+        }
+    }
+
+    /// A map as operand `i`'s (0 the seed, 1 `x`) range through `pre`, the op against the other operand's constant word,
+    /// and `post`: that column and the span of the answer words. `seed` and `x` are the ranges of the two columns' words, of
+    /// one block or of all rows. The caller names `i`, so which operand is the source never depends on one block's constancy.
+    fn map_span(&self, i: usize, post: &[(u8, u64)], seed: Option<(i64, i64)>, x: Option<(i64, i64)>) -> Option<(&Col<'a>, Span)>
+        requires ordered { specs.EndsOrdered seed × specs.EndsOrdered x }
+        ensures { (c t : _) → result ≡ Some (c, t) → specs.SpanOf self.now i post.now seed x c.now t }
+    {
+        if self.op == NULL { return None }
+        // the main step `(acc, k)`: `acc` where the seed varies and `x` is the constant `k`
+        let (col, e, step) = match self.xs {
+            [] => {
+                if i != 0 { return None }
+                (&self.seed, seed, None)
+            }
+            [xc] => {
+                if i == 0 {
+                    if self.op == 18 {
+                        (&self.seed, seed, None)
+                    } else {
+                        let Some(e) = x else { return None };
+                        let Some(k) = self.konst_in(e) else { return None };
+                        (&self.seed, seed, Some((true, k)))
+                    }
+                } else if i == 1 {
+                    if self.op == 19 {
+                        (xc, x, None)
+                    } else {
+                        let Some(e) = seed else { return None };
+                        let Some(k) = self.konst_in(e) else { return None };
+                        (xc, x, Some((false, k)))
+                    }
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+        let Some(e) = e else { return None };
+        let Some(s) = self.pre_span(e) else { return None };
+        let s = match step {
+            Some((acc, k)) => match s.then(self.op, acc, k) { Some(t) => t, None => return None },
+            None => s,
+        };
+        match chain_span(post, s) { Some(t) => Some((col, t)), None => None }
+    }
+
+    /// The word by which block `b`'s words of `x` through `pre` move a carry at `+` and `-`, from metadata: `c·bsum + d·nb` at
+    /// an affine `pre`, the count of a single-compare one.
+    fn sum_blk(&self, x: &Col, b: usize, nb: usize) -> Option<u64>
+        requires op { (self.now.op ≡ 0) ⊎ (self.now.op ≡ 1) }
+        requires reads { specs.Reads x.now self.now.n }
+        requires written { specs.AsWritten x.now self.now.n }
+        requires block { b * 1024 < self.now.n }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        ensures { (v : ℕ) → result ≡ Some v → specs.MovedBy self.now x.now b v }
+    {
+        let Some(k) = x.coc(b) else { return None };
+        if let Some((op, v)) = compare_of(self.pre) { return Some(count_blk(&k, b, nb, op, v)) }
+        let Some(s) = self.pre_span((k.meta.base[b], k.meta.maxv[b])) else { return None };
+        match s.shape {
+            Shape::Aff(c, d) => Some(
+                c.cast_unsigned().wrapping_mul(k.meta.bsum[b].cast_unsigned())
+                    .wrapping_add(d.cast_unsigned().wrapping_mul(nb as u64)),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The one word by which block `b`'s words of `x` move a carry at `min`, `max`, and, on 0/1 words, `and` and `or`: an end
+    /// of their image. An envelope's ends need not be words of the block.
+    fn end_blk(&self, x: &Col, b: usize) -> Option<u64>
+        requires reads { specs.Reads x.now self.now.n }
+        requires written { specs.AsWritten x.now self.now.n }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : ℕ) → result ≡ Some v → specs.MovedBy self.now x.now b v }
+    {
+        let Some(e) = x.ends(b) else { return None };
+        let Some(s) = self.pre_span(e) else { return None };
+        match s.shape { Shape::Env => return None, _ => () }
+        match self.op {
+            5 => Some(s.lo.cast_unsigned()),
+            6 => Some(s.hi.cast_unsigned()),
+            15 => if s.lo >= 0 && s.hi <= 1 { Some(s.lo.cast_unsigned()) } else { None },
+            16 => if s.lo >= 0 && s.hi <= 1 { Some(s.hi.cast_unsigned()) } else { None },
+            _ => None,
+        }
+    }
+
+    /// The word of row `i` of a column, a null row the word `fill`.
+    fn word_at(&self, x: &Col, i: usize) -> u64
+        requires reads { specs.Reads x.now (i + 1) }
+        ensures { result ≡ specs.scanWord self.now x.now i }
+    {
+        let mut v = [0u64; 1];
+        self.col(x, i, &mut v);
+        v[0]
+    }
+
+    /// The answer of row `i` from `c`.
+    fn row_from(&self, i: usize, c: u64) -> u64
+        requires op { specs.meant self.now.op ≡ true }
+        requires row { i < self.now.n }
+        ensures { result ≡ specs.foldWords self.now.op c (specs.wordsAt self.now i) }
+    {
+        let mut a = c;
+        for x in self.xs.iter() {
+            a = op_word(self.op, a, self.word_at(x, i));
+        }
+        a
+    }
+
+    /// The least and the greatest number that a row of block `b` adds to the fold's answer, `op` being `+` or `-`.
+    fn totals(&self, b: usize) -> Option<(i128, i128)>
+        requires op { (self.now.op ≡ 0) ⊎ (self.now.op ≡ 1) }
+        requires few { length self.now.xs.now * 1024 < 2 ^ 63 }
+        requires written { specs.All (λ x. specs.AsWritten x self.now.n) self.now.xs.now }
+        requires block { b * 1024 < self.now.n }
+        ensures small {
+            (l h : ℤ) → result ≡ Some (l, h)
+              → (neg_ℤ (pos (2 ^ 116)) ≤ℤ l) × (l ≤ℤ pos (2 ^ 116)) × (neg_ℤ (pos (2 ^ 116)) ≤ℤ h) × (h ≤ℤ pos (2 ^ 116))
+        }
+        ensures adds {
+            (l h : ℤ) → result ≡ Some (l, h) → (i : ℕ) → specs.InRows self.now b i → specs.Adds self.now self.now.xs.now i l h
+        }
+    {
+        let mut l = 0i128;
+        let mut h = 0i128;
+        for x in self.xs.iter() {
+            let Some(e) = x.ends(b) else { return None };
+            let Some(s) = self.pre_span(e) else { return None };
+            if self.op == 0 {
+                l += s.lo as i128;
+                h += s.hi as i128;
+            } else {
+                l -= s.hi as i128;
+                h -= s.lo as i128;
+            }
+        }
+        Some((l, h))
+    }
+
+    /// Whether metadata prove every folded word of block `b` to be 0 or 1.
+    fn all_bits(&self, b: usize) -> bool
+        requires written { specs.All (λ x. specs.AsWritten x self.now.n) self.now.xs.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { result ≡ true → (i : ℕ) → specs.InRows self.now b i → specs.All (λ w. w ≤ 1) (specs.wordsAt self.now i) }
+    {
+        for x in self.xs.iter() {
+            let Some(e) = x.ends(b) else { return false };
+            let Some(s) = self.pre_span(e) else { return false };
+            if s.lo < 0 || s.hi > 1 { return false }
+        }
+        true
+    }
+
+    /// The way that the rows of block `b` move the answer from `c`, true for up, where the fold never turns back: `+` and
+    /// `-` of one sign that cannot wrap, `max`, `min`, or `or` and `and` of 0/1 words.
+    fn one_way(&self, b: usize, c: u64) -> Option<bool>
+        requires few { length self.now.xs.now * 1024 < 2 ^ 63 }
+        requires written { specs.All (λ x. specs.AsWritten x self.now.n) self.now.xs.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (up : _) → result ≡ Some up → specs.OneWay self.now b c up }
+    {
+        match self.op {
+            0 | 1 => {
+                let Some((l, h)) = self.totals(b) else { return None };
+                let (c, nb) = (c.cast_signed() as i128, (self.n - b * 1024).min(1024) as i128);
+                if l >= 0 && c + nb * h <= i64::MAX as i128 { Some(true) }
+                else if h <= 0 && c + nb * l >= i64::MIN as i128 { Some(false) }
+                else { None }
+            }
+            5 => Some(false),
+            6 => Some(true),
+            15 | 16 => if c <= 1 && self.all_bits(b) { Some(self.op == 16) } else { None },
+            _ => None,
+        }
+    }
+
+    /// Block `b`'s last row from `c` where no row of it starts a segment and the folded columns' metadata give it through
+    /// `pre`: `+` and `-` move the carry by the block's sum, `min`, `max`, `and` and `or` by an end of its image; `first` and
+    /// an empty fold leave it.
+    fn summary(&self, b: usize, nb: usize, c: u64) -> Option<u64>
+        requires reads { specs.All (λ x. specs.Reads x self.now.n) self.now.xs.now }
+        requires written { specs.All (λ x. specs.AsWritten x self.now.n) self.now.xs.now }
+        requires block { b * 1024 < self.now.n }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        ensures {
+            (r : ℕ) → result ≡ Some r → (starts : ℕ → Bool) → specs.Quiet starts (b * 1024) nb
+                → specs.kscanCarry self.now.rev self.now.op c
+                    (specs.span (λ i. (starts i, specs.seedWord self.now i, specs.wordsAt self.now i)) (b * 1024) nb) ≡ r
+        }
+    {
+        if self.xs.is_empty() || self.op == 18 { return Some(c) }
+        let sums = match self.op { 0 | 1 => true, 5 | 6 | 15 | 16 => false, _ => return None };
+        let mut a = c;
+        for x in self.xs.iter() {
+            let Some(t) = (if sums { self.sum_blk(x, b, nb) } else { self.end_blk(x, b) }) else { return None };
+            a = op_word(self.op, a, t);
+        }
+        Some(a)
+    }
+
+    /// The word that the fold enters block `b` by, where no row starts a segment but, it may be, the one it enters by.
+    fn fold_from(&self, b: usize, lo: usize, nb: usize) -> Option<u64>
+        requires op { ¬ (self.now.op ≡ 50) }
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires carry { specs.Carries self.now self.now.carry }
+        requires block { b * 1024 < self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        ensures { (a : ℕ) → result ≡ Some a → (c : ℕ) → specs.Carry self.now b c → specs.Enters self.now b c a }
+    {
+        match self.seg_cls[b] {
+            (SegCls::None, _) => Some(self.carry[b]),
+            (SegCls::Mixed, true) => {
+                let e = if self.rev { nb - 1 } else { 0 };
+                if alone(&self.seg_bits(b, lo, nb), e) { Some(self.word_at(&self.seed, lo + e)) } else { None }
+            }
+            _ => None,
+        }
+    }
+
+    /// Block `b`'s last row, the fold entering it by the word `a`: where the next block continues this one, `carries`
+    /// already took it, else `summary`, which may run the compare kernel.
+    fn fold_to(&self, b: usize, nb: usize, a: u64) -> Option<u64>
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires carry { specs.Carries self.now self.now.carry }
+        requires block { b * 1024 < self.now.n }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        ensures {
+            (r : ℕ) → result ≡ Some r → (c : ℕ) → specs.Carry self.now b c → specs.Enters self.now b c a
+                → specs.blockCarry self.now b c ≡ r
+        }
+    {
+        if let Some(n) = self.next(b) {
+            if !self.seg_cls[n].1 { return Some(self.carry[n]) }
+        }
+        self.summary(b, nb, a)
+    }
+
+    /// Block `b`'s least and greatest word before `post` where it is one prefix fold that never turns back: no row but the
+    /// one the fold enters by starts a segment, and the steps go `one_way`. The two are then the fold's first row and its
+    /// last.
+    fn fold_ends(&self, b: usize, lo: usize, nb: usize) -> Option<(i64, i64)>
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires carry { specs.Carries self.now self.now.carry }
+        requires block { b * 1024 < self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        ensures {
+            (l h : ℤ) → result ≡ Some (l, h) → (c : ℕ) → specs.Carry self.now b c
+                → specs.EndsOf (specs.kscanIn self.now.rev self.now.op c (specs.scanRows self.now (b * 1024) nb)) l h
+        }
+    {
+        if self.op == NULL || self.xs.is_empty() { return None }
+        let Some(c) = self.fold_from(b, lo, nb) else { return None };
+        let Some(up) = self.one_way(b, c) else { return None };
+        let Some(last) = self.fold_to(b, nb, c) else { return None };
+        let first = self.row_from(lo + if self.rev { nb - 1 } else { 0 }, c).cast_signed();
+        let last = last.cast_signed();
+        Some(if up { (first, last) } else { (last, first) })
+    }
+
+    /// Whether `c op x = c` for every word of `x` in block `b`, as its metadata say.
+    fn keeps(&self, x: &Col, b: usize, c: u64) -> bool
+        requires op { specs.meant self.now.op ≡ true }
+        requires reads { specs.Reads x.now self.now.n }
+        requires written { specs.AsWritten x.now self.now.n }
+        requires block { b * 1024 < self.now.n }
+        ensures {
+            result ≡ true → (i : ℕ) → specs.InRows self.now b i → specs.eval self.now.op c (specs.scanWord self.now x.now i) ≡ c
+        }
+    {
+        let Some(e) = x.ends(b) else { return false };
+        let Some(s) = self.pre_span(e) else { return false };
+        if s.lo == s.hi { return op_word(self.op, c, s.lo.cast_unsigned()) == c }
+        match s.then(self.op, false, c) {
+            Some(t) => t.lo == c.cast_signed() && t.hi == c.cast_signed(),
+            None => false,
+        }
+    }
+
+    /// `keeps` of every folded column.
+    fn all_keep(&self, b: usize, c: u64) -> bool
+        requires op { specs.meant self.now.op ≡ true }
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { result ≡ true → specs.Leaves self.now self.now.xs.now b c }
+    {
+        for x in self.xs.iter() {
+            if !self.keeps(x, b, c) { return false }
+        }
+        true
+    }
+
+    /// The word of every row of block `b` that starts a segment, where `op` is a compare that the two columns' ends decide.
+    fn konst_cmp(&self, b: usize) -> Option<u64>
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.Anew self.now b v }
+    {
+        let Some(op) = compare_code(self.op) else { return None };
+        if !self.pre.is_empty() { return None }
+        let [x] = self.xs else { return None };
+        let Some(cs) = self.seed.ends(b) else { return None };
+        let Some(cx) = x.ends(b) else { return None };
+        match blk_cmp(op, cs.0, cs.1, cx.0, cx.1) { 0 => Some(0), 1 => Some(1), _ => None }
+    }
+
+    /// The same where the two columns are runs of one slope, as the positions against a shift of them: `seed_k - x_k` is one
+    /// integer on every row, so a compare or `-` answers the block's first row's word on all of them.
+    fn konst_runs(&self, b: usize) -> Option<u64>
+        requires op { specs.meant self.now.op ≡ true }
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.Anew self.now b v }
+    {
+        let code = compare_code(self.op);
+        if self.op != 1 && code.is_none() { return None }
+        let [x] = self.xs else { return None };
+        let Some((a, c)) = self.pre_run(&self.seed, b) else { return None };
+        let Some((e, d)) = self.pre_run(x, b) else { return None };
+        if c != d { return None }
+        Some(op_word(self.op, a.cast_unsigned(), e.cast_unsigned()))
+    }
+
+    /// The same where the seed and every folded column are constant on the block.
+    fn konst_fold(&self, b: usize) -> Option<u64>
+        requires op { specs.meant self.now.op ≡ true }
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.Anew self.now b v }
+    {
+        if self.op == NULL { return None }
+        let Some(sv) = self.col_konst(&self.seed, b) else { return None };
+        if self.op == 18 { return Some(sv) }
+        let mut a = sv;
+        for x in self.xs.iter() {
+            let Some(k) = self.col_konst(x, b) else { return None };
+            a = op_word(self.op, a, k);
+        }
+        Some(a)
+    }
+
+    /// Block `b`'s one answer word before `post` where metadata prove that every row has it.
+    fn konst_blk(&self, b: usize) -> Option<u64>
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires carry { specs.Carries self.now self.now.carry }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.OneAnswer self.now b v }
+    {
+        match self.seg_cls[b].0 {
+            SegCls::None => {
+                let c = self.carry[b];
+                if self.xs.is_empty() || self.op == 18 || self.op == NULL || self.all_keep(b, c) { Some(c) } else { None }
+            }
+            SegCls::All => {
+                if let Some(v) = self.konst_cmp(b) { return Some(v) }
+                if let Some(v) = self.konst_runs(b) { return Some(v) }
+                self.konst_fold(b)
+            }
+            SegCls::Mixed => None,
+        }
+    }
+
+    /// A block's last row from `c` where no row of it starts a segment and one column is folded at a `MONOID` op: the
+    /// column's words through `pre` reduced (commutative, so in either direction), no running answer per row.
+    fn reduce(&self, lo: usize, c: u64, v: &mut [u64]) -> Option<u64>
+        requires reads { specs.All (λ x. specs.Reads x (lo + length v.old)) self.now.xs.now }
+        ensures {
+            (r : ℕ) → result ≡ Some r
+                → specs.Quiet (specs.scanStarts self.now) lo (length v.old)
+                → specs.kscanCarry self.now.rev self.now.op c (specs.scanRows self.now lo (length v.old)) ≡ r
+        }
+    {
+        let x = match self.xs { [x] => x, _ => return None };
+        match self.op { 0 | 1 | 2 | 5 | 6 | 15 | 16 => (), _ => return None }
+        self.col(x, lo, v);
+        let r = match self.op {
+            0 | 1 => gather::<0>(0, v),
+            2 => gather::<2>(1, v),
+            5 => gather::<5>(i64::MAX.cast_unsigned(), v),
+            6 => gather::<6>(i64::MIN.cast_unsigned(), v),
+            15 => gather::<15>(u64::MAX, v),
+            _ => gather::<16>(0, v),
+        };
+        Some(op_word(self.op, c, r))
+    }
+
+    /// Whether a row of `x`'s block `b`, the `v.len()` rows from `lo` on, reads 0 after `pre`.
+    fn zero_blk(&self, x: &Col, b: usize, lo: usize, v: &mut [u64]) -> bool
+        requires reads { specs.Reads x.now self.now.n }
+        requires written { specs.AsWritten x.now self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires rows { (0 < length v.old) × (length v.old ≡ specs.blockRows self.now.n b) }
+        ensures { specs.Zeroed (specs.preWord self.now x.now) lo (length v.old) result }
+    {
+        if let Some(c) = x.coc(b) {
+            if let Some(s) = self.pre_span((c.meta.base[b], c.meta.maxv[b])) {
+                if s.lo > 0 || s.hi < 0 {
+                    return false;
+                }
+            }
+        }
+        self.words(x, lo, v);
+        for i in 0..v.len() {
+            if v[i] == 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The comparison that block `b`'s answer is, where the step is one and one of its two columns is constant there: the
+    /// other column, the code and the constant.
+    fn cmp_pair(&self, b: usize) -> Option<(Coc<'a>, i32, i64)>
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (c : _) (op v : _) → result ≡ Some (c, op, v) → specs.Compares self.now b c op v }
+    {
+        if !self.pre.is_empty() { return None }
+        let [x] = self.xs else { return None };
+        let Some(on_seed) = compare_code(self.op) else { return None };
+        if let Some(c) = x.coc(b) {
+            if let Some(v) = self.seed.konst(b) {
+                return match compare_of(&[(self.op, v)]) { Some((op, v)) => Some((c, op, v)), None => None };
+            }
+        }
+        let Some(c) = self.seed.coc(b) else { return None };
+        let Some(v) = x.konst(b) else { return None };
+        Some((c, on_seed, v.cast_signed()))
+    }
+
+    /// Block `b` of a boolean answer straight from the compare kernel where it is a map of one column against a block the
+    /// metadata make constant: `mask_blk` settles the block from `[base, maxv]` when it can and tests the residuals in
+    /// place when not. `false` where the block is not of that shape.
+    fn cmp_blk(&self, b: usize, nb: usize, w64: &mut [u64], scratch: &mut [u8]) -> bool
+        requires classed { specs.Classed self.now self.now.seg_cls }
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        requires room { specs.ceil nb 6 ≤ length w64.old }
+        requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or w64.old k 0 ≡ 0 }
+        requires spare { (nb + 7) / 8 * 64 ≤ length scratch.old }
+        ensures told { result ≡ true → specs.Tells self.now b nb w64.old w64.new }
+        ensures kept { result ≡ false → w64.new ≡ w64.old }
+    {
+        let SegCls::All = self.seg_cls[b].0 else { return false };
+        let Some((c, op, v)) = self.cmp_pair(b) else { return false };
+        mask_blk(&c, b, nb, op, v, w64, scratch);
+        true
+    }
+
+    /// Whether some row of a folded column reads 0: `div` and `mod` then fail, and every row folds every column.
+    fn zero(&self) -> bool
+        requires written { specs.All (λ c. specs.AsWritten c self.now.n) self.now.xs.now }
+        ensures some {
+            result ≡ true
+              → (k : ℕ) × (c : _) × (get_elem? self.now.xs.now k ≡ some c)
+                × specs.Zeroed (specs.preWord self.now c) 0 self.now.n true
+        }
+        ensures none {
+            result ≡ false → specs.All (λ c. specs.Zeroed (specs.preWord self.now c) 0 self.now.n false) self.now.xs.now
+        }
+    {
+        let g = Grid { n: self.n, lg: DEFAULT_LG };
+        let mut sv = Scr::<u64>::new();
+        let v = sv.uninit(self.n.min(BLK));
+        for k in 0..self.xs.len() {
+            for b in 0..g.nblk() {
+                let (lo, nb) = g.span(b);
+                if self.zero_blk(&self.xs[k], b, lo, &mut v[..nb]) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `one` of block `b`, the `v.len()` rows from `lo` on. The metadata settle it where they are the writer's (`base`,
+    /// `maxv` words its rows hold); any other block is read.
+    fn one_blk(&self, col: &Col, b: usize, lo: usize, v: &mut [u64]) -> Option<u64>
+        requires reads { specs.Reads col.now self.now.n }
+        requires written { specs.AsWritten col.now self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires rows { (0 < length v.old) × (length v.old ≡ specs.blockRows self.now.n b) }
+        ensures { specs.Sole (specs.preWord self.now col.now) lo (length v.old) result }
+    {
+        if let Some(e) = col.ends(b) {
+            if let Some(s) = self.pre_span(e) {
+                if s.lo == s.hi {
+                    return Some(s.lo.cast_unsigned());
+                }
+                match s.shape { Shape::Env => (), _ => return None }
+            }
+        }
+        self.words(col, lo, v);
+        for i in 1..v.len() {
+            if v[i] != v[0] {
+                return None;
+            }
+        }
+        Some(v[0])
+    }
+
+    /// The one word every row of `col` holds after `pre` (`kscanStep`'s `one`; 0 at `n = 0`), `None` where two differ.
+    fn one(&self, col: &Col) -> Option<u64>
+        requires reads { specs.Reads col.now self.now.n }
+        requires written { specs.AsWritten col.now self.now.n }
+        ensures sole { specs.Sole (specs.preWord self.now col.now) 0 self.now.n result }
+        ensures empty { self.now.n ≡ 0 → result ≡ Some 0 }
+    {
+        let g = Grid { n: self.n, lg: DEFAULT_LG };
+        let mut sv = Scr::<u64>::new();
+        let v = sv.uninit(self.n.min(BLK));
+        let mut w = None;
+        for b in 0..g.nblk() {
+            let (lo, nb) = g.span(b);
+            let Some(k) = self.one_blk(col, b, lo, &mut v[..nb]) else { return None };
+            if let Some(o) = w {
+                if o != k {
+                    return None;
+                }
+            }
+            w = Some(k);
+        }
+        match w { Some(k) => Some(k), None => Some(0) }
+    }
+
+    /// Per block: true where no metadata-only answer exists, so `konst_blk` and `block_span` are `None`. That is a map of
+    /// one `x` by an op whose span needs one operand constant (`map_span`'s steps; `konst_blk`'s runs take `-` and the
+    /// compares), neither operand's block constant after `pre`. Empty where the op or shape leaves every block open.
+    fn varies(&self) -> Vec<bool>
+        requires written { specs.All (λ c. specs.AsWritten c self.now.n) (self.now.seed ∷ self.now.xs.now) }
+        requires blocks { length self.now.seg_cls ≡ specs.ceil self.now.n 10 }
+        ensures long { (length result ≡ 0) ⊎ (length result ≡ length self.now.seg_cls) }
+        ensures maps {
+            (b : ℕ) → get_elem? result b ≡ some true
+              → (length self.now.xs.now ≡ 1) × ((c : _) → get_elem? self.now.seg_cls b ≡ some c → c.0 ≡ All)
+        }
+    {
+        let mut out = Vec::new();
+        let x = match self.xs { [x] => x, _ => return out };
+        match self.op { 1 | 9 | 10 | 11 | 12 | 13 | 14 | 18 | 19 | 50 => return out, _ => () }
+        for b in 0..self.seg_cls.len() {
+            let undecided = match self.seg_cls[b].0 {
+                SegCls::All => self.col_konst(&self.seed, b).is_none() && self.col_konst(x, b).is_none(),
+                _ => false,
+            };
+            out.push(undecided);
+        }
+        out
+    }
+
+    /// `map_span` on block `b`, where the segments leave it a map.
+    fn block_span(&self, i: usize, b: usize, post: &[(u8, u64)]) -> Option<(&Col<'a>, Span)>
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (c t : _) → result ≡ Some (c, t) → specs.BlockSpan self.now i b post.now c.now t }
+    {
+        match self.seg_cls[b].0 { SegCls::All => {}, _ => return None }
+        let x = match self.xs { [x] => x.ends(b), _ => None };
+        self.map_span(i, post, self.seed.ends(b), x)
+    }
+
+    /// A span's column and the `(c, d)` of a span that answers it as `c·x + d` of that column's words `x`.
+    fn aff_of(&self, col: &Col<'a>, s: Span) -> Option<(Coc<'a>, i64, i64)>
+        ensures { (k c d : _) → result ≡ Some (k, c, d) → specs.Worded col.now k × (s.shape ≡ Aff c d) }
+    {
+        match s.shape {
+            Shape::Aff(c, d) => match col.words() { Some(k) => Some((k, c, d)), None => None },
+            _ => None,
+        }
+    }
+
+    /// A span's column and the `delta` of a span that answers it as that column `+ delta`.
+    fn shift_of(&self, col: &Col<'a>, s: Span) -> Option<(Coc<'a>, i64)>
+        ensures { (k d : _) → result ≡ Some (k, d) → specs.Worded col.now k × (s.shape ≡ Aff (pos 1) d) }
+    {
+        match self.aff_of(col, s) {
+            Some((k, c, d)) => if c == 1 { Some((k, d)) } else { None },
+            None => None,
+        }
+    }
+
+    /// `Col::load` of a folded column through `chain pre`.
+    fn words(&self, c: &Col, lo: usize, out: &mut [u64])
+        requires reads { specs.Reads c.now (lo + length out.old) }
+        ensures { out.new ≡ specs.span (specs.preWord self.now c.now) lo (length out.old) }
+    {
+        c.load(lo, out);
+        chain(self.pre, self.pre_divisors, out);
+    }
+
+    /// `Col::load` of a folded column through `chain pre`, a null row then the word `fill`.
+    fn col(&self, c: &Col, lo: usize, out: &mut [u64])
+        requires reads { specs.Reads c.now (lo + length out.old) }
+        ensures { out.new ≡ specs.span (specs.scanWord self.now c.now) lo (length out.old) }
+    {
+        self.words(c, lo, out);
+        if let Some(k) = self.fill {
+            if c.has_nul() {
+                let mut st = Scr::<u64>::new();
+                let f = st.uninit(out.len());
+                c.nuls(lo, f);
+                put(k, f, out);
+            }
+        }
+    }
+
+    /// `col` of each of `cs`, `nb` words a column.
+    fn others(&self, cs: &[Col], lo: usize, nb: usize, out: &mut [u64])
+        requires reads { specs.All (λ c. specs.Reads c (lo + nb)) cs.now }
+        requires room { length out.old ≡ length cs.now * nb }
+        ensures { out.new ≡ specs.laid (map (specs.scanWord self.now) cs.now) lo nb }
+    {
+        for k in 0..cs.len() {
+            self.col(&cs[k], lo, &mut out[k * nb..k * nb + nb]);
+        }
+    }
+
+    /// `kscanRow` over one block at the op `OP`: the shapes that need no per-row `seg` test (every row a segment, or
+    /// none) and one folded column are loops of their own, so the map shape vectorises.
+    #[inline(always)]
+    fn fold<const OP: u8>(&self, cls: SegCls, g: &Seg, lo: usize, c: u64, out: &mut [u64])
+        requires meant { specs.meant self.now.op ≡ true }
+        requires code { (OP ≡ self.now.op) ⊎ (OP ≡ specs.CAST) }
+        requires block { length out.old ≤ 1024 }
+        requires inside { lo + length out.old ≤ self.now.n }
+        requires few { length self.now.xs.now * 1024 < 2 ^ 63 }
+        requires starts { (i : ℕ) → i < length out.old → specs.begins cls g.now i ≡ specs.scanStarts self.now (lo + i) }
+        ensures {
+            out.new ≡ specs.kscanIn self.now.rev self.now.op c (specs.scanRows self.now lo (length out.old))
+        }
+    {
+        let nb = out.len();
+        let mut ss = Scr::<u64>::new();
+        // the seed is read only at a segment start
+        let none = match cls { SegCls::None => true, _ => false };
+        let sd = ss.uninit(if none { 0 } else { nb });
+        // `null`: the seed is its null flags, not the words
+        if !none {
+            if self.op == NULL { self.seed.nuls(lo, sd) } else { self.col(&self.seed, lo, sd) }
+        }
+        match self.xs {
+            [] => fold_none(self.rev, cls, g, sd, c, out),
+            [x0, rest @ ..] => {
+                self.col(x0, lo, out);
+                if rest.is_empty() {
+                    fold_one::<OP>(self.op, self.rev, cls, g, sd, c, out)
+                } else {
+                    let mut sr = Scr::<u64, 0>::new();
+                    let xr = sr.uninit(rest.len() * nb);
+                    self.others(rest, lo, nb, xr);
+                    fold_many::<OP>(self.op, self.rev, cls, g, sd, xr, rest.len(), c, out)
+                }
+            }
+        }
+    }
+
+    /// The `seg` bits of the `nb` rows from `lo` (block `b` of the writer's grid), the first row the fold reaches
+    /// always a segment start (`kscanRow`'s `0 < i`): row 0, or row `n - 1` under `rev`.
+    fn seg_bits(&self, b: usize, lo: usize, nb: usize) -> Seg
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires block { (0 < nb) × (nb ≤ 1024) × (lo + nb ≤ self.now.n) }
+        ensures {
+            (i : ℕ) → i < 64 * specs.ceil nb 6 → specs.bitOf result i ≡ (ltb i nb && specs.scanStarts self.now (lo + i))
+        }
+    {
+        // without a `seg` every row starts a segment
+        let mut g = match &self.seg { Some(s) => low_bits(s, b, lo, nb), None => [!0; 16] };
+        if nb & 63 != 0 {
+            g[nb >> 6] &= !0 >> (64 - (nb & 63));
+        }
+        if self.rev {
+            if lo + nb == self.n {
+                mark(&mut g, nb - 1, 1);
+            }
+        } else if lo == 0 {
+            mark(&mut g, 0, 1);
+        }
+        g
+    }
+
+    /// `classify_seg` of one block.
+    fn class_of(&self, seg: &Col, b: usize, lo: usize, nb: usize) -> (SegCls, bool)
+        requires seg { self.now.seg ≡ Some seg.now }
+        requires written { specs.AsWritten seg.now self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires block { (0 < nb) × (nb ≤ 1024) × (lo + nb ≤ self.now.n) }
+        ensures { specs.Class (specs.scanStarts self.now) self.now.rev lo nb result }
+    {
+        if let Some(v) = seg.konst(b) {
+            if v & 1 == 1 {
+                return (SegCls::All, true);
+            }
+            let scan_first = if self.rev { lo + nb == self.n } else { lo == 0 };
+            return if scan_first {
+                (if nb == 1 { SegCls::All } else { SegCls::Mixed }, true)
+            } else {
+                (SegCls::None, false)
+            };
+        }
+        let g = self.seg_bits(b, lo, nb);
+        // only words that hold rows are read: `seg_bits` says nothing of the others
+        let (mut none, mut all) = (true, true);
+        for k in 0..nb.div_ceil(64) {
+            none &= g[k] == 0;
+            all &= g[k] == crate::bitblk::live(nb, k);
+        }
+        let first = begins(SegCls::Mixed, &g, if self.rev { nb - 1 } else { 0 });
+        (if all { SegCls::All } else if none { SegCls::None } else { SegCls::Mixed }, first)
+    }
+
+    /// Classify every block's effective `seg` bits once (`SegCls` and whether the fold's entry row starts a segment),
+    /// skipping decoding on constant `seg` blocks.
+    fn classify_seg(&mut self)
+        requires written { (c : _) → self.old.seg ≡ Some c → specs.AsWritten c self.old.n }
+        ensures same { specs.SameScan self.old self.new }
+        ensures carry { self.new.carry ≡ self.old.carry }
+        ensures classes { specs.Classed self.new self.new.seg_cls }
+    {
+        let grid = Grid { n: self.n, lg: DEFAULT_LG };
+        let mut cs = Vec::new();
+        for b in 0..grid.nblk() {
+            let (lo, nb) = grid.span(b);
+            cs.push(match &self.seg { Some(seg) => self.class_of(seg, b, lo, nb), None => (SegCls::All, true) });
+        }
+        self.seg_cls = cs;
+    }
+
+    /// `kscanRow` over the rows of one block from `lo` on, from the carry `c`.
+    fn block(&self, lo: usize, c: u64, out: &mut [u64])
+        requires ready { specs.Foldable self.now }
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires at { lo % 1024 ≡ 0 }
+        requires block { (0 < length out.old) × (length out.old ≤ 1024) × (lo + length out.old ≤ self.now.n) }
+        ensures {
+            out.new ≡ specs.kscanIn self.now.rev self.now.op c (specs.scanRows self.now lo (length out.old))
+        }
+    {
+        let b = lo >> DEFAULT_LG;
+        let cls = self.seg_cls[b].0;
+        let g = match cls { SegCls::Mixed => self.seg_bits(b, lo, out.len()), _ => [0; 16] };
+        by_op!(self.op, OP => self.fold::<OP>(cls, &g, lo, c, out))
+    }
+
+    /// The `j`-th block that the fold walks.
+    fn at(&self, j: usize) -> usize
+        requires { j < length self.now.seg_cls }
+        ensures { result ≡ specs.walk self.now.rev (length self.now.seg_cls) j }
+    {
+        if self.rev { self.seg_cls.len() - 1 - j } else { j }
+    }
+
+    fn next(&self, b: usize) -> Option<usize>
+        requires { b < length self.now.seg_cls }
+        ensures { result ≡ specs.nextOf self.now.rev (length self.now.seg_cls) b }
+    {
+        if self.rev { b.checked_sub(1) } else if b + 1 < self.seg_cls.len() { Some(b + 1) } else { None }
+    }
+
+    /// Whether a column that the scan reads may have a null row.
+    fn any_nul(&self) -> bool
+        ensures { result ≡ false → specs.NoNulls self.now }
+    {
+        if self.seed.has_nul() { return true }
+        for x in self.xs.iter() {
+            if x.has_nul() { return true }
+        }
+        false
+    }
+
+    /// `block` on the null flags: rows `lo .. lo + out.len()` of them folded by `fo` from `c`.
+    fn nul_blk(&self, fo: u8, lo: usize, c: u64, out: &mut [u64])
+        requires meant { specs.meant fo ≡ true }
+        requires ready { specs.Foldable self.now }
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires at { lo % 1024 ≡ 0 }
+        requires block { (0 < length out.old) × (length out.old ≤ 1024) × (lo + length out.old ≤ self.now.n) }
+        requires rows { length out.old ≡ specs.blockRows self.now.n (lo / 1024) }
+        ensures { out.new ≡ specs.kscanIn self.now.rev fo c (specs.span (specs.nulRow self.now) lo (length out.old)) }
+    {
+        let nb = out.len();
+        let b = lo >> DEFAULT_LG;
+        let cls = self.seg_cls[b].0;
+        let g = match cls { SegCls::Mixed => self.seg_bits(b, lo, nb), _ => [0; 16] };
+        let mut ss = Scr::<u64>::new();
+        let sd = ss.uninit(nb);
+        self.seed.nuls(lo, sd);
+        match self.xs {
+            [] => fold_none(self.rev, cls, &g, sd, c, out),
+            [x0, rest @ ..] => {
+                x0.nuls(lo, out);
+                let mut sr = Scr::<u64, 0>::new();
+                let xr = sr.uninit(rest.len() * nb);
+                nul_cols(rest, lo, nb, xr);
+                fold_many::<CAST>(fo, self.rev, cls, &g, sd, xr, rest.len(), c, out)
+            }
+        }
+    }
+
+    /// The answer's null bitmap (`Sink::write_nul`'s): the columns' null flags folded as their words are, by
+    /// `nul_fold`'s op or `first`, so a carried row keeps the flag of the row it carries. Empty where no answer is null.
+    fn nul_bits(&self) -> Vec<u8>
+        requires ready { specs.Foldable self.now }
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        ensures length { (result ≡ []) ⊎ (length result ≡ specs.ceil self.now.n 3) }
+        ensures bits { (i : ℕ) → i < self.now.n → specs.bitIn result i ≡ specs.answersNul self.now i }
+        ensures empty { (result ≡ []) ⊎ ((i : ℕ) × (i < self.now.n) × (specs.answersNul self.now i ≡ true)) }
+    {
+        if !self.any_nul() { return Vec::new() }
+        let fo = match nul_fold(self.op) { Some((o, _)) => o, None => 18 };
+        let mut bits = vec![0u8; self.n.div_ceil(8)];
+        let mut st = Scr::<u64>::new();
+        let tmp = st.uninit(self.n.min(BLK));
+        let (mut c, mut seen) = (0, false);
+        for j in 0..self.seg_cls.len() {
+            let (lo, nb) = Grid { n: self.n, lg: DEFAULT_LG }.span(self.at(j));
+            let v = &mut tmp[..nb];
+            self.nul_blk(fo, lo, c, v);
+            c = v[if self.rev { 0 } else { nb - 1 }];
+            seen |= put_bits(lo, v, &mut bits);
+        }
+        if seen { bits } else { Vec::new() }
+    }
+
+    /// Block `b`'s last row in the fold's order from `c`, where the next block's row continues it (`None` where `seg`
+    /// starts a segment there, the carry then unread).
+    fn moved(&self, b: usize, c: u64, tmp: &mut [u64]) -> Option<u64>
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires block { b < specs.ceil self.now.n 10 }
+        requires room { specs.blockRows self.now.n b ≤ length tmp.old }
+        ensures some { (v : _) → result ≡ Some v → v ≡ specs.blockCarry self.now b c }
+        ensures none { result ≡ None → specs.Unread self.now b }
+        ensures length { length tmp.new ≡ length tmp.old }
+    {
+        let Some(x) = self.next(b) else { return None };
+        if self.seg_cls[x].1 {
+            return None;
+        }
+        let (lo, nb) = Grid { n: self.n, lg: DEFAULT_LG }.span(b);
+        let tmp = &mut tmp[..nb];
+        if let SegCls::None = self.seg_cls[b].0 {
+            if let Some(v) = self.summary(b, nb, c) {
+                return Some(v);
+            }
+            if let Some(v) = self.reduce(lo, c, tmp) {
+                return Some(v);
+            }
+        }
+        self.block(lo, c, tmp);
+        Some(tmp[if self.rev { 0 } else { nb - 1 }])
+    }
+
+    /// The carry's monoid `(e, m)` where the fold's step is an action of one: a block no row of which starts a segment
+    /// moves the carry `c` to `m(c, t)`, `t` the block folded from `e` (`-` moves it by `+` of `e - Σx`); any other
+    /// block sets it, whatever `c` was. `None` where the step is no such action (`div`, a compare, a float op).
+    fn monoid(&self) -> Option<(u64, u8)>
+        ensures { (e m : _) → result ≡ Some (e, m) → specs.Monoid self.now e m }
+    {
+        if self.xs.is_empty() {
+            return Some((0, 18));
+        }
+        match self.op {
+            0 | 1 => Some((0, 0)),
+            2 => Some((1, 2)),
+            5 => Some((i64::MAX.cast_unsigned(), 5)),
+            6 => Some((i64::MIN.cast_unsigned(), 6)),
+            15 => Some((!0, 15)),
+            16 => Some((0, 16)),
+            18 | NULL => Some((0, 18)),
+            _ => None,
+        }
+    }
+
+    /// Each block's carry in, in the fold's order (the blocks walked backwards under `rev`). Where the step is a
+    /// monoid's action, every block's move is found on the pool from `e` (`moved`), and the moves are then composed in
+    /// order, one word a block; otherwise each block is moved from the carry before it, one after the other.
+    fn carried(&self, threads: u32) -> Vec<u64>
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires small { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) self.now.xs.now }
+        ensures { specs.Carries self.now result }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let nblk = self.seg_cls.len();
+        let mut cs = vec![0; nblk];
+        // a segment start takes the seed, so no block can read a carry when they all start segments
+        let mut all = true;
+        for b in 0..nblk {
+            all &= self.seg_cls[b].1;
+        }
+        if all {
+            return cs;
+        }
+        let mut c = 0;
+        let Some((e, m)) = self.monoid() else {
+            let mut st = Scr::<u64>::new();
+            let tmp = st.uninit(self.n.min(BLK));
+            for j in 0..nblk {
+                let b = self.at(j);
+                cs[b] = c;
+                if let Some(t) = self.moved(b, c, tmp) {
+                    c = t;
+                }
+            }
+            return cs;
+        };
+        // the `j`-th block's move as two words: `(1, v)` sets the carry to `v`, `(0, t)` moves it to `m(c, t)`; `(0,
+        // e)` keeps it
+        let mut mv = vec![0; 2 * nblk];
+        pool::run_map(threads, &mut mv, nblk, 2, pool::COST_ARITH, 8 << DEFAULT_LG, &Moving { s: self, e });
+        for j in 0..nblk {
+            cs[self.at(j)] = c;
+            let t = mv[2 * j + 1];
+            c = if mv[2 * j] != 0 { t } else { op_word(m, c, t) };
+        }
+        cs
+    }
+
+    fn carries(&mut self, threads: u32)
+        requires op { (specs.meant self.old.op ≡ true) × (length self.old.xs.now * 1024 < 2 ^ 63) }
+        requires written { specs.ScanWritten self.old }
+        requires small { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) self.old.xs.now }
+        ensures same { specs.SameScan self.old self.new }
+        ensures classes { specs.Classed self.new self.new.seg_cls }
+        ensures carry { specs.Carries self.new self.new.carry }
+        total_if { 2 < this-call.lock_limit }
+    {
+        self.classify_seg();
+        self.carry = self.carried(threads);
+    }
+}
+
+/// The closure of `carried`'s `run_map`.
+#[derive(Drop)]
+struct Moving<'a, 'b> {
+    s: &'b Scan<'a, 'b>,
+    e: u64,
+}
+
+impl Fill<u64> for Moving<'_, '_> {
+    ghost len = { λ it. 2 * specs.ceil it.s.now.n 10 };
+    ghost units = { λ it. specs.ceil it.s.now.n 10 };
+    ghost start = { λ it j. j * 2 };
+    ghost ready = {
+        λ it. specs.Foldable it.s.now × specs.ScanWritten it.s.now
+    };
+    ghost done = { λ it i x. specs.Move it.s.now it.e i x };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [u64]) {
+        let s = self.s;
+        let mut st = Scr::<u64>::new();
+        let tmp = st.uninit(s.n.min(BLK));
+        for j in lo..hi {
+            let b = s.at(j);
+            let sets = match s.seg_cls[b].0 { SegCls::None => 0, _ => 1 };
+            let (set, t) = match s.moved(b, self.e, tmp) { Some(t) => (sets, t), None => (0, self.e) };
+            out[2 * (j - lo)] = set;
+            out[2 * (j - lo) + 1] = t;
+        }
+    }
+}
+
+/// `Op.factor` (Rel/Kernel/Scan.lean): the `c` of a step that is `x ↦ c·x + d` on every word, `acc` as `span`'s.
+fn factor(op: u8, acc: bool, k: u64) -> Option<i128>
+    ensures {
+        (c : ℤ) → result ≡ Some c → specs.Slope op acc k c × (neg_ℤ (pos (2 ^ 63)) ≤ℤ c) × (c <ℤ pos (2 ^ 63))
+    }
+{
+    match (op, acc) {
+        (0, _) | (1, true) | (18, true) | (19, false) => Some(1),
+        (1, false) | (7, false) => Some(-1),
+        (2, _) => Some(k.cast_signed() as i128),
+        _ => None,
+    }
+}
+
+/// The `c` of a chain whose every step is `x ↦ c·x + d`. An overflow past `i128` is a factor past `2^63`, which no step
+/// admits.
+fn chain_factor(steps: &[(u8, u64)]) -> Option<i128>
+    ensures { (c : ℤ) → result ≡ Some c → specs.Linear (specs.chainAll steps.now) c }
+{
+    let mut a = 1i128;
+    for &(o, k) in steps {
+        let Some(f) = factor(o, false, k) else { return None };
+        let Some(p) = a.checked_mul(f) else { return None };
+        a = p;
+    }
+    Some(a)
+}
+
+/// The step of the blocks behind a column, 1 where it has none.
+fn step_of(c: &Col) -> u64
+    ensures { result ≡ specs.stepOf c.now }
+{
+    let Col::One(Raw::Blk(bl, _, _)) = *c else { return 1 };
+    let Src::For(c) = bl.src else { return 1 };
+    c.meta.step
+}
+
+/// The operand of a map whose words the answers follow, the other one the same word on every row: its number, the factor
+/// of the main step and the step of its blocks.
+fn step_src(r: &Scan) -> Option<(usize, i128, u64)>
+    requires written { specs.All (λ c. specs.AsWritten c r.now.n) (r.now.seed ∷ r.now.xs.now) }
+    ensures { (i : ℕ) (f : ℤ) (k : ℕ) → result ≡ Some (i, f, k) → specs.MapsBy r.now i f k }
+{
+    match r.xs {
+        [] => Some((0, 1, step_of(&r.seed))),
+        [x] => match r.one(x) {
+            Some(k) => match factor(r.op, true, k) { Some(f) => Some((0, f, step_of(&r.seed))), None => None },
+            None => {
+                let Some(k) = r.one(&r.seed) else { return None };
+                match factor(r.op, false, k) { Some(f) => Some((1, f, step_of(x))), None => None }
+            }
+        },
+        _ => None,
+    }
+}
+
+/// `Kernel.kscanStep` up to its divisibility test, which the writer makes: the source operand and the step `c·s` a map
+/// `x ↦ c·x + d` of it answers at; `None` where the step is 1.
+fn step_cand(r: &Scan, post: &[(u8, u64)], t: u8, stream: bool) -> Option<(usize, u64)>
+    requires written { specs.All (λ c. specs.AsWritten c r.now.n) (r.now.seed ∷ r.now.xs.now) }
+    ensures { (i k : ℕ) → result ≡ Some (i, k) → specs.StepsBy r.now post.now i k }
+{
+    if r.seg.is_some() || stream || r.fill.is_some() || t == QT_BOOLEAN {
+        return None;
+    }
+    let Some((i, f, s)) = step_src(r) else { return None };
+    let Some(a) = chain_factor(r.pre) else { return None };
+    let Some(b) = chain_factor(post) else { return None };
+    let Some(af) = a.checked_mul(f) else { return None };
+    let Some(c) = af.checked_mul(b) else { return None };
+    let Some(k) = c.checked_mul(s as i128) else { return None };
+    if c >= 1 && k >= 2 && k < 1i128 << 63 { Some((i, k as u64)) } else { None }
+}
+
+/// Whether every word lies a multiple of `step` from the first, as `i64`s.
+fn on_step(o: &[u64], step: u64) -> bool
+    requires { 0 < step }
+    ensures on { result ≡ true → (lo : ℕ) → specs.OnStep false step [] lo (specs.words (signed 64) o.now) }
+    ensures off { result ≡ false → ¬ (step ≡ 1) }
+{
+    if step == 1 || o.is_empty() {
+        return true;
+    }
+    let f = o[0];
+    for i in 1..o.len() {
+        let v = o[i];
+        let d = if v.cast_signed() < f.cast_signed() { f.wrapping_sub(v) } else { v.wrapping_sub(f) };
+        if d % step != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// An answer that owns its blocks' ends and sums, and reads its offsets, widths and residuals where its source holds them.
+#[derive(Drop)]
+pub struct Shared<'a> {
+    base: Vec<i64>,
+    maxv: Vec<i64>,
+    bsum: Vec<i64>,
+    off: &'a [u64],
+    width: &'a [u8],
+    pack: &'a [u8],
+    step: u64,
+    n: usize,
+    ghost shape: { specs.Shape (specs.col base maxv off.now bsum width.now step 10 n (length base) (length base) []) },
+    ghost inside: { specs.AllInside (specs.col base maxv off.now bsum width.now step 10 n (length base) (length base) pack.now) },
+}
+
+impl Shared<'_> {
+    /// The column as every reader takes it.
+    pub fn coc<'s>(&'s self) -> Coc<'s>
+        ensures { specs.of result ≡ specs.ofShared self.now }
+    {
+        let nblk = self.base.len();
+        let meta = Meta {
+            base: self.base.as_slice(),
+            maxv: self.maxv.as_slice(),
+            off: self.off,
+            bsum: self.bsum.as_slice(),
+            width: self.width,
+            step: self.step,
+            lg: DEFAULT_LG,
+            n: self.n,
+            nblk,
+            mblk: nblk,
+        };
+        Coc { meta, pack: self.pack }
+    }
+}
+
+/// What `kscan` writes. The crate's `fin` and `off`, cells that its producer sets on the way, have no counterpart: the
+/// last row is read off the answer, and a block with a word off the step is refused.
+#[derive(Clone, Copy)]
+struct ScanProd<'a, 'b> {
+    r: &'b Scan<'a, 'b>,
+    post: &'b [(u8, u64)],
+    post_divisors: &'b [ChainDivisor],
+    low: u64,
+    has_nul: bool,
+    /// the answer's step; `kscan` writes again at 1 where a block refuses it
+    step: u64,
+    /// block `b` has no metadata-only answer (`Scan::varies`), so every probe declines it at one read
+    varies: &'b [bool],
+    /// the answer is written at the widths of the operands' envelopes (`bound`)
+    env: bool,
+    ghost ready: { specs.Foldable r.now },
+    ghost written: { specs.ScanWritten r.now },
+    ghost small: { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) (r.now.seed ∷ r.now.xs.now) },
+    ghost carried: { specs.Carries r.now r.now.carry },
+    ghost meant: { specs.AllMeant post.now },
+    ghost prepared: { post_divisors.now ≡ specs.preparedAll post.now },
+    ghost cuts: { (low ≡ 1) ⊎ (low ≡ 2 ^ 64 - 1) },
+    ghost steps: { 0 < step },
+    // `x * y` with every row a segment, no chain, and no cut
+    ghost product: {
+        env ≡ true → (r.now.op ≡ 2) × (r.now.seg ≡ None) × (r.now.pre.now ≡ []) × (post.now ≡ []) × (low ≡ 2 ^ 64 - 1)
+    },
+}
+
+impl ScanProd<'_, '_> {
+    /// The answer words of block `b`, the rows from `lo`, into `o`: whether they lie on the step.
+    fn rows(&self, b: usize, lo: usize, o: &mut [u64]) -> bool
+        requires at { lo ≡ b * 1024 }
+        requires block { (lo < self.now.r.now.n) × (length o.old ≡ specs.blockRows self.now.r.now.n b) }
+        ensures rows { o.new ≡ specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b }
+        ensures step { result ≡ true → specs.OnStep false self.now.step [] lo (specs.words (signed 64) o.new) }
+        ensures off { result ≡ false → ¬ (self.now.step ≡ 1) }
+    {
+        let r = self.r;
+        let mut w64 = [0u64; BLK / 64];
+        // a compare against a constant block: the compare kernel's bits, each a row's word
+        let told = if r.op >= 9 && r.op <= 14 {
+            let mut st = Scr::<u8, 8192>::new();
+            r.cmp_blk(b, o.len(), w64.as_mut_slice(), st.uninit((o.len() + 7) / 8 * 64))
+        } else {
+            false
+        };
+        if told {
+            cmp_words(&w64, o);
+        } else {
+            r.block(lo, r.carry[b], o);
+        }
+        // `post` maps the answer words, never the carry that `r.block` folds from
+        chain(self.post, self.post_divisors, o);
+        cut(self.low, o);
+        on_step(o, self.step)
+    }
+
+    /// The one number of block `b` where the ends of operand `i` meet through the whole map.
+    fn point(&self, i: usize, b: usize) -> Option<u64>
+        requires { b * 1024 < self.now.r.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.Pointed self.now.r.now b self.now.post.now (λ _. v) }
+    {
+        let Some((_, s)) = self.r.block_span(i, b, self.post) else { return None };
+        if s.lo == s.hi { Some(s.lo.cast_unsigned()) } else { None }
+    }
+
+    /// Block `b`'s one answer word where metadata prove that every row holds it.
+    fn word(&self, b: usize) -> Option<u64>
+        requires { b * 1024 < self.now.r.now.n }
+        ensures {
+            (v : _) → result ≡ Some v
+              → specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b
+                ≡ specs.span (λ _. v) 0 (specs.blockRows self.now.r.now.n b)
+        }
+    {
+        if self.has_nul || (b < self.varies.len() && self.varies[b]) { return None }
+        if let Some(w) = self.r.konst_blk(b) {
+            let mut o = [w];
+            chain(self.post, self.post_divisors, o.as_mut_slice());
+            return Some(o[0] & self.low);
+        }
+        if let Some(v) = self.point(0, b) { return Some(v & self.low) }
+        match self.point(1, b) {
+            Some(v) => Some(v & self.low),
+            None => None,
+        }
+    }
+
+    /// Whether block `b`'s answers may be a map of a column's own words.
+    fn whole(&self, b: usize) -> bool
+        ensures { result ≡ true → self.now.low ≡ 2 ^ 64 - 1 }
+    {
+        self.low == u64::MAX && !self.has_nul && !(b < self.varies.len() && self.varies[b])
+    }
+
+    /// Block `b` as operand `i`'s, each word more by a number, where it may be moved as it stands.
+    fn shift_of(&self, i: usize, b: usize) -> Option<(Coc<'_>, usize, i64)>
+        requires whole { self.now.low ≡ 2 ^ 64 - 1 }
+        requires block { b * 1024 < self.now.r.now.n }
+        ensures {
+            (c : _) (pb : ℕ) (delta : ℤ) → result ≡ Some (c, pb, delta)
+              → specs.Moved c pb delta
+                  (specs.words (signed 64) (specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
+                × specs.OnStep false self.now.step [] (b * 1024)
+                    (specs.words (signed 64) (specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
+        }
+    {
+        let Some((col, s)) = self.r.block_span(i, b, self.post) else { return None };
+        let Some((c, d)) = self.r.shift_of(col, s) else { return None };
+        if c.meta.step == self.step && shiftable::<u64>(&c, b, b, self.r.n, d) { Some((c, b, d)) } else { None }
+    }
+
+    /// Block `b` as operand `i`'s, each word times a number and more by another; 0 is `konst`'s and 1 `shift`'s.
+    fn scale_of(&self, i: usize, b: usize) -> Option<ScaledBlock<'_>>
+        requires whole { self.now.low ≡ 2 ^ 64 - 1 }
+        requires block { b * 1024 < self.now.r.now.n }
+        ensures {
+            (s : _) → result ≡ Some s
+              → specs.ScaledTo s b
+                  (specs.words (signed 64) (specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
+        }
+    {
+        let Some(src) = self.source(i) else { return None };
+        let Some(s) = self.mapped(i, b, src) else { return None };
+        if s.c == 0 || s.c == 1 { None } else { Some(s) }
+    }
+}
+
+impl<'a> ScanProd<'a, '_> {
+    /// The words of operand `i` (0 the seed, 1 the one folded column) where an encoded column holds them.
+    fn source(&self, i: usize) -> Option<Coc<'a>>
+        ensures {
+            (k : _) → result ≡ Some k
+              → (b : ℕ) (c t : _) → specs.BlockSpan self.now.r.now i b self.now.post.now c t → specs.Worded c k
+        }
+    {
+        if i == 0 { return self.r.seed.words() }
+        let [x] = self.r.xs else { return None };
+        x.words()
+    }
+
+    /// Block `b` as that of operand `i`'s words `src`, each times a number and more by another.
+    fn mapped(&self, i: usize, b: usize, src: Coc<'a>) -> Option<ScaledBlock<'a>>
+        requires whole { self.now.low ≡ 2 ^ 64 - 1 }
+        requires block { b * 1024 < self.now.r.now.n }
+        requires source { (c t : _) → specs.BlockSpan self.now.r.now i b self.now.post.now c t → specs.Worded c src }
+        ensures {
+            (s : _) → result ≡ Some s
+              → (s.src ≡ src)
+                × (pos 0 ≤ℤ s.c → unsigned 64 s.min ≡ specs.image s.c s.d (unsigned 64 (specs.baseAt (specs.of src) b)))
+                × specs.ScaledTo s b
+                    (specs.words (signed 64) (specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
+        }
+    {
+        let Some((_, s)) = self.r.block_span(i, b, self.post) else { return None };
+        let Shape::Aff(c, d) = s.shape else { return None };
+        if movable::<u64>(&src, b, b, self.r.n) { Some(ScaledBlock { src, c, d, min: s.lo, max: s.hi }) } else { None }
+    }
+
+    /// The whole answer as operand `i`'s column times one number, each block then more by its own: new metadata over the
+    /// residuals as they lie. None where a block is no such map, or one at another step than the answer's; and where `no_min`
+    /// forbids the word that a block's minimum is, so that the `Sink` names the row.
+    fn share(&self, i: usize, no_min: bool) -> Option<Shared<'a>>
+        ensures stored {
+            (c : _) → result ≡ Some c
+              → specs.Stored false (2 ^ 63) []
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) (specs.ofShared c)
+        }
+        ensures clean {
+            (c : _) → result ≡ Some c → no_min ≡ true
+              → specs.Without [] (2 ^ 63) 0
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low))
+        }
+    {
+        let n = self.r.n;
+        let nblk = n.div_ceil(BLK);
+        let Some(src) = self.source(i) else { return None };
+        let m = src.meta;
+        if self.low != u64::MAX || self.step >= 1 << 63 { return None }
+        if m.lg != DEFAULT_LG || m.n != n || m.nblk != nblk || m.mblk != nblk {
+            return None;
+        }
+        let (mut base, mut maxv, mut bsum) = (Vec::new(), Vec::new(), Vec::new());
+        for b in 0..nblk {
+            let Some(s) = self.mapped(i, b, src) else { return None };
+            if s.c < 1 { return None }
+            let Some(k) = s.c.cast_unsigned().checked_mul(m.step) else { return None };
+            if k != self.step || (no_min && s.min == i64::MIN) { return None }
+            base.push(s.min);
+            maxv.push(s.max);
+            bsum.push(s.sum(b, (n - b * BLK).min(BLK)));
+        }
+        Some(Shared { base, maxv, bsum, off: m.off, width: m.width, pack: src.pack, step: self.step, n })
+    }
+
+    /// The whole answer over a source's own residuals, where `share` finds one.
+    fn try_share_shift(&self, no_min: bool) -> Option<Shared<'a>>
+        ensures stored {
+            (c : _) → result ≡ Some c
+              → specs.Stored false (2 ^ 63) []
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) (specs.ofShared c)
+        }
+        ensures clean {
+            (c : _) → result ≡ Some c → no_min ≡ true
+              → specs.Without [] (2 ^ 63) 0
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low))
+        }
+    {
+        match self.share(0, no_min) {
+            Some(c) => Some(c),
+            None => self.share(1, no_min),
+        }
+    }
+}
+
+impl Producer<u64> for ScanProd<'_, '_> {
+    ghost rows = { λ p. specs.answers p.r.now p.post.now p.low };
+    ghost refused = { λ p. ¬ (p.step ≡ 1) };
+    ghost held = {
+        λ p b. specs.OnStep false p.step [] (b * 1024)
+          (specs.words (signed 64) (specs.blockOf (specs.answers p.r.now p.post.now p.low) b))
+    };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [u64]) -> Option<&'s [u64]> {
+        if self.rows(b, lo, &mut buf[..nb]) { Some(&buf[..nb]) } else { None }
+    }
+
+    fn shift<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize, i64)> {
+        if !self.whole(b) { return None }
+        match self.shift_of(0, b) {
+            Some(m) => Some(m),
+            None => self.shift_of(1, b),
+        }
+    }
+
+    // The writer asks at step 1 alone. The crate also asks whether the block sums are the column's own rows': here they always are.
+    fn scale<'s>(&'s self, b: usize) -> Option<ScaledBlock<'s>> {
+        if self.step != 1 || !self.whole(b) { return None }
+        match self.scale_of(0, b) {
+            Some(s) => Some(s),
+            None => self.scale_of(1, b),
+        }
+    }
+
+    fn konst(&self, b: usize) -> Option<u64> {
+        self.word(b)
+    }
+
+    /// The product's envelope from the operands' block ends: the least and the greatest of the four corner products, none where
+    /// one overflows `i64` (then the whole answer is written exactly).
+    fn bound(&self, b: usize) -> Option<(i64, i64)> {
+        let r = self.r;
+        if !self.env || self.step != 1 { return None }
+        let [x] = r.xs else { return None };
+        let ((a, c), (d, e)) = (r.seed.ends(b)?, x.ends(b)?);
+        let (ad, ae, cd, ce) = (a.checked_mul(d)?, a.checked_mul(e)?, c.checked_mul(d)?, c.checked_mul(e)?);
+        Some((ad.min(ae).min(cd.min(ce)), ad.max(ae).max(cd.max(ce))))
+    }
+
+    // The crate tests the step on no block that a bitmap answers; here 0 and 1 stand only on step 1.
+    fn bits(&self, b: usize, lo: usize, nb: usize, bits: &mut [u64]) -> bool {
+        let r = self.r;
+        if self.has_nul || self.step != 1 || !self.post.is_empty() || r.op < 9 || r.op > 14 { return false }
+        let mut st = Scr::<u8, 8192>::new();
+        r.cmp_blk(b, nb, bits, st.uninit((nb + 7) / 8 * 64))
+    }
+}
+
+/// What `kscan` answers with: the column written, or new metadata over a source's own residuals.
+#[derive(Drop)]
+pub enum Answer<'a> {
+    Written(Enc),
+    Shared(Shared<'a>),
+}
+
+/// Why `kscan` has no answer.
+#[derive(Clone, Copy)]
+pub enum ScanErr {
+    /// `rdiv` or `rmod` over folded columns, or a chain step that fails at some word (`div`, `mod`, `rdiv`/`rmod` by 0).
+    Fails,
+    /// An op without a meaning here (24, 30 to 37).
+    Op(u8),
+    /// A column that holds no raw elements at its type, not this many.
+    Raw(usize),
+    /// The row counts of the sources are not this one, or do not add up to it.
+    Rows(usize),
+    /// A null, which names no row.
+    Null(usize),
+    /// No column, where the first is the seed; or so many that a block of their rows passes 2^63 words.
+    Cols(usize),
+    /// What a division by 0 in a folded column says.
+    Zero(&'static str),
+    /// An answer type without a fixed width.
+    Width(u8),
+    Sink(SinkErr),
+}
+
+/// Whether the op has a meaning here.
+fn known(op: u8) -> bool
+    ensures { result ≡ specs.meant op }
+{
+    !(op == 24 || (op >= 30 && op <= 37))
+}
+
+/// `rawAll t n e` (Rel/Kernel/Scan.lean): `e` read as `Enc.raw t n`, whose every arm holds `n` words but the `#[]` ones,
+/// which are the refusal unless `n = 0`. `Col::of` is the match's first two arms.
+pub fn raw_all<'a>(t: u8, n: usize, e: Src<'a, u64>) -> Result<Raw<'a>, ScanErr>
+    ensures reads { (c : _) → result ≡ Ok c → specs.ReadsAs t n e c }
+    ensures small { (c : _) → result ≡ Ok c → (i : ℕ) → specs.rowAt c i < 2 ^ 64 }
+    ensures past { (c : _) → result ≡ Ok c → (i : ℕ) → n ≤ i → specs.rowNul c i ≡ false }
+    ensures written { (c : _) → result ≡ Ok c → specs.SrcWritten n e → specs.AsWritten (types.One c) n }
+    ensures refused { (r : _) → result ≡ Err r → (r ≡ types.Raw n) × (0 < n) × ¬ (specs.HasRaw t n e) }
+{
+    match (e, qtype_width(t)) {
+        (Src::For(c), Some(w)) if c.meta.n == n => {
+            Ok(Raw::Blk(Blocks::new(e, n), w, if t == QT_BOOLEAN { 1 } else { !0 }))
+        }
+        // `pos` is `raw`'s at `i64` (type 4) only: the loop index
+        (Src::Pos, _) if t == 4 => Ok(Raw::Blk(Blocks::new(e, n), 8, !0)),
+        _ if n == 0 => Ok(Raw::Dense(&[], 8)),
+        _ => Err(ScanErr::Raw(n)),
+    }
+}
+
+/// `bits` with the bit `j` appended, `j` bits before it.
+fn push_bit(bits: &mut Vec<u8>, j: usize, v: bool)
+    requires long { length bits.old ≡ specs.ceil j 3 }
+    ensures long { length bits.new ≡ specs.ceil (j + 1) 3 }
+    ensures bits { (i : ℕ) → specs.bitIn bits.new i ≡ (specs.bitIn bits.old i || (eqb i j && v)) }
+{
+    if j & 7 == 0 {
+        bits.push(0);
+    }
+    bits[j >> 3] |= (v as u8) << (j & 7);
+}
+
+/// The bits of the first `nw` words of `g`, each one place lower: bit `i` is bit `i + 1` of `g`, and the last bit is 0.
+fn lowered(g: &Seg, nw: usize) -> Seg
+    requires { nw ≤ 16 }
+    ensures {
+        (i : ℕ) → i < 64 * nw → specs.bitOf result i ≡ (ltb (i + 1) (64 * nw) && specs.bitOf g.now (i + 1))
+    }
+{
+    let mut k = [0; 16];
+    for w in 0..nw {
+        k[w] = g[w] >> 1 | if w + 1 < nw { g[w + 1] << 63 } else { 0 };
+    }
+    k
+}
+
+/// The bits of the first `nw` words of `g`, each one place higher: bit `i + 1` is bit `i` of `g`, and bit 0 is 0.
+fn raised(g: &Seg, nw: usize) -> Seg
+    requires { nw ≤ 16 }
+    ensures { (i : ℕ) → i < 64 * nw → specs.bitOf result i ≡ (not (eqb i 0) && specs.bitOf g.now (i - 1)) }
+{
+    let mut k = [0; 16];
+    for w in 0..nw {
+        k[w] = g[w] << 1 | if w > 0 { g[w - 1] >> 63 } else { 0 };
+    }
+    k
+}
+
+/// Whether no bit of `k` is set.
+fn blank(k: &Seg) -> bool
+    ensures { result ≡ true → (i : ℕ) → specs.bitOf k.now i ≡ false }
+{
+    for w in 0..16 {
+        if k[w] != 0 { return false }
+    }
+    true
+}
+
+impl Scan<'_, '_> {
+    /// Whether the last row that the fold reaches in block `b` ends a segment: its neighbour is the row that the fold
+    /// enters the next block by, whose bit `seg_cls` holds.
+    fn edge_ends(&self, b: usize, lo: usize, nb: usize) -> bool
+        requires classes { specs.Classed self.now self.now.seg_cls }
+        requires at { lo ≡ b * 1024 }
+        requires block { (lo < self.now.n) × (nb ≡ specs.blockRows self.now.n b) }
+        ensures { result ≡ specs.rowEnds self.now (lo + cond self.now.rev 0 (nb - 1)) }
+    {
+        if self.rev { lo == 0 || self.seg_cls[b - 1].1 } else { lo + nb == self.n || self.seg_cls[b + 1].1 }
+    }
+
+    /// The rows of block `b` that end a segment: the row after each (before it under `rev`) starts one, or there is none.
+    fn kept(&self, b: usize, lo: usize, nb: usize) -> Seg
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires classes { specs.Classed self.now self.now.seg_cls }
+        requires at { lo ≡ b * 1024 }
+        requires block { (lo < self.now.n) × (nb ≡ specs.blockRows self.now.n b) }
+        ensures { specs.Flags (λ i. specs.rowEnds self.now (lo + i)) nb result }
+    {
+        let edge = self.edge_ends(b, lo, nb);
+        // where no row starts a segment only the edge row can end one: no row walked, so a fold of one segment reads
+        // headers only
+        let none = match self.seg_cls[b].0 { SegCls::None => true, _ => false };
+        if none && !edge {
+            return [0; 16];
+        }
+        let g = self.seg_bits(b, lo, nb);
+        let nw = nb.div_ceil(64);
+        let mut k = if self.rev { raised(&g, nw) } else { lowered(&g, nw) };
+        if nb & 63 != 0 {
+            k[nb >> 6] &= !0 >> (64 - (nb & 63));
+        }
+        if edge {
+            mark(&mut k, if self.rev { 0 } else { nb - 1 }, 1);
+        }
+        k
+    }
+}
+
+impl ScanProd<'_, '_> {
+    /// The rows of one block that `k` marks, after those of the blocks before it.
+    fn keep(&self, k: &Seg, lo: usize, o: &[u64], nul: &[u8], words: &mut Vec<u64>, bits: &mut Vec<u8>)
+        requires flags { specs.Flags (λ i. specs.rowEnds self.now.r.now (lo + i)) (length o.now) k.now }
+        requires block { (length o.now ≤ 1024) × (lo + length o.now ≤ self.now.r.now.n) }
+        requires rows {
+            (i : ℕ) → i < length o.now
+              → specs.nth 0 o.now i
+                ≡ specs.nth 0 (specs.answers self.now.r.now self.now.post.now self.now.low) (lo + i)
+        }
+        requires nulls { (nul.now ≡ []) ⊎ (length nul.now ≡ specs.ceil self.now.r.now.n 3) }
+        requires before { specs.KeptTo self.now nul.now lo words.old bits.old }
+        ensures { specs.KeptTo self.now nul.now (lo + length o.now) words.new bits.new }
+    {
+        for i in 0..o.len() {
+            if k[i >> 6] >> (i & 63) & 1 == 1 {
+                if !nul.is_empty() {
+                    push_bit(bits, words.len(), nul[(lo + i) >> 3] >> ((lo + i) & 7) & 1 == 1);
+                }
+                words.push(o[i]);
+            }
+        }
+    }
+
+    /// The answer words of the rows that end a segment, and their null bits, none where `nul` is empty. Only the blocks
+    /// holding such a row are folded, from their carry.
+    fn kept_rows(&self, nul: &[u8]) -> (Vec<u64>, Vec<u8>)
+        requires nulls { (nul.now ≡ []) ⊎ (length nul.now ≡ specs.ceil self.now.r.now.n 3) }
+        ensures { specs.KeptTo self.now nul.now self.now.r.now.n result.0 result.1 }
+    {
+        let r = self.r;
+        let g = Grid { n: r.n, lg: DEFAULT_LG };
+        let (mut words, mut bits) = (Vec::new(), Vec::new());
+        let mut st = Scr::<u64>::new();
+        for b in 0..g.nblk() {
+            let (lo, nb) = g.span(b);
+            let k = r.kept(b, lo, nb);
+            if blank(&k) {
+                continue;
+            }
+            let o = st.uninit(nb);
+            // the words are the answers whether or not they lie on the step
+            self.rows(b, lo, o);
+            self.keep(&k, lo, o, nul, &mut words, &mut bits);
+        }
+        (words, bits)
+    }
+
+    /// The answer's column, its null rows the set bits of `nul`.
+    fn write(&self, nul: &[u8], no_min: bool, threads: u32) -> Result<Enc, SinkErr>
+        requires step { (self.now.step ≡ 1) ⊎ (nul.now ≡ []) }
+        ensures stored {
+            (c : _) → result ≡ Ok c
+              → specs.Stored false (2 ^ 63) nul.now
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) (specs.ofEnc c)
+        }
+        ensures clean {
+            (c : _) → result ≡ Ok c → no_min ≡ true
+              → specs.Without nul.now (2 ^ 63) 0
+                (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low))
+        }
+        ensures first {
+            (h : _) → result ≡ Err (types.Row h)
+              → (no_min ≡ true)
+                × specs.FirstWith nul.now (2 ^ 63) 0
+                  (specs.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) h.row
+        }
+        ensures refused { result ≡ Err types.Producer → ¬ (self.now.step ≡ 1) }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let s = Sink::new(self.r.n)?.on(threads).step(self.step)?;
+        (if no_min { s.no_min("kscan") } else { s }).answer_nul(self, nul)
+    }
+
+    /// The answer: the words of the rows that end a segment (`ends`) or of all, their null rows the set bits of `nul`.
+    fn answer(&self, ends: bool, nul: &[u8], no_min: bool, threads: u32) -> Result<Enc, SinkErr>
+        requires nulls { (nul.now ≡ []) ⊎ (length nul.now ≡ specs.ceil self.now.r.now.n 3) }
+        requires step { (self.now.step ≡ 1) ⊎ (nul.now ≡ []) }
+        ensures holds {
+            (c : _) → result ≡ Ok c
+              → specs.Holding self.now.r.now self.now.post.now self.now.low (specs.rowsAsked ends self.now.r.now)
+                (specs.bitIn nul.now) no_min (specs.ofEnc c)
+        }
+        ensures first {
+            (h : _) → result ≡ Err (types.Row h)
+              → specs.HeldAt self.now.r.now self.now.post.now self.now.low (specs.rowsAsked ends self.now.r.now)
+                (specs.bitIn nul.now) no_min h.row
+        }
+        ensures whole { ¬ (result ≡ Err types.Producer) }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if ends {
+            let (words, bits) = self.kept_rows(nul);
+            let s = Sink::new(words.len())?.on(threads);
+            return (if no_min { s.no_min("kscan") } else { s }).answer_nul(&Blocks::dense(&words), &bits);
+        }
+        match self.write(nul, no_min, threads) {
+            // a block's words lie off the step: the answer is written again at 1
+            Err(SinkErr::Producer) => ScanProd {
+                r: self.r,
+                post: self.post,
+                post_divisors: self.post_divisors,
+                low: self.low,
+                has_nul: self.has_nul,
+                step: 1,
+                varies: self.varies,
+                env: self.env,
+            }
+            .write(nul, no_min, threads),
+            w => w,
+        }
+    }
+
+    /// The answer word of the row that the fold ends at, cut to `keep`; none where there is no row.
+    fn last(&self, keep: u64) -> Option<u64>
+        ensures none { self.now.r.now.n ≡ 0 → result ≡ None }
+        ensures some {
+            0 < self.now.r.now.n
+              → result
+                ≡ Some
+                  (bit_and
+                    (specs.nth 0 (specs.answers self.now.r.now self.now.post.now self.now.low)
+                      (specs.lastRow self.now.r.now.rev self.now.r.now.n))
+                    keep)
+        }
+    {
+        let r = self.r;
+        if r.n == 0 {
+            return None;
+        }
+        let i = if r.rev { 0 } else { r.n - 1 };
+        let (lo, nb) = Grid { n: r.n, lg: DEFAULT_LG }.span(i >> DEFAULT_LG);
+        let mut st = Scr::<u64>::new();
+        let o = st.uninit(nb);
+        // the words are the answers whether or not they lie on the step
+        self.rows(i >> DEFAULT_LG, lo, o);
+        Some(o[i - lo] & keep)
+    }
+}
+
+/// The first step whose op has no meaning here.
+fn unmeant(steps: &[(u8, u64)]) -> Option<u8>
+    ensures some { (o : ℕ) → result ≡ Some o → (specs.meant o ≡ false) × (c : ℕ) × specs.StepOf steps.now (o, c) }
+    ensures none { result ≡ None → specs.AllMeant steps.now }
+{
+    for i in 0..steps.len() {
+        if !known(steps[i].0) {
+            return Some(steps[i].0);
+        }
+    }
+    None
+}
+
+/// Whether some step fails at some word.
+fn chain_fails(steps: &[(u8, u64)]) -> bool
+    ensures some { result ≡ true → specs.CanFail steps.now }
+    ensures none { result ≡ false → specs.NeverFails steps.now }
+{
+    for i in 0..steps.len() {
+        if step_fails(steps[i].0, steps[i].1) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `kscan`'s first refusals, over `k` sources: a step that fails, and an op without a meaning.
+fn checked(op: u8, n: usize, k: usize, pre: &[(u8, u64)], post: &[(u8, u64)]) -> Result<(), ScanErr>
+    ensures meant {
+        result ≡ Ok tt → (specs.meant op ≡ true) × specs.AllMeant pre.now × specs.AllMeant post.now
+    }
+    ensures safe {
+        result ≡ Ok tt → 0 < n
+          → (specs.Divides op → k ≤ 1) × specs.NeverFails pre.now × specs.NeverFails post.now
+    }
+    ensures refused {
+        (e : _) → result ≡ Err e
+          → ((e ≡ types.Fails) × specs.FailsFor op n k pre.now post.now)
+            ⊎ ((o : ℕ) × (e ≡ types.Op o) × specs.Unmeant op pre.now post.now o)
+    }
+{
+    if n != 0 && ((reads_divisor(op) && k > 1) || chain_fails(pre) || chain_fails(post)) {
+        return Err(ScanErr::Fails);
+    }
+    if !known(op) {
+        return Err(ScanErr::Op(op));
+    }
+    if let Some(o) = unmeant(pre) {
+        return Err(ScanErr::Op(o));
+    }
+    match unmeant(post) {
+        Some(o) => Err(ScanErr::Op(o)),
+        None => Ok(()),
+    }
+}
+
+/// The sources read at the type `s`.
+fn columns<'a>(s: u8, es: &[(usize, Src<'a, u64>)]) -> Result<Vec<Raw<'a>>, ScanErr>
+    ensures reads { (cs : _) → result ≡ Ok cs → (length cs ≡ length es.now) × specs.ReadEach s es.now cs }
+    ensures refused {
+        (r : _) → result ≡ Err r
+          → (k m : ℕ) × (e : _) × (get_elem? es.now k ≡ some (m, e)) × (r ≡ types.Raw m) × (0 < m) × ¬ (specs.HasRaw s m e)
+    }
+{
+    let mut cs = Vec::new();
+    for k in 0..es.len() {
+        let (m, e) = es[k];
+        cs.push(raw_all(s, m, e)?);
+    }
+    Ok(cs)
+}
+
+/// The sources end to end, where they hold `n` rows in all.
+fn joined<'a>(es: &[(usize, Src<'a, u64>)], cs: &[Raw<'a>], n: usize) -> Result<Vec<(usize, usize, Raw<'a>)>, ScanErr>
+    requires { length cs.now ≡ length es.now }
+    ensures joined { (segs : _) → result ≡ Ok segs → (segs ≡ specs.joinedAt 0 es.now cs.now) × (specs.rowsIn es.now ≡ n) }
+    ensures refused { (e : _) → result ≡ Err e → (e ≡ types.Rows n) × ¬ (specs.rowsIn es.now ≡ n) }
+{
+    let mut segs = Vec::new();
+    let mut a = 0;
+    for k in 0..es.len() {
+        let m = es[k].0;
+        // the crate's sum may wrap to `n`
+        if m > n - a {
+            return Err(ScanErr::Rows(n));
+        }
+        segs.push((a, a + m, cs[k]));
+        a += m;
+    }
+    if a != n { Err(ScanErr::Rows(n)) } else { Ok(segs) }
+}
+
+/// The sources as columns of `n` rows each.
+fn separate<'a>(es: &[(usize, Src<'a, u64>)], cs: &[Raw<'a>], n: usize) -> Result<Vec<Col<'a>>, ScanErr>
+    requires { length cs.now ≡ length es.now }
+    ensures cols { (cols : _) → result ≡ Ok cols → (cols ≡ map types.One cs.now) × specs.All (λ e. e.0 ≡ n) es.now }
+    ensures refused {
+        (r : _) → result ≡ Err r
+          → (r ≡ types.Rows n) × (k : ℕ) × (e : _) × (get_elem? es.now k ≡ some e) × ¬ (e.0 ≡ n)
+    }
+{
+    let mut cols = Vec::new();
+    for k in 0..es.len() {
+        if es[k].0 != n {
+            return Err(ScanErr::Rows(n));
+        }
+        cols.push(Col::One(cs[k]));
+    }
+    Ok(cols)
+}
+
+/// The first null row of the columns from the `k`-th on.
+fn null_row(cols: &[Col], k: usize, n: usize) -> Option<usize>
+    requires { specs.All (λ c. specs.Reads c n) cols.now }
+    ensures some {
+        (i : ℕ) → result ≡ Some i
+          → (i < n) × (j : ℕ) × (c : _) × (k ≤ j) × (get_elem? cols.now j ≡ some c) × (specs.colNul c i ≡ true)
+    }
+    ensures none {
+        result ≡ None → (j : ℕ) (c : _) → k ≤ j → get_elem? cols.now j ≡ some c
+          → (i : ℕ) → i < n → specs.colNul c i ≡ false
+    }
+{
+    for j in k..cols.len() {
+        if let Some(i) = cols[j].first_nul(n) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Whether some column holds a null.
+fn holds_nul(cols: &[Col]) -> bool
+    ensures { result ≡ false → specs.All (λ c. (i : ℕ) → specs.colNul c i ≡ false) cols.now }
+{
+    for j in 0..cols.len() {
+        if cols[j].has_nul() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the column is an encoded one of 8 byte words, whose block ends `ScanProd::bound` multiplies.
+fn is_for(c: &Col) -> bool
+    ensures { result ≡ specs.isFor c.now }
+{
+    match c {
+        Col::One(Raw::Blk(b, w, _)) => match b.src { Src::For(_) => *w == 8, _ => false },
+        _ => false,
+    }
+}
+
+/// The word standing for a null row, only where some source holds a null; a stream's op is `first`, which has no `nul_fold`.
+fn fill_of(op: u8, cols: &[Col]) -> Option<u64>
+    ensures { specs.FillAt op cols.now result }
+{
+    match nul_fold(op) {
+        Some((_, w)) => if holds_nul(cols) { Some(w) } else { None },
+        None => None,
+    }
+}
+
+/// What the cut of an answer word at the type `t` keeps while the chain and the writer read it.
+fn low_of(t: u8) -> u64
+    ensures { result ≡ specs.lowOf t }
+{
+    if t == QT_BOOLEAN { 1 } else { !0u64 }
+}
+
+/// `raw t`'s cut: one bit at a boolean, `8 * tw` bits otherwise.
+fn keep_of(t: u8, tw: usize) -> u64
+    requires { specs.qwidth t ≡ Some tw }
+    ensures { result ≡ 2 ^ specs.keepsOf t - 1 }
+{
+    if t == QT_BOOLEAN { 1 } else if tw < 8 { (1u64 << (8 * tw)) - 1 } else { !0u64 }
+}
+
+/// What a division by 0 in a folded column says.
+fn zero_error(r: &Scan) -> Option<&'static str>
+    requires meant { specs.meant r.now.op ≡ true }
+    requires written { specs.ScanWritten r.now }
+    requires divides { 0 < r.now.n → specs.Divides r.now.op → r.now.xs.now ≡ [] }
+    requires fill { specs.FillOf r.now }
+    ensures some { (w : _) → result ≡ Some w → specs.ZeroIn r.now w.now }
+    ensures none { result ≡ None → specs.Unfailing r.now }
+{
+    match op_eval(r.op, 0, 0) {
+        Err(m) => if r.zero() { Some(m) } else { None },
+        Ok(_) => None,
+    }
+}
+
+/// The answer's null bits, none where no answer is null; `stream` where the one column is several sources joined.
+fn null_bits(r: &Scan, stream: bool) -> Vec<u8>
+    requires ready { specs.Foldable r.now }
+    requires written { specs.ScanWritten r.now }
+    requires fill { specs.FillOf r.now }
+    requires stream { stream ≡ true → (r.now.op ≡ 18) × (r.now.xs.now ≡ []) }
+    requires nulls {
+        specs.nulFold r.now.op ≡ None → stream ≡ false → (r.now.op ≡ 50) ⊎ specs.NoNulls r.now
+    }
+    ensures length { (result ≡ []) ⊎ (length result ≡ specs.ceil r.now.n 3) }
+    ensures bits { (i : ℕ) → i < r.now.n → specs.bitIn result i ≡ specs.nullAt r.now i }
+{
+    if (stream && r.seed.has_nul()) || r.fill.is_some() { r.nul_bits() } else { Vec::new() }
+}
+
+/// Whether the answer is `x * y` of two encoded columns, every row a segment, with no chain and no cut: the writer then
+/// takes the widths of the operands' block ends (`ScanProd::bound`).
+fn is_product(r: &Scan, post: &[(u8, u64)], low: u64) -> bool
+    ensures {
+        result ≡ true
+          → (r.now.op ≡ 2) × (r.now.seg ≡ None) × (r.now.pre.now ≡ []) × (post.now ≡ []) × (low ≡ 2 ^ 64 - 1)
+    }
+{
+    r.op == 2 && low == !0 && r.seg.is_none() && r.pre.is_empty() && post.is_empty()
+        && r.xs.len() == 1 && is_for(&r.seed) && is_for(&r.xs[0])
+}
+
+/// The answer's step where its metadata prove one and no answer is null; else 1.
+fn answer_step(r: &Scan, post: &[(u8, u64)], t: u8, stream: bool, nul: &[u8]) -> u64
+    requires { specs.ScanWritten r.now }
+    ensures range { (0 < result) × (result < 2 ^ 63) }
+    ensures nulls { (result ≡ 1) ⊎ (nul.now ≡ []) }
+{
+    match step_cand(r, post, t, stream) {
+        Some((_, k)) if nul.is_empty() => k,
+        _ => 1,
+    }
+}
+
+/// The scan of the columns, before its carries.
+fn scanned<'a, 'b>(
+    op: u8,
+    rev: bool,
+    n: usize,
+    seg: Option<Col<'a>>,
+    cols: &'b [Col<'a>],
+    pre: &'b [(u8, u64)],
+    pre_divisors: &'b [ChainDivisor],
+) -> Result<Scan<'a, 'b>, ScanErr>
+    requires meant { (specs.meant op ≡ true) × specs.AllMeant pre.now }
+    requires prepared { pre_divisors.now ≡ specs.preparedAll pre.now }
+    requires divides { 0 < n → specs.Divides op → length cols.now ≤ 1 }
+    requires seg { (c : _) → seg ≡ Some c → specs.Reads c n × specs.AsWritten c n }
+    requires cols {
+        specs.All (λ c. specs.Reads c n × specs.AsWritten c n × ((i : ℕ) → specs.rawAt c i < 2 ^ 64)) cols.now
+    }
+    ensures made {
+        (r : _) → result ≡ Ok r → specs.IsScan op rev n seg cols.now pre.now r × specs.Ready r
+    }
+    ensures refused {
+        (e : _) → result ≡ Err e → (t : ℕ) (post : _) (ends no_min : _)
+          → specs.ColsRefused t (length cols.now) post ends no_min (specs.IsScan op rev n seg cols.now pre.now) e
+    }
+{
+    let [seed, xs @ ..] = cols else {
+        return Err(ScanErr::Cols(0));
+    };
+    let k = cols.len();
+    // a block's rows of so many columns pass 2^63 words
+    if k >= 1 << 53 {
+        return Err(ScanErr::Cols(k));
+    }
+    let fill = fill_of(op, cols);
+    let r =
+        Scan { op, rev, n, seg, seed: *seed, xs, pre, pre_divisors, fill, carry: Vec::new(), seg_cls: Vec::new() };
+    match zero_error(&r) {
+        Some(m) => Err(ScanErr::Zero(m)),
+        None => Ok(r),
+    }
+}
+
+/// `kscan` over columns already read, `stream` where the one column is several sources joined.
+fn scan_cols<'a>(
+    op: u8,
+    rev: bool,
+    t: u8,
+    n: usize,
+    seg: Option<Col<'a>>,
+    cols: &[Col<'a>],
+    stream: bool,
+    pre: &[(u8, u64)],
+    post: &[(u8, u64)],
+    ends: bool,
+    no_min: bool,
+    threads: u32,
+) -> Result<(Answer<'a>, Option<u64>), ScanErr>
+    requires meant { (specs.meant op ≡ true) × specs.AllMeant pre.now × specs.AllMeant post.now }
+    requires divides { 0 < n → specs.Divides op → length cols.now ≤ 1 }
+    requires seg { (c : _) → seg ≡ Some c → specs.Reads c n × specs.AsWritten c n }
+    requires cols {
+        specs.All (λ c. specs.Reads c n × specs.AsWritten c n × ((i : ℕ) → specs.rawAt c i < 2 ^ 64)) cols.now
+    }
+    requires stream { stream ≡ true → (op ≡ 18) × (length cols.now ≡ 1) }
+    requires nulls {
+        specs.nulFold op ≡ None → stream ≡ false
+          → (op ≡ 50) ⊎ specs.All (λ c. (i : ℕ) → specs.colNul c i ≡ false) cols.now
+    }
+    ensures answer {
+        (c : _) (last : _) → result ≡ Ok (c, last)
+          → (r : types.scan-Scan) × specs.IsScan op rev n seg cols.now pre.now r
+            × specs.ScanAnswer r t post.now ends no_min (specs.ofAnswer c) last
+    }
+    ensures readable { (c : _) (last : _) → result ≡ Ok (c, last) → specs.Rescannable (specs.ofAnswer c) }
+    ensures written { stream ≡ true → (c : _) (last : _) → ¬ (result ≡ Ok (types.Shared c, last)) }
+    ensures refused {
+        (e : _) → result ≡ Err e
+          → specs.ColsRefused t (length cols.now) post.now ends no_min (specs.IsScan op rev n seg cols.now pre.now) e
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let pre_divisors = ChainDivisor::prepare(pre);
+    let mut r = match scanned(op, rev, n, seg, cols, pre, &pre_divisors) {
+        Ok(r) => r,
+        Err(e) => return Err(e),
+    };
+    let Some(tw) = qtype_width(t) else {
+        return Err(ScanErr::Width(t));
+    };
+    r.carries(threads);
+    let low = low_of(t);
+    let nul = null_bits(&r, stream);
+    let has_nul = !nul.is_empty() || r.fill.is_some();
+    let post_divisors = ChainDivisor::prepare(post);
+    let varies = r.varies();
+    let p = ScanProd {
+        r: &r,
+        post,
+        post_divisors: &post_divisors,
+        low,
+        has_nul,
+        step: answer_step(&r, post, t, stream, &nul),
+        varies: &varies,
+        env: !ends && !has_nul && is_product(&r, post, low),
+    };
+    // with every row its own segment every row ends one, so it is the plain scan
+    let ends = ends && r.seg.is_some();
+    if !ends && !stream && nul.is_empty() {
+        if let Some(c) = p.try_share_shift(no_min) {
+            return Ok((Answer::Shared(c), p.last(keep_of(t, tw))));
+        }
+    }
+    match p.answer(ends, &nul, no_min, threads) {
+        Ok(c) => Ok((Answer::Written(c), p.last(keep_of(t, tw)))),
+        Err(e) => Err(ScanErr::Sink(e)),
+    }
+}
+
+/// The column that says where segments start.
+fn seg_col<'a>(seg: Option<Src<'a, u64>>, n: usize) -> Result<Option<Col<'a>>, ScanErr>
+    requires { (e : _) → seg ≡ Some e → specs.SrcWritten n e }
+    ensures reads {
+        (g : _) → result ≡ Ok g
+          → specs.SegOf n seg g × ((c : _) → g ≡ Some c → specs.Reads c n × specs.AsWritten c n)
+    }
+    ensures refused {
+        (r : _) → result ≡ Err r → (e : _) × (seg ≡ Some e) × (r ≡ types.Raw n) × (0 < n) × ¬ (specs.HasRaw 0 n e)
+    }
+{
+    match seg {
+        Some(e) => Ok(Some(Col::One(raw_all(QT_BOOLEAN, n, e)?))),
+        None => Ok(None),
+    }
+}
+
+/// The plain left scan (right under `rev`) of `op` over the sources `es`, the first of them the seed, each read at the
+/// type `s` and mapped by `pre`, restarted at each row that `seg` marks (at every row without it); `post` maps the
+/// answers, and `ends` keeps the segments' last rows only. The word beside the answer is the fold's last row's, cut to
+/// the type `t`; none where there is no row. `no_min`: the answer is nullable, so a row that is no null and holds the
+/// word 2^63 is refused.
+pub fn kscan<'a>(
+    op: u8,
+    rev: bool,
+    s: u8,
+    t: u8,
+    n: usize,
+    seg: Option<Src<'a, u64>>,
+    es: &[(usize, Src<'a, u64>)],
+    pre: &[(u8, u64)],
+    post: &[(u8, u64)],
+    ends: bool,
+    no_min: bool,
+    threads: u32,
+) -> Result<(Answer<'a>, Option<u64>), ScanErr>
+    requires seg { (e : _) → seg ≡ Some e → specs.SrcWritten n e }
+    requires es { specs.All (λ e. specs.SrcWritten e.0 e.1) es.now }
+    ensures answer {
+        (c : _) (last : _) → result ≡ Ok (c, last)
+          → (r : types.scan-Scan) × specs.Asked op rev s n seg es.now pre.now post.now r
+            × specs.ScanAnswer r t post.now ends no_min (specs.ofAnswer c) last
+            × (0 < n → specs.NeverFails pre.now × specs.NeverFails post.now)
+    }
+    ensures readable { (c : _) (last : _) → result ≡ Ok (c, last) → specs.Rescannable (specs.ofAnswer c) }
+    ensures refused {
+        (e : _) → result ≡ Err e → specs.Refused op rev s t n seg es.now pre.now post.now ends no_min e
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    checked(op, n, es.len(), pre, post)?;
+    let g = seg_col(seg, n)?;
+    let cs = columns(s, es)?;
+    // `first` over several sources and no chain reads them as one column, joined
+    if op == 18 && pre.is_empty() && post.is_empty() && es.len() > 1 {
+        let segs = joined(es, &cs, n)?;
+        let cols = [Col::Cat(&segs)];
+        return match scan_cols(op, rev, t, n, g, &cols, true, pre, post, ends, no_min, threads) {
+            Ok((Answer::Written(c), last)) => Ok((Answer::Written(c), last)),
+            // the joined column is this call's own, so its answer is written
+            Ok((Answer::Shared(_), _)) => unreachable!(),
+            Err(e) => Err(e),
+        };
+    }
+    let cols = separate(es, &cs, n)?;
+    // no op but a stream's `first` has an answer at a null, NULL (50) being the one that reads the first column's and
+    // `min` and `max` ordering it
+    if nul_fold(op).is_none() {
+        if let Some(i) = null_row(&cols, (op == NULL) as usize, n) {
+            return Err(ScanErr::Null(i));
+        }
+    }
+    scan_cols(op, rev, t, n, g, &cols, false, pre, post, ends, no_min, threads)
 }
