@@ -23,6 +23,8 @@ ghost { from Rattle.relk.types use Fails, Index, Write };
 
 /// The op of a plain write.
 const LAST: u8 = 19;
+/// The cost of a unit of a pass that copies, lib.rs `QLEAN_COST_COPY`.
+const COST_COPY: u32 = 3;
 
 /// Elements `lo .. lo + nb` of `bl`: a block of its own grid as `view` has it, any other span cut from the blocks it crosses.
 fn rows<'a, 'b>(bl: &Blocks<'a, u64>, lo: usize, nb: usize, buf: &'b mut [u64]) -> &'b [u64]
@@ -746,33 +748,160 @@ fn deal_chunk<S: Side<SHIFT>, const SHIFT: u32>(ix: &Blocks<u64>, e: &Blocks<u64
     to_blocks::<S, SHIFT>(ix, e, base, k0, k1, pr, v, p, st, sp);
 }
 
-/// Pass V, chunk after chunk: each chunk's rows by answer block in the chunk's own place of `v` and `p`.
-fn pass_v<S: Side<SHIFT>, const SHIFT: u32>(ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, base: u64, kc: usize, pre: &[u32], gc: &mut [u32], v: &mut [u64], p: &mut [S])
+/// Pass V on the chunks `c0 .. c1`: each chunk's rows by answer block in its own place of `v` and `p`, which hold these chunks' rows.
+fn deal_some<S: Side<SHIFT>, const SHIFT: u32>(ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, base: u64, kc: usize, c0: usize, c1: usize, pre: &[u32], v: &mut [u64], p: &mut [S])
     requires shift { (10 ≤ SHIFT) × (SHIFT ≤ 18) }
-    requires rows { (e.now.g.n ≡ ix.now.g.n) × (length v.old ≡ ix.now.g.n) × (length p.old ≡ ix.now.g.n) }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
     requires chunks { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
     requires counts { length pre.now ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc * (div_ceil n 1024 + 1) }
-    requires groups { length gc.old ≡ div_ceil (div_ceil n 1024) (2 ^ (SHIFT - 10)) }
     requires below { (r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i < n }
     requires table {
         specs.SummedAll (specs.wordsOf ix.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1)
           (div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) pre.now
     }
+    requires part { (c0 ≤ c1) × (c1 ≤ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) }
+    requires size {
+        (length v.old ≡ specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) (c1 * kc) - specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) (c0 * kc)) × (length p.old ≡ length v.old)
+    }
     ensures {
-        (c : ℕ) → c < div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc
-          → specs.Placed (λ r. S-Side.word r.1 r.0 base) (λ r. S-Side.side r.1 r.0 base) (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n
-            (2 ^ ix.now.g.lg) kc (div_ceil n 1024) pre.now v.new p.new c
+        specs.DealtSome (λ r. S-Side.word r.1 r.0 base) (λ r. S-Side.side r.1 r.0 base) (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n
+          (2 ^ ix.now.g.lg) kc (div_ceil n 1024) c0 c1 v.new p.new
     }
 {
     let (nk, w1) = (ix.g.nblk(), n.div_ceil(BLK) + 1);
     let sc = ix.g.blk().max(e.g.blk());
     let (mut bi, mut be) = (Scr::<u64>::new(), Scr::<u64>::new());
     let (mut st, mut sp) = (Vec::new(), Vec::new());
-    for c in 0..nk.div_ceil(kc) {
-        let (s, t) = (chunk_row(ix, kc, c), chunk_row(ix, kc, c + 1));
+    // a group of `2^gb` answer blocks holds the `2^SHIFT` cells an offset reaches
+    let gb = SHIFT - DEFAULT_LG;
+    let ng = n.div_ceil(BLK).div_ceil(1 << gb);
+    let mut gc = Scr::<u32>::new();
+    let s0 = chunk_row(ix, kc, c0);
+    for c in c0..c1 {
+        let (s, t) = (chunk_row(ix, kc, c) - s0, chunk_row(ix, kc, c + 1) - s0);
         let k1 = ((c + 1) * kc).min(nk);
-        deal_chunk::<S, SHIFT>(ix, e, base, c * kc, k1, &pre[c * w1..(c + 1) * w1], gc, &mut v[s..t], &mut p[s..t], bi.uninit(sc), be.uninit(sc), &mut st, &mut sp);
+        deal_chunk::<S, SHIFT>(ix, e, base, c * kc, k1, &pre[c * w1..(c + 1) * w1], gc.uninit(ng), &mut v[s..t], &mut p[s..t], bi.uninit(sc), be.uninit(sc), &mut st, &mut sp);
     }
+}
+
+/// Pass V on slice `k` of the `nc` chunks, as the pool cuts them, and on those after it; `v` and `p` hold their rows.
+fn deal_from<S: Side<SHIFT> + Send, const SHIFT: u32>(parts: u32, k: u32, nc: usize, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, base: u64, kc: usize, pre: &[u32], v: &mut [u64], p: &mut [S])
+    requires cuts { k < parts }
+    requires whole { nc ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc }
+    requires shift { (10 ≤ SHIFT) × (SHIFT ≤ 18) }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires chunks { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
+    requires counts { length pre.now ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc * (div_ceil n 1024 + 1) }
+    requires below { (r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i < n }
+    requires table {
+        specs.SummedAll (specs.wordsOf ix.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1)
+          (div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) pre.now
+    }
+    requires size {
+        (length v.old ≡ specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) (nc * kc) - specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) ((specs.sliceStart nc parts k) * kc)) × (length p.old ≡ length v.old)
+    }
+    ensures {
+        specs.DealtSome (λ r. S-Side.word r.1 r.0 base) (λ r. S-Side.side r.1 r.0 base) (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n
+          (2 ^ ix.now.g.lg) kc (div_ceil n 1024) (specs.sliceStart nc parts k) nc v.new p.new
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → S-Drop.drop-total_if call x) × ((call : _) (x : _) → S-Clone.clone-total_if call x)
+          × ((call : _) (x off base : _) → S-Side.row-total_if call x off base) × ((call : _) (w s : _) → S-Side.off-total_if call w s) × ((call : _) (w s base : _) → S-Side.val-total_if call w s base)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × S-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × S-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (x : _) × (off : _) × (base : _) × S-Side.row-allows call x off base panic)
+          ⊎ ((call : _) × (w : _) × (s : _) × S-Side.off-allows call w s panic) ⊎ ((call : _) × (w : _) × (s : _) × (base : _) × S-Side.val-allows call w s base panic)
+    }
+{
+    let (lo, hi) = cut(nc, parts, k);
+    if hi == nc {
+        return deal_some::<S, SHIFT>(ix, e, n, base, kc, lo, hi, pre, v, p);
+    }
+    let m = chunk_row(ix, kc, hi) - chunk_row(ix, kc, lo);
+    let (v0, v1) = v.split_at_mut(m);
+    let (p0, p1) = p.split_at_mut(m);
+    thread::join(
+        move ||
+            requires {
+                ((10 ≤ SHIFT) × (SHIFT ≤ 18)) × (e.now.g.n ≡ ix.now.g.n)
+                  × ((0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32))
+                  × (length pre.now ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc * (div_ceil n 1024 + 1))
+                  × ((r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i < n)
+                  × (specs.SummedAll (specs.wordsOf ix.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1)
+                      (div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) pre.now)
+                  × ((lo ≤ hi) × (hi ≤ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc))
+                  × ((length v0.old ≡ specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) (hi * kc) - specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) (lo * kc)) × (length p0.old ≡ length v0.old))
+            }
+            ensures {
+                specs.DealtSome (λ r. S-Side.word r.1 r.0 base) (λ r. S-Side.side r.1 r.0 base) (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n
+                  (2 ^ ix.now.g.lg) kc (div_ceil n 1024) lo hi v0.new p0.new
+            }
+            panics_only_if {
+                ((call : _) × (x : _) × S-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × S-Clone.clone-allows call x panic)
+                  ⊎ ((call : _) × (x : _) × (off : _) × (base : _) × S-Side.row-allows call x off base panic)
+                  ⊎ ((call : _) × (w : _) × (s : _) × S-Side.off-allows call w s panic) ⊎ ((call : _) × (w : _) × (s : _) × (base : _) × S-Side.val-allows call w s base panic)
+            }
+        { deal_some::<S, SHIFT>(ix, e, n, base, kc, lo, hi, pre, v0, p0) },
+        move ||
+            requires {
+                ((10 ≤ SHIFT) × (SHIFT ≤ 18)) × (e.now.g.n ≡ ix.now.g.n)
+                  × ((0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32))
+                  × (length pre.now ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc * (div_ceil n 1024 + 1))
+                  × ((r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i < n)
+                  × (specs.SummedAll (specs.wordsOf ix.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1)
+                      (div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) pre.now)
+                  × (k + 1 < parts) × (nc ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc)
+                  × ((length v1.old ≡ specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) (nc * kc) - specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) ((specs.sliceStart nc parts (k + 1)) * kc)) × (length p1.old ≡ length v1.old))
+            }
+            ensures {
+                specs.DealtSome (λ r. S-Side.word r.1 r.0 base) (λ r. S-Side.side r.1 r.0 base) (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n
+                  (2 ^ ix.now.g.lg) kc (div_ceil n 1024) (specs.sliceStart nc parts (k + 1)) nc v1.new p1.new
+            }
+            total_if {
+                (2 < this-call.lock_limit) × ((call : _) (x : _) → S-Drop.drop-total_if call x) × ((call : _) (x : _) → S-Clone.clone-total_if call x)
+                  × ((call : _) (x off base : _) → S-Side.row-total_if call x off base) × ((call : _) (w s : _) → S-Side.off-total_if call w s) × ((call : _) (w s base : _) → S-Side.val-total_if call w s base)
+            }
+            panics_only_if {
+                ((call : _) × (x : _) × S-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × S-Clone.clone-allows call x panic)
+                  ⊎ ((call : _) × (x : _) × (off : _) × (base : _) × S-Side.row-allows call x off base panic)
+                  ⊎ ((call : _) × (w : _) × (s : _) × S-Side.off-allows call w s panic) ⊎ ((call : _) × (w : _) × (s : _) × (base : _) × S-Side.val-allows call w s base panic)
+            }
+        { deal_from::<S, SHIFT>(parts, k + 1, nc, ix, e, n, base, kc, pre, v1, p1) },
+    );
+}
+
+/// Pass V, every chunk's rows by answer block in the chunk's own place of `v` and `p`.
+fn pass_v<S: Side<SHIFT> + Send, const SHIFT: u32>(threads: u32, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, base: u64, kc: usize, pre: &[u32], v: &mut [u64], p: &mut [S])
+    requires shift { (10 ≤ SHIFT) × (SHIFT ≤ 18) }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires chunks { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
+    requires counts { length pre.now ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc * (div_ceil n 1024 + 1) }
+    requires below { (r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i < n }
+    requires table {
+        specs.SummedAll (specs.wordsOf ix.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1)
+          (div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) pre.now
+    }
+    requires size { (length v.old ≡ ix.now.g.n) × (length p.old ≡ ix.now.g.n) }
+    ensures {
+        (c : ℕ) → c < div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc
+          → specs.Placed (λ r. S-Side.word r.1 r.0 base) (λ r. S-Side.side r.1 r.0 base) (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n
+            (2 ^ ix.now.g.lg) kc (div_ceil n 1024) pre.now v.new p.new c
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → S-Drop.drop-total_if call x) × ((call : _) (x : _) → S-Clone.clone-total_if call x)
+          × ((call : _) (x off base : _) → S-Side.row-total_if call x off base) × ((call : _) (w s : _) → S-Side.off-total_if call w s) × ((call : _) (w s base : _) → S-Side.val-total_if call w s base)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × S-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × S-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (x : _) × (off : _) × (base : _) × S-Side.row-allows call x off base panic)
+          ⊎ ((call : _) × (w : _) × (s : _) × S-Side.off-allows call w s panic) ⊎ ((call : _) × (w : _) × (s : _) × (base : _) × S-Side.val-allows call w s base panic)
+    }
+{
+    let nc = ix.g.nblk().div_ceil(kc);
+    // one slice where the pass is not worth a thread
+    let parts = if worth(threads, nc, COST_COPY, ix.g.n.div_ceil(nc.max(1)).wrapping_mul(8)) { threads } else { 1 };
+    deal_from::<S, SHIFT>(parts, 0, nc, ix, e, n, base, kc, pre, v, p);
 }
 
 /// The answer where `ix` does not ascend: chunk `c`, of `kc` blocks of `ix`, has its rows by answer block in its own place of
@@ -845,7 +974,7 @@ impl<'a, S: Side<SHIFT>, const SHIFT: u32> Producer<u64> for Grouped<'a, S, SHIF
 }
 
 /// Pass V of `blocks` and its write: `pre` pass 1's counts per chunk of `kc` blocks of `ix`, `on` the answer's null bits (empty: none).
-fn grouped<S: Side<SHIFT>, const SHIFT: u32>(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, pre: &[u32], kc: usize, base: u64, on: &[u8]) -> Result<Enc, SinkErr>
+fn grouped<S: Side<SHIFT> + Send, const SHIFT: u32>(threads: u32, op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, pre: &[u32], kc: usize, base: u64, on: &[u8]) -> Result<Enc, SinkErr>
     requires shift { (10 ≤ SHIFT) × (SHIFT ≤ 18) }
     requires meant { specs.meant op ≡ true }
     requires rows { e.now.g.n ≡ ix.now.g.n }
@@ -862,9 +991,16 @@ fn grouped<S: Side<SHIFT>, const SHIFT: u32>(op: u8, ix: &Blocks<u64>, e: &Block
           → specs.Answered on.now (specs.cells (specs.eval op) (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 (replicate n fill)) (specs.ofEnc c)
     }
     ensures refused { (result ≢ Err types.Producer) × ((h : types.sink-HeldRow) → result ≢ Err (types.Row h)) }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → S-Drop.drop-total_if call x) × ((call : _) (x : _) → S-Clone.clone-total_if call x)
+          × ((call : _) (x off base : _) → S-Side.row-total_if call x off base) × ((call : _) (w s : _) → S-Side.off-total_if call w s) × ((call : _) (w s base : _) → S-Side.val-total_if call w s base)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × S-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × S-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (x : _) × (off : _) × (base : _) × S-Side.row-allows call x off base panic)
+          ⊎ ((call : _) × (w : _) × (s : _) × S-Side.off-allows call w s panic) ⊎ ((call : _) × (w : _) × (s : _) × (base : _) × S-Side.val-allows call w s base panic)
+    }
 {
-    // a group of `2^gb` answer blocks holds the `2^SHIFT` cells an offset reaches
-    let gb = SHIFT - DEFAULT_LG;
     let mut v = match vec_of("scatter", "the rows' values", ix.g.n, 0u64) {
         Ok(v) => v,
         Err(e) => return Err(SinkErr::Room(e)),
@@ -873,11 +1009,7 @@ fn grouped<S: Side<SHIFT>, const SHIFT: u32>(op: u8, ix: &Blocks<u64>, e: &Block
         Ok(p) => p,
         Err(e) => return Err(SinkErr::Room(e)),
     };
-    let mut gc = match zeros::<u32>("scatter", "the groups' ends", n.div_ceil(BLK).div_ceil(1 << gb)) {
-        Ok(gc) => gc,
-        Err(e) => return Err(SinkErr::Room(e)),
-    };
-    pass_v::<S, SHIFT>(ix, e, n, base, kc, pre, &mut gc, &mut v, &mut p);
+    pass_v::<S, SHIFT>(threads, ix, e, n, base, kc, pre, &mut v, &mut p);
     let g = Grouped::<S, SHIFT> { op, ix: *ix, e: *e, n, fill, kc, base, pre, v: &v, p: &p };
     match Sink::new(n) {
         Ok(s) => s.answer_nul(&g, on),
@@ -918,7 +1050,7 @@ fn rising(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, pre: &
 
 /// The answer where `ix` does not ascend: a value and its offset in one word where the value's distance from `base` leaves
 /// the offset its bits, else beside each other.
-fn dealt(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, pre: &[u32], kc: usize, on: &[u8]) -> Result<Enc, SinkErr>
+fn dealt(threads: u32, op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, pre: &[u32], kc: usize, on: &[u8]) -> Result<Enc, SinkErr>
     requires meant { specs.meant op ≡ true }
     requires rows { e.now.g.n ≡ ix.now.g.n }
     requires chunks { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
@@ -933,11 +1065,12 @@ fn dealt(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, pre: &[
           → specs.Answered on.now (specs.cells (specs.eval op) (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 (replicate n fill)) (specs.ofEnc c)
     }
     ensures refused { (result ≢ Err types.Producer) × ((h : types.sink-HeldRow) → result ≢ Err (types.Row h)) }
+    total_if { 2 < this-call.lock_limit }
 {
     match e.word_span() {
-        Some((base, bits)) if bits <= u64::BITS - LARGE => grouped::<(), LARGE>(op, ix, e, n, fill, pre, kc, base, on),
-        Some((base, bits)) if bits <= u64::BITS - OFF => grouped::<(), OFF>(op, ix, e, n, fill, pre, kc, base, on),
-        _ => grouped::<u16, OFF>(op, ix, e, n, fill, pre, kc, 0, on),
+        Some((base, bits)) if bits <= u64::BITS - LARGE => grouped::<(), LARGE>(threads, op, ix, e, n, fill, pre, kc, base, on),
+        Some((base, bits)) if bits <= u64::BITS - OFF => grouped::<(), OFF>(threads, op, ix, e, n, fill, pre, kc, base, on),
+        _ => grouped::<u16, OFF>(threads, op, ix, e, n, fill, pre, kc, 0, on),
     }
 }
 
@@ -1233,7 +1366,7 @@ pub fn blocks(threads: u32, op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize,
         Ok(on) => on,
         Err(e) => return Err(ScatterErr::Write(SinkErr::Room(e))),
     };
-    let answer = if asc { rising(op, ix, e, n, fill, &pre, kc, &on) } else { dealt(op, ix, e, n, fill, &pre, kc, &on) };
+    let answer = if asc { rising(op, ix, e, n, fill, &pre, kc, &on) } else { dealt(threads, op, ix, e, n, fill, &pre, kc, &on) };
     match answer {
         Ok(c) => Ok(c),
         Err(e) => Err(ScatterErr::Write(e)),
