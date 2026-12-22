@@ -1,7 +1,9 @@
 //! codec.rs: the whole column's decode, and the comparison of a column with a value into a mask of bits, by blocks.
 
 use crate::cocops::{EQ, GE, GT, LE, LT};
+use crate::coc::lanes;
 use crate::pod::Elt;
+use crate::simd::res_vcmp;
 
 ghost { from native.List use get_or };
 ghost { from RattleIntegers.Integer use negsuc, pos, ℤ };
@@ -84,7 +86,7 @@ fn words<T: Elt>(p: &[u8], nb: usize, lo: u64, hi: u64, inv: bool, out: &mut [u6
 
 /// `words` over the residuals of a block of a power-of-two width.
 fn mask_at<const W: u32>(p: &[u8], nb: usize, lo: u64, hi: u64, inv: bool, out: &mut [u64], scratch: &mut [u8])
-    requires width { specs.IsPow W }
+    requires width { specs.IsWidth W }
     requires low { lo < 2 ^ W }
     requires high { hi < 2 ^ W }
     requires rows { nb ≤ 65536 }
@@ -108,5 +110,60 @@ fn mask_at<const W: u32>(p: &[u8], nb: usize, lo: u64, hi: u64, inv: bool, out: 
         16 => words::<u16>(p, nb, lo, hi, inv, out),
         32 => words::<u32>(p, nb, lo, hi, inv, out),
         _ => words::<u64>(p, nb, lo, hi, inv, out),
+    }
+}
+
+/// Block residuals `p` at width `w` tested against an unsigned range, into the zeroed `out`. `scratch` is the
+/// caller's, so a kilobyte is not declared inside the loop over blocks.
+pub fn res_mask_cmp(p: &[u8], nb: usize, w: u8, lo: u64, hi: u64, inv: bool, out: &mut [u64], scratch: &mut [u8])
+    requires width { w ≤ 64 }
+    requires rows { nb ≤ 65536 }
+    requires inside { (nb + 7) / 8 * w ≤ length p.now }
+    requires room { specs.ceil nb 6 ≤ length out.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or out.old k 0 ≡ 0 }
+    requires spare { (nb + 7) / 8 * 64 ≤ length scratch.old }
+    ensures { specs.Masked (specs.inRange p.now w lo hi inv) nb out.old out.new }
+{
+    let max = ((1u128 << w) - 1) as u64;
+    let hi = hi.min(max);
+    if lo > hi || (lo == 0 && hi == max) {
+        if (lo <= hi) ^ inv {
+            mask_fill(out, nb);
+        }
+        return;
+    }
+    if res_vcmp(p, w, nb, lo, hi - lo, inv, out) {
+        return;
+    }
+    if w & w.wrapping_sub(1) == 0 {
+        return mask_by_width(p, nb, w, lo, hi, inv, out, scratch);
+    }
+    // an odd width unpacked to its lane (8 bits or more) in `scratch`
+    let mut w = w;
+    let p = lanes(p, &mut w, nb, scratch);
+    mask_by_width(p, nb, w, lo, hi, inv, out, &mut [])
+}
+
+/// `mask_at` at the lane width `w`, switched once a block.
+fn mask_by_width(p: &[u8], nb: usize, w: u8, lo: u64, hi: u64, inv: bool, out: &mut [u64], scratch: &mut [u8])
+    requires width { specs.IsWidth w }
+    requires low { lo < 2 ^ w }
+    requires high { hi < 2 ^ w }
+    requires rows { nb ≤ 65536 }
+    requires inside { nb * w ≤ 8 * length p.now }
+    requires room { specs.ceil nb 6 ≤ length out.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or out.old k 0 ≡ 0 }
+    requires spare { specs.IsSub w → (nb + 7) / 8 * 8 ≤ length scratch.old }
+    ensures { specs.Masked (specs.inRange p.now w lo hi inv) nb out.old out.new }
+{
+    match w {
+        0 => mask_at::<0>(p, nb, lo, hi, inv, out, scratch),
+        1 => mask_at::<1>(p, nb, lo, hi, inv, out, scratch),
+        2 => mask_at::<2>(p, nb, lo, hi, inv, out, scratch),
+        4 => mask_at::<4>(p, nb, lo, hi, inv, out, scratch),
+        8 => mask_at::<8>(p, nb, lo, hi, inv, out, scratch),
+        16 => mask_at::<16>(p, nb, lo, hi, inv, out, scratch),
+        32 => mask_at::<32>(p, nb, lo, hi, inv, out, scratch),
+        _ => mask_at::<64>(p, nb, lo, hi, inv, out, scratch),
     }
 }
