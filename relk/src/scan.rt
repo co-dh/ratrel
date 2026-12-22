@@ -1375,6 +1375,47 @@ fn mark(g: &mut Seg, k: usize, x: u64)
     g[k >> 6] |= x << (k & 63);
 }
 
+/// `Col::nuls` of each of `cs`, `nb` words a column.
+fn nul_cols(cs: &[Col], lo: usize, nb: usize, out: &mut [u64])
+    requires reads { specs.All (λ c. specs.Reads c (lo + nb)) cs.now }
+    requires room { length out.old ≡ length cs.now * nb }
+    ensures { out.new ≡ specs.laid (map specs.flagsOf cs.now) lo nb }
+{
+    for k in 0..cs.len() {
+        cs[k].nuls(lo, &mut out[k * nb..k * nb + nb]);
+    }
+}
+
+/// Sets bit `lo + i` of a bitmap where `v[i]` is not 0.
+fn put_bits(lo: usize, v: &[u64], bits: &mut [u8])
+    requires room { lo + length v.now ≤ 8 * length bits.old }
+    requires fits { lo + length v.now < 2 ^ 64 }
+    ensures length { length bits.new ≡ length bits.old }
+    ensures bits {
+        (j : ℕ) → specs.bitIn bits.new j
+          ≡ (specs.bitIn bits.old j || (leb lo j && not (eqb (specs.nth 0 v.now (j - lo)) 0)))
+    }
+{
+    for i in 0..v.len() {
+        if v[i] != 0 { bits[(lo + i) >> 3] |= 1 << ((lo + i) & 7); }
+    }
+}
+
+/// Whether bit `k` is the only one set.
+fn alone(g: &Seg, k: usize) -> bool
+    requires row { k < 1024 }
+    ensures { result ≡ true → (i : ℕ) → i < 1024 → specs.bitOf g.now i ≡ eqb i k }
+{
+    let mut one: Seg = [0; 16];
+    mark(&mut one, k, 1);
+    let mut j = 0;
+    while j < 16 {
+        if g[j] != one[j] { return false }
+        j += 1;
+    }
+    true
+}
+
 /// The low bits of the `nb` words of `s` from row `lo`, the first of block `b`.
 fn low_bits(s: &Col, b: usize, lo: usize, nb: usize) -> Seg
     requires written { (n : ℕ) × specs.AsWritten s.now n × (lo + nb ≤ n) }
@@ -1556,6 +1597,96 @@ impl<'a> Scan<'a> {
         }
     }
 
+    /// The word of row `i` of a column, a null row the word `fill`.
+    fn word_at(&self, x: &Col, i: usize) -> u64
+        requires reads { specs.Reads x.now (i + 1) }
+        ensures { result ≡ specs.scanWord self.now x.now i }
+    {
+        let mut v = [0u64; 1];
+        self.col(x, i, &mut v);
+        v[0]
+    }
+
+    /// The answer of row `i` from `c`.
+    fn row_from(&self, i: usize, c: u64) -> u64
+        requires op { specs.meant self.now.op ≡ true }
+        requires row { i < self.now.n }
+        ensures { result ≡ specs.foldWords self.now.op c (specs.wordsAt self.now i) }
+    {
+        let mut a = c;
+        for x in self.xs.iter() {
+            a = op_word(self.op, a, self.word_at(x, i));
+        }
+        a
+    }
+
+    /// The least and the greatest number that a row of block `b` adds to the fold's answer, `op` being `+` or `-`.
+    fn totals(&self, b: usize) -> Option<(i128, i128)>
+        requires op { (self.now.op ≡ 0) ⊎ (self.now.op ≡ 1) }
+        requires few { length self.now.xs.now * 1024 < 2 ^ 63 }
+        requires written { specs.All (λ x. specs.AsWritten x self.now.n) self.now.xs.now }
+        requires block { b * 1024 < self.now.n }
+        ensures small {
+            (l h : ℤ) → result ≡ Some (l, h)
+              → (neg_ℤ (pos (2 ^ 116)) ≤ℤ l) × (l ≤ℤ pos (2 ^ 116)) × (neg_ℤ (pos (2 ^ 116)) ≤ℤ h) × (h ≤ℤ pos (2 ^ 116))
+        }
+        ensures adds {
+            (l h : ℤ) → result ≡ Some (l, h) → (i : ℕ) → specs.InRows self.now b i → specs.Adds self.now self.now.xs.now i l h
+        }
+    {
+        let mut l = 0i128;
+        let mut h = 0i128;
+        for x in self.xs.iter() {
+            let Some(e) = x.ends(b) else { return None };
+            let Some(s) = self.pre_span(e) else { return None };
+            if self.op == 0 {
+                l += s.lo as i128;
+                h += s.hi as i128;
+            } else {
+                l -= s.hi as i128;
+                h -= s.lo as i128;
+            }
+        }
+        Some((l, h))
+    }
+
+    /// Whether metadata prove every folded word of block `b` to be 0 or 1.
+    fn all_bits(&self, b: usize) -> bool
+        requires written { specs.All (λ x. specs.AsWritten x self.now.n) self.now.xs.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { result ≡ true → (i : ℕ) → specs.InRows self.now b i → specs.All (λ w. w ≤ 1) (specs.wordsAt self.now i) }
+    {
+        for x in self.xs.iter() {
+            let Some(e) = x.ends(b) else { return false };
+            let Some(s) = self.pre_span(e) else { return false };
+            if s.lo < 0 || s.hi > 1 { return false }
+        }
+        true
+    }
+
+    /// The way that the rows of block `b` move the answer from `c`, true for up, where the fold never turns back: `+` and
+    /// `-` of one sign that cannot wrap, `max`, `min`, or `or` and `and` of 0/1 words.
+    fn one_way(&self, b: usize, c: u64) -> Option<bool>
+        requires few { length self.now.xs.now * 1024 < 2 ^ 63 }
+        requires written { specs.All (λ x. specs.AsWritten x self.now.n) self.now.xs.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (up : _) → result ≡ Some up → specs.OneWay self.now b c up }
+    {
+        match self.op {
+            0 | 1 => {
+                let Some((l, h)) = self.totals(b) else { return None };
+                let (c, nb) = (c.cast_signed() as i128, (self.n - b * 1024).min(1024) as i128);
+                if l >= 0 && c + nb * h <= i64::MAX as i128 { Some(true) }
+                else if h <= 0 && c + nb * l >= i64::MIN as i128 { Some(false) }
+                else { None }
+            }
+            5 => Some(false),
+            6 => Some(true),
+            15 | 16 => if c <= 1 && self.all_bits(b) { Some(self.op == 16) } else { None },
+            _ => None,
+        }
+    }
+
     /// Block `b`'s last row from `c` where no row of it starts a segment and the folded columns' metadata give it through
     /// `pre`: `+` and `-` move the carry by the block's sum, `min`, `max`, `and` and `or` by an end of its image; `first` and
     /// an empty fold leave it.
@@ -1565,8 +1696,9 @@ impl<'a> Scan<'a> {
         requires block { b * 1024 < self.now.n }
         requires rows { nb ≡ specs.blockRows self.now.n b }
         ensures {
-            (r : ℕ) → result ≡ Some r → specs.Quiet (specs.scanStarts self.now) (b * 1024) nb
-                → specs.kscanCarry self.now.rev self.now.op c (specs.scanRows self.now (b * 1024) nb) ≡ r
+            (r : ℕ) → result ≡ Some r → (starts : ℕ → Bool) → specs.Quiet starts (b * 1024) nb
+                → specs.kscanCarry self.now.rev self.now.op c
+                    (specs.span (λ i. (starts i, specs.seedWord self.now i, specs.wordsAt self.now i)) (b * 1024) nb) ≡ r
         }
     {
         if self.xs.is_empty() || self.op == 18 { return Some(c) }
@@ -1577,6 +1709,70 @@ impl<'a> Scan<'a> {
             a = op_word(self.op, a, t);
         }
         Some(a)
+    }
+
+    /// The word that the fold enters block `b` by, where no row starts a segment but, it may be, the one it enters by.
+    fn fold_from(&self, b: usize, lo: usize, nb: usize) -> Option<u64>
+        requires op { ¬ (self.now.op ≡ 50) }
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires carry { specs.Carries self.now self.now.carry }
+        requires block { b * 1024 < self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        ensures { (a : ℕ) → result ≡ Some a → (c : ℕ) → specs.Carry self.now b c → specs.Enters self.now b c a }
+    {
+        match self.seg_cls[b] {
+            (SegCls::None, _) => Some(self.carry[b]),
+            (SegCls::Mixed, true) => {
+                let e = if self.rev { nb - 1 } else { 0 };
+                if alone(&self.seg_bits(b, lo, nb), e) { Some(self.word_at(&self.seed, lo + e)) } else { None }
+            }
+            _ => None,
+        }
+    }
+
+    /// Block `b`'s last row, the fold entering it by the word `a`: where the next block continues this one, `carries`
+    /// already took it, else `summary`, which may run the compare kernel.
+    fn fold_to(&self, b: usize, nb: usize, a: u64) -> Option<u64>
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires carry { specs.Carries self.now self.now.carry }
+        requires block { b * 1024 < self.now.n }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        ensures {
+            (r : ℕ) → result ≡ Some r → (c : ℕ) → specs.Carry self.now b c → specs.Enters self.now b c a
+                → specs.blockCarry self.now b c ≡ r
+        }
+    {
+        if let Some(n) = self.next(b) {
+            if !self.seg_cls[n].1 { return Some(self.carry[n]) }
+        }
+        self.summary(b, nb, a)
+    }
+
+    /// Block `b`'s least and greatest word before `post` where it is one prefix fold that never turns back: no row but the
+    /// one the fold enters by starts a segment, and the steps go `one_way`. The two are then the fold's first row and its
+    /// last.
+    fn fold_ends(&self, b: usize, lo: usize, nb: usize) -> Option<(i64, i64)>
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires carry { specs.Carries self.now self.now.carry }
+        requires block { b * 1024 < self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        ensures {
+            (l h : ℤ) → result ≡ Some (l, h) → (c : ℕ) → specs.Carry self.now b c
+                → specs.EndsOf (specs.kscanIn self.now.rev self.now.op c (specs.scanRows self.now (b * 1024) nb)) l h
+        }
+    {
+        if self.op == NULL || self.xs.is_empty() { return None }
+        let Some(c) = self.fold_from(b, lo, nb) else { return None };
+        let Some(up) = self.one_way(b, c) else { return None };
+        let Some(last) = self.fold_to(b, nb, c) else { return None };
+        let first = self.row_from(lo + if self.rev { nb - 1 } else { 0 }, c).cast_signed();
+        let last = last.cast_signed();
+        Some(if up { (first, last) } else { (last, first) })
     }
 
     /// Whether `c op x = c` for every word of `x` in block `b`, as its metadata say.
@@ -2079,6 +2275,70 @@ impl<'a> Scan<'a> {
         ensures { result ≡ specs.nextOf self.now.rev (length self.now.seg_cls) b }
     {
         if self.rev { b.checked_sub(1) } else if b + 1 < self.seg_cls.len() { Some(b + 1) } else { None }
+    }
+
+    /// Whether a column that the scan reads may have a null row.
+    fn any_nul(&self) -> bool
+        ensures { result ≡ false → specs.NoNulls self.now }
+    {
+        if self.seed.has_nul() { return true }
+        for x in self.xs.iter() {
+            if x.has_nul() { return true }
+        }
+        false
+    }
+
+    /// `block` on the null flags: rows `lo .. lo + out.len()` of them folded by `fo` from `c`.
+    fn nul_blk(&self, fo: u8, lo: usize, c: u64, out: &mut [u64])
+        requires meant { specs.meant fo ≡ true }
+        requires ready { specs.Foldable self.now }
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires at { lo % 1024 ≡ 0 }
+        requires block { (0 < length out.old) × (length out.old ≤ 1024) × (lo + length out.old ≤ self.now.n) }
+        requires rows { length out.old ≡ specs.blockRows self.now.n (lo / 1024) }
+        ensures { out.new ≡ specs.kscanIn self.now.rev fo c (specs.span (specs.nulRow self.now) lo (length out.old)) }
+    {
+        let nb = out.len();
+        let b = lo >> DEFAULT_LG;
+        let cls = self.seg_cls[b].0;
+        let g = match cls { SegCls::Mixed => self.seg_bits(b, lo, nb), _ => [0; 16] };
+        let mut ss = Scr::<u64>::new();
+        let sd = ss.uninit(nb);
+        self.seed.nuls(lo, sd);
+        match self.xs {
+            [] => fold_none(self.rev, cls, &g, sd, c, out),
+            [x0, rest @ ..] => {
+                x0.nuls(lo, out);
+                let mut sr = Scr::<u64, 0>::new();
+                let xr = sr.uninit(rest.len() * nb);
+                nul_cols(rest, lo, nb, xr);
+                fold_many::<CAST>(fo, self.rev, cls, &g, sd, xr, rest.len(), c, out)
+            }
+        }
+    }
+
+    /// The answer's null bitmap (`Sink::write_nul`'s): the columns' null flags folded as their words are, by
+    /// `nul_fold`'s op or `first`, so a carried row keeps the flag of the row it carries. Empty where no column may hold a flag.
+    fn nul_bits(&self) -> Vec<u8>
+        requires ready { specs.Foldable self.now }
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        ensures length { (result ≡ []) ⊎ (length result ≡ specs.ceil self.now.n 3) }
+        ensures bits { (i : ℕ) → i < self.now.n → specs.bitIn result i ≡ specs.answersNul self.now i }
+    {
+        if !self.any_nul() { return Vec::new() }
+        let fo = match nul_fold(self.op) { Some((o, _)) => o, None => 18 };
+        let mut bits = vec![0u8; self.n.div_ceil(8)];
+        let mut st = Scr::<u64>::new();
+        let tmp = st.uninit(self.n.min(BLK));
+        let mut c = 0;
+        for j in 0..self.seg_cls.len() {
+            let (lo, nb) = Grid { n: self.n, lg: DEFAULT_LG }.span(self.at(j));
+            let v = &mut tmp[..nb];
+            self.nul_blk(fo, lo, c, v);
+            c = v[if self.rev { 0 } else { nb - 1 }];
+            put_bits(lo, v, &mut bits);
+        }
+        bits
     }
 
     /// Block `b`'s last row in the fold's order from `c`, where the next block's row continues it (`None` where `seg`
