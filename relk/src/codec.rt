@@ -3,11 +3,14 @@
 use crate::cocops::{EQ, GE, GT, LE, LT, NE};
 use crate::bitblk::mask_cmp;
 use crate::coc::{lanes, Coc};
+use crate::enc;
+use crate::pool::{run_map, Fill, COST_ARITH};
 use crate::pod::Elt;
 use crate::simd::res_vcmp;
 
 ghost { from native.List use get_or };
 ghost { from RattleIntegers.Integer use negsuc, pos, ℤ };
+ghost { from std.List use map };
 
 /// 1 when every pair passes `x op y` for x anywhere in [ba, ma] and y anywhere in [bb, mb], 0 when none does, -1 when
 /// the residuals decide. An atom on the right is `bb = mb = v`, so one rule serves it and `x op y`.
@@ -220,4 +223,44 @@ pub fn mask_blk(c: &Coc, b: usize, nb: usize, op: i32, v: i64, w64: &mut [u64], 
             res_mask_cmp(&c.pack[at..at + m.blk() * w as usize / 8], nb, w, lo, hi, inv, w64, scratch);
         }
     }
+}
+
+/// The column's rows, a block a unit.
+#[derive(Drop)]
+struct Decoding<'a, 'b> {
+    c: &'b Coc<'a>,
+}
+
+impl<T: Elt + Send> Fill<T> for Decoding<'_, '_> {
+    ghost len = { λ it. it.c.now.meta.n };
+    ghost units = { λ it. it.c.now.meta.nblk };
+    ghost start = { λ it k. k * 2 ^ it.c.now.meta.lg };
+    ghost ready = { λ _. Unit };
+    ghost done = { λ it i x. x ≡ T-Elt.elt (specs.word (specs.of it.c.now) i) };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [T]) {
+        enc::decode(&self.c.blocks(lo, hi), out)
+    }
+}
+
+/// coc.rs `qlean_coc_decode_{i16,i32,i64}` past the unboxing: the whole column into `out`, by blocks.
+pub fn decode<T: Elt + Send>(threads: u32, c: &Coc, out: &mut [T])
+    requires { length out.old ≡ c.now.meta.n }
+    ensures { out.new ≡ map T-Elt.elt (specs.raw (specs.of c.now)) }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+    }
+{
+    let f = Decoding { c };
+    let unit = c.meta.blk();
+    run_map(threads, out, c.meta.nblk, unit, COST_ARITH, unit.wrapping_mul(T::W), &f);
 }
