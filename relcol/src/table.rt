@@ -1,0 +1,193 @@
+//! A table directory, as rel's Table.lean lays it out: a directory is a table and a file one column.
+use crate::col::{size, take, Col};
+use crate::nums::{Nums, Stored};
+use crate::places::{counted, extend, Places};
+use crate::runs::{climb, Runs};
+use core::marker::Model;
+use rel::Obj;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
+ghost { from native.List use drop, get_or, length };
+ghost { from std.Bool use true };
+ghost { from std.List use List, [], ◌++◌ };
+ghost { from std.Path use ◌≡◌ };
+
+/// What one file holds: the count of a side of `1`, or the elements of an atom column.
+#[derive(Drop)]
+#[total]
+pub enum Leaf {
+    One(usize),
+    Column(Stored),
+}
+
+impl Model for Leaf {
+    ghost Value = { specs.Leaf };
+    ghost One = { specs.count };
+    ghost Column = { specs.column };
+}
+
+/// Why the files of a side are refused, by their places in it.
+#[derive(Drop)]
+pub enum Wrong {
+    /// No file is left for a part, or one of another kind.
+    Missing { at: usize },
+    /// A type with no columns.
+    Obj,
+    /// The file has `n` rows and the file `first` has `want`.
+    Count { at: usize, n: usize, first: usize, want: usize },
+    /// A cell that is no slice of the `m` rows of its members.
+    Cell { at: usize, row: usize, lo: usize, hi: usize, m: usize },
+}
+
+/// Adds these places as numbers, which `counted` reads.
+fn numbers(xs: &[usize]) -> Vec<i64>
+    ensures { specs.counted result ≡ xs.now }
+{
+    let mut out = Vec::with_capacity(xs.len());
+    let mut i = 0;
+    while i < xs.len() {
+        out.push((xs[i] as u64).cast_signed());
+        i += 1;
+    }
+    out
+}
+
+/// The files of the rows of `c`, a side of `a`. False claims nothing: its type and the column don't fit.
+fn write_vals(a: &Obj, c: &Col, out: &mut Vec<Leaf>, threads: u32) -> bool
+    requires { specs.Fine c.now }
+    ensures {
+        result ≡ true
+          → (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls) × ((rest : List specs.Leaf) → specs.Stores a.now (ls ++ rest) c.now rest)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    match (a, c) {
+        (Obj::One, Col::One(n)) => {
+            out.push(Leaf::One(*n));
+            true
+        }
+        (Obj::Atom(_), Col::Long(xs)) => {
+            out.push(Leaf::Column(xs.stored(threads)));
+            true
+        }
+        (Obj::Prod(a, b), Col::Pair(x, y)) => write_vals(a, x, out, threads) && write_vals(b, y, out, threads),
+        (Obj::List(b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
+        (Obj::Set(b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
+        (Obj::NonEmpty(b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
+        (Obj::Vector(_, b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
+        _ => false,
+    }
+}
+
+/// The bounds of the cells, then the members.
+fn write_cells(b: &Obj, ends: &[usize], m: &Col, out: &mut Vec<Leaf>, threads: u32) -> bool
+    requires { specs.Fine m.now × specs.Cuts ends.now (specs.size m.now) }
+    ensures {
+        result ≡ true
+          → (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls)
+              × ((rest : List specs.Leaf) → specs.readCells (specs.readVals b.now) (ls ++ rest) ≡ Some (specs.rows (specs.list ends.now m.now), rest))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = ends.len() - 1;
+    out.push(Leaf::Column(Stored::Dense(Arc::new(numbers(&ends[..n])))));
+    out.push(Leaf::Column(Stored::Dense(Arc::new(numbers(&ends[1..])))));
+    write_vals(b, m, out, threads)
+}
+
+/// The first cell that is no slice of `m` rows.
+fn bad_cell(lo: &[usize], hi: &[usize], m: usize) -> Option<usize>
+    requires { length hi.now ≡ length lo.now }
+    ensures inside { (i : ℕ) → result ≡ Some i → i < length lo.now }
+    ensures good { result ≡ None → specs.sliced lo.now hi.now m ≡ true }
+{
+    let mut i = 0;
+    while i < lo.len() {
+        if hi[i] < lo[i] || m < hi[i] {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The cells one after another: their ends, and the places of their members.
+fn cells(lo: &[usize], hi: &[usize]) -> (Vec<usize>, Vec<usize>)
+    requires { length hi.now ≡ length lo.now }
+    ensures placed { specs.Placed (specs.woven lo.now hi.now) (specs.evens (length lo.now)) result.0 result.1 (length lo.now) }
+    ensures inside {
+        (m : ℕ) → ((i : ℕ) → i < length lo.now → get_or hi.now i 0 ≤ m) → (q : ℕ) → q < length result.1 → get_or result.1 q 0 < m
+    }
+{
+    let mut new = Vec::with_capacity(lo.len() + 1);
+    let mut at = Vec::new();
+    new.push(0);
+    let mut i = 0;
+    while i < lo.len() {
+        extend(&mut at, lo[i], hi[i]);
+        new.push(at.len());
+        i += 1;
+    }
+    (new, at)
+}
+
+/// The side of `a` that the files from `at` on hold, and the place of the file after it.
+fn read_vals(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usize), Wrong>
+    ensures {
+        (r : specs.Col × ℕ) → result ≡ Ok r → specs.Fine r.0 × specs.Stores a.now (drop at ls.now) r.0 (drop r.1 ls.now)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    match a {
+        Obj::One => match ls.get(at) {
+            Some(Leaf::One(n)) => Ok((Col::One(*n), at + 1)),
+            _ => Err(Wrong::Missing { at }),
+        },
+        Obj::Atom(_) => match ls.get(at) {
+            Some(Leaf::Column(xs)) => Ok((Col::Long(Nums::Stored(xs.share())), at + 1)),
+            _ => Err(Wrong::Missing { at }),
+        },
+        Obj::Prod(a, b) => {
+            let (x, mid) = read_vals(a, ls, at, threads)?;
+            let (y, end) = read_vals(b, ls, mid, threads)?;
+            if size(&y) != size(&x) {
+                return Err(Wrong::Count { at: mid, n: size(&y), first: at, want: size(&x) });
+            }
+            Ok((Col::Pair(Box::new(x), Box::new(y)), end))
+        }
+        Obj::List(b) => read_cells(b, ls, at, threads),
+        Obj::Set(b) => read_cells(b, ls, at, threads),
+        Obj::NonEmpty(b) => read_cells(b, ls, at, threads),
+        Obj::Vector(_, b) => read_cells(b, ls, at, threads),
+        Obj::Sum(_, _) => Err(Wrong::Obj),
+    }
+}
+
+/// The bounds of the cells, then the members. Cells that follow each other, as every writer lays them, cost no copy of the members.
+fn read_cells(b: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usize), Wrong>
+    ensures {
+        (r : specs.Col × ℕ) → result ≡ Ok r
+          → specs.Fine r.0 × (specs.readCells (specs.readVals b.now) (drop at ls.now) ≡ Some (specs.rows r.0, drop r.1 ls.now))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if ls.len() < 2 || ls.len() - 2 < at {
+        return Err(Wrong::Missing { at });
+    }
+    let (Leaf::Column(lo), Leaf::Column(hi)) = (&ls[at], &ls[at + 1]) else {
+        return Err(Wrong::Missing { at });
+    };
+    let (lo, hi) = (counted(lo), counted(hi));
+    if hi.len() != lo.len() {
+        return Err(Wrong::Count { at: at + 1, n: hi.len(), first: at, want: lo.len() });
+    }
+    let (m, end) = read_vals(b, ls, at + 2, threads)?;
+    let n = size(&m);
+    if let Some(row) = bad_cell(&lo, &hi, n) {
+        return Err(Wrong::Cell { at, row, lo: lo[row], hi: hi[row], m: n });
+    }
+    let (ends, ix) = cells(&lo, &hi);
+    let whole = ix.len() == n && climb(&ix);
+    let places = if whole { Places::Span(0, n) } else { Places::Each(ix) };
+    Ok((Col::List(Runs::of(ends), Box::new(take(&m, places, threads))), end))
+}
