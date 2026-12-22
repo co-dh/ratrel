@@ -1,0 +1,368 @@
+//! Runs the queries of rel's `Bench/CmpMeet.lean`, `FrameBound.lean`, `FrameQuery.lean`, `FrameScale.lean` and
+//! `FrameBench.lean` at their sizes, on columns, and checks their `#guard`s. A generator's program lists each frame.
+//! A row shows as its numbers from left to right, its key first. With arguments, only the benches named run.
+
+#![dialect(Rust)]
+
+use frames_programs::*;
+use rel::{Element, Long, Object, Pair, Program, Set, Shared, Sum, Unit, Value};
+use std::io::Write;
+
+type Rows = Vec<Vec<i64>>;
+type Table<A, B> = Shared<Set<Pair<A, B>>>;
+
+/// An object whose elements a frame of this bench holds.
+trait Row: Object + Sized {
+    fn read(v: &Value) -> Element<Self>;
+}
+
+impl Row for Unit {
+    fn read(_v: &Value) -> Element<Unit> {
+        Element::unit()
+    }
+}
+
+impl Row for Long {
+    fn read(v: &Value) -> Element<Long> {
+        match v {
+            Value::Int(n) => Element::long(*n),
+            _ => panic!("a row holds something else where its object has a number"),
+        }
+    }
+}
+
+impl<A: Row, B: Row> Row for Pair<A, B> {
+    fn read(v: &Value) -> Element<Pair<A, B>> {
+        match v {
+            Value::Pair(a, b) => Element::pair(A::read(a), B::read(b)),
+            _ => panic!("a row holds something else where its object has a pair"),
+        }
+    }
+}
+
+impl<A: Row, B: Row> Row for Sum<A, B> {
+    fn read(v: &Value) -> Element<Sum<A, B>> {
+        match v {
+            Value::Pair(tag, x) => match &**tag {
+                Value::Int(0) => Element::inl(A::read(x)),
+                Value::Int(1) => Element::inr(B::read(x)),
+                _ => panic!("a row holds something else where its object has the tag of a sum"),
+            },
+            _ => panic!("a row holds something else where its object has a sum"),
+        }
+    }
+}
+
+fn numbers(v: &Value, out: &mut Vec<i64>) {
+    match v {
+        Value::Int(n) => out.push(*n),
+        Value::Pair(a, b) => {
+            numbers(a, out);
+            numbers(b, out);
+        }
+        _ => {}
+    }
+}
+
+/// The rows of a program in order, each once, or none where the columns decline it.
+fn listed<A: Object, B: Object>(program: &Program<A, B>) -> Option<Rows> {
+    let mut rows = Vec::new();
+    for pair in &relcol::entry::pairs(program)? {
+        let mut row = Vec::new();
+        numbers(pair, &mut row);
+        rows.push(row);
+    }
+    rows.sort();
+    rows.dedup();
+    Some(rows)
+}
+
+struct Run {
+    declined: usize,
+    wrong: usize,
+}
+
+impl Run {
+    /// The frame that a program lists.
+    fn frame<B: Row + Drop>(&mut self, name: &str, program: &Program<Long, B>) -> Option<Table<Long, B>> {
+        match relcol::entry::pairs(program) {
+            None => {
+                println!("{}: columns decline this frame, so nothing on it runs", name);
+                self.declined += 1;
+                None
+            }
+            Some(pairs) => {
+                let mut all = Vec::with_capacity(pairs.len());
+                for pair in &pairs {
+                    all.push(<Pair<Long, B>>::read(pair));
+                }
+                Some(Element::set(all).share())
+            }
+        }
+    }
+
+    fn equal(&mut self, name: &str, rows: Option<Rows>, wanted: Option<Rows>) {
+        match (rows, wanted) {
+            (Some(rows), Some(wanted)) => {
+                let equal = rows == wanted;
+                println!("{}: {}, {} rows", name, if equal { "equal" } else { "NOT EQUAL" }, rows.len());
+                if !equal {
+                    self.wrong += 1;
+                    for row in rows.iter().take(12) {
+                        println!("  {:?}", row);
+                    }
+                }
+            }
+            (rows, _) => {
+                println!("{}: columns decline {}", name, if rows.is_none() { "it" } else { "its closed form" });
+                self.declined += 1;
+            }
+        }
+        std::io::stdout().flush().unwrap();
+    }
+
+    fn check<A: Object, B: Object>(&mut self, name: &str, program: &Program<A, B>, wanted: &[&[i64]]) {
+        let mut want = Vec::new();
+        for w in wanted {
+            want.push(w.to_vec());
+        }
+        self.equal(name, listed(program), Some(want));
+    }
+
+    fn same<A: Object, B: Object>(&mut self, name: &str, program: &Program<A, B>, closed: &Program<A, B>) {
+        self.equal(name, listed(program), listed(closed));
+    }
+}
+
+fn cmp_meet(run: &mut Run) -> Option<()> {
+    let p = run.frame("P", &P())?;
+    run.check("c0", &c0(&p), &[&[100000]]);
+    run.check("cge", &cge(&p), &[&[50000]]);
+    run.check("clt", &clt(&p), &[&[100000]]);
+    run.check("eq0", &eq0(&p), &[&[0, 0]]);
+    Some(())
+}
+
+fn frame_bound(run: &mut Run) -> Option<()> {
+    let x = run.frame("x", &x())?;
+    run.check("cnt", &cnt(&x), &[&[5000]]);
+    run.check("sm", &sm(&x), &[&[22500]]);
+    let mut each = Vec::new();
+    for r in 0..10 {
+        each.push(vec![r, 500]);
+    }
+    run.equal("ag", listed(&ag(&x)), Some(each));
+    Some(())
+}
+
+fn frame_query(run: &mut Run) -> Option<()> {
+    let ticks = run.frame("ticks d5", &ticks5())?;
+    run.same("c4", &q4(&ticks), &c4E());
+    let c4 = run.frame("c4", &q4(&ticks))?;
+    run.same("c4t", &q4t(&c4), &c4tE());
+    Some(())
+}
+
+/// `filled` by its stages.
+fn filled(run: &mut Run, name: &str, x: &Table<Long, Pair<Long, Long>>, closed: &Program<Long, Long>) -> Option<()> {
+    let column = run.frame(name, &holes(x))?;
+    run.same(name, &forward(&column), closed);
+    Some(())
+}
+
+/// `ajSum` by its stages.
+fn aj_sum(run: &mut Run, name: &str, x: &Table<Long, Pair<Long, Long>>, wanted: i64) -> Option<()> {
+    let joined = run.frame(name, &later(x))?;
+    run.check(name, &found(&joined), &[&[wanted]]);
+    Some(())
+}
+
+fn frame_scale_4(run: &mut Run) -> Option<()> {
+    let x4 = run.frame("x4", &x4())?;
+    run.check("cXf4", &cXf(&x4), &[&[5000]]);
+    run.check("cJ4", &cJ(&x4), &[&[5000]]);
+    run.check("sJ4", &sJ(&x4), &[&[127500]]);
+    run.same("ag4", &aggSum(&x4), &ag4E());
+    run.check("t4", &t4(&x4), &[&[12497500]]);
+    run.check("dr4", &dr4(&x4), &[&[37497500]]);
+    run.check("r4", &r(&x4), &[&[149955004]]);
+    run.same("cs4", &cs(&x4), &cs4E());
+    filled(run, "fi4", &x4, &fi4E());
+    aj_sum(run, "aj4", &x4, 49009950);
+    run.check("tk4", &tk(&x4), &[&[0, 99, 9999], &[1, 98, 9998], &[2, 97, 9997]]);
+    run.same("sb4", &sb(&x4), &sb4E());
+    Some(())
+}
+
+fn frame_scale_m5(run: &mut Run) -> Option<()> {
+    let xM5 = run.frame("xM5", &xM5())?;
+    let yM5 = run.frame("yM5", &yM5())?;
+    let xL5 = run.frame("xL5", &numbered(&xM5))?;
+    let yL5 = run.frame("yL5", &numbered(&yM5))?;
+    run.check("cXfM5", &cXfM5(&xL5), &[&[5000]]);
+    run.check("cJM5", &cJM5(&yL5, &xL5), &[&[5000]]);
+    run.check("sJM5", &sJM5(&yL5, &xL5), &[&[127500]]);
+    run.same("agM5", &agM5(&xL5), &agM5E());
+    Some(())
+}
+
+fn frame_scale_5(run: &mut Run) -> Option<()> {
+    let x5 = run.frame("x5", &x5())?;
+    run.check("cXf5", &cXf(&x5), &[&[50000]]);
+    run.check("cJ5", &cJ(&x5), &[&[50000]]);
+    run.check("sJ5", &sJ(&x5), &[&[1275000]]);
+    run.same("ag5", &aggSum(&x5), &ag5E());
+    run.check("t5", &t5(&x5), &[&[1249975000]]);
+    run.check("dr5", &dr5(&x5), &[&[3749975000]]);
+    run.check("r5", &r(&x5), &[&[14999550004]]);
+    run.same("cs5", &cs(&x5), &cs5E());
+    filled(run, "fi5", &x5, &fi5E());
+    aj_sum(run, "aj5", &x5, 4990054950);
+    run.check("tk5", &tk(&x5), &[&[0, 99, 99999], &[1, 98, 99998], &[2, 97, 99997]]);
+    run.same("sb5", &sb(&x5), &sb5E());
+    Some(())
+}
+
+type Cust = Pair<Long, Long>;
+type Ord = Pair<Pair<Pair<Long, Long>, Long>, Long>;
+type LI = Pair<Pair<Pair<Pair<Pair<Pair<Pair<Long, Long>, Long>, Long>, Long>, Long>, Long>, Long>;
+
+/// B3 by its stages.
+fn b3(
+    run: &mut Run,
+    name: &str,
+    cu: &Table<Long, Cust>,
+    od: &Table<Long, Ord>,
+    li: &Table<Long, LI>,
+    wanted: &[&[i64]],
+) -> Option<()> {
+    let joined = run.frame(name, &co(cu, od))?;
+    let lines = run.frame(name, &lined(&joined, li))?;
+    let revenues = run.frame(name, &revenue(&lines))?;
+    run.check(name, &top10(&revenues), wanted);
+    Some(())
+}
+
+/// B13 by its stages.
+fn b13(run: &mut Run, name: &str, cu: &Table<Long, Cust>, od: &Table<Long, Ord>, wanted: &[&[i64]]) -> Option<()> {
+    let all = run.frame(name, &ordered(cu, od))?;
+    let counts = run.frame(name, &placed(&all))?;
+    run.check(name, &commonest(&counts), wanted);
+    Some(())
+}
+
+fn frame_bench(run: &mut Run) -> Option<()> {
+    let li3 = run.frame("li3", &li3())?;
+    let od3 = run.frame("od3", &od3())?;
+    let cu3 = run.frame("cu3", &cu3())?;
+    run.check(
+        "a1",
+        &b1(&li3),
+        &[
+            &[0, 0, 0, 2100, 24550, 2343400, 100],
+            &[1, 0, 1, 2600, 25550, 2438900, 100],
+            &[2, 1, 0, 1575, 18375, 1763550, 75],
+            &[3, 1, 1, 1950, 19125, 1835550, 75],
+            &[4, 2, 0, 1575, 18450, 1752300, 75],
+            &[5, 2, 1, 1950, 19200, 1823550, 75],
+        ],
+    );
+    // The 3 orders that survive (45, 44, 43) are fewer than 10, so `topK 10` has no frame.
+    b3(run, "a3", &cu3, &od3, &li3, &[]);
+    run.check("a4", &b4(&od3, &li3), &[&[0, 0, 2], &[1, 1, 2], &[2, 2, 2], &[3, 3, 2]]);
+    run.check("a6", &b6(&li3), &[&[31880]]);
+    b13(run, "a13", &cu3, &od3, &[&[0, 3, 30], &[1, 1, 10], &[2, 0, 10]]);
+    let li4 = run.frame("li4", &li4())?;
+    let od4 = run.frame("od4", &od4())?;
+    let cu4 = run.frame("cu4", &cu4())?;
+    run.check(
+        "c1",
+        &b1(&li4),
+        &[
+            &[0, 0, 0, 21000, 4745500, 453184000, 1000],
+            &[1, 0, 1, 26000, 4755500, 454139000, 1000],
+            &[2, 1, 0, 15750, 3558750, 341635500, 750],
+            &[3, 1, 1, 19500, 3566250, 342355500, 750],
+            &[4, 2, 0, 15750, 3559500, 338148000, 750],
+            &[5, 2, 1, 19500, 3567000, 338860500, 750],
+        ],
+    );
+    b3(
+        run,
+        "c3",
+        &cu4,
+        &od4,
+        &li4,
+        &[
+            &[0, 945, 4397960],
+            &[1, 944, 4393310],
+            &[2, 943, 4388660],
+            &[3, 845, 3932960],
+            &[4, 844, 3928310],
+            &[5, 843, 3923660],
+            &[6, 745, 3467960],
+            &[7, 744, 3463310],
+            &[8, 743, 3458660],
+            &[9, 645, 3002960],
+        ],
+    );
+    run.check("c4", &b4(&od4, &li4), &[&[0, 0, 20], &[1, 1, 20], &[2, 2, 20], &[3, 3, 20]]);
+    run.check("c6", &b6(&li4), &[&[8418800]]);
+    b13(run, "c13", &cu4, &od4, &[&[0, 3, 300], &[1, 1, 100], &[2, 0, 100]]);
+    let li5 = run.frame("li5", &li5())?;
+    let od5 = run.frame("od5", &od5())?;
+    let cu5 = run.frame("cu5", &cu5())?;
+    b3(
+        run,
+        "f3",
+        &cu5,
+        &od5,
+        &li5,
+        &[
+            &[0, 9945, 46247960],
+            &[1, 9944, 46243310],
+            &[2, 9943, 46238660],
+            &[3, 9845, 45782960],
+            &[4, 9844, 45778310],
+            &[5, 9843, 45773660],
+            &[6, 9745, 45317960],
+            &[7, 9744, 45313310],
+            &[8, 9743, 45308660],
+            &[9, 9645, 44852960],
+        ],
+    );
+    Some(())
+}
+
+type Bench = fn(&mut Run) -> Option<()>;
+
+const BENCHES: &[(&str, Bench)] = &[
+    ("CmpMeet", cmp_meet),
+    ("FrameBound", frame_bound),
+    ("FrameQuery", frame_query),
+    ("FrameScale4", frame_scale_4),
+    ("FrameScaleM5", frame_scale_m5),
+    ("FrameScale5", frame_scale_5),
+    ("FrameBench", frame_bench),
+];
+
+fn main() {
+    let asked: Vec<String> = std::env::args().skip(1).collect();
+    for name in &asked {
+        if !BENCHES.iter().any(|b| b.0 == name) {
+            eprintln!("{}: no such bench; there are {:?}", name, BENCHES.iter().map(|b| b.0).collect::<Vec<_>>());
+            std::process::exit(1);
+        }
+    }
+    let mut run = Run { declined: 0, wrong: 0 };
+    for (name, bench) in BENCHES {
+        if asked.is_empty() || asked.iter().any(|a| a == name) {
+            println!("== {}", name);
+            bench(&mut run);
+        }
+    }
+    println!("{} declined, {} not equal", run.declined, run.wrong);
+    if run.declined + run.wrong > 0 {
+        std::process::exit(1);
+    }
+}
