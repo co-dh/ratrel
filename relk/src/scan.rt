@@ -4,7 +4,8 @@
 //! op has them; `op_code` reads a Lean object and has no counterpart.
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
-use crate::blocks::Blocks;
+use crate::blocks::{Blocks, Grid, Src};
+use crate::coc::Coc;
 use crate::pod::{Elt, Scr};
 use crate::DEFAULT_LG;
 
@@ -397,6 +398,36 @@ impl<'a> Raw<'a> {
             Raw::Blk(bl, w, m) => load_blk(&bl, w, m, lo, out),
         }
     }
+
+    /// `Col::nuls` of one source.
+    fn nuls(&self, lo: usize, out: &mut [u64])
+        ensures { out.new ≡ specs.span (λ i. specs.bit (specs.rowNul self.now i)) lo (length out.old) }
+    {
+        match *self {
+            Raw::Dense(_, _) => zero(out),
+            Raw::Blk(bl, _, _) => match bl.src { Src::For(c) => nul_rows(&c, lo, out), _ => zero(out) },
+        }
+    }
+
+    /// `Col::has_nul` of one source.
+    fn has_nul(&self) -> bool
+        ensures { result ≡ false → (i : ℕ) → specs.rowNul self.now i ≡ false }
+    {
+        match *self {
+            Raw::Dense(_, _) => false,
+            Raw::Blk(bl, _, _) => match bl.src {
+                Src::For(c) => {
+                    for b in 0..c.meta.mblk {
+                        if c.meta.nul(b) {
+                            return true;
+                        }
+                    }
+                    false
+                }
+                _ => false,
+            },
+        }
+    }
 }
 
 impl<'a> Col<'a> {
@@ -414,6 +445,69 @@ impl<'a> Col<'a> {
                         c.load(lo.saturating_sub(a), &mut out[x..y]);
                     }
                 }
+            }
+        }
+    }
+
+    /// Rows `lo .. lo + out.len()`'s null flags as words: 1 at a null (residual 0 of a flagged block, only a flagged block
+    /// read), 0 elsewhere and in every column that is no frame of reference.
+    pub fn nuls(&self, lo: usize, out: &mut [u64])
+        requires { specs.Reads self.now (lo + length out.old) }
+        ensures { out.new ≡ specs.span (λ i. specs.bit (specs.colNul self.now i)) lo (length out.old) }
+    {
+        match *self {
+            Col::One(c) => c.nuls(lo, out),
+            Col::Cat(segs) => {
+                'seg: for &(a, e, c) in segs {
+                    let (x, y) = (a.saturating_sub(lo), e.saturating_sub(lo).min(out.len()));
+                    if x < y {
+                        c.nuls(lo.saturating_sub(a), &mut out[x..y]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether some block of the column is flagged as holding a null: the metadata only, no row read.
+    fn has_nul(&self) -> bool
+        ensures { result ≡ false → (i : ℕ) → specs.colNul self.now i ≡ false }
+    {
+        match *self {
+            Col::One(c) => c.has_nul(),
+            Col::Cat(segs) => {
+                'seg: for &(_, _, c) in segs {
+                    if c.has_nul() {
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+}
+
+fn zero(out: &mut [u64])
+    ensures { out.new ≡ specs.span (λ _. 0) 0 (length out.old) }
+{
+    for i in 0..out.len() {
+        out[i] = 0;
+    }
+}
+
+/// `Col::nuls` of a frame-of-reference source: only a flagged block is read, by one compare on its packed residuals.
+fn nul_rows(c: &Coc, lo: usize, out: &mut [u64])
+    ensures { out.new ≡ specs.span (λ i. specs.bit (specs.forNul (specs.of c.now) i)) lo (length out.old) }
+{
+    let g = Grid { n: c.meta.n, lg: c.meta.lg };
+    let hi = lo.saturating_add(out.len()).min(g.n);
+    zero(out);
+    let (mut ws, mut sc) = (Scr::<u64, 1024>::new(), Scr::<u8, 8192>::new());
+    for b in lo >> g.lg..hi.div_ceil(g.blk()) {
+        if c.meta.nul(b) {
+            let w = c.res_words(b, g.n, (0, 0, false), &mut ws, &mut sc);
+            let (at, from, to) = g.tile(b, lo, hi);
+            for i in from..to {
+                out[i - lo] = w[(i - at) >> 6] >> ((i - at) & 63) & 1;
             }
         }
     }
