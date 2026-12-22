@@ -1307,6 +1307,17 @@ fn compare_of(pre: &[(u8, u64)]) -> Option<(i32, i64)>
     Some((op, v.cast_signed()))
 }
 
+/// The comparison of the seed's word with a folded one that the step `op` is.
+fn compare_code(op: u8) -> Option<i32>
+    ensures {
+        (r : _) → result ≡ Some r
+          → (¬ (op ≡ 50)) × specs.IsOp r
+            × ((a x : ℕ) → a < 2 ^ 64 → x < 2 ^ 64 → specs.eval op a x ≡ specs.bit (specs.cmp r (signed 64 a) (signed 64 x)))
+    }
+{
+    match op { 9 => Some(EQ), 10 => Some(NE), 11 => Some(LT), 12 => Some(LE), 13 => Some(GT), 14 => Some(GE), _ => None }
+}
+
 /// The rows of block `b` that pass `x op v`.
 fn count_blk(k: &Coc, b: usize, nb: usize, op: i32, v: i64) -> u64
     requires code { specs.IsOp op }
@@ -1565,6 +1576,109 @@ impl<'a> Scan<'a> {
             a = op_word(self.op, a, t);
         }
         Some(a)
+    }
+
+    /// Whether `c op x = c` for every word of `x` in block `b`, as its metadata say.
+    fn keeps(&self, x: &Col, b: usize, c: u64) -> bool
+        requires op { specs.meant self.now.op ≡ true }
+        requires reads { specs.Reads x.now self.now.n }
+        requires written { specs.AsWritten x.now self.now.n }
+        requires block { b * 1024 < self.now.n }
+        ensures {
+            result ≡ true → (i : ℕ) → specs.InRows self.now b i → specs.eval self.now.op c (specs.scanWord self.now x.now i) ≡ c
+        }
+    {
+        let Some(e) = x.ends(b) else { return false };
+        let Some(s) = self.pre_span(e) else { return false };
+        if s.lo == s.hi { return op_word(self.op, c, s.lo.cast_unsigned()) == c }
+        match s.then(self.op, false, c) {
+            Some(t) => t.lo == c.cast_signed() && t.hi == c.cast_signed(),
+            None => false,
+        }
+    }
+
+    /// `keeps` of every folded column.
+    fn all_keep(&self, b: usize, c: u64) -> bool
+        requires op { specs.meant self.now.op ≡ true }
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { result ≡ true → specs.Leaves self.now self.now.xs.now b c }
+    {
+        for x in self.xs.iter() {
+            if !self.keeps(x, b, c) { return false }
+        }
+        true
+    }
+
+    /// The word of every row of block `b` that starts a segment, where `op` is a compare that the two columns' ends decide.
+    fn konst_cmp(&self, b: usize) -> Option<u64>
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.Anew self.now b v }
+    {
+        let Some(op) = compare_code(self.op) else { return None };
+        if !self.pre.is_empty() { return None }
+        let [x] = self.xs else { return None };
+        let Some(cs) = self.seed.ends(b) else { return None };
+        let Some(cx) = x.ends(b) else { return None };
+        match blk_cmp(op, cs.0, cs.1, cx.0, cx.1) { 0 => Some(0), 1 => Some(1), _ => None }
+    }
+
+    /// The same where the two columns are runs of one slope, as the positions against a shift of them: `seed_k - x_k` is one
+    /// integer on every row, so a compare or `-` answers the block's first row's word on all of them.
+    fn konst_runs(&self, b: usize) -> Option<u64>
+        requires op { specs.meant self.now.op ≡ true }
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.Anew self.now b v }
+    {
+        let code = compare_code(self.op);
+        if self.op != 1 && code.is_none() { return None }
+        let [x] = self.xs else { return None };
+        let Some((a, c)) = self.pre_run(&self.seed, b) else { return None };
+        let Some((e, d)) = self.pre_run(x, b) else { return None };
+        if c != d { return None }
+        Some(op_word(self.op, a.cast_unsigned(), e.cast_unsigned()))
+    }
+
+    /// The same where the seed and every folded column are constant on the block.
+    fn konst_fold(&self, b: usize) -> Option<u64>
+        requires op { specs.meant self.now.op ≡ true }
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.Anew self.now b v }
+    {
+        if self.op == NULL { return None }
+        let Some(sv) = self.col_konst(&self.seed, b) else { return None };
+        if self.op == 18 { return Some(sv) }
+        let mut a = sv;
+        for x in self.xs.iter() {
+            let Some(k) = self.col_konst(x, b) else { return None };
+            a = op_word(self.op, a, k);
+        }
+        Some(a)
+    }
+
+    /// Block `b`'s one answer word before `post` where metadata prove that every row has it.
+    fn konst_blk(&self, b: usize) -> Option<u64>
+        requires ready { specs.Foldable self.now }
+        requires written { specs.ScanWritten self.now }
+        requires carry { specs.Carries self.now self.now.carry }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.OneAnswer self.now b v }
+    {
+        match self.seg_cls[b].0 {
+            SegCls::None => {
+                let c = self.carry[b];
+                if self.xs.is_empty() || self.op == 18 || self.op == NULL || self.all_keep(b, c) { Some(c) } else { None }
+            }
+            SegCls::All => {
+                if let Some(v) = self.konst_cmp(b) { return Some(v) }
+                if let Some(v) = self.konst_runs(b) { return Some(v) }
+                self.konst_fold(b)
+            }
+            SegCls::Mixed => None,
+        }
     }
 
     /// A block's last row from `c` where no row of it starts a segment and one column is folded at a `MONOID` op: the
