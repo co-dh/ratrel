@@ -1,19 +1,26 @@
 //! The folds of a column of lists: the sum, the number of members, the reverse, and a step on each member.
 use crate::col::{size, Col};
 use crate::nodes::lengths;
-use crate::nums::Nums;
+use crate::calc::Calc;
+use crate::nums::{Nums, Stored};
 use crate::reverse::{is_turning, reverse};
 use crate::runs::{steps, Runs};
 use rel::{Tm, Value};
+use relk::blocks::Blocks;
 use relk::enc::Producer;
+use relk::pool::{worth, COST_ARITH};
+use relk::sink::Enc;
 use relk::BLK;
-ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+use std::thread;
+ghost { from Prim.Native.Nat use min, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.core.specs.Numbers.Int use unsigned };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.rel.specs.Values as values };
-ghost { from RattleIntegers.Integer use pos, ℤ };
-ghost { from native.List use get_or, length };
+ghost { from RattleIntegers.Integer use pos, ℤ, ◌≤ℤ◌ };
+ghost { from native.List use get_or, length, set };
 ghost { from std.Bool use true };
-ghost { from std.List use List };
+ghost { from std.List use List, ◌∷◌ };
+ghost { from std.Logic use ◌⊎◌ };
 ghost { from std.Option use Option, some };
 
 /// `b` and the numbers from `lo` to `hi`, if an `i64` holds every sum on the way.
@@ -57,8 +64,331 @@ fn more(ends: &[usize], x: &[i64], lo: usize, zs: &mut Vec<i64>, sum: i64) -> Op
     Some(s)
 }
 
-/// The sum of each run, block by block, so that a column that is encoded or not yet made is never whole in memory.
-fn totals<P: Producer<i64>>(ends: &[usize], p: &P) -> Option<Vec<i64>>
+/// What a producer can say of a block without its rows.
+trait Told: Producer<i64> {
+    /// The wrapping sum of block `b`, and two numbers around its rows and 0.
+    fn told(&self, b: usize) -> Option<(i64, i64, i64)>
+        requires { b * 1024 < length (Self-Producer.rows self.now) }
+        ensures { (sum least most : ℤ) → result ≡ Some (sum, least, most) → specs.Known (Self-Producer.rows self.now) b sum least most }
+    {
+        None
+    }
+}
+
+impl Told for Calc<'_> {}
+
+/// A stored column with the numbers that an encoded one keeps of its blocks.
+#[derive(Clone, Copy)]
+struct Numbered<'a> {
+    at: Blocks<'a, i64>,
+    enc: Option<&'a Enc>,
+    ghost same: { (c : _) → enc ≡ Some c → specs.elements at ≡ specs.unpacked c.now },
+}
+
+impl<'a> Numbered<'a> {
+    fn of(s: &'a Stored) -> Self
+        ensures { specs.elements result.at ≡ s.now }
+    {
+        match s {
+            Stored::For(c) => {
+                let c: &'a Enc = c;
+                Numbered { at: Blocks::from(c.coc()), enc: Some(c) }
+            }
+            _ => Numbered { at: s.blocks(), enc: None },
+        }
+    }
+}
+
+impl Producer<i64> for Numbered<'_> {
+    ghost rows = { λ s. specs.elements s.at };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        self.at.block(b, lo, nb, buf)
+    }
+}
+
+impl Told for Numbered<'_> {
+    fn told(&self, b: usize) -> Option<(i64, i64, i64)> {
+        let c = self.enc?;
+        if c.u || c.width[b] >= 128 {
+            return None;
+        }
+        Some((c.bsum[b], lesser(c.base[b], 0), greater(c.maxv[b], 0)))
+    }
+}
+
+fn lesser(a: i64, b: i64) -> i64
+    ensures { (result ≤ℤ a) × (result ≤ℤ b) }
+{
+    if a < b { a } else { b }
+}
+
+fn greater(a: i64, b: i64) -> i64
+    ensures { (a ≤ℤ result) × (b ≤ℤ result) }
+{
+    if a < b { b } else { a }
+}
+
+/// The wrapping sum of the numbers from `lo` to `hi`.
+fn added(xs: &[i64], lo: usize, hi: usize) -> i64
+    requires { (lo ≤ hi) × (hi ≤ length xs.now) }
+    ensures { unsigned 64 result ≡ specs.adds xs.now lo hi % 2 ^ 64 }
+{
+    let mut s = 0i64;
+    let mut i = lo;
+    while i < hi {
+        s = s.wrapping_add(xs[i]);
+        i += 1;
+    }
+    s
+}
+
+/// Two numbers around all of these and 0.
+fn around(xs: &[i64]) -> (i64, i64)
+    ensures { specs.Lies xs.now 0 (length xs.now) result.0 result.1 }
+{
+    let mut least = 0;
+    let mut most = 0;
+    let mut i = 0;
+    while i < xs.len() {
+        least = lesser(least, xs[i]);
+        most = greater(most, xs[i]);
+        i += 1;
+    }
+    (least, most)
+}
+
+/// Sum `k` of a part: the first is `head`, that of the run which is open where the part begins.
+fn put(head: &mut i64, out: &mut [i64], k: usize, s: i64)
+    requires { k ≤ length out.old }
+    ensures { (head.new ∷ out.new) ≡ set (head.old ∷ out.old) k s }
+{
+    if k == 0 {
+        *head = s;
+    } else {
+        out[k - 1] = s;
+    }
+}
+
+/// How many of the `m` runs from `r` on begin before `row`.
+fn before(ends: &[usize], r: usize, m: usize, row: usize) -> usize
+    requires { r + m < length ends.now }
+    ensures few { result ≤ m }
+    ensures under { (p : ℕ) → result ≡ suc p → get_or ends.now (r + p) 0 < row }
+    ensures over { result < m → row ≤ get_or ends.now (r + result) 0 }
+{
+    let mut a = 0;
+    let mut z = m;
+    while a < z {
+        let c = a + (z - a) / 2;
+        if ends[r + c] < row {
+            a = c + 1;
+        } else {
+            z = c;
+        }
+    }
+    a
+}
+
+/// The rows of a block, `x` from `lo` on: the sums that end in them, and the number and the sum so far of the one that goes on.
+fn pieces(ends: &[usize], x: &[i64], lo: usize, r: usize, head: &mut i64, out: &mut [i64], at: usize, sum: i64) -> (usize, i64)
+    requires {
+        (xs : List ℤ) × (from : ℕ) × specs.Cuts ends.now (length xs) × (lo + length x.now ≤ length xs) × (r + length out.old < length ends.now)
+          × (lo + length x.now ≤ get_or ends.now (r + length out.old) 0)
+          × ((j : ℕ) → j < length x.now → specs.num x.now j ≡ specs.num xs (lo + j))
+          × specs.Sweeping xs ends.now r from lo at sum (head.old ∷ out.old)
+    }
+    ensures same { length out.new ≡ length out.old }
+    ensures swept {
+        (xs : List ℤ) (from : ℕ) → specs.Cuts ends.now (length xs) → lo + length x.now ≤ get_or ends.now (r + length out.old) 0
+          → ((j : ℕ) → j < length x.now → specs.num x.now j ≡ specs.num xs (lo + j))
+          → specs.Sweeping xs ends.now r from lo at sum (head.old ∷ out.old)
+          → specs.Sweeping xs ends.now r from (lo + length x.now) result.0 result.1 (head.new ∷ out.new)
+    }
+{
+    let mut k = at;
+    let mut s = sum;
+    let mut j = 0;
+    while k < out.len() && ends[r + k] < lo + x.len() {
+        let to = ends[r + k] - lo;
+        put(head, out, k, s.wrapping_add(added(x, j, to)));
+        k += 1;
+        s = 0;
+        j = to;
+    }
+    (k, s.wrapping_add(added(x, j, x.len())))
+}
+
+/// The sums of the runs that begin in the blocks `from` to `to`, each of its own rows there, into `out`. The answer is the sum
+/// of the run that is open at the first row, and two numbers around the rows and 0. A block inside one run isn't read where its
+/// producer knows its sum.
+fn swept1<P: Told>(ends: &[usize], p: &P, from: usize, to: usize, r: usize, out: &mut [i64]) -> Option<(i64, i64, i64)>
+    requires cuts { specs.Cuts ends.now (length (P-Producer.rows p.now)) }
+    requires covers {
+        let n = length (P-Producer.rows p.now) in (from ≤ to) × (to * 1024 < n + 1024)
+          × specs.Covers ends.now r (length out.old) (min n (from * 1024)) (min n (to * 1024))
+    }
+    ensures same { length out.new ≡ length out.old }
+    ensures swept {
+        (head least most : ℤ) → result ≡ Some (head, least, most)
+          → let n = length (P-Producer.rows p.now) in
+            specs.Portion (P-Producer.rows p.now) ends.now r (min n (from * 1024)) (min n (to * 1024)) (head ∷ out.new)
+              × specs.Lies (P-Producer.rows p.now) (min n (from * 1024)) (min n (to * 1024)) least most
+    }
+    total_if {
+        ((call : _) (g : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call g b lo nb buf)
+          × ((call : _) (g : _) (b : ℕ) → P-Told.told-total_if call g b)
+    }
+    panics_only_if {
+        ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call g b lo nb buf panic)
+          ⊎ ((call : _) × (g : _) × (b : _) × P-Told.told-allows call g b panic)
+    }
+{
+    let n = ends[ends.len() - 1];
+    let mut buf = [0i64; BLK];
+    let mut head = 0;
+    let mut k = 0;
+    let mut s = 0i64;
+    let mut least = 0;
+    let mut most = 0;
+    let mut b = from;
+    while b < to {
+        let lo = b * BLK;
+        let nb = (n - lo).min(BLK);
+        let told = if ends[r + k] < lo + nb { None } else { p.told(b) };
+        if let Some((sum, low, high)) = told {
+            s = s.wrapping_add(sum);
+            least = lesser(least, low);
+            most = greater(most, high);
+        } else {
+            let x = p.block(b, lo, nb, buf.as_mut_slice())?;
+            let (low, high) = around(x);
+            least = lesser(least, low);
+            most = greater(most, high);
+            (k, s) = pieces(ends, x, lo, r, &mut head, out, k, s);
+        }
+        b += 1;
+    }
+    // The runs that are left begin where the part ends.
+    while k < out.len() {
+        put(&mut head, out, k, s);
+        k += 1;
+        s = 0;
+    }
+    put(&mut head, out, k, s);
+    Some((head, least, most))
+}
+
+/// `swept1` on as many as `parts` threads.
+fn swept<P: Told>(ends: &[usize], p: &P, from: usize, to: usize, r: usize, out: &mut [i64], parts: u32) -> Option<(i64, i64, i64)>
+    requires cuts { specs.Cuts ends.now (length (P-Producer.rows p.now)) }
+    requires covers {
+        let n = length (P-Producer.rows p.now) in (from ≤ to) × (to * 1024 < n + 1024)
+          × specs.Covers ends.now r (length out.old) (min n (from * 1024)) (min n (to * 1024))
+    }
+    ensures same { length out.new ≡ length out.old }
+    ensures swept {
+        (head least most : ℤ) → result ≡ Some (head, least, most)
+          → let n = length (P-Producer.rows p.now) in
+            specs.Portion (P-Producer.rows p.now) ends.now r (min n (from * 1024)) (min n (to * 1024)) (head ∷ out.new)
+              × specs.Lies (P-Producer.rows p.now) (min n (from * 1024)) (min n (to * 1024)) least most
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (g : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call g b lo nb buf)
+          × ((call : _) (g : _) (b : ℕ) → P-Told.told-total_if call g b)
+    }
+    panics_only_if {
+        ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call g b lo nb buf panic)
+          ⊎ ((call : _) × (g : _) × (b : _) × P-Told.told-allows call g b panic)
+    }
+{
+    if parts < 2 || to - from < 2 {
+        return swept1(ends, p, from, to, r, out);
+    }
+    let mid = from + 1 + (to - from - 1) / parts as usize;
+    let q = before(ends, r, out.len(), mid * BLK);
+    let rest = parts - 1;
+    let (front, back) = out.split_at_mut(q);
+    let (x, y) = thread::join(
+        move ||
+            requires {
+                let n = length (P-Producer.rows p.now) in
+                specs.Cuts ends.now n × (from ≤ mid) × (mid * 1024 < n + 1024)
+                  × specs.Covers ends.now r (length front.old) (min n (from * 1024)) (min n (mid * 1024))
+            }
+            ensures {
+                (length front.new ≡ length front.old)
+                  × ((head least most : ℤ) → result ≡ Some (head, least, most)
+                      → let n = length (P-Producer.rows p.now) in
+                        specs.Portion (P-Producer.rows p.now) ends.now r (min n (from * 1024)) (min n (mid * 1024)) (head ∷ front.new)
+                          × specs.Lies (P-Producer.rows p.now) (min n (from * 1024)) (min n (mid * 1024)) least most)
+            }
+            total_if {
+                ((call : _) (g : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call g b lo nb buf)
+                  × ((call : _) (g : _) (b : ℕ) → P-Told.told-total_if call g b)
+            }
+            panics_only_if {
+                ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call g b lo nb buf panic)
+                  ⊎ ((call : _) × (g : _) × (b : _) × P-Told.told-allows call g b panic)
+            }
+        { swept1(ends, p, from, mid, r, front) },
+        move ||
+            requires {
+                let n = length (P-Producer.rows p.now) in
+                specs.Cuts ends.now n × (mid ≤ to) × (to * 1024 < n + 1024)
+                  × specs.Covers ends.now (r + q) (length back.old) (min n (mid * 1024)) (min n (to * 1024))
+            }
+            ensures {
+                (length back.new ≡ length back.old)
+                  × ((head least most : ℤ) → result ≡ Some (head, least, most)
+                      → let n = length (P-Producer.rows p.now) in
+                        specs.Portion (P-Producer.rows p.now) ends.now (r + q) (min n (mid * 1024)) (min n (to * 1024)) (head ∷ back.new)
+                          × specs.Lies (P-Producer.rows p.now) (min n (mid * 1024)) (min n (to * 1024)) least most)
+            }
+            total_if {
+                (2 < this-call.lock_limit) × ((call : _) (g : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call g b lo nb buf)
+                  × ((call : _) (g : _) (b : ℕ) → P-Told.told-total_if call g b)
+            }
+            panics_only_if {
+                ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call g b lo nb buf panic)
+                  ⊎ ((call : _) × (g : _) × (b : _) × P-Told.told-allows call g b panic)
+            }
+        { swept(ends, p, mid, to, r + q, back, rest) },
+    );
+    let (mut head, low, high) = x?;
+    let (more, least, most) = y?;
+    let held = if q == 0 { head } else { out[q - 1] };
+    put(&mut head, out, q, held.wrapping_add(more));
+    Some((head, lesser(low, least), greater(high, most)))
+}
+
+/// The sum of each run, block by block, so that a column that is encoded or not yet made is never whole in memory. The sums
+/// that wrap are the answer where no sum on the way can leave the `i64`s; else the rows are added one by one.
+fn totals<P: Told>(ends: &[usize], p: &P, threads: u32) -> Option<Vec<i64>>
+    requires { specs.Cuts ends.now (length (P-Producer.rows p.now)) }
+    ensures {
+        (zs : List ℤ) → result ≡ Some zs → (length zs ≡ length ends.now - 1)
+          × ((i : ℕ) → i < length ends.now - 1
+              → specs.Sums (pos 0) (P-Producer.rows p.now) (get_or ends.now i 0) (specs.width ends.now i) (specs.num zs i))
+    }
+    spec {
+        λ run. total_if (λ call _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
+            (λ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+    }
+{
+    let n = ends[ends.len() - 1];
+    let mut out = vec![0i64; ends.len() - 1];
+    let parts = if worth(threads, n, COST_ARITH, 8) { threads } else { 1 };
+    if let Some((_, least, most)) = swept(ends, p, 0, n.div_ceil(BLK), 0, &mut out, parts) {
+        if n as i128 * least as i128 >= i64::MIN as i128 && n as i128 * most as i128 <= i64::MAX as i128 {
+            return Some(out);
+        }
+    }
+    one_by_one(ends, p)
+}
+
+/// `totals` with a test at each row.
+fn one_by_one<P: Producer<i64>>(ends: &[usize], p: &P) -> Option<Vec<i64>>
     requires { specs.Cuts ends.now (length (P-Producer.rows p.now)) }
     ensures {
         (zs : List ℤ) → result ≡ Some zs → (length zs ≡ length ends.now - 1)
@@ -158,9 +488,9 @@ pub fn foldl(start: &Tm, step: &Tm, xs: &Col, threads: u32) -> Option<(Runs, Col
         let ends = ends.whole();
         if let (Tm::Plus, Col::Long(ks)) = (step, &**c) {
             let zs = match ks {
-                Nums::Stored(s) => totals(&ends, &s.blocks())?,
-                Nums::At { .. } => totals(&ends, &ks.stored(threads).blocks())?,
-                Nums::Due(s) => totals(&ends, &s.calc())?,
+                Nums::Stored(s) => totals(&ends, &Numbered::of(s), threads)?,
+                Nums::At { .. } => totals(&ends, &Numbered::of(&ks.stored(threads)), threads)?,
+                Nums::Due(s) => totals(&ends, &s.calc(), threads)?,
             };
             return Some((steps(ends.len() - 1), Col::Long(Nums::of(zs))));
         }
