@@ -1,16 +1,21 @@
 //! A column of values of one shape.
 use core::cmp::Ordering;
 use core::marker::Model;
+use crate::calc::made;
 use crate::nums::{Nums, Stored};
 use crate::places::{counted, extend, Places};
 use crate::runs::Runs;
 use crate::through::{through, By};
 use rel::{cons, pair, Value};
+use relk::blocks::Blocks;
+use relk::enc::Producer;
 use relk::old_sort::grade;
+use relk::BLK;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { from Rattle.core.specs.Numbers.Int use unsigned };
+ghost { from Rattle.relk.specs use span };
 ghost { from RattleIntegers.Integer use pos };
-ghost { from native.List use get_or };
+ghost { from native.List use get_or, length };
 ghost { from std.List use ◌++◌ };
 ghost { from std.Bool use false, true };
 
@@ -163,6 +168,84 @@ impl By for Among<'_> {
     }
 }
 
+/// The rows of `xs` at the places `ix`; false where one is past its end. Places that follow each other in one block cost it one
+/// decoding, and a few are read alone.
+fn pull(xs: &Stored, ix: &[i64], out: &mut [i64]) -> bool
+    requires { length ix.now ≤ length out.old }
+    ensures { result ≡ true → specs.Pulled xs.now ix.now out.new (length ix.now) }
+{
+    let c = xs.blocks();
+    let mut tile = [0i64; BLK];
+    let mut p = 0;
+    while p < ix.len() {
+        let i = ix[p].cast_unsigned() as usize;
+        if i >= c.g.n {
+            return false;
+        }
+        let from = i / BLK * BLK;
+        let cnt = (c.g.n - from).min(BLK);
+        let mut q = p + 1;
+        while q < ix.len() {
+            let i = ix[q].cast_unsigned() as usize;
+            if i < from || from + cnt <= i {
+                break;
+            }
+            q += 1;
+        }
+        if q - p < 16 {
+            while p < q {
+                out[p] = xs.get(ix[p].cast_unsigned() as usize);
+                p += 1;
+            }
+        } else {
+            let x = c.range(from, cnt, tile.as_mut_slice());
+            while p < q {
+                out[p] = x[(ix[p].cast_unsigned() as usize) - from];
+                p += 1;
+            }
+        }
+    }
+    true
+}
+
+/// The rows of a column that isn't dense at a column of places.
+#[derive(Clone, Copy)]
+struct Pull<'a> {
+    xs: &'a Stored,
+    ix: Blocks<'a, i64>,
+}
+
+impl Producer<i64> for Pull<'_> {
+    ghost rows = { λ s. span (λ i. specs.num s.xs.now (unsigned 64 (specs.num (specs.elements s.ix) i))) 0 s.ix.g.n };
+    ghost refused = { λ _. ⊤ };
+    ghost held = { λ _ _. ⊤ };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut room = [0i64; BLK];
+        let ix = self.ix.block(b, lo, nb, room.as_mut_slice())?;
+        if pull(self.xs, ix, buf) { Some(&buf[..nb]) } else { None }
+    }
+
+    fn konst(&self, _b: usize) -> Option<i64> {
+        None
+    }
+}
+
+/// Do the first places climb? It only chooses the way to read a column at them.
+fn climbs(ix: &Stored) -> bool {
+    let mut room = [0i64; BLK];
+    let xs = ix.blocks();
+    let x = xs.range(0, xs.g.n.min(BLK), room.as_mut_slice());
+    let mut i = 1;
+    while i < x.len() {
+        if x[i] < x[i - 1] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// `gather` at places that are a column.
 fn pulled(c: &Col, ix: &Stored) -> Col
     requires fine { specs.Fine c.now }
@@ -172,7 +255,13 @@ fn pulled(c: &Col, ix: &Stored) -> Col
 {
     match c {
         Col::Pair(a, b) => return Col::Pair(Box::new(pulled(a, ix)), Box::new(pulled(b, ix))),
-        // A few rows of an encoded column are read alone.
+        Col::Long(Nums::Stored(xs)) if !xs.is_dense() && (ix.len() <= xs.len() / 8 || climbs(ix)) => {
+            xs.fits();
+            if let Some(ys) = made(&Pull { xs, ix: ix.blocks() }, ix.len(), !ix.is_dense()) {
+                return Col::Long(Nums::Stored(ys));
+            }
+        }
+        // A few rows of a verb's answers are made alone.
         Col::Long(xs) => {
             if matches!(xs, Nums::Stored(Stored::Dense(_))) || ix.len() > xs.len() / 8 {
                 if let Some(ys) = through(ix, Among { xs: &xs.whole() }) {
