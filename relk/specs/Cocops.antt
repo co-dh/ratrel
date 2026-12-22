@@ -1,23 +1,32 @@
 -- What the operations of cocops.rs answer, and what the proofs cite.
 
 from Prim.Native.Nat use bit_and, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.core.specs.Lemmas.Traits.Iterator use yields_one_more
+from Rattle.core.specs.Numbers.Bits use TrailingZeros, of_little_endian
 from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.core.specs.Traits.Iterator use Runs, Steps, Turn, Yields, begins, turns
+from Rattle.relk.specs.Codec use Answers, Masked
 from Rattle.relk.specs.Cols use
-    AllInside, Col, Ends, baseAt, isNul, maxvAt, nulAt, offAt, resOf, widthAt, word, wordAt
+    AllInside, Col, Ends, baseAt, ceil, isNul, maxvAt, nul, nulAt, offAt, resOf, widthAt, word,
+    wordAt
 from Rattle.relk.specs.Column use nth
 from Rattle.relk.specs.Key use IsWidth
 from Rattle.relk.specs.Stream use bits, digit-high, digit-low
 from RattleIntegers.Integer use pos, ℤ, ◌≤ℤ◌
-from native.Bits use two-pow-pos
-from native.Bool use eqb
-from native.List use length
+from RattleOwnership.References use RefValue
+from native.Bits use
+    bit_and-two-pow-sub-one, test_bit, test_bit-div-two-pow, test_bit-mod-two-pow, test_bit-zero,
+    two-pow-pos, zero-test_bit
+from native.Bool use eqb, leb, ltb
+from native.List use
+    elements, get_elem?, get_or, length, length-replicate, length-set, replicate, set
 from native.Nat use
     add-mul, div-add-mod', div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, mul-le-mul_right, mul-zero,
-    mul_comm, suc-mul
-from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.List use List
-from std.Logic use inl, inr, ◌⊎◌
+    mul_comm, pow-add, suc-mul
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- A null reads as its block's base, which is no row that `Ends` speaks of: the writer has it at most `maxv`, or wrapped below 0.
@@ -41,6 +50,75 @@ Flat c uw = (b : ℕ) → b < c.nblk → (widthAt c b ≡ uw) × (8 * offAt c b 
 abbrev pub startOf : (lg : ℕ) (width : List ℕ) (b : ℕ) → ℕ
 startOf lg width zero = 0
 startOf lg width (suc b) = startOf lg width b + 2 ^ lg * (nth 0 width b % 128) / 8
+
+-- Residual r is in [lo, hi], flipped by `inv`.
+abbrev pub passes : (lo hi : ℕ) (inv : Bool) → ℕ → Bool
+passes lo hi inv r = cond inv (not (leb lo r && leb r hi)) (leb lo r && leb r hi)
+
+-- The rows of block b below row `rows`.
+abbrev pub rowsIn : Col → (rows b : ℕ) → ℕ
+rowsIn c rows b = min (rows - b * 2 ^ c.lg) (2 ^ c.lg)
+
+-- The words `ws` are the answers of block b's rows below `rows`, and no more words than those rows need.
+abbrev pub Tested : Col → (rows lo hi : ℕ) (inv : Bool) (b : ℕ) (ws : List ℕ) → Type 0
+Tested c rows lo hi inv b ws =
+    (length ws ≡ ceil (rowsIn c rows b) 6)
+    × ((k : ℕ)
+        → k < length ws
+        → Answers (λ j. passes lo hi inv (resOf c b j)) (rowsIn c rows b) k (get_or ws k 0))
+
+-- What `f` answers at a block, handed the block's words.
+abbrev pub Handed {ℓ} : {F T : Type 0}
+    → Col
+    → (rows lo hi : ℕ) (inv : Bool) (post : F → ℕ × RefValue (List ℕ) → Option T → F → Type ℓ) → F
+    → ℕ
+    → Option T
+    → F
+    → Type ℓ
+Handed c rows lo hi inv post f b answer g =
+    (ws : List ℕ) × Tested c rows lo hi inv b ws × post f (b, record { now = ws }) answer g
+
+-- The same for the nulls of a flagged block. `f` isn't called at any other.
+abbrev pub HandedNulls {ℓ} : {F T : Type 0}
+    → Col
+    → (post : F → ℕ × RefValue (List ℕ) → Option T → F → Type ℓ) → F
+    → ℕ
+    → Option T
+    → F
+    → Type ℓ
+HandedNulls c post f b answer g =
+    ((b < c.mblk) × (nulAt c b ≡ true) × Handed c c.n 0 0 false post f b answer g)
+    ⊎ (((c.mblk ≤ b) ⊎ (nulAt c b ≡ false)) × (answer ≡ none) × (g ≡ f))
+
+-- No row before `to` is a null.
+abbrev pub NoNull : Col → (to : ℕ) → Type 0
+NoNull c to = (i : ℕ) → i < c.n → i < to → nul c i ≡ false
+
+-- Every item that the iterator may yet give is below m.
+abbrev pub Below {ℓ} : {S : Type 0} → Steps {ℓ} S ℕ → (m : ℕ) → S → Type ℓ
+Below {S = S} steps m source =
+    (xs : List ℕ) (b : ℕ) (rest after : S)
+    → Yields steps source xs rest
+    → steps rest (some b) after
+    → b < m
+
+-- The bitmap of the rows' nulls, the lowest bit first, and 0 past the last row.
+abbrev pub NulBits : Col → List ℕ → Type 0
+NulBits c o =
+    (length o ≡ ceil c.n 3)
+    × ((k j : ℕ)
+        → k < length o
+        → j < 8
+        → test_bit (get_or o k 0) j ≡ (ltb (8 * k + j) c.n && nul c (8 * k + j)))
+
+-- The same, for the first m bytes: the others are 0.
+abbrev pub NulUpto : Col → List ℕ → ℕ → Type 0
+NulUpto c o m =
+    (length o ≡ ceil c.n 3)
+    × ((k j : ℕ)
+        → k < length o
+        → j < 8
+        → test_bit (get_or o k 0) j ≡ (ltb k m && (ltb (8 * k + j) c.n && nul c (8 * k + j))))
 
 -- ---- lemmas
 
@@ -177,3 +255,281 @@ pub under-next :
 under-next c k i before here j h =
     let cases : (j < i) ⊎ (i ≡ j) = omega in
     elim cases [ inl old ↦ before j omega | inr same ↦ subst (λ i. word c i < k) same here ]
+
+-- ---- the blocks' answers as words, and the bitmap of the nulls
+
+pub blk-64 : (lg : ℕ) → 6 ≤ lg → 2 ^ lg ≡ 64 * 2 ^ (lg - 6)
+blk-64 lg h = ap (λ k. 2 ^ k) {x = lg} {y = 6 + (lg - 6)} omega ∙ pow-add 2 6 (lg - 6)
+
+pub masked-tested : (c : Col) (rows lo hi : ℕ) (inv : Bool) (b : ℕ) (r : ℕ → ℕ) (old new : List ℕ)
+    → length old ≡ ceil (rowsIn c rows b) 6
+    → ((j : ℕ) → r j ≡ resOf c b j)
+    → Masked (λ j. passes lo hi inv (r j)) (rowsIn c rows b) old new
+    → Tested c rows lo hi inv b new
+masked-tested c rows lo hi inv b r old new long same (len, _, done) = (len ∙ long,
+    λ k h j small.
+      done k (omega (len, long)) j small
+      ∙ ap (λ x. ltb (64 * k + j) (rowsIn c rows b) && passes lo hi inv x) (same (64 * k + j)))
+
+-- What an iterator gave on its way is a list of items.
+pub runs-yields {ℓ} :
+    {S A F K : Type 0} (steps : Steps {ℓ} S A) (turn : Turn {ℓ} F K A) (source : S) (f0 : F)
+    (k0 : K) {rest : S} {f : F} {kept : K}
+    → Runs steps turn source f0 k0 rest f kept
+    → (xs : List A) × Yields steps source xs rest
+runs-yields steps turn source f0 k0 begins = ([], record { lower = refl })
+runs-yields steps turn source f0 k0 (turns rest f kept x after g next runs step turned) =
+    let (xs, given) = runs-yields steps turn source f0 k0 runs in
+    (xs ++ [ x ], yields_one_more steps source xs given step)
+
+-- Row j of block b.
+pub row-of :
+    (lg b j : ℕ) → j < 2 ^ lg → ((b * 2 ^ lg + j) / 2 ^ lg ≡ b) × ((b * 2 ^ lg + j) % 2 ^ lg ≡ j)
+row-of lg b j h =
+    let turned : b * 2 ^ lg + j ≡ j + 2 ^ lg * b = omega (mul_comm b (2 ^ lg)) in
+    (ap (λ i. i / 2 ^ lg) turned ∙ digit-high (2 ^ lg) b j h,
+      ap (λ i. i % 2 ^ lg) turned ∙ digit-low (2 ^ lg) b j h)
+
+-- Two counts of bytes that hold the same rows below n.
+cut : (x : Bool) (k m m' i n : ℕ)
+    → (i < n → k < m → k < m')
+    → (i < n → k < m' → k < m)
+    → (ltb k m && (ltb i n && x)) ≡ (ltb k m' && (ltb i n && x))
+cut x k m m' i n to from = grind
+
+pub upto-same : (c : Col) (o : List ℕ) (m m' : ℕ)
+    → ((k j : ℕ) → k < length o → j < 8 → 8 * k + j < c.n → k < m → k < m')
+    → ((k j : ℕ) → k < length o → j < 8 → 8 * k + j < c.n → k < m' → k < m)
+    → NulUpto c o m
+    → NulUpto c o m'
+upto-same c o m m' to from (len, done) = (len,
+    λ k j inside small.
+      done k j inside small
+      ∙ cut (nul c (8 * k + j)) k m m' (8 * k + j) c.n (to k j inside small)
+          (from k j inside small))
+
+-- A block that is not flagged has no null.
+clear-row : (c : Col) (b i : ℕ)
+    → nulAt c b ≡ false
+    → b * 2 ^ c.lg ≤ i
+    → i < b * 2 ^ c.lg + 2 ^ c.lg
+    → nul c i ≡ false
+clear-row c b i clear low high =
+    let row = row-of c.lg b (i - b * 2 ^ c.lg) omega in
+    let there : i / 2 ^ c.lg ≡ b =
+      ap (λ i. i / 2 ^ c.lg) {x = i} {y = b * 2 ^ c.lg + (i - b * 2 ^ c.lg)} omega ∙ row.0 in
+    ap (λ x. x && eqb (resOf c (i / 2 ^ c.lg) (i % 2 ^ c.lg)) 0) (ap (nulAt c) there ∙ clear)
+
+pub upto-clear : (c : Col) (o : List ℕ) (b : ℕ)
+    → 6 ≤ c.lg
+    → nulAt c b ≡ false
+    → NulUpto c o (b * 2 ^ c.lg / 8)
+    → NulUpto c o (suc b * 2 ^ c.lg / 8)
+upto-clear c o b large clear (len, done) = (len,
+    λ k j inside small.
+      let e = blk-64 c.lg large in
+      let i = 8 * k + j in
+      let at : b * 2 ^ c.lg ≡ 64 * (b * 2 ^ (c.lg - 6)) = ap (λ x. b * x) e ∙ grind in
+      let next : suc b * 2 ^ c.lg ≡ b * 2 ^ c.lg + 2 ^ c.lg = suc-mul b (2 ^ c.lg) in
+      let cases : (b * 2 ^ c.lg ≤ i × i < b * 2 ^ c.lg + 2 ^ c.lg)
+          ⊎ ((i < b * 2 ^ c.lg) ⊎ (b * 2 ^ c.lg + 2 ^ c.lg ≤ i)) =
+        omega in
+      done k j inside small ∙ elim cases [
+        | inl within ↦ let no-null = clear-row c b i clear within.0 within.1 in grind only no-null
+        | inr out ↦
+            cut (nul c i) k (b * 2 ^ c.lg / 8) (suc b * 2 ^ c.lg / 8) i c.n (λ _ h. omega (h, next))
+              λ _ h. omega (h, next, at, e, out, small)
+      ])
+
+pub upto-byte : (c : Col) (o : List ℕ) (m v : ℕ)
+    → m < length o
+    → ((j : ℕ) → j < 8 → test_bit v j ≡ (ltb (8 * m + j) c.n && nul c (8 * m + j)))
+    → NulUpto c o m
+    → NulUpto c (set o m v) (suc m)
+upto-byte c o m v room byte (len, done) = (length-set o m v ∙ len,
+    λ k j inside small.
+      let cases : (k ≡ m) ⊎ (k ≢ m) = omega in
+      elim cases [
+        | inl same ↦
+            subst
+              (λ k.
+                test_bit (get_or (set o m v) k 0) j
+                ≡ (ltb k (suc m) && (ltb (8 * k + j) c.n && nul c (8 * k + j))))
+              (sym same) (ap (λ x. test_bit x j) (written o m v room) ∙ byte j small ∙ grind)
+        | inr other ↦
+            ap (λ x. test_bit x j) (grind (elements, other))
+            ∙ done k j (omega (inside, length-set o m v)) small
+            ∙ ap (λ b. b && (ltb (8 * k + j) c.n && nul c (8 * k + j))) {x = ltb k m}
+                {y = ltb k (suc m)} (grind other)
+      ])
+  where
+    written : (l : List ℕ) (i v : ℕ) → i < length l → get_or (set l i v) i 0 ≡ v
+    written l i v h = grind elements
+
+-- Bit j of word k of a flagged block's words is the null of row 64 k + j of the block.
+pub null-row : (c : Col) (b k j : ℕ) (ws : List ℕ)
+    → 6 ≤ c.lg
+    → nulAt c b ≡ true
+    → Tested c c.n 0 0 false b ws
+    → k < length ws
+    → j < 64
+    → test_bit (get_or ws k 0) j
+      ≡ (ltb (b * 2 ^ c.lg + (64 * k + j)) c.n && nul c (b * 2 ^ c.lg + (64 * k + j)))
+null-row c b k j ws large flagged (len, answers) room small =
+    let nb = rowsIn c c.n b in
+    let r = 64 * k + j in
+    let in-block : r < 2 ^ c.lg = omega (room, len, blk-64 c.lg large, small) in
+    let there = row-of c.lg b r in-block in
+    let null : nul c (b * 2 ^ c.lg + r) ≡ eqb (resOf c b r) 0 =
+      ap₂ (λ b r. isNul c b r) there.0 there.1 ∙ ap (λ x. x && eqb (resOf c b r) 0) flagged in
+    let below : ltb r nb ≡ ltb (b * 2 ^ c.lg + r) c.n = grind in
+    let zero-only : passes 0 0 false (resOf c b r) ≡ eqb (resOf c b r) 0 = grind in
+    answers k room j small ∙ ap₂ ◌&&◌ below (zero-only ∙ sym null)
+
+-- Byte d of a flagged block's words is the nulls of its eight rows.
+pub null-byte : (c : Col) (b d W : ℕ) (ws : List ℕ)
+    → 6 ≤ c.lg
+    → nulAt c b ≡ true
+    → Tested c c.n 0 0 false b ws
+    → d < 8 * length ws
+    → W ≡ get_or ws (d / 8) 0
+    → (j : ℕ) → j < 8
+    → test_bit (bit_and (W / 2 ^ (8 * bit_and d 7)) 255) j
+      ≡ (ltb (8 * (b * 2 ^ c.lg / 8 + d) + j) c.n && nul c (8 * (b * 2 ^ c.lg / 8 + d) + j))
+null-byte c b d W ws large flagged tested room is j small =
+    let at : b * 2 ^ c.lg ≡ 64 * (b * 2 ^ (c.lg - 6)) =
+      ap (λ x. b * x) (blk-64 c.lg large) ∙ grind in
+    let low : bit_and d 7 ≡ d % 8 = bit_and-two-pow-sub-one 3 d in
+    byte-bit W (8 * bit_and d 7) j small
+    ∙ ap (λ x. test_bit x (8 * bit_and d 7 + j)) is
+    ∙ ap (test_bit (get_or ws (d / 8) 0)) {x = 8 * bit_and d 7 + j} {y = 8 * (d % 8) + j}
+        (omega low)
+    ∙ null-row c b (d / 8) (8 * (d % 8) + j) ws large flagged tested omega omega
+    ∙ ap (λ i. ltb i c.n && nul c i) {x = b * 2 ^ c.lg + (64 * (d / 8) + (8 * (d % 8) + j))}
+        {y = 8 * (b * 2 ^ c.lg / 8 + d) + j} (omega at)
+  where
+    byte-bit : (W s j : ℕ) → j < 8 → test_bit (bit_and (W / 2 ^ s) 255) j ≡ test_bit W (s + j)
+    byte-bit W s j h =
+        ap (λ x. test_bit x j) (bit_and-two-pow-sub-one 8 (W / 2 ^ s))
+        ∙ grind (test_bit-mod-two-pow, test_bit-div-two-pow)
+
+-- After the bytes of a flagged block's words the bitmap has all the block's rows.
+pub upto-block : (c : Col) (o : List ℕ) (b at d many : ℕ)
+    → 6 ≤ c.lg
+    → at ≡ min (b * 2 ^ c.lg / 8) (length o)
+    → many ≡ ceil (rowsIn c c.n b) 6
+    → d ≡ min (8 * many) (length o - at)
+    → NulUpto c o (at + d)
+    → NulUpto c o (suc b * 2 ^ c.lg / 8)
+upto-block c o b at d many large start words count (len, done) =
+    let e = blk-64 c.lg large in
+    let shift : b * 2 ^ c.lg ≡ 64 * (b * 2 ^ (c.lg - 6)) = ap (λ x. b * x) e ∙ grind in
+    let next : suc b * 2 ^ c.lg ≡ b * 2 ^ c.lg + 2 ^ c.lg = suc-mul b (2 ^ c.lg) in
+    upto-same c o (at + d) (suc b * 2 ^ c.lg / 8)
+      (λ k j inside small row h. omega (e, shift, next, start, words, count, len, h, inside))
+      (λ k j inside small row h.
+        omega (e, shift, next, start, words, count, len, h, inside, row, small))
+      (len, done)
+
+pub upto-none : (c : Col) (count : ℕ) → count ≡ ceil c.n 3 → NulUpto c (replicate count 0) 0
+unfolding replicate
+upto-none c count is = (length-replicate count 0 ∙ is,
+    λ k j inside small. ap (λ x. test_bit x j) (zeros count k) ∙ zero-test_bit j ∙ grind)
+  where
+    zeros : (n k : ℕ) → get_or (replicate {A = ℕ} n 0) k 0 ≡ 0
+    zeros zero k = refl
+    zeros (suc n) zero = refl
+    zeros (suc n) (suc k) = zeros n k
+
+pub upto-all : (c : Col) (o : List ℕ) (m : ℕ) → c.n ≤ 8 * m → NulUpto c o m → NulBits c o
+upto-all c o m whole (len, done) = (len, λ k j inside small. done k j inside small ∙ grind)
+
+pub got : (l : List ℕ) (i v : ℕ) → get_elem? l i ≡ some v → get_or l i 0 ≡ v
+got [] i v e = absurd grind
+got (x ∷ l) zero v e = grind only e
+got (x ∷ l) (suc i) v e = got l i v e
+
+-- ---- the first null
+
+pub none-clear :
+    (c : Col) (b : ℕ) → nulAt c b ≡ false → NoNull c (b * 2 ^ c.lg) → NoNull c (suc b * 2 ^ c.lg)
+none-clear c b clear before i inside h =
+    let next : suc b * 2 ^ c.lg ≡ b * 2 ^ c.lg + 2 ^ c.lg = suc-mul b (2 ^ c.lg) in
+    let cases : (i < b * 2 ^ c.lg) ⊎ (b * 2 ^ c.lg ≤ i) = omega in
+    elim cases [
+      | inl earlier ↦ before i inside earlier
+      | inr here ↦ clear-row c b i clear here (omega (h, next))
+    ]
+
+-- The rows of word k, no null where its bit is 0.
+none-bits : (c : Col) (b k t : ℕ) (ws : List ℕ)
+    → 6 ≤ c.lg
+    → nulAt c b ≡ true
+    → Tested c c.n 0 0 false b ws
+    → k < length ws
+    → t ≤ 64
+    → ((j : ℕ) → j < t → test_bit (get_or ws k 0) j ≡ false)
+    → NoNull c (b * 2 ^ c.lg + 64 * k)
+    → NoNull c (b * 2 ^ c.lg + 64 * k + t)
+none-bits c b k t ws large flagged tested room few zeros before i inside h =
+    let cases : (i < b * 2 ^ c.lg + 64 * k) ⊎ (b * 2 ^ c.lg + 64 * k ≤ i) = omega in
+    elim cases [
+      | inl earlier ↦ before i inside earlier
+      | inr here ↦
+          let j = i - (b * 2 ^ c.lg + 64 * k) in
+          let row : b * 2 ^ c.lg + (64 * k + j) ≡ i = omega here in
+          let bit = sym (null-row c b k j ws large flagged tested room omega) ∙ zeros j omega in
+          let false-row : (ltb i c.n && nul c i) ≡ false =
+            ap (λ i. ltb i c.n && nul c i) (sym row) ∙ bit in
+          grind (false-row, inside)
+    ]
+
+pub none-word : (c : Col) (b k : ℕ) (ws : List ℕ)
+    → 6 ≤ c.lg
+    → nulAt c b ≡ true
+    → Tested c c.n 0 0 false b ws
+    → k < length ws
+    → get_or ws k 0 ≡ 0
+    → NoNull c (b * 2 ^ c.lg + 64 * k)
+    → NoNull c (b * 2 ^ c.lg + 64 * suc k)
+none-word c b k ws large flagged tested room zero-word before =
+    subst (NoNull c) {x = b * 2 ^ c.lg + 64 * k + 64} {y = b * 2 ^ c.lg + 64 * suc k} omega (
+      none-bits c b k 64 ws large flagged tested room omega
+        (λ j _. ap (λ x. test_bit x j) zero-word ∙ zero-test_bit j) before)
+
+-- The lowest set bit of the first word that is not 0 is the first null.
+pub first-bit : (c : Col) (b k t : ℕ) (ws : List ℕ)
+    → 6 ≤ c.lg
+    → nulAt c b ≡ true
+    → Tested c c.n 0 0 false b ws
+    → k < length ws
+    → get_or ws k 0 ≢ 0
+    → TrailingZeros 64 (get_or ws k 0) t
+    → NoNull c (b * 2 ^ c.lg + 64 * k)
+    → let r = b * 2 ^ c.lg + 64 * k + t in (t < 64) × (r < c.n) × (nul c r ≡ true) × NoNull c r
+first-bit c b k t ws large flagged tested room some-bit tz before =
+    let W = get_or ws k 0 in
+    let one = tz.below_one (omega some-bit) in
+    let set-bit : test_bit W t ≡ true =
+      ap (test_bit W) {x = t} {y = t + 0} omega
+      ∙ sym (test_bit-div-two-pow t W 0)
+      ∙ test_bit-zero (W / 2 ^ t)
+      ∙ ap (λ x. eqb x 1) one.1 in
+    let row : b * 2 ^ c.lg + (64 * k + t) ≡ b * 2 ^ c.lg + 64 * k + t = omega in
+    let here : (ltb (b * 2 ^ c.lg + 64 * k + t) c.n && nul c (b * 2 ^ c.lg + 64 * k + t)) ≡ true =
+      ap (λ i. ltb i c.n && nul c i) (sym row)
+      ∙ sym (null-row c b k t ws large flagged tested room one.0)
+      ∙ set-bit in
+    let lower : (j : ℕ) → j < t → test_bit W j ≡ false =
+      λ j h. grind (test_bit-mod-two-pow t W j, ap (λ x. test_bit x j) tz.zeros, zero-test_bit j) in
+    (one.0, grind here, grind here,
+      none-bits c b k t ws large flagged tested room (omega one.0) lower before)
+
+-- The words of a block hold all its rows.
+pub none-block : (c : Col) (b k : ℕ) (ws : List ℕ)
+    → Tested c c.n 0 0 false b ws
+    → length ws ≤ k
+    → NoNull c (b * 2 ^ c.lg + 64 * k)
+    → NoNull c (suc b * 2 ^ c.lg)
+none-block c b k ws (len, _) all before i inside h =
+    before i inside (omega (suc-mul b (2 ^ c.lg), len, all, h, inside))

@@ -1,12 +1,18 @@
-//! Operations on a coc column that read its blocks' metadata first, after `cocops.rs`. `prefetch` has no counterpart: it is
-//! a hint to the cache with no answer, and Rattle has no such instruction.
+//! Operations on a coc column that read its blocks' metadata first, after `cocops.rs`. `prefetch` has no counterpart:
+//! it is a hint to the cache with no answer, and Rattle has no such instruction.
+
+use std::marker::Unconditional;
 
 use crate::by_width;
 use crate::coc::{Coc, Meta, WIDTH_MASK};
+use crate::codec::res_mask_cmp;
 use crate::ids::lane;
+use crate::pod::Scr;
 use crate::res::res_get_in;
 
 ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
+ghost { from Rattle.core.specs.Traits.Iterator.Ending use RunsOut };
+ghost { from Rattle.core.specs.Traits.Iterator.Results use FindsMapped };
 ghost { from native.List use drop, length };
 
 /// Comparisons, as `c.rs` numbers them.
@@ -39,7 +45,7 @@ impl<'a> Coc<'a> {
         res_get_in(p, self.meta.w(b), j, p.len())
     }
 
-    /// Lean `foRNul`: row `i` is the null of a nullable column, tested on the encoding: its block flagged, its residual 0.
+    /// Lean `foRNul`: row `i` is a null, tested on the encoding: its block flagged, its residual 0.
     pub fn is_nul(&self, i: usize) -> bool
         requires row { i < self.now.meta.n }
         ensures { result ≡ specs.nul (specs.of self.now) i }
@@ -48,8 +54,150 @@ impl<'a> Coc<'a> {
         self.meta.nul(b) && self.res(b, j) == 0
     }
 
-    /// The first word of rows `0 .. n`, as `u64`, at least `k`: a block whose `[base, maxv]` lies in `[0, k)` passes on its
-    /// metadata. A null reads as its block's base.
+    /// The null bitmap of rows `0 .. n`, bit `i` (lowest first) row `i`; `None` where no block is flagged. Only
+    /// flagged blocks are read. The loop is `nul_find`'s: a closure keeps no fact of a slice it writes.
+    pub fn nuls(&self) -> Option<Vec<u8>>
+        ensures some { (o : List ℕ) → result ≡ Some o → specs.NulBits (specs.of self.now) o }
+        ensures none { result ≡ None → (b : ℕ) → b < self.now.meta.mblk → specs.nulAt (specs.of self.now) b ≡ false }
+    {
+        let m = &self.meta;
+        let mut any = false;
+        for b in 0..m.mblk {
+            any = any || m.nul(b);
+        }
+        if !any {
+            return None;
+        }
+        let mut o = vec![0u8; m.n.div_ceil(8)];
+        let (mut ws, mut sc) = (Scr::<u64, 1024>::new(), Scr::<u8, 8192>::new());
+        for b in 0..m.mblk {
+            if m.nul(b) {
+                let w = self.res_words(b, m.n, (0, 0, false), &mut ws, &mut sc);
+                // lg >= 6, so block b's bits start at a byte and its words are its bytes
+                let at = ((b << m.lg) / 8).min(o.len());
+                for d in 0..(8 * w.len()).min(o.len() - at) {
+                    o[at + d] = (w[d >> 3] >> (8 * (d & 7)) & 255) as u8;
+                }
+            }
+        }
+        Some(o)
+    }
+
+    /// Block `b`'s residuals below row `rows` tested `lo <= r <= hi` (flipped when `inv`) in one compare on the packed
+    /// block, bit `j` of word `j / 64` row `(b << lg) + j`. `attach` saw every block's bytes inside the pack.
+    fn res_words<'s>(
+        &self,
+        b: usize,
+        rows: usize,
+        test: (u64, u64, bool),
+        ws: &'s mut Scr<u64, 1024>,
+        sc: &mut Scr<u8, 8192>,
+    ) -> &'s [u64]
+        requires block { b < self.now.meta.mblk }
+        ensures { specs.Tested (specs.of self.now) rows test.0 test.1 test.2 b result.now }
+    {
+        let (m, (lo, hi, inv)) = (&self.meta, test);
+        let (nb, w) = (rows.saturating_sub(b << m.lg).min(m.blk()), m.w(b));
+        let o = ws.uninit(nb.div_ceil(64));
+        for i in 0..o.len() {
+            o[i] = 0;
+        }
+        if nb != 0 {
+            let p = self.pack.split_at(m.off[b] as usize).1;
+            res_mask_cmp(p, nb, w, lo, hi, inv, o, sc.uninit(m.blk() * 8));
+        }
+        o
+    }
+
+    /// Blocks `bs` in order, each one's residuals below row `rows` tested `lo <= r <= hi` (flipped when `inv`), handed
+    /// to `f` as words (bit `j` of word `j / 64` row `(b << lg) + j`) until `f` answers.
+    #[partial]
+    #[never_panics]
+    pub fn res_find<T, I, F>(&self, bs: I, rows: usize, test: (u64, u64, bool), f: F) -> Option<T>
+    where
+        I: Iterator<Item = usize> + Drop,
+        F: FnMut(usize, &[u64]) -> Option<T> + Unconditional + Drop,
+        requires blocks { specs.Below I-Iterator.next_gives self.now.meta.mblk bs }
+        ensures {
+            (after : I)
+              × FindsMapped I-Iterator.next_gives
+                (specs.Handed (specs.of self.now) rows test.0 test.1 test.2 F-FnMut.post) bs f result after
+        }
+        total_if {
+            RunsOut I-Iterator.remaining (I-Iterator.next-total_if this-call) bs
+              × ((g : _) (x : _) → F-FnMut.call_mut-total_if this-call g x)
+              × ((x : _) → F-Drop.drop-total_if this-call x)
+              × ((x : _) → I-Drop.drop-total_if this-call x)
+        }
+    {
+        let (mut bs, mut f) = (bs, f);
+        let (mut ws, mut sc) = (Scr::<u64, 1024>::new(), Scr::<u8, 8192>::new());
+        while let Some(b) = bs.next() {
+            match f(b, self.res_words(b, rows, test, &mut ws, &mut sc)) {
+                Some(t) => return Some(t),
+                None => {}
+            }
+        }
+        None
+    }
+
+    /// `res_find` over the flagged blocks of `bs`, its rows below `n` tested residual 0: a set bit is a null.
+    #[partial]
+    #[never_panics]
+    pub fn nul_find<T, I, F>(&self, bs: I, f: F) -> Option<T>
+    where
+        I: Iterator<Item = usize> + Drop,
+        F: FnMut(usize, &[u64]) -> Option<T> + Unconditional + Drop,
+        ensures {
+            (after : I)
+              × FindsMapped I-Iterator.next_gives (specs.HandedNulls (specs.of self.now) F-FnMut.post) bs f result after
+        }
+        total_if {
+            RunsOut I-Iterator.remaining (I-Iterator.next-total_if this-call) bs
+              × ((g : _) (x : _) → F-FnMut.call_mut-total_if this-call g x)
+              × ((x : _) → F-Drop.drop-total_if this-call x)
+              × ((x : _) → I-Drop.drop-total_if this-call x)
+        }
+    {
+        let (mut bs, mut f, m) = (bs, f, &self.meta);
+        let (mut ws, mut sc) = (Scr::<u64, 1024>::new(), Scr::<u8, 8192>::new());
+        while let Some(b) = bs.next() {
+            if b < m.mblk && m.nul(b) {
+                match f(b, self.res_words(b, m.n, (0, 0, false), &mut ws, &mut sc)) {
+                    Some(t) => return Some(t),
+                    None => {}
+                }
+            }
+        }
+        None
+    }
+
+    /// The first null row below `n`: the flagged blocks in order, going on past one with no null below `n`. The loop is
+    /// `nul_find`'s: a closure has no precondition, so in one the row's number could not be shown to fit.
+    pub fn first_nul(&self) -> Option<usize>
+        ensures some {
+            (r : ℕ) → result ≡ Some r
+              → (r < self.now.meta.n) × (specs.nul (specs.of self.now) r ≡ true) × specs.NoNull (specs.of self.now) r
+        }
+        ensures none { result ≡ None → specs.NoNull (specs.of self.now) self.now.meta.n }
+    {
+        let m = &self.meta;
+        let (mut ws, mut sc) = (Scr::<u64, 1024>::new(), Scr::<u8, 8192>::new());
+        for b in 0..m.mblk {
+            if m.nul(b) {
+                let w = self.res_words(b, m.n, (0, 0, false), &mut ws, &mut sc);
+                for k in 0..w.len() {
+                    if w[k] != 0 {
+                        return Some((b << m.lg) + 64 * k + w[k].trailing_zeros() as usize);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The first word of rows `0 .. n`, as `u64`, at least `k`: a block whose `[base, maxv]` lies in `[0, k)` passes on
+    /// its metadata. A null reads as its block's base.
     pub fn first_ge(&self, k: u64) -> Option<u64>
         requires ends { (u : Bool) × ((b : ℕ) → b < self.now.meta.nblk → specs.Ends u (specs.of self.now) b) }
         requires nulls { (b : ℕ) → b < self.now.meta.nblk → specs.NulBelow (specs.of self.now) b }
@@ -70,7 +218,7 @@ impl<'a> Coc<'a> {
         None
     }
 
-    /// `get` for a column whose every block has residual width `uw` (`one_width`) and whose blocks lie one after another.
+    /// `get` for a column whose blocks all have residual width `uw` (`one_width`) and lie one after another.
     #[inline(always)]
     pub fn get_w(&self, uw: u8, i: usize) -> i64
         requires row { i < self.now.meta.n }
@@ -82,8 +230,12 @@ impl<'a> Coc<'a> {
         if uw == 255 {
             return self.get(i);
         }
-        // a lane width through `by_width!`; an odd width is flat too, so the residual is read at `i * uw` bits of the pack
-        let r = if uw <= 64 && uw & uw.wrapping_sub(1) == 0 { by_width!(uw, lane(p, i)) } else { res_get_in(p, uw, i, p.len()) };
+        // a lane width through `by_width!`; an odd width is flat too, so its residual is read at `i * uw` bits of the pack
+        let r = if uw <= 64 && uw & uw.wrapping_sub(1) == 0 {
+            by_width!(uw, lane(p, i))
+        } else {
+            res_get_in(p, uw, i, p.len())
+        };
         base.wrapping_add(step.wrapping_mul(r)).cast_signed()
     }
 
