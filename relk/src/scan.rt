@@ -716,6 +716,7 @@ enum SegCls { None, All, Mixed }
 
 /// `kscan`'s columns, read a block of rows at a time, and the carry into each block (`carry[b]`, the answer of the row the
 /// fold reaches the block from: `lo - 1`, or `lo + nb` under `rev`). `fill` is the word standing for a null row of a column.
+#[derive(Drop)]
 struct Scan<'a> {
     op: u8,
     rev: bool,
@@ -2781,7 +2782,7 @@ pub enum ScanErr {
     /// What a division by 0 in a folded column says.
     Zero(&'static str),
     /// An answer type without a fixed width.
-    Type(u8),
+    Width(u8),
     Sink(SinkErr),
 }
 
@@ -2797,6 +2798,7 @@ fn known(op: u8) -> bool
 pub fn raw_all<'a>(t: u8, n: usize, e: Src<'a, u64>) -> Result<Raw<'a>, ScanErr>
     ensures reads { (c : _) → result ≡ Ok c → specs.ReadsAs t n e c }
     ensures small { (c : _) → result ≡ Ok c → (i : ℕ) → specs.rowAt c i < 2 ^ 64 }
+    ensures past { (c : _) → result ≡ Ok c → (i : ℕ) → n ≤ i → specs.rowNul c i ≡ false }
     ensures written { (c : _) → result ≡ Ok c → specs.SrcWritten n e → specs.AsWritten (types.One c) n }
     ensures refused { (r : _) → result ≡ Err r → (r ≡ types.Raw n) × (0 < n) × ¬ (specs.HasRaw t n e) }
 {
@@ -3034,5 +3036,347 @@ impl ScanProd<'_, '_> {
         // the words are the answers whether or not they lie on the step
         self.rows(i >> DEFAULT_LG, lo, o);
         Some(o[i - lo] & keep)
+    }
+}
+
+/// The first step whose op has no meaning here.
+fn unmeant(steps: &[(u8, u64)]) -> Option<u8>
+    ensures some { (o : ℕ) → result ≡ Some o → (specs.meant o ≡ false) × (c : ℕ) × specs.StepOf steps.now (o, c) }
+    ensures none { result ≡ None → specs.AllMeant steps.now }
+{
+    for i in 0..steps.len() {
+        if !known(steps[i].0) {
+            return Some(steps[i].0);
+        }
+    }
+    None
+}
+
+/// Whether some step fails at some word.
+fn chain_fails(steps: &[(u8, u64)]) -> bool
+    ensures some { result ≡ true → specs.CanFail steps.now }
+    ensures none { result ≡ false → specs.NeverFails steps.now }
+{
+    for i in 0..steps.len() {
+        if step_fails(steps[i].0, steps[i].1) {
+            return true;
+        }
+    }
+    false
+}
+
+/// `kscan`'s first refusals, over `k` sources: a step that fails, and an op without a meaning.
+fn checked(op: u8, n: usize, k: usize, pre: &[(u8, u64)], post: &[(u8, u64)]) -> Result<(), ScanErr>
+    ensures meant {
+        result ≡ Ok tt → (specs.meant op ≡ true) × specs.AllMeant pre.now × specs.AllMeant post.now
+    }
+    ensures safe {
+        result ≡ Ok tt → 0 < n
+          → (specs.Divides op → k ≤ 1) × specs.NeverFails pre.now × specs.NeverFails post.now
+    }
+    ensures refused {
+        (e : _) → result ≡ Err e
+          → ((e ≡ types.Fails) × specs.FailsFor op n k pre.now post.now)
+            ⊎ ((o : ℕ) × (e ≡ types.Op o) × specs.Unmeant op pre.now post.now o)
+    }
+{
+    if n != 0 && ((reads_divisor(op) && k > 1) || chain_fails(pre) || chain_fails(post)) {
+        return Err(ScanErr::Fails);
+    }
+    if !known(op) {
+        return Err(ScanErr::Op(op));
+    }
+    if let Some(o) = unmeant(pre) {
+        return Err(ScanErr::Op(o));
+    }
+    match unmeant(post) {
+        Some(o) => Err(ScanErr::Op(o)),
+        None => Ok(()),
+    }
+}
+
+/// The sources read at the type `s`.
+fn columns<'a>(s: u8, es: &[(usize, Src<'a, u64>)]) -> Result<Vec<Raw<'a>>, ScanErr>
+    ensures reads { (cs : _) → result ≡ Ok cs → (length cs ≡ length es.now) × specs.ReadEach s es.now cs }
+    ensures refused {
+        (r : _) → result ≡ Err r
+          → (k m : ℕ) × (e : _) × (get_elem? es.now k ≡ some (m, e)) × (r ≡ types.Raw m) × (0 < m) × ¬ (specs.HasRaw s m e)
+    }
+{
+    let mut cs = Vec::new();
+    for k in 0..es.len() {
+        let (m, e) = es[k];
+        cs.push(raw_all(s, m, e)?);
+    }
+    Ok(cs)
+}
+
+/// The sources end to end, where they hold `n` rows in all.
+fn joined<'a>(es: &[(usize, Src<'a, u64>)], cs: &[Raw<'a>], n: usize) -> Result<Vec<(usize, usize, Raw<'a>)>, ScanErr>
+    requires { length cs.now ≡ length es.now }
+    ensures joined { (segs : _) → result ≡ Ok segs → (segs ≡ specs.joinedAt 0 es.now cs.now) × (specs.rowsIn es.now ≡ n) }
+    ensures refused { (e : _) → result ≡ Err e → (e ≡ types.Rows n) × ¬ (specs.rowsIn es.now ≡ n) }
+{
+    let mut segs = Vec::new();
+    let mut a = 0;
+    for k in 0..es.len() {
+        let m = es[k].0;
+        // the crate's sum may wrap to `n`
+        if m > n - a {
+            return Err(ScanErr::Rows(n));
+        }
+        segs.push((a, a + m, cs[k]));
+        a += m;
+    }
+    if a != n { Err(ScanErr::Rows(n)) } else { Ok(segs) }
+}
+
+/// The sources as columns of `n` rows each.
+fn separate<'a>(es: &[(usize, Src<'a, u64>)], cs: &[Raw<'a>], n: usize) -> Result<Vec<Col<'a>>, ScanErr>
+    requires { length cs.now ≡ length es.now }
+    ensures cols { (cols : _) → result ≡ Ok cols → (cols ≡ map types.One cs.now) × specs.All (λ e. e.0 ≡ n) es.now }
+    ensures refused {
+        (r : _) → result ≡ Err r
+          → (r ≡ types.Rows n) × (k : ℕ) × (e : _) × (get_elem? es.now k ≡ some e) × ¬ (e.0 ≡ n)
+    }
+{
+    let mut cols = Vec::new();
+    for k in 0..es.len() {
+        if es[k].0 != n {
+            return Err(ScanErr::Rows(n));
+        }
+        cols.push(Col::One(cs[k]));
+    }
+    Ok(cols)
+}
+
+/// The first null row of the columns from the `k`-th on.
+fn null_row(cols: &[Col], k: usize, n: usize) -> Option<usize>
+    requires { specs.All (λ c. specs.Reads c n) cols.now }
+    ensures some {
+        (i : ℕ) → result ≡ Some i
+          → (i < n) × (j : ℕ) × (c : _) × (k ≤ j) × (get_elem? cols.now j ≡ some c) × (specs.colNul c i ≡ true)
+    }
+    ensures none {
+        result ≡ None → (j : ℕ) (c : _) → k ≤ j → get_elem? cols.now j ≡ some c
+          → (i : ℕ) → i < n → specs.colNul c i ≡ false
+    }
+{
+    for j in k..cols.len() {
+        if let Some(i) = cols[j].first_nul(n) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Whether some column holds a null.
+fn holds_nul(cols: &[Col]) -> bool
+    ensures { result ≡ false → specs.All (λ c. (i : ℕ) → specs.colNul c i ≡ false) cols.now }
+{
+    for j in 0..cols.len() {
+        if cols[j].has_nul() {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the column is an encoded one of 8 byte words, whose block ends `ScanProd::bound` multiplies.
+fn is_for(c: &Col) -> bool
+    ensures { result ≡ specs.isFor c.now }
+{
+    match c {
+        Col::One(Raw::Blk(b, w, _)) => match b.src { Src::For(_) => *w == 8, _ => false },
+        _ => false,
+    }
+}
+
+/// The word standing for a null row, only where some source holds a null; a stream's op is `first`, which has no `nul_fold`.
+fn fill_of(op: u8, cols: &[Col]) -> Option<u64>
+    ensures { specs.FillAt op cols.now result }
+{
+    match nul_fold(op) {
+        Some((_, w)) => if holds_nul(cols) { Some(w) } else { None },
+        None => None,
+    }
+}
+
+/// What the cut of an answer word at the type `t` keeps while the chain and the writer read it.
+fn low_of(t: u8) -> u64
+    ensures { result ≡ specs.lowOf t }
+{
+    if t == QT_BOOLEAN { 1 } else { !0u64 }
+}
+
+/// `raw t`'s cut: one bit at a boolean, `8 * tw` bits otherwise.
+fn keep_of(t: u8, tw: usize) -> u64
+    requires { specs.qwidth t ≡ Some tw }
+    ensures { result ≡ 2 ^ specs.keepsOf t - 1 }
+{
+    if t == QT_BOOLEAN { 1 } else if tw < 8 { (1u64 << (8 * tw)) - 1 } else { !0u64 }
+}
+
+/// What a division by 0 in a folded column says.
+fn zero_error(r: &Scan) -> Option<&'static str>
+    requires meant { specs.meant r.now.op ≡ true }
+    requires written { specs.ScanWritten r.now }
+    requires divides { 0 < r.now.n → specs.Divides r.now.op → r.now.xs.now ≡ [] }
+    requires fill { specs.FillOf r.now }
+    ensures some { (w : _) → result ≡ Some w → specs.ZeroIn r.now w.now }
+    ensures none { result ≡ None → specs.Unfailing r.now }
+{
+    match op_eval(r.op, 0, 0) {
+        Err(m) => if r.zero() { Some(m) } else { None },
+        Ok(_) => None,
+    }
+}
+
+/// The answer's null bits, none where no answer is null; `stream` where the one column is several sources joined.
+fn null_bits(r: &Scan, stream: bool) -> Vec<u8>
+    requires ready { specs.Foldable r.now }
+    requires written { specs.ScanWritten r.now }
+    requires fill { specs.FillOf r.now }
+    requires stream { stream ≡ true → (r.now.op ≡ 18) × (r.now.xs.now ≡ []) }
+    requires nulls {
+        specs.nulFold r.now.op ≡ None → stream ≡ false → (r.now.op ≡ 50) ⊎ specs.NoNulls r.now
+    }
+    ensures length { (result ≡ []) ⊎ (length result ≡ specs.ceil r.now.n 3) }
+    ensures bits { (i : ℕ) → i < r.now.n → specs.bitIn result i ≡ specs.nullAt r.now i }
+{
+    if (stream && r.seed.has_nul()) || r.fill.is_some() { r.nul_bits() } else { Vec::new() }
+}
+
+/// Whether the answer is `x * y` of two encoded columns, every row a segment, with no chain and no cut: the writer then
+/// takes the widths of the operands' block ends (`ScanProd::bound`).
+fn is_product(r: &Scan, post: &[(u8, u64)], low: u64) -> bool
+    ensures {
+        result ≡ true
+          → (r.now.op ≡ 2) × (r.now.seg ≡ None) × (r.now.pre.now ≡ []) × (post.now ≡ []) × (low ≡ 2 ^ 64 - 1)
+    }
+{
+    r.op == 2 && low == !0 && r.seg.is_none() && r.pre.is_empty() && post.is_empty()
+        && r.xs.len() == 1 && is_for(&r.seed) && is_for(&r.xs[0])
+}
+
+/// The answer's step where its metadata prove one and no answer is null; else 1.
+fn answer_step(r: &Scan, post: &[(u8, u64)], t: u8, stream: bool, nul: &[u8]) -> u64
+    requires { specs.ScanWritten r.now }
+    ensures range { (0 < result) × (result < 2 ^ 63) }
+    ensures nulls { (result ≡ 1) ⊎ (nul.now ≡ []) }
+{
+    match step_cand(r, post, t, stream) {
+        Some((_, k)) if nul.is_empty() => k,
+        _ => 1,
+    }
+}
+
+/// The scan of the columns, before its carries.
+fn scanned<'a>(
+    op: u8,
+    rev: bool,
+    n: usize,
+    seg: Option<Col<'a>>,
+    cols: &'a [Col<'a>],
+    pre: &'a [(u8, u64)],
+    pre_divisors: &'a [ChainDivisor],
+) -> Result<Scan<'a>, ScanErr>
+    requires meant { (specs.meant op ≡ true) × specs.AllMeant pre.now }
+    requires prepared { pre_divisors.now ≡ specs.preparedAll pre.now }
+    requires divides { 0 < n → specs.Divides op → length cols.now ≤ 1 }
+    requires seg { (c : _) → seg ≡ Some c → specs.Reads c n × specs.AsWritten c n }
+    requires cols {
+        specs.All (λ c. specs.Reads c n × specs.AsWritten c n × ((i : ℕ) → specs.rawAt c i < 2 ^ 64)) cols.now
+    }
+    ensures made {
+        (r : _) → result ≡ Ok r → specs.IsScan op rev n seg cols.now pre.now r × specs.Ready r
+    }
+    ensures refused {
+        (e : _) → result ≡ Err e → (t : ℕ) (post : _) (ends no_min : _)
+          → specs.ColsRefused t (length cols.now) post ends no_min (specs.IsScan op rev n seg cols.now pre.now) e
+    }
+{
+    let [seed, xs @ ..] = cols else {
+        return Err(ScanErr::Cols(0));
+    };
+    let k = cols.len();
+    // a block's rows of so many columns pass 2^63 words
+    if k >= 1 << 53 {
+        return Err(ScanErr::Cols(k));
+    }
+    let fill = fill_of(op, cols);
+    let r =
+        Scan { op, rev, n, seg, seed: *seed, xs, pre, pre_divisors, fill, carry: Vec::new(), seg_cls: Vec::new() };
+    match zero_error(&r) {
+        Some(m) => Err(ScanErr::Zero(m)),
+        None => Ok(r),
+    }
+}
+
+/// `kscan` over columns already read, `stream` where the one column is several sources joined.
+fn scan_cols<'a>(
+    op: u8,
+    rev: bool,
+    t: u8,
+    n: usize,
+    seg: Option<Col<'a>>,
+    cols: &'a [Col<'a>],
+    stream: bool,
+    pre: &'a [(u8, u64)],
+    post: &'a [(u8, u64)],
+    ends: bool,
+    no_min: bool,
+    threads: u32,
+) -> Result<(Enc, Option<u64>), ScanErr>
+    requires meant { (specs.meant op ≡ true) × specs.AllMeant pre.now × specs.AllMeant post.now }
+    requires divides { 0 < n → specs.Divides op → length cols.now ≤ 1 }
+    requires seg { (c : _) → seg ≡ Some c → specs.Reads c n × specs.AsWritten c n }
+    requires cols {
+        specs.All (λ c. specs.Reads c n × specs.AsWritten c n × ((i : ℕ) → specs.rawAt c i < 2 ^ 64)) cols.now
+    }
+    requires stream { stream ≡ true → (op ≡ 18) × (length cols.now ≡ 1) }
+    requires nulls {
+        specs.nulFold op ≡ None → stream ≡ false
+          → (op ≡ 50) ⊎ specs.All (λ c. (i : ℕ) → specs.colNul c i ≡ false) cols.now
+    }
+    ensures answer {
+        (c : _) (last : _) → result ≡ Ok (c, last)
+          → (r : types.scan-Scan) × specs.IsScan op rev n seg cols.now pre.now r
+            × specs.ScanAnswer r t post.now ends no_min (specs.ofEnc c) last
+    }
+    ensures refused {
+        (e : _) → result ≡ Err e
+          → specs.ColsRefused t (length cols.now) post.now ends no_min (specs.IsScan op rev n seg cols.now pre.now) e
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let pre_divisors = ChainDivisor::prepare(pre);
+    let mut r = match scanned(op, rev, n, seg, cols, pre, &pre_divisors) {
+        Ok(r) => r,
+        Err(e) => return Err(e),
+    };
+    let Some(tw) = qtype_width(t) else {
+        return Err(ScanErr::Width(t));
+    };
+    r.carries(threads);
+    let low = low_of(t);
+    let nul = null_bits(&r, stream);
+    let has_nul = !nul.is_empty() || r.fill.is_some();
+    let post_divisors = ChainDivisor::prepare(post);
+    let varies = r.varies();
+    let p = ScanProd {
+        r: &r,
+        post,
+        post_divisors: &post_divisors,
+        low,
+        has_nul,
+        step: answer_step(&r, post, t, stream, &nul),
+        varies: &varies,
+        env: !ends && !has_nul && is_product(&r, post, low),
+    };
+    // with every row its own segment every row ends one, so it is the plain scan
+    match p.answer(ends && r.seg.is_some(), &nul, no_min) {
+        Ok(c) => Ok((c, p.last(keep_of(t, tw)))),
+        Err(e) => Err(ScanErr::Sink(e)),
     }
 }
