@@ -9,27 +9,33 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 
 ## Weaker, with that reason
 
-| names                                                                    | ours adds                                  |
-|--------------------------------------------------------------------------|--------------------------------------------|
-| Rel.mu_le, Rel.le_nu                                                     | Decided Y                                  |
-| Rel.mu_fix, Rel.nu_fix                                                   | Decided (φ (mu φ)), Decided (φ (nu φ))     |
-| Rel.compKstarEqMu                                                        | Decided (S ≫ R∗)                           |
-| Prog.lamEst_iff, lamLongEntire, lamFlatEntire, lamBoundEntire            | Decided R                                  |
-| Prog.lamSimpleEntire                                                     | Decided (dom R)                            |
-| Lang.lamDen_of_flat (ours: lamFlatEntire)                                | Decided S                                  |
-| PowerAllegory.Λ_comp_est, Prog.lamEstIff (ours: lamEst_iff_of)           | a set of the images at the point           |
-| PowerAllegory.lam_sup_comp_est                                           | dom (Λ (U ≫ R ⊔ S)) = 𝟙                    |
-| Prog.ranLdivSdiff                                                        | Decided P                                  |
-| Prog.nuLdivFix                                                           | A and B flat; s, U, V, R, S decided        |
-| Prog.firstIn_iff, nextIn_iff, stackCons                                  | Decided R                                  |
-| Prog.nextInLink                                                          | Decided R, Decided s                       |
-| Prog.lamEstLex                                                           | c, P, Q, R decided                         |
-| Prog.lamEstConj                                                          | g, P, Q, Q' decided                        |
-| InitialAlgebra.greedy_context, Prog.greedySnocContext, greedyConsContext | Decided C (rel's P), Decided (Λ H ≫ est R) |
-| Prelude.iasc_count, Prog.gradeAscCol                                     | Decided (dom c)                            |
-| Paragraph.paraDom                                                        | Decided (dom ok)                           |
-| Lang.orderedDef_iff, orderedCata (AopA6_6b_SortConcrete)                 | Decided Q                                  |
-| Lang.partySet_sem, forest_inv, forest_ofSet and the under_* laws         | Decided B                                  |
+| names                                                                    | ours adds                                                                      |
+|--------------------------------------------------------------------------|--------------------------------------------------------------------------------|
+| Rel.mu_le, Rel.le_nu                                                     | Decided Y                                                                      |
+| Rel.mu_fix, Rel.nu_fix                                                   | Decided (φ (mu φ)), Decided (φ (nu φ))                                         |
+| Rel.compKstarEqMu                                                        | Decided (S ≫ R∗)                                                               |
+| Rel.kstarCompLe, Rel.compKstarLe                                         | Decided S                                                                      |
+| Rel.muLeKstarComp, Rel.starLinear                                        | Decided (R∗ ≫ S)                                                               |
+| Rel.mu_rolling                                                           | Decided (φ (μY : ψ(φ Y))), Decided (ψ (μX : φ(ψ X)))                           |
+| Rel.theta_zero_left                                                      | Decided (S ≫ T∗)                                                               |
+| Rel.mu_keyOf, Rel.star_keyOf                                             | Decided (mu (Ψ i)), Decided ((F i)∗), at each i                                |
+| Rel.mu_eq_sInf, Rel.nu_eq_sSup                                           | the bound is over tests: greatest under the prefixed, least over the postfixed |
+| Prog.lamEst_iff, lamLongEntire, lamFlatEntire, lamBoundEntire            | Decided R                                                                      |
+| Prog.lamSimpleEntire                                                     | Decided (dom R)                                                                |
+| Lang.lamDen_of_flat (ours: lamFlatEntire)                                | Decided S                                                                      |
+| PowerAllegory.Λ_comp_est, Prog.lamEstIff (ours: lamEst_iff_of)           | a set of the images at the point                                               |
+| PowerAllegory.lam_sup_comp_est                                           | dom (Λ (U ≫ R ⊔ S)) = 𝟙                                                        |
+| Prog.ranLdivSdiff                                                        | Decided P                                                                      |
+| Prog.nuLdivFix                                                           | A and B flat; s, U, V, R, S decided                                            |
+| Prog.firstIn_iff, nextIn_iff, stackCons                                  | Decided R                                                                      |
+| Prog.nextInLink                                                          | Decided R, Decided s                                                           |
+| Prog.lamEstLex                                                           | c, P, Q, R decided                                                             |
+| Prog.lamEstConj                                                          | g, P, Q, Q' decided                                                            |
+| InitialAlgebra.greedy_context, Prog.greedySnocContext, greedyConsContext | Decided C (rel's P), Decided (Λ H ≫ est R)                                     |
+| Prelude.iasc_count, Prog.gradeAscCol                                     | Decided (dom c)                                                                |
+| Paragraph.paraDom                                                        | Decided (dom ok)                                                               |
+| Lang.orderedDef_iff, orderedCata (AopA6_6b_SortConcrete)                 | Decided Q                                                                      |
+| Lang.partySet_sem, forest_inv, forest_ofSet and the under_* laws         | Decided B                                                                      |
 
 ## Weaker in one hypothesis, stronger in another
 
