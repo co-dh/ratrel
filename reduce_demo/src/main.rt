@@ -1,0 +1,433 @@
+//! The cases of the crate's reduce.rs tests against the serial definition on 1, 3 and 8 threads, then the times of
+//! `bit_rows` on the numbers that the Rust harness makes too.
+
+#![dialect(Rust)]
+
+use relk::blocks::Blocks;
+use relk::reduce;
+use relk::sink::{Enc, Sink};
+use std::hint::black_box;
+use std::time::Instant;
+
+fn stored(ws: &[i64], step: u64, nul: &[u8]) -> Enc {
+    let Ok(s) = Sink::new(ws.len()) else { panic!("no sink") };
+    let Ok(s) = s.step(step) else { panic!("no step") };
+    let Ok(e) = s.answer_nul(&Blocks::dense(ws), nul) else { panic!("no column") };
+    e
+}
+
+fn list<F: Fn(usize) -> i64 + Unconditional + Drop>(n: usize, f: F) -> Vec<i64> {
+    let mut out = Vec::with_capacity(n);
+    for k in 0..n {
+        out.push(f(k));
+    }
+    out
+}
+
+/// The elements of a source, decoded a block at a time.
+fn words(b: &Blocks<i64>) -> Vec<i64> {
+    let mut v = list(b.g.n, |_| 0);
+    for k in 0..b.g.nblk() {
+        let (lo, nb) = b.g.span(k);
+        b.load(k, nb, &mut v[lo..lo + nb]);
+    }
+    v
+}
+
+struct Rng {
+    s: u64,
+}
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.s ^= self.s << 13;
+        self.s ^= self.s >> 7;
+        self.s ^= self.s << 17;
+        self.s
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.next() % n as u64) as usize
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Want<'a> {
+    Rows(&'a [u8]),
+    Segment(usize, u64, u64),
+    Index(usize, u64),
+}
+
+/// The serial definition over the decoded lists: the first segment out of order, the first row number not below `na`,
+/// else bit `r * w + j` is the AND or OR of bit `idx[k] * w + j` of `m` (one 0/1 word a bit) over segment `r`.
+fn rows(all: bool, w: usize, na: usize, es: &[i64], is: &[i64], m: &[i64], out: &mut Vec<u8>) -> (u32, usize, u64, u64) {
+    let (g, ni) = (es.len(), is.len());
+    let mut s = 0u64;
+    for r in 0..g {
+        let e = es[r].cast_unsigned();
+        if !(s <= e && e <= ni as u64) {
+            return (1, r, s, e);
+        }
+        s = e;
+    }
+    for k in 0..ni {
+        if is[k].cast_unsigned() >= na as u64 {
+            return (2, k, is[k].cast_unsigned(), 0);
+        }
+    }
+    for _ in 0..(g * w + 7) / 8 {
+        out.push(0);
+    }
+    let mut lo = 0usize;
+    for r in 0..g {
+        let hi = es[r] as usize;
+        for j in 0..w {
+            let mut v = all;
+            for k in lo..hi {
+                let bit = m[is[k] as usize * w + j] & 1 == 1;
+                v = if all { v && bit } else { v || bit };
+            }
+            if v {
+                let at = r * w + j;
+                out[at / 8] |= 1u8 << (at % 8) as u32;
+            }
+        }
+        lo = hi;
+    }
+    (0, 0, 0, 0)
+}
+
+struct Seen {
+    answers: usize,
+    segments: usize,
+    indices: usize,
+    fixed: usize,
+}
+
+/// `bit_rows`, `bit_rows_decoded` and, at positions, `bit_rows_fixed` give the serial definition on 1, 3 and 8 threads.
+fn check(what: &str, seen: &mut Seen, all: bool, w: usize, na: usize, ends: &Blocks<i64>, idx: &Blocks<i64>, m: &[i64]) {
+    let (es, is) = (words(ends), words(idx));
+    let mut want = Vec::new();
+    let (kind, at, a, b) = rows(all, w, na, &es, &is, m, &mut want);
+    if kind == 0 {
+        seen.answers += 1;
+    } else if kind == 1 {
+        seen.segments += 1;
+    } else {
+        seen.indices += 1;
+    }
+    let col = stored(m, 1, &[]);
+    let bits = reduce::col_bits(&col.coc(), na * w);
+    for threads in [1u32, 3, 8] {
+        for decoded in [false, true] {
+            let got = if decoded {
+                reduce::bit_rows_decoded(threads, all, w, na, ends, idx, &bits)
+            } else {
+                reduce::bit_rows(threads, all, w, na, ends, idx, &bits)
+            };
+            let same = match got {
+                Ok(o) => kind == 0 && o == want,
+                Err(reduce::RowsError::Segment(r, lo, hi, ni)) => kind == 1 && r == at && lo == a && hi == b && ni == is.len(),
+                Err(reduce::RowsError::Index(k, i, n)) => kind == 2 && k == at && i == a && n == na,
+            };
+            if !same {
+                panic!("{what}: threads {threads} decoded {decoded} all {all} w {w} na {na} ni {} g {}", is.len(), es.len());
+            }
+        }
+    }
+}
+
+/// Every field size and two that the fixed path does not take, partial words and blocks, `ends` at step 1, 2 and 3, and
+/// each way out of the fixed path.
+fn fixed_lengths(seen: &mut Seen) {
+    let mut rng = Rng { s: 0x2545f4914f6cdd1d };
+    for k in [1usize, 2, 3, 4, 8, 16, 32, 64, 128] {
+        for g in [1usize, 2, 63, 64, 65, 1023, 1024, 1025, 2047, 2049, 4200] {
+            for kind in 0..7 {
+                let mut ev = list(g, |r| ((r + 1) * k) as i64);
+                let mut ni = g * k + rng.below(3);
+                let mut na = g * k + 3;
+                if kind == 1 && g > 2 {
+                    let r = 1 + rng.below(g.min(1023) - 1 - (g <= 1024) as usize);
+                    ev[r] += if k == 1 || rng.next() & 1 == 0 { -1 } else { 1 };
+                } else if kind == 2 {
+                    ev[0] -= 1;
+                } else if kind == 3 {
+                    ni = g * k - 1;
+                } else if kind == 4 {
+                    na = ni - 1;
+                } else if kind == 5 {
+                    for r in rng.below(g)..g {
+                        ev[r] += 1;
+                    }
+                    ni += 1;
+                    na += 1;
+                } else if kind == 6 && g > 2 {
+                    ev[g - 2] -= 1;
+                }
+                for step in [1u64, 2, 3] {
+                    let mut fits = true;
+                    for r in 0..g {
+                        fits = fits && (ev[r] - ev[0]) % step.cast_signed() == 0;
+                    }
+                    if !fits {
+                        continue;
+                    }
+                    let e = stored(&ev, step, &[]);
+                    let ends: Blocks<i64> = Blocks::from(e.coc());
+                    let mut pat = (0usize, 0u64, Vec::new());
+                    for b in 0..ends.g.nblk() {
+                        let (lo, nb) = ends.g.span(b);
+                        let got = reduce::fixed_len(&ends, b, &mut pat);
+                        let d = if nb > 1 { ev[lo + 1] - ev[lo] } else { 0 };
+                        let mut even = d > 0 && d <= 64 && d.cast_unsigned().is_power_of_two();
+                        for r in lo + 1..lo + nb {
+                            even = even && ev[r] - ev[r - 1] == d;
+                        }
+                        let same = match got {
+                            Some((first, len)) => even && first == ev[lo].cast_unsigned() && len == d as u32,
+                            None => !even,
+                        };
+                        if !same {
+                            panic!("fixed_len: k {k} g {g} kind {kind} step {step} block {b}");
+                        }
+                        seen.fixed += even as usize;
+                    }
+                    for (all, sparse) in [(false, 97usize), (true, 97), (false, 2), (true, 2)] {
+                        let m = list(na, |i| ((i % sparse == 0) != all) as i64);
+                        check("fixed lengths", seen, all, 1, na, &ends, &Blocks::pos(ni), &m);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Every source kind (positions, encoded at step 1 and 3, null blocks, negative bases) and every outcome.
+fn any_source(seen: &mut Seen) {
+    let mut rng = Rng { s: 0x9e3779b97f4a7c15 };
+    let ws = [0usize, 1, 1, 1, 2, 7, 8, 63, 64, 65, 130];
+    let nas = [0usize, 1, 5, 700, 1024, 2049, 3100];
+    let nis = [0usize, 1, 3, 1023, 1024, 1500, 4100];
+    let gs = [0usize, 1, 2, 64, 65, 1024, 1500, 2100];
+    for trial in 0..1500 {
+        let w = ws[rng.below(11)];
+        let all = rng.next() & 1 == 1;
+        let na = nas[rng.below(7)];
+        let ni = nis[rng.below(7)];
+        let g = gs[rng.below(8)];
+        let dense = rng.below(4);
+        let m = list(na * w, |i| match dense {
+            0 => 0,
+            1 => 1,
+            _ => ((i.wrapping_mul(0x9e37) >> 5) % 3 == 0) as i64,
+        });
+        let ik = rng.below(8);
+        let mut iv = Vec::with_capacity(ni);
+        for _ in 0..ni {
+            iv.push(rng.below(na) as i64);
+        }
+        let mut nul = Vec::new();
+        let mut step = 1u64;
+        if ik == 2 {
+            step = 3;
+            for k in 0..ni {
+                iv[k] = iv[k] / 3 * 3 + (na > 1) as i64;
+            }
+        } else if ik == 3 || ik == 4 {
+            for _ in 0..(ni + 7) / 8 {
+                nul.push(0u8);
+            }
+            for k in 0..ni {
+                if rng.below(5) == 0 {
+                    nul[k >> 3] |= 1u8 << (k % 8) as u32;
+                }
+                if ik == 3 {
+                    iv[k] = iv[k].max(1);
+                }
+            }
+        } else if ik == 5 && ni > 0 {
+            let k = rng.below(ni);
+            iv[k] = (na + rng.below(3)) as i64;
+        } else if ik == 6 && ni > 0 {
+            let k = rng.below(ni);
+            iv[k] = -1 - rng.below(5) as i64;
+        }
+        let ib = stored(&iv, step, &nul);
+        let idx: Blocks<i64> = if ik == 0 { Blocks::pos(ni) } else { Blocks::from(ib.coc()) };
+        let ek = rng.below(7);
+        // sorted ends below `ni + 1`: the running sum of random steps, held at `ni`
+        let mut ev = Vec::with_capacity(g);
+        let mut at = 0usize;
+        for _ in 0..g {
+            at = (at + rng.below(2 * ni / g.max(1) + 2)).min(ni);
+            ev.push(at as i64);
+        }
+        if ek == 3 && g > 1 {
+            let r = 1 + rng.below(g - 1);
+            ev[r] = ev[r - 1] - 1 - rng.below(2) as i64;
+        } else if ek == 4 && g > 0 {
+            let r = rng.below(g);
+            ev[r] = (ni + 1 + rng.below(3)) as i64;
+        } else if ek == 5 && g > 0 {
+            let r = rng.below(g);
+            ev[r] = -1;
+        }
+        let eb = stored(&ev, 1, &[]);
+        let ends: Blocks<i64> = if ek == 0 { Blocks::pos(g) } else { Blocks::from(eb.coc()) };
+        check("any source", seen, all, w, na, &ends, &idx, &m);
+    }
+}
+
+/// Inputs large enough that the passes split: empty segments, one bad segment near each end, a bad row number.
+fn split_cases(seen: &mut Seen) {
+    for (g, len, w) in [(200000usize, 3usize, 1usize), (100000, 2, 65), (6000000, 1, 1), (6000000, 2, 1)] {
+        let ni = g * len;
+        let na = if w == 1 { ni } else { 5000 };
+        let m = list(na * w, |i| ((i.wrapping_mul(0x9e37) >> 5) % 3 != 0) as i64);
+        let ids = stored(&list(ni, |k| (k % na) as i64), 1, &[]);
+        for shape in 0..5 {
+            // 0: even; 1: every other segment empty; 2, 3: a bad segment late and early; 4: all empty
+            let mut ev = list(g, |r| ((r + 1) * len) as i64);
+            if shape == 1 {
+                for r in 0..g / 2 {
+                    ev[2 * r] = (2 * r * len) as i64;
+                }
+            } else if shape == 2 {
+                ev[g - 100] = 0;
+            } else if shape == 3 {
+                ev[100] = ni as i64 + 1;
+                ev[g - 100] = -1;
+            } else if shape == 4 {
+                ev = list(g, |_| 0);
+            }
+            let e = stored(&ev, 1, &[]);
+            let ends: Blocks<i64> = Blocks::from(e.coc());
+            for all in [false, true] {
+                check("split, positions", seen, all, w, na, &ends, &Blocks::pos(ni), &m);
+                check("split, stored rows", seen, all, w, na, &ends, &Blocks::from(ids.coc()), &m);
+            }
+        }
+    }
+}
+
+/// `col_bits` is the low bit of each element and nine zero bytes; `load64` and `store` are their bits one at a time.
+fn bitmaps() {
+    for n in [0usize, 1, 7, 8, 63, 64, 65, 1023, 1024, 1025, 4097, 70000] {
+        for shape in 0..4 {
+            let ws = list(n, |i| match shape {
+                0 => 0,
+                1 => 1,
+                2 => (i % 3 == 0) as i64,
+                _ => (i * 7 % 1000) as i64 - 3,
+            });
+            let c = stored(&ws, 1, &[]);
+            let bits = reduce::col_bits(&c.coc(), n);
+            assert!(bits.len() == (n + 7) / 8 + 9);
+            // the bits of the last byte past `n` are whatever the block has there, as in the crate
+            for i in 0..bits.len() * 8 {
+                if i >= n && i < (n + 7) / 8 * 8 {
+                    continue;
+                }
+                let want = if i < n { ws[i] & 1 == 1 } else { false };
+                if (bits[i / 8] >> (i % 8) as u32 & 1 == 1) != want {
+                    panic!("col_bits: n {n} shape {shape} bit {i}");
+                }
+            }
+        }
+    }
+    let mut rng = Rng { s: 0x1234567 };
+    let mut m = Vec::with_capacity(64);
+    for _ in 0..64 {
+        m.push(rng.next() as u8);
+    }
+    for bit in 0..(64 - 9) * 8 {
+        let x = reduce::load64(&m, bit);
+        for j in 0..64 {
+            assert!((x >> j as u32 & 1 == 1) == (m[(bit + j) / 8] >> ((bit + j) % 8) as u32 & 1 == 1));
+        }
+    }
+    for bit in 0..200 {
+        for nbits in 1..65 {
+            let v = if nbits == 64 { rng.next() } else { rng.next() & ((1u64 << nbits as u32) - 1) };
+            let mut o = Vec::new();
+            for _ in 0..40 {
+                o.push(0u8);
+            }
+            reduce::store(&mut o, bit, v, nbits as u32);
+            for i in 0..320 {
+                let want = i >= bit && i < bit + nbits && v >> (i - bit) as u32 & 1 == 1;
+                assert!((o[i / 8] >> (i % 8) as u32 & 1 == 1) == want);
+            }
+        }
+    }
+}
+
+fn hash(o: &[u8]) -> u64 {
+    o.iter().fold(0, |a, &b| a.wrapping_mul(31).wrapping_add(b as u64))
+}
+
+fn time(name: &str, ends: &Blocks<i64>, idx: &Blocks<i64>, m: &[u8]) {
+    for t in [1u32, 8] {
+        let mut least = u64::MAX;
+        let mut sum = 0u64;
+        for _ in 0..30 {
+            let start = Instant::now();
+            let o = reduce::bit_rows(t, false, 1, 10000000, ends, idx, m);
+            least = least.min(start.elapsed().as_nanos() as u64);
+            match black_box(o) {
+                Ok(o) => sum = hash(&o),
+                Err(_) => panic!("bit_rows"),
+            }
+        }
+        println!("bit_rows {name} threads={t}: {} us, sum {sum}", least / 1000);
+    }
+}
+
+fn times() {
+    let n = 10000000;
+    let col = stored(&list(n, |i| ((i.wrapping_mul(2654435761) >> 7) % 17 == 0) as i64), 1, &[]);
+    let m = reduce::col_bits(&col.coc(), n);
+    // 1250000 segments of 8 rows: the fixed path
+    let even = stored(&list(1250000, |r| (8 * (r + 1)) as i64), 1, &[]);
+    let ends: Blocks<i64> = Blocks::from(even.coc());
+    time("fixed", &ends, &Blocks::pos(n), &m);
+    let mut pass = u64::MAX;
+    for _ in 0..30 {
+        let start = Instant::now();
+        let mut pat = (0usize, 0u64, Vec::new());
+        let mut sum = 0u32;
+        for b in 0..ends.g.nblk() {
+            let Some(k) = reduce::fixed_block(&ends, &mut pat, b, n) else { panic!("not fixed") };
+            sum += k;
+        }
+        pass = pass.min(start.elapsed().as_nanos() as u64);
+        assert!(black_box(sum) == 8 * ends.g.nblk() as u32);
+    }
+    println!("metadata pass alone on one thread: {} us", pass / 1000);
+    // 1000000 segments of 6 to 14 rows: the decoded path
+    let uneven = stored(&list(1000000, |r| (10 * (r + 1) + r * 7919 % 9 - if r == 999999 { r * 7919 % 9 } else { 4 }) as i64), 1, &[]);
+    let ends: Blocks<i64> = Blocks::from(uneven.coc());
+    time("decoded positions", &ends, &Blocks::pos(n), &m);
+    let ids = stored(&list(n, |k| (k * 8009 % 10000000) as i64), 1, &[]);
+    time("decoded stored", &ends, &Blocks::from(ids.coc()), &m);
+}
+
+fn main() {
+    bitmaps();
+    println!("col_bits, load64, store: agree");
+    let mut seen = Seen { answers: 0, segments: 0, indices: 0, fixed: 0 };
+    fixed_lengths(&mut seen);
+    println!("fixed lengths: agree");
+    any_source(&mut seen);
+    println!("any source: agree");
+    split_cases(&mut seen);
+    println!("split cases: agree");
+    println!("answers {} bad segments {} bad rows {} fixed blocks {}", seen.answers, seen.segments, seen.indices, seen.fixed);
+    assert!(seen.answers > 100 && seen.segments > 100 && seen.indices > 100 && seen.fixed > 300);
+    times();
+}
