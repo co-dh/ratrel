@@ -1,0 +1,285 @@
+-- The blocks of a column that the Sink has written so far: what holds of a block stays when the next block is pushed, and what
+-- holds of every block holds of the column.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Int use unsigned
+from Rattle.relk.specs.Block use nth-before, nth-end, res-after, res-before
+from Rattle.relk.specs.Cols use
+    Col, Filed, Inside, baseAt, foRBits, isNul, keyed, maxvAt, nth-drop, nth-take, nulAt, offAt,
+    raw, resOf, span, span-same, widthAt, word, wordAt
+from Rattle.relk.specs.Column use nth, resAt
+from Rattle.relk.specs.Enc use
+    FirstWith, Kept, Stores, Without, alone, bitIn, blockOf, countAt, gone, total
+from Rattle.relk.specs.Stream use Bytes
+from Rattle.relk.specs.Words use bit-past, some_bit-none
+from Rattle.relk.specs.Written use span-rows
+from Rattle.relk.types use enc-EncMeta
+from RattleIntegers.Integer use pos, ℤ, ◌≤ℤ◌
+from native.Bool use eqb, leb
+from native.List use drop, length, length-append, length-drop, length-take, take
+from native.Nat use div-add-mod', mod-lt, mul-le-mul_right
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Block b of c and block k of d have the same metadata, count and residuals.
+pub record SameAt (c d : Col) (b k : ℕ) : Type 0 where
+  pub base : baseAt c b ≡ baseAt d k
+  pub maxv : maxvAt c b ≡ maxvAt d k
+  pub bsum : nth (pos 0) c.bsum b ≡ nth (pos 0) d.bsum k
+  pub width : nth 0 c.width b ≡ nth 0 d.width k
+  pub step : c.step ≡ d.step
+  pub count : countAt c b ≡ countAt d k
+  pub res : (j : ℕ) → j < countAt c b → resOf c b j ≡ resOf d k j
+
+same-back : (c d : Col) (b k : ℕ) → SameAt c d b k → SameAt d c k b
+same-back c d b k s = record {
+  base = sym s.base;
+  maxv = sym s.maxv;
+  bsum = sym s.bsum;
+  width = sym s.width;
+  step = sym s.step;
+  count = sym s.count;
+  res = λ j h. sym (s.res j (omega (h, s.count)));
+}
+
+same-word :
+    (c d : Col) (b k : ℕ) → SameAt c d b k → (j : ℕ) → j < countAt c b → wordAt c b j ≡ wordAt d k j
+same-word c d b k s j h =
+    ap (λ x. foRBits (unsigned 64 x) c.step (resOf c b j)) s.base
+    ∙ ap (λ x. foRBits (unsigned 64 (baseAt d k)) x (resOf c b j)) s.step
+    ∙ ap (foRBits (unsigned 64 (baseAt d k)) d.step) (s.res j h)
+
+same-null :
+    (c d : Col) (b k : ℕ) → SameAt c d b k → (j : ℕ) → j < countAt c b → isNul c b j ≡ isNul d k j
+same-null c d b k s j h =
+    ap (λ w. leb 128 w && eqb (resOf c b j) 0) s.width ∙ ap (λ r. nulAt d k && eqb r 0) (s.res j h)
+
+counted : (c : Col) (b j : ℕ) → Filed c b j → j < countAt c b
+counted c b j f = omega (f.0, f.1)
+
+same-filed : (c d : Col) (b k : ℕ) → SameAt c d b k → (j : ℕ) → Filed c b j → Filed d k j
+same-filed c d b k s j f =
+    let h = counted c b j f in
+    (omega (h, s.count), omega (h, s.count), sym (same-null c d b k s j h) ∙ f.2)
+
+pub same-kept : (u : Bool) (c d : Col) (b k : ℕ) → SameAt c d b k → Kept u c b → Kept u d k
+same-kept u c d b k s ((over, under, first, last), sum) =
+    let r = same-back c d b k s in
+    let clear : nulAt d k ≡ false → nulAt c b ≡ false = λ e. ap (leb 128) s.width ∙ e in
+    let row : (j : ℕ) → Filed c b j → wordAt c b j ≡ wordAt d k j =
+      λ j f. same-word c d b k s j (counted c b j f) in
+    ((λ j f.
+          let g = same-filed d c k b r j f in
+          subst (λ w. keyed u w ≤ℤ keyed u (unsigned 64 (maxvAt d k))) (row j g)
+            (subst (λ m. keyed u (wordAt c b j) ≤ℤ keyed u (unsigned 64 m)) s.maxv (over j g)),
+        λ way j f.
+          let g = same-filed d c k b r j f in
+          let from : (nulAt c b ≡ false) ⊎ (u ≡ false) = elim way [
+            | inl e ↦ inl (clear e)
+            | inr e ↦ inr e
+          ] in
+          subst (λ w. keyed u (unsigned 64 (baseAt d k)) ≤ℤ keyed u w) (row j g)
+            (subst (λ m. keyed u (unsigned 64 m) ≤ℤ keyed u (wordAt c b j)) s.base
+              (under from j g)),
+        λ e.
+          let (j, f, is) = first (clear e) in
+          (j, same-filed c d b k s j f, sym (row j f) ∙ is ∙ ap (unsigned 64) s.base),
+        λ e.
+          let (j, f, is) = last (clear e) in
+          (j, same-filed c d b k s j f, sym (row j f) ∙ is ∙ ap (unsigned 64) s.maxv)),
+      ap (unsigned 64) (sym s.bsum)
+        ∙ sum
+        ∙ ap (λ l. total l % 2 ^ 64)
+            (span-same (λ j. cond (isNul c b j) 0 (wordAt c b j))
+                (λ j. cond (isNul d k j) 0 (wordAt d k j)) 0 0 (countAt c b)
+                (λ j h.
+                  ap₂ (λ g w. cond {A = ℕ} g 0 w) (same-null c d b k s (0 + j) omega)
+                    (same-word c d b k s (0 + j) omega))
+              ∙ ap (span (λ j. cond (isNul d k j) 0 (wordAt d k j)) 0) s.count))
+
+pub same-stores : (nul : List ℕ) (z lo : ℕ) (xs : List ℕ) (c d : Col) (b k : ℕ)
+    → SameAt c d b k
+    → Stores nul z lo xs c b
+    → Stores nul z lo xs d k
+same-stores nul z lo xs c d b k s (long, nulls, rows) = (long ∙ s.count,
+    ap (leb 128) (sym s.width) ∙ nulls,
+    λ j h.
+      let at : j < countAt c b = omega (h, long) in
+      (sym (same-null c d b k s j at)
+          ∙ (rows j h).0
+          ∙ ap (λ w. leb 128 w && gone nul z lo xs j) s.width,
+        λ clear. sym (same-word c d b k s j at) ∙ (rows j h).1 (same-null c d b k s j at ∙ clear)))
+
+-- Block b of c holds block b of the words ws.
+abbrev pub Laid : (u : Bool) (z : ℕ) (nul ws : List ℕ) → Col → ℕ → Type 0
+Laid u z nul ws c b = Inside c b × Kept u c b × Stores nul z (b * 1024) (blockOf ws b) c b
+
+-- d is c and one block more, of the metadata m and the residuals res.
+pub record Pushed (c : Col) (m : enc-EncMeta) (res : List ℕ) (d : Col) : Type 0 where
+  pub base : d.base ≡ c.base ++ [ m.base ]
+  pub maxv : d.maxv ≡ c.maxv ++ [ m.maxv ]
+  pub off : d.off ≡ c.off ++ [ length c.pack ]
+  pub bsum : d.bsum ≡ c.bsum ++ [ m.bsum ]
+  pub width : d.width ≡ c.width ++ [ m.width ]
+  pub pack : d.pack ≡ c.pack ++ res
+  pub step : d.step ≡ c.step
+  pub n : d.n ≡ c.n
+  pub lg : c.lg ≡ 10
+  pub lg-new : d.lg ≡ 10
+
+-- c's metadata is of b blocks.
+abbrev pub Level : Col → ℕ → Type 0
+Level c b =
+    (length c.base ≡ b)
+    × (length c.maxv ≡ b)
+    × (length c.off ≡ b)
+    × (length c.bsum ≡ b)
+    × (length c.width ≡ b)
+
+pub laid-before :
+    (u : Bool) (z : ℕ) (nul ws : List ℕ) (c : Col) (m : enc-EncMeta) (res : List ℕ) (d : Col)
+    (b k : ℕ)
+    → Pushed c m res d
+    → Level c b
+    → Bytes c.pack
+    → k < b
+    → Laid u z nul ws c k
+    → Laid u z nul ws d k
+laid-before u z nul ws c m res d b k p (l0, l1, l2, l3, l4) bytes under
+      ((narrow, room), kept, stores) =
+    let width : nth 0 d.width k ≡ nth 0 c.width k =
+      ap (λ l. nth 0 l k) p.width ∙ nth-before 0 c.width _ k omega in
+    let off : offAt d k ≡ offAt c k = ap (λ l. nth 0 l k) p.off ∙ nth-before 0 c.off _ k omega in
+    let size : 2 ^ c.lg ≡ 1024 = ap (λ g. 2 ^ g) p.lg in
+    let size-new : 2 ^ d.lg ≡ 1024 = ap (λ g. 2 ^ g) p.lg-new in
+    let wide : 2 ^ c.lg * widthAt c k ≡ 1024 * widthAt c k = ap (λ s. s * widthAt c k) size in
+    let same : SameAt c d k k = record {
+      base = sym (ap (λ l. nth (pos 0) l k) p.base ∙ nth-before (pos 0) c.base _ k omega);
+      maxv = sym (ap (λ l. nth (pos 0) l k) p.maxv ∙ nth-before (pos 0) c.maxv _ k omega);
+      bsum = sym (ap (λ l. nth (pos 0) l k) p.bsum ∙ nth-before (pos 0) c.bsum _ k omega);
+      width = sym width;
+      step = sym p.step;
+      count = ap₂ (λ n s. min (n - k * s) s) (sym p.n) (size ∙ sym size-new);
+      res = λ j h. sym (
+          ap (λ l. resAt l (offAt d k) (widthAt d k) j) p.pack
+          ∙ ap₂ (λ s w. resAt (c.pack ++ res) s (w % 128) j) off width
+          ∙ res-before c.pack res (offAt c k) (widthAt c k) j bytes (omega (wide, room))
+              (omega (h, size)));
+    } in
+    ((omega (narrow, ap (λ w. w % 128) width),
+        omega (room, wide, off, ap₂ (λ s w. s * (w % 128)) size-new width, ap length p.pack,
+          length-append c.pack res)),
+      same-kept u c d k k same kept,
+      same-stores nul z (k * 1024) (blockOf ws k) c d k k same stores)
+
+pub laid-last :
+    (u : Bool) (z : ℕ) (nul ws : List ℕ) (c : Col) (m : enc-EncMeta) (res : List ℕ) (d : Col)
+    (b : ℕ)
+    → Pushed c m res d
+    → Level c b
+    → Bytes c.pack
+    → c.step ≡ m.step
+    → m.width % 128 ≤ 64
+    → length res ≡ 128 * (m.width % 128)
+    → length (blockOf ws b) ≡ min (c.n - b * 1024) 1024
+    → Kept u (alone m (length (blockOf ws b)) res) 0
+    → Stores nul z (b * 1024) (blockOf ws b) (alone m (length (blockOf ws b)) res) 0
+    → Laid u z nul ws d b
+laid-last u z nul ws c m res d b p (l0, l1, l2, l3, l4) bytes step narrow long count kept stores =
+    let xs = blockOf ws b in
+    let a = alone m (length xs) res in
+    let width : nth 0 d.width b ≡ m.width =
+      ap (λ l. nth 0 l b) p.width ∙ nth-end 0 c.width m.width b (sym l4) in
+    let off : offAt d b ≡ length c.pack =
+      ap (λ l. nth 0 l b) p.off ∙ nth-end 0 c.off (length c.pack) b (sym l2) in
+    let size-new : 2 ^ d.lg ≡ 1024 = ap (λ g. 2 ^ g) p.lg-new in
+    let same : SameAt a d 0 b = record {
+      base = sym (ap (λ l. nth (pos 0) l b) p.base ∙ nth-end (pos 0) c.base m.base b (sym l0));
+      maxv = sym (ap (λ l. nth (pos 0) l b) p.maxv ∙ nth-end (pos 0) c.maxv m.maxv b (sym l1));
+      bsum = sym (ap (λ l. nth (pos 0) l b) p.bsum ∙ nth-end (pos 0) c.bsum m.bsum b (sym l3));
+      width = sym width;
+      step = sym step ∙ sym p.step;
+      count = omega count ∙ ap₂ (λ n s. min (n - b * s) s) (sym p.n) (sym size-new);
+      res = λ j h. sym (
+          ap (λ l. resAt l (offAt d b) (widthAt d b) j) p.pack
+          ∙ ap₂ (λ s w. resAt (c.pack ++ res) s (w % 128) j) off width
+          ∙ res-after c.pack res (length c.pack) (m.width % 128) j bytes refl);
+    } in
+    ((omega (narrow, ap (λ w. w % 128) width),
+        omega (long, off, ap₂ (λ s w. s * (w % 128)) size-new width, ap length p.pack,
+          length-append c.pack res)),
+      same-kept u a d 0 b same kept, same-stores nul z (b * 1024) xs a d 0 b same stores)
+
+-- ---- the rows of the blocks as the column's
+
+pub block-length : (ws : List ℕ) (b : ℕ) → length (blockOf ws b) ≡ min (length ws - b * 1024) 1024
+block-length ws b = omega (length-take 1024 (drop (b * 1024) ws), length-drop (b * 1024) ws)
+
+pub block-row :
+    (ws : List ℕ) (b j : ℕ) → j < 1024 → nth 0 (blockOf ws b) j ≡ nth 0 ws (b * 1024 + j)
+block-row ws b j h = nth-take 0 (drop (b * 1024) ws) 1024 j h ∙ nth-drop 0 ws (b * 1024) j
+
+-- No row of the first b blocks that is no null holds z.
+abbrev pub Free : (nul : List ℕ) (z : ℕ) (ws : List ℕ) (b : ℕ) → Type 0
+Free nul z ws b = (i : ℕ) → i < b * 1024 → i < length ws → bitIn nul i ≡ false → nth 0 ws i ≢ z
+
+pub free-next : (nul : List ℕ) (z : ℕ) (ws : List ℕ) (b : ℕ)
+    → Free nul z ws b
+    → Without nul z (b * 1024) (blockOf ws b)
+    → Free nul z ws (b + 1)
+free-next nul z ws b before block i under inside clear is =
+    let cases : (i < b * 1024) ⊎ (b * 1024 ≤ i) = omega in
+    elim cases [
+      | inl h ↦ before i h inside clear is
+      | inr h ↦
+          let j = i - b * 1024 in
+          let at : b * 1024 + j ≡ i = omega in
+          block j (omega (block-length ws b)) (ap (bitIn nul) at ∙ clear)
+            (block-row ws b j omega ∙ ap (nth 0 ws) at ∙ is)
+    ]
+
+pub first-in : (nul : List ℕ) (z : ℕ) (ws : List ℕ) (b i : ℕ)
+    → Free nul z ws b
+    → FirstWith nul z (b * 1024) (blockOf ws b) i
+    → FirstWith nul z 0 ws i
+first-in nul z ws b i before (j, at, inside, clear, is, first) =
+    let long = block-length ws b in
+    (i, omega, omega (long, at, inside), clear,
+      ap (nth 0 ws) at ∙ sym (block-row ws b j (omega (long, inside))) ∙ is,
+      λ k h at-k same.
+        let bit : bitIn nul k ≡ false = ap (bitIn nul) {x = k} {y = 0 + k} omega ∙ at-k in
+        let cases : (k < b * 1024) ⊎ (b * 1024 ≤ k) = omega in
+        elim cases [
+          | inl l ↦ before k l (omega (long, at, inside)) bit same
+          | inr l ↦
+              let r = k - b * 1024 in
+              let there : b * 1024 + r ≡ k = omega in
+              first r (omega (h, at)) (ap (bitIn nul) there ∙ bit)
+                (block-row ws b r (omega (h, at, long, inside)) ∙ ap (nth 0 ws) there ∙ same)
+        ])
+
+pub laid-raw : (z : ℕ) (ws : List ℕ) (c : Col) (b : ℕ)
+    → c.lg ≡ 10
+    → c.n ≡ length ws
+    → c.n ≤ b * 1024
+    → ((k : ℕ) → k < b → Stores [] z (k * 1024) (blockOf ws k) c k)
+    → raw c ≡ ws
+laid-raw z ws c b lg n all stores =
+    ap (span (word c) 0) n
+    ∙ span-rows ws (word c) 0 λ i h.
+      let k = i / 1024 in
+      let j = i % 1024 in
+      let at : k * 1024 + j ≡ i = omega in
+      let (long, nulls, rows) = stores k (omega (h, n, all)) in
+      let inside : j < length (blockOf ws k) = omega (block-length ws k, h, at) in
+      let plain : nulAt c k ≡ false =
+        nulls
+        ∙ some_bit-none [] (k * 1024) (length (blockOf ws k))
+            λ r l. bit-past [] (k * 1024 + r) omega in
+      ap (word c) {x = 0 + i} {y = i} omega
+      ∙ ap (λ g. wordAt c (i / 2 ^ g) (i % 2 ^ g)) lg
+      ∙ (rows j inside).1 (ap (λ g. g && eqb (resOf c k j) 0) plain)
+      ∙ block-row ws k j omega
+      ∙ ap (nth 0 ws) at
