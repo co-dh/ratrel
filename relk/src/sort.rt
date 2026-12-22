@@ -1,10 +1,17 @@
 //! The stable order of one key column, by radix passes over words that hold a key above its row.
 use crate::bits::width_for;
+use crate::blocks::Grid;
+use crate::coc::Coc;
+use crate::key::{self, Keys, Pass};
+use crate::kwin::{self, keys_blk};
+use crate::pod::{self, Elt, NoRoom, Scr};
+use crate::DEFAULT_LG;
 use crate::old_enc::less;
-ghost { from Prim.Native.Nat use ◌/◌, ◌%◌ };
-ghost { from native.List use get_or };
+ghost { from Prim.Native.Nat use suc, ◌/◌, ◌%◌ };
+ghost { from native.List use drop, get_or, length };
 ghost { from RattleIntegers.Integer use pos };
 ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.List use map };
 
 /// The `d` bits of `w` from `s`.
 #[inline(always)]
@@ -17,7 +24,7 @@ fn digit(w: u64, s: u32, d: u32) -> usize
 }
 
 /// How many words have each digit.
-fn count(src: &[u64], c: &mut [usize], s: u32, d: u32)
+fn old_count(src: &[u64], c: &mut [usize], s: u32, d: u32)
     requires inside { s < 64 }
     requires small { d ≤ 16 }
     requires table { length c.old ≡ 2 ^ d }
@@ -33,7 +40,7 @@ fn count(src: &[u64], c: &mut [usize], s: u32, d: u32)
 }
 
 /// Each count becomes the sum of those before it.
-fn starts(c: &mut [usize])
+fn old_starts(c: &mut [usize])
     requires { 2 * specs.before c.old (length c.old) < 2 ^ 64 }
     ensures table { length c.new ≡ length c.old }
     ensures sums { (v : ℕ) → v < length c.old → get_or c.new v 0 ≡ specs.before c.old v }
@@ -49,7 +56,7 @@ fn starts(c: &mut [usize])
 }
 
 /// Each word to the next place of its digit.
-fn deal(src: &[u64], dst: &mut [u64], c: &mut [usize], s: u32, d: u32)
+fn old_deal(src: &[u64], dst: &mut [u64], c: &mut [usize], s: u32, d: u32)
     requires rows { length dst.old ≡ length src.now }
     requires inside { s < 64 }
     requires small { d ≤ 16 }
@@ -83,9 +90,9 @@ pub fn pass(src: &[u64], dst: &mut [u64], s: u32, d: u32)
 {
     let mut table = vec![0; 1 << d];
     let c = table.as_mut_slice();
-    count(src, c, s, d);
-    starts(c);
-    deal(src, dst, c, s, d);
+    old_count(src, c, s, d);
+    old_starts(c);
+    old_deal(src, dst, c, s, d);
 }
 
 /// Words that ascend below bit `from` and are below `2 ^ to`, in ascending order, by digits of `d` bits.
@@ -241,9 +248,1156 @@ pub fn grade(xs: &[i64], out: &mut [usize])
     }
 }
 
+/// The least and greatest key in four independent accumulators, because one `lo`/`hi` pair makes the compare a
+/// loop-carried chain a cycle long per element.
+#[derive(Drop)]
+pub struct Mm { lo: [u64; 4], hi: [u64; 4] }
+
+impl Mm {
+    fn new() -> Mm
+        ensures none { (specs.least-of result.lo 4 ≡ 2 ^ 64 - 1) × (specs.greatest-of result.hi 4 ≡ 0) }
+    {
+        Mm { lo: [!0; 4], hi: [0; 4] }
+    }
+
+    #[inline(always)]
+    fn four(&mut self, v: [u64; 4])
+        ensures low { specs.least-of self.new.lo 4 ≡ min (specs.least-of self.old.lo 4) (specs.least-of v 4) }
+        ensures high { specs.greatest-of self.new.hi 4 ≡ max (specs.greatest-of self.old.hi 4) (specs.greatest-of v 4) }
+    {
+        let mut j = 0;
+        while j < 4 {
+            self.lo[j] = self.lo[j].min(v[j]);
+            self.hi[j] = self.hi[j].max(v[j]);
+            j += 1;
+        }
+    }
+
+    #[inline(always)]
+    fn one(&mut self, v: u64)
+        ensures low { specs.least-of self.new.lo 4 ≡ min (specs.least-of self.old.lo 4) v }
+        ensures high { specs.greatest-of self.new.hi 4 ≡ max (specs.greatest-of self.old.hi 4) v }
+    {
+        self.lo[0] = self.lo[0].min(v);
+        self.hi[0] = self.hi[0].max(v);
+    }
+
+    fn done(&self) -> (u64, u64)
+        ensures { (result.0 ≡ specs.least-of self.now.lo 4) × (result.1 ≡ specs.greatest-of self.now.hi 4) }
+    {
+        let (l, h) = (&self.lo, &self.hi);
+        (l[0].min(l[1]).min(l[2]).min(l[3]), h[0].max(h[1]).max(h[2]).max(h[3]))
+    }
+}
+
+/// The least and greatest of the keys; `(0, 0)` for none.
+pub fn keys_range(k: &[u64]) -> (u64, u64)
+    ensures none { length k.now ≡ 0 → (result.0 ≡ 0) × (result.1 ≡ 0) }
+    ensures ranged {
+        0 < length k.now
+          → (result.0 ≡ specs.least-of k.now (length k.now)) × (result.1 ≡ specs.greatest-of k.now (length k.now))
+    }
+{
+    let n = k.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let mut m = Mm::new();
+    let mut i = 0;
+    while n - i >= 4 {
+        m.four([k[i], k[i + 1], k[i + 2], k[i + 3]]);
+        i += 4;
+    }
+    while i < n {
+        m.one(k[i]);
+        i += 1;
+    }
+    m.done()
+}
+
+/// What holds a source's keys: a dense payload's elements, keys already made, or an encoded column. Rust casts the bytes of
+/// made keys to words in place; here they stay a slice of words, as `blocks::Src` keeps a dense payload.
+#[derive(Clone, Copy)]
+pub enum Held<'a> {
+    Elems(&'a [u8]),
+    Made(&'a [u64]),
+    Pack(Coc<'a>),
+}
+
+/// The keys of a dense payload or of an encoded column, `n` of them.
+#[derive(Clone, Copy)]
+pub struct Ksrc<'a> {
+    pub kind: u8,
+    pub src: Held<'a>,
+    pub n: usize,
+}
+
+/// Keys `at .. at + k.len()` of a dense payload.
+#[derive(Drop)]
+pub struct Blk<'k> {
+    at: usize,
+    k: &'k mut [u64],
+}
+impl Pass for Blk<'_> {
+    type Out = ();
+    ghost ready = { λ self n. self.at + length self.k.old ≤ n };
+    ghost gives = { λ self keys _ _. self.k.new ≡ specs.span (λ i. get_or keys i 0) self.at (length self.k.old) };
+
+    #[inline(always)]
+    fn run<K: Keys + Drop>(self, mut s: K, n: usize) {
+        for j in 0..self.k.len() {
+            self.k[j] = s.at(self.at + j);
+        }
+    }
+}
+
+impl<'a> Ksrc<'a> {
+    /// This source's grid: the column's own blocks, or the writer's for a dense payload.
+    pub fn grid(&self) -> Grid
+        ensures { (result.n ≡ self.now.n) × (result.lg ≡ specs.lg-of self.now) }
+    {
+        let lg = match self.src {
+            Held::Pack(c) => c.meta.lg,
+            _ => DEFAULT_LG,
+        };
+        Grid { n: self.n, lg }
+    }
+
+    /// Block `b`'s keys into `k`; answers their count.
+    pub fn blk(&self, b: usize, k: &mut [u64]) -> usize
+        requires readable { specs.HasKeys self.now }
+        requires block { b < specs.blocks-in self.now }
+        requires room { specs.count-of self.now b ≤ length k.old }
+        ensures count { result ≡ specs.count-of self.now b }
+        ensures keys { k.new ≡ specs.span (specs.key-at self.now) (b * 2 ^ specs.lg-of self.now) result ++ drop result k.old }
+    {
+        let (at, cnt) = self.grid().span(b);
+        match self.src {
+            Held::Pack(c) => keys_blk(self.kind, &c, b, &mut k[..cnt]),
+            Held::Made(p) => k[..cnt].copy_from_slice(&p[at..at + cnt]),
+            Held::Elems(p) => {
+                let m = key::bytes(self.kind, self.n).expect("ksrc_blk: dense kind");
+                key::each(self.kind, &p[..m], self.n, Blk { at, k: &mut k[..cnt] }).expect("ksrc_blk: the payload is short")
+            }
+        }
+        cnt
+    }
+
+    /// The least and greatest key, off the block metadata for a pack; `(u64::MAX, 0)` for none.
+    pub fn range(&self) -> (u64, u64)
+        requires readable { specs.HasKeys self.now }
+        requires honest { specs.Honest self.now }
+        ensures none { self.now.n ≡ 0 → (result.0 ≡ 2 ^ 64 - 1) × (result.1 ≡ 0) }
+        ensures holds { (i : ℕ) → i < self.now.n → (result.0 ≤ specs.key-at self.now i) × (specs.key-at self.now i ≤ result.1) }
+    {
+        if let Held::Pack(c) = self.src {
+            return kwin::range(self.kind, &c);
+        }
+        if self.n == 0 {
+            return (!0, 0);
+        }
+        match self.src {
+            Held::Made(p) => keys_range(&p[..self.n]),
+            Held::Elems(p) => {
+                let m = key::bytes(self.kind, self.n).expect("ksrc_range: dense kind");
+                key::each(self.kind, &p[..m], self.n, key::Range).expect("ksrc_range: the payload is short")
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// Block `b`'s first row and its keys: made keys in place, any other through `Ksrc::blk` into `kb`, so an encoded column's
+/// keys never exist whole. Rust takes a closure and walks the blocks of a chunk; here the caller's loop asks for each.
+#[inline(always)]
+pub fn ksrc_part<'b>(s: &Ksrc<'b>, b: usize, kb: &'b mut [u64]) -> (usize, &'b [u64])
+    requires readable { specs.HasKeys s.now }
+    requires block { b < specs.blocks-in s.now }
+    requires room { 2 ^ specs.lg-of s.now ≤ length kb.old }
+    ensures at { result.0 ≡ b * 2 ^ specs.lg-of s.now }
+    ensures keys { result.1.now ≡ specs.span (specs.key-at s.now) (b * 2 ^ specs.lg-of s.now) (specs.count-of s.now b) }
+{
+    let (at, cnt) = s.grid().span(b);
+    if let Held::Made(k) = s.src {
+        return (at, &k[at..at + cnt]);
+    }
+    let c = s.blk(b, kb);
+    (at, &kb[..c])
+}
+
+/// A key's distance from `base`, below it where `DESC`.
+#[inline(always)]
+fn dist<const DESC: bool>(k: u64, base: u64) -> u64
+    ensures { result ≡ specs.dist DESC base k }
+{
+    if DESC { base.wrapping_sub(k) } else { k.wrapping_sub(base) }
+}
+
+/// The slot a counter holds, which it then moves past.
+#[inline(always)]
+fn bump<T: Elt>(x: &mut T) -> usize
+    requires { (T-Elt.bits_of x.old + 1 < 2 ^ (8 * T-Elt.W)) × (T-Elt.bits_of x.old + 1 < 2 ^ 64) }
+    ensures slot { result ≡ T-Elt.bits_of x.old }
+    ensures next { T-Elt.bits_of x.new ≡ T-Elt.bits_of x.old + 1 }
+{
+    let r = x.bits();
+    *x = T::wrap(r + 1);
+    r as usize
+}
+
+/// Counters `c` (rows of `len`, one a chunk; chunk `k`'s count of digit `v` at `k * len + v`) turned in place into each
+/// chunk's first slot for each digit, digit-major: chunk `k`'s rows of digit `v` land after every earlier chunk's, which
+/// keeps a pass stable however it is cut. Only the first `nb` digits can be nonzero.
+fn starts<T: Elt>(c: &mut [T], len: usize, nb: usize)
+    requires some { 0 < len }
+    requires digits { nb ≤ len }
+    requires rows { length c.old ≡ length c.old / len * len }
+    requires fits {
+        let all = specs.lead (specs.tally-at (map T-Elt.bits_of c.old) len) (length c.old / len) nb in
+        (all < 2 ^ (8 * T-Elt.W)) × (all < 2 ^ 64)
+    }
+    ensures same { length c.new ≡ length c.old }
+    ensures slots {
+        (k v : ℕ) → k < length c.old / len → v < nb
+          → get_or (map T-Elt.bits_of c.new) (k * len + v) 0
+            ≡ specs.lead (specs.tally-at (map T-Elt.bits_of c.old) len) (length c.old / len) v
+              + specs.row-sum (specs.tally-at (map T-Elt.bits_of c.old) len) v k
+    }
+{
+    let mut at = 0;
+    for v in 0..nb {
+        for k in 0..c.len() / len {
+            let x = &mut c[k * len + v];
+            let t = x.bits();
+            *x = T::wrap(at);
+            at += t;
+        }
+    }
+}
+
+/// Each key counted at its digit, the `d` bits from `s` of its distance from `base`.
+#[inline(always)]
+fn tally<T: Elt, const DESC: bool>(ks: &[u64], base: u64, s: u32, d: u32, c: &mut [T])
+    requires inside { s < 64 }
+    requires small { d ≤ 16 }
+    requires table { length c.old ≡ 2 ^ d }
+    requires fits {
+        (v : ℕ) → v < 2 ^ d
+          → (get_or (map T-Elt.bits_of c.old) v 0 + length ks.now < 2 ^ (8 * T-Elt.W))
+            × (get_or (map T-Elt.bits_of c.old) v 0 + length ks.now < 2 ^ 64)
+    }
+    ensures table { length c.new ≡ 2 ^ d }
+    ensures counts {
+        (v : ℕ) → v < 2 ^ d
+          → get_or (map T-Elt.bits_of c.new) v 0
+            ≡ get_or (map T-Elt.bits_of c.old) v 0
+              + specs.cnt (specs.dig DESC base s d (λ j. get_or ks.now j 0)) v (length ks.now)
+    }
+{
+    let mut i = 0;
+    while i < ks.len() {
+        bump(&mut c[digit(dist::<DESC>(ks[i], base), s, d)]);
+        i += 1;
+    }
+}
+
+/// What a pass writes for row `i`, whose key is `x`. Rust writes these as the bodies of its passes' closures.
+trait Make<U> {
+    ghost ready: { Self → ℕ → ℕ → Type 0 };
+    ghost made: { Self → ℕ → ℕ → U };
+
+    fn make(&self, i: usize, x: u64) -> U
+        requires { ready self.now i x }
+        ensures { result ≡ made self.now i x };
+}
+
+/// The rows of `ks` in order, rows `at ..` of the sort, each written at the slot its digit's counter holds.
+#[inline(always)]
+fn deal<T: Elt, U: Drop, M: Make<U>, const DESC: bool>(ks: &[u64], at: usize, base: u64, s: u32, d: u32, c: &mut [T], m: &M, dst: &mut [U])
+    requires inside { s < 64 }
+    requires small { d ≤ 16 }
+    requires table { length c.old ≡ 2 ^ d }
+    requires fits { length dst.old < 2 ^ (8 * T-Elt.W) }
+    requires rows { at + length ks.now < 2 ^ 64 }
+    requires ready { (i : ℕ) → i < length ks.now → M-Make.ready m.now (at + i) (get_or ks.now i 0) }
+    requires slots {
+        let dv = specs.dig DESC base s d (λ j. get_or ks.now j 0) in
+        (j : ℕ) → j < length ks.now
+          → get_or (map T-Elt.bits_of c.old) (dv j) 0 + specs.cnt dv (dv j) j < length dst.old
+    }
+    ensures table { length c.new ≡ 2 ^ d }
+    ensures counts {
+        (v : ℕ) → v < 2 ^ d
+          → get_or (map T-Elt.bits_of c.new) v 0
+            ≡ get_or (map T-Elt.bits_of c.old) v 0
+              + specs.cnt (specs.dig DESC base s d (λ j. get_or ks.now j 0)) v (length ks.now)
+    }
+    ensures dealt {
+        dst.new
+          ≡ specs.deal-to (map T-Elt.bits_of c.old) (specs.dig DESC base s d (λ j. get_or ks.now j 0))
+            (λ i. M-Make.made m.now (at + i) (get_or ks.now i 0)) dst.old (length ks.now)
+    }
+{
+    let mut i = 0;
+    while i < ks.len() {
+        let x = ks[i];
+        let t = bump(&mut c[digit(dist::<DESC>(x, base), s, d)]);
+        dst[t] = m.make(at + i, x);
+        i += 1;
+    }
+}
+
+/// The slot that `deal` would have put each row at: the same counter, stored the other way, from `dst[o]` on.
+#[inline(always)]
+fn rank<T: Elt, const DESC: bool>(ks: &[u64], o: usize, base: u64, s: u32, d: u32, c: &mut [T], dst: &mut [i64])
+    requires inside { s < 64 }
+    requires small { d ≤ 16 }
+    requires rows { o + length ks.now ≤ length dst.old }
+    requires table { length c.old ≡ 2 ^ d }
+    requires fits {
+        let dv = specs.dig DESC base s d (λ j. get_or ks.now j 0) in
+        (j : ℕ) → j < length ks.now
+          → let all = get_or (map T-Elt.bits_of c.old) (dv j) 0 + specs.cnt dv (dv j) (length ks.now) in
+            (all < 2 ^ (8 * T-Elt.W)) × (all < 2 ^ 63)
+    }
+    ensures same { length dst.new ≡ length dst.old }
+    ensures table { length c.new ≡ 2 ^ d }
+    ensures counts {
+        (v : ℕ) → v < 2 ^ d
+          → get_or (map T-Elt.bits_of c.new) v 0
+            ≡ get_or (map T-Elt.bits_of c.old) v 0
+              + specs.cnt (specs.dig DESC base s d (λ j. get_or ks.now j 0)) v (length ks.now)
+    }
+    ensures ranked {
+        specs.RankedFrom (map T-Elt.bits_of c.old) (specs.dig DESC base s d (λ j. get_or ks.now j 0)) o dst.old dst.new (length ks.now)
+    }
+{
+    let mut i = 0;
+    while i < ks.len() {
+        dst[o + i] = bump(&mut c[digit(dist::<DESC>(ks[i], base), s, d)]) as i64;
+        i += 1;
+    }
+}
+
+/// The keys of blocks `lo .. hi` of `s` counted at their digit.
+#[inline(always)]
+fn tally_src<T: Elt, const DESC: bool>(s: &Ksrc, lo: usize, hi: usize, base: u64, sh: u32, d: u32, c: &mut [T])
+    requires readable { specs.HasKeys s.now }
+    requires blocks { (lo ≤ hi) × (hi ≤ specs.blocks-in s.now) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { length c.old ≡ 2 ^ d }
+    requires fits {
+        (v : ℕ) → v < 2 ^ d
+          → (get_or (map T-Elt.bits_of c.old) v 0 + s.now.n < 2 ^ (8 * T-Elt.W))
+            × (get_or (map T-Elt.bits_of c.old) v 0 + s.now.n < 2 ^ 64)
+    }
+    ensures table { length c.new ≡ 2 ^ d }
+    ensures counts {
+        (v : ℕ) → v < 2 ^ d
+          → get_or (map T-Elt.bits_of c.new) v 0
+            ≡ get_or (map T-Elt.bits_of c.old) v 0
+              + specs.cnt (λ i. specs.src-dig DESC base sh d s.now (specs.start-row s.now lo + i)) v
+                (specs.start-row s.now hi - specs.start-row s.now lo)
+    }
+{
+    let mut st = Scr::<u64>::new();
+    let kb = st.uninit(s.grid().blk());
+    for b in lo..hi {
+        let (_, ks) = ksrc_part(s, b, kb);
+        tally::<T, DESC>(ks, base, sh, d, c);
+    }
+}
+
+/// The slots of the rows of blocks `lo .. hi` of `s`, whose first row is `first`, into `dst`.
+#[inline(always)]
+fn rank_src<T: Elt, const DESC: bool>(
+    s: &Ksrc,
+    lo: usize,
+    hi: usize,
+    first: usize,
+    base: u64,
+    sh: u32,
+    d: u32,
+    c: &mut [T],
+    dst: &mut [i64],
+)
+    requires readable { specs.HasKeys s.now }
+    requires blocks { (lo ≤ hi) × (hi ≤ specs.blocks-in s.now) }
+    requires first { first ≡ specs.start-row s.now lo }
+    requires room { specs.start-row s.now hi - specs.start-row s.now lo ≤ length dst.old }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { length c.old ≡ 2 ^ d }
+    requires fits {
+        let dv = λ (i : ℕ). specs.src-dig DESC base sh d s.now (specs.start-row s.now lo + i) in
+        let rows = specs.start-row s.now hi - specs.start-row s.now lo in
+        (j : ℕ) → j < rows
+          → let all = get_or (map T-Elt.bits_of c.old) (dv j) 0 + specs.cnt dv (dv j) rows in
+            (all < 2 ^ (8 * T-Elt.W)) × (all < 2 ^ 63)
+    }
+    ensures same { length dst.new ≡ length dst.old }
+    ensures table { length c.new ≡ 2 ^ d }
+    ensures counts {
+        (v : ℕ) → v < 2 ^ d
+          → get_or (map T-Elt.bits_of c.new) v 0
+            ≡ get_or (map T-Elt.bits_of c.old) v 0
+              + specs.cnt (λ i. specs.src-dig DESC base sh d s.now (specs.start-row s.now lo + i)) v
+                (specs.start-row s.now hi - specs.start-row s.now lo)
+    }
+    ensures ranked {
+        specs.RankedFrom (map T-Elt.bits_of c.old) (λ i. specs.src-dig DESC base sh d s.now (specs.start-row s.now lo + i)) 0
+          dst.old dst.new (specs.start-row s.now hi - specs.start-row s.now lo)
+    }
+{
+    let mut st = Scr::<u64>::new();
+    let kb = st.uninit(s.grid().blk());
+    for b in lo..hi {
+        let (at, ks) = ksrc_part(s, b, kb);
+        rank::<T, DESC>(ks, at - first, base, sh, d, c, dst);
+    }
+}
+
+/// The rows of blocks `lo .. hi` of `s` in order, each written at the slot its digit's counter holds.
+#[inline(always)]
+fn deal_src<T: Elt, U: Drop, M: Make<U>, const DESC: bool>(
+    s: &Ksrc,
+    lo: usize,
+    hi: usize,
+    base: u64,
+    sh: u32,
+    d: u32,
+    c: &mut [T],
+    m: &M,
+    dst: &mut [U],
+)
+    requires readable { specs.HasKeys s.now }
+    requires blocks { (lo ≤ hi) × (hi ≤ specs.blocks-in s.now) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { length c.old ≡ 2 ^ d }
+    requires fits { length dst.old < 2 ^ (8 * T-Elt.W) }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    requires slots {
+        let dv = λ (i : ℕ). specs.src-dig DESC base sh d s.now (specs.start-row s.now lo + i) in
+        (j : ℕ) → j < specs.start-row s.now hi - specs.start-row s.now lo
+          → get_or (map T-Elt.bits_of c.old) (dv j) 0 + specs.cnt dv (dv j) j < length dst.old
+    }
+    ensures table { length c.new ≡ 2 ^ d }
+    ensures counts {
+        (v : ℕ) → v < 2 ^ d
+          → get_or (map T-Elt.bits_of c.new) v 0
+            ≡ get_or (map T-Elt.bits_of c.old) v 0
+              + specs.cnt (λ i. specs.src-dig DESC base sh d s.now (specs.start-row s.now lo + i)) v
+                (specs.start-row s.now hi - specs.start-row s.now lo)
+    }
+    ensures dealt {
+        dst.new
+          ≡ specs.deal-to (map T-Elt.bits_of c.old) (λ i. specs.src-dig DESC base sh d s.now (specs.start-row s.now lo + i))
+            (λ i. M-Make.made m.now (specs.start-row s.now lo + i) (specs.key-at s.now (specs.start-row s.now lo + i))) dst.old
+            (specs.start-row s.now hi - specs.start-row s.now lo)
+    }
+{
+    let mut st = Scr::<u64>::new();
+    let kb = st.uninit(s.grid().blk());
+    for b in lo..hi {
+        let (at, ks) = ksrc_part(s, b, kb);
+        deal::<T, U, M, DESC>(ks, at, base, sh, d, c, m, dst);
+    }
+}
+
+/// A grade's answer: at each place, its row.
+#[derive(Drop)]
+struct Row {}
+
+impl Make<i64> for Row {
+    ghost ready = { λ _ i _. i < 2 ^ 63 };
+    ghost made = { λ _ i _. pos i };
+
+    fn make(&self, i: usize, _x: u64) -> i64 {
+        i as i64
+    }
+}
+
+/// `len` counters at zero.
+fn table<C: Elt>(len: usize) -> Result<Vec<C>, NoRoom>
+    ensures {
+        (t : List C) → result ≡ Ok t → (length t ≡ len) × ((v : ℕ) → get_or (map C-Elt.bits_of t) v 0 ≡ 0)
+    }
+{
+    pod::vec_of("asc", "a counting sort's buckets", len, C::wrap(0))
+}
+
+/// The words of `a` in order, each written at the slot of its digit, whose counters `h` hold each digit's first slot.
+#[inline(always)]
+fn pass_buf<T: Elt, U: Drop, M: Make<U>>(a: &[u64], sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U])
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { length h.old ≡ 2 ^ d }
+    requires same { length dst.old ≡ length a.now }
+    requires fits { length a.now < 2 ^ (8 * T-Elt.W) }
+    requires ready { (i : ℕ) → i < length a.now → M-Make.ready m.now i (get_or a.now i 0) }
+    requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.digit-of a.now sh d) (length a.now) (2 ^ d) 0 }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures dealt {
+        (o : U) → specs.Dealt o (specs.digit-of a.now sh d) (length a.now) (λ i. M-Make.made m.now i (get_or a.now i 0)) dst.new (length a.now)
+    }
+{
+    deal::<T, U, M, false>(a, 0, 0, sh, d, h, m, dst);
+}
+
+/// `pass_buf` over the keys of `s`, by the distance from `base`.
+#[inline(always)]
+fn pass_src<T: Elt, U: Drop, M: Make<U>, const DESC: bool>(s: &Ksrc, base: u64, sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U])
+    requires readable { specs.HasKeys s.now }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { length h.old ≡ 2 ^ d }
+    requires same { length dst.old ≡ s.now.n }
+    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.src-dig DESC base sh d s.now) s.now.n (2 ^ d) 0 }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures dealt {
+        (o : U) → specs.Dealt o (specs.src-dig DESC base sh d s.now) s.now.n (λ i. M-Make.made m.now i (specs.key-at s.now i)) dst.new s.now.n
+    }
+{
+    deal_src::<T, U, M, DESC>(s, 0, s.grid().nblk(), base, sh, d, h, m, dst);
+}
+
+/// `pass_buf` of the words and the rows beside them, `ix`, at once.
+#[inline(always)]
+fn pass_two<T: Elt>(a: &[u64], ix: &[T], sh: u32, d: u32, h: &mut [T], w: &mut [u64], iw: &mut [T])
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { length h.old ≡ 2 ^ d }
+    requires rows { length ix.now ≡ length a.now }
+    requires same { (length w.old ≡ length a.now) × (length iw.old ≡ length a.now) }
+    requires fits { length a.now < 2 ^ (8 * T-Elt.W) }
+    requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.digit-of a.now sh d) (length a.now) (2 ^ d) 0 }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures words { specs.Dealt 0 (specs.digit-of a.now sh d) (length a.now) (λ i. get_or a.now i 0) w.new (length a.now) }
+    ensures rows {
+        specs.Dealt 0 (specs.digit-of a.now sh d) (length a.now) (λ i. get_or (map T-Elt.bits_of ix.now) i 0) (map T-Elt.bits_of iw.new)
+          (length a.now)
+    }
+{
+    for i in 0..a.len() {
+        let v = a[i];
+        let t = bump(&mut h[digit(v, sh, d)]);
+        w[t] = v;
+        iw[t] = ix[i];
+    }
+}
+
+/// `pass_two` over the keys of `s`: their distances from `base`, and their rows.
+#[inline(always)]
+fn pass_two_src<T: Elt, const DESC: bool>(s: &Ksrc, base: u64, sh: u32, d: u32, h: &mut [T], w: &mut [u64], iw: &mut [T])
+    requires readable { specs.HasKeys s.now }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { length h.old ≡ 2 ^ d }
+    requires same { (length w.old ≡ s.now.n) × (length iw.old ≡ s.now.n) }
+    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.src-dig DESC base sh d s.now) s.now.n (2 ^ d) 0 }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures words {
+        specs.Dealt 0 (specs.src-dig DESC base sh d s.now) s.now.n (λ i. specs.dist DESC base (specs.key-at s.now i)) w.new s.now.n
+    }
+    ensures rows { specs.Dealt 0 (specs.src-dig DESC base sh d s.now) s.now.n (λ i. i) (map T-Elt.bits_of iw.new) s.now.n }
+{
+    let mut st = Scr::<u64>::new();
+    let kb = st.uninit(s.grid().blk());
+    for b in 0..s.grid().nblk() {
+        let (at, ks) = ksrc_part(s, b, kb);
+        for j in 0..ks.len() {
+            let v = dist::<DESC>(ks[j], base);
+            let t = bump(&mut h[digit(v, sh, d)]);
+            w[t] = v;
+            iw[t] = T::wrap((at + j) as u64);
+        }
+    }
+}
+
+/// Every digit's histogram in one read of the keys: digit `p`'s counters are `c[p << d ..][.. 1 << d]`. One loop per digit over
+/// a block that is in L1, not `np` updates an element.
+#[inline(always)]
+fn digits<T: Elt, const DESC: bool>(s: &Ksrc, base: u64, d: u32, np: usize, c: &mut [T])
+    requires readable { specs.HasKeys s.now }
+    requires small { (0 < d) × (d ≤ 16) × ((p : ℕ) → p < np → p * d < 64) }
+    requires table { length c.old ≡ np * 2 ^ d }
+    requires clear { (i : ℕ) → get_or (map T-Elt.bits_of c.old) i 0 ≡ 0 }
+    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    ensures same { length c.new ≡ length c.old }
+    ensures counts {
+        (p v : ℕ) → p < np → v < 2 ^ d
+          → specs.tally-at (map T-Elt.bits_of c.new) (2 ^ d) p v ≡ specs.cnt (specs.src-dig DESC base (p * d) d s.now) v s.now.n
+    }
+{
+    let nb = 1usize << d;
+    let mut st = Scr::<u64>::new();
+    let kb = st.uninit(s.grid().blk());
+    for b in 0..s.grid().nblk() {
+        let (_, ks) = ksrc_part(s, b, kb);
+        for p in 0..np {
+            tally::<T, DESC>(ks, base, p as u32 * d, d, &mut c[p * nb..p * nb + nb]);
+        }
+    }
+}
+
+/// The first row's distance.
+fn first<const DESC: bool>(s: &Ksrc, base: u64) -> u64
+    requires readable { specs.HasKeys s.now }
+    requires some { 0 < s.now.n }
+    ensures { result ≡ specs.dist DESC base (specs.key-at s.now 0) }
+{
+    let mut st = Scr::<u64>::new();
+    let kb = st.uninit(s.grid().blk());
+    let (_, ks) = ksrc_part(s, 0, kb);
+    dist::<DESC>(ks[0], base)
+}
+
+/// The digits that sort anything, lowest first, and how many: a digit is left out where all `n` rows are counted at the first
+/// row's value of it.
+fn active<T: Elt>(cnt: &[T], np: usize, d: u32, n: usize, v0: u64) -> ([usize; 8], usize)
+    requires few { np ≤ 8 }
+    requires small { (d ≤ 16) × ((p : ℕ) → p < np → p * d < 64) }
+    requires table { length cnt.now ≡ np * 2 ^ d }
+    ensures {
+        specs.Active (λ p. specs.tally-at (map T-Elt.bits_of cnt.now) (2 ^ d) p (v0 / 2 ^ (p * d) % 2 ^ d) ≡ n) result.0 result.1 np
+    }
+{
+    let mut act = [0usize; 8];
+    let mut na = 0;
+    for p in 0..np {
+        if cnt[(p << d) + digit(v0, p as u32 * d, d)].bits() != n as u64 {
+            act[na] = p;
+            na += 1;
+        }
+    }
+    (act, na)
+}
+
+/// The first pass after which a key's bits from the next active digit on fit in a word beside a row index of `ixb` bits; `na`
+/// where that is after no pass that another follows.
+fn pack_at(act: &[usize; 8], na: usize, bits: u32, d: u32, ixb: u32) -> usize
+    requires few { na ≤ 8 }
+    requires small { (d ≤ 16) × (bits ≤ 64) × (ixb ≤ 64) }
+    requires inside { (i : ℕ) → i < na → get_or act.now i 0 < 8 }
+    ensures inside { result ≤ na }
+    ensures fits { result < na → (suc result < na) × (bits + ixb ≤ 64 + get_or act.now (suc result) 0 * d) }
+{
+    let mut j = 0;
+    while j + 1 < na {
+        if bits + ixb <= 64 + act[j + 1] as u32 * d {
+            return j;
+        }
+        j += 1;
+    }
+    na
+}
+
+/// Digit `p`'s histogram turned into each value's first slot.
+fn slots<T: Elt>(cnt: &[T], p: usize, d: u32, h: &mut [T])
+    requires small { d ≤ 16 }
+    requires table { p * 2 ^ d + 2 ^ d ≤ length cnt.now }
+    requires same { length h.old ≡ 2 ^ d }
+    requires fits {
+        let all = specs.digit-slot (map T-Elt.bits_of cnt.now) (2 ^ d) p (2 ^ d) in
+        (all < 2 ^ (8 * T-Elt.W)) × (all < 2 ^ 64)
+    }
+    ensures same { length h.new ≡ 2 ^ d }
+    ensures slots { (v : ℕ) → v < 2 ^ d → get_or (map T-Elt.bits_of h.new) v 0 ≡ specs.digit-slot (map T-Elt.bits_of cnt.now) (2 ^ d) p v }
+{
+    let nb = 1usize << d;
+    h.copy_from_slice(&cnt[p * nb..p * nb + nb]);
+    starts(h, nb, nb);
+}
+
+/// Every row's record where no digit sorts anything: all keys are `v0` from the base.
+fn records(v0: u64, ixb: u32, n: usize) -> Result<Vec<u64>, NoRoom>
+    requires fits { (ixb < 64) × (n ≤ 2 ^ ixb) × (v0 * 2 ^ ixb < 2 ^ 64) }
+    ensures made {
+        (w : List ℕ) → result ≡ Ok w → (length w ≡ n) × ((i : ℕ) → i < n → get_or w i 0 ≡ v0 * 2 ^ ixb + i)
+    }
+{
+    let mut w = pod::zeros::<u64>("asc", "a radix sort's records", n)?;
+    let r = w.as_mut_slice();
+    for i in 0..n {
+        r[i] = v0 << ixb | i as u64;
+    }
+    Ok(w)
+}
+
+/// The word itself.
+#[derive(Drop)]
+struct Word {}
+
+impl Make<u64> for Word {
+    ghost ready = { λ _ _ _. ⊤ };
+    ghost made = { λ _ _ x. x };
+
+    fn make(&self, _i: usize, x: u64) -> u64 {
+        x
+    }
+}
+
+/// The row in the low bits of a record.
+#[derive(Drop)]
+struct Low {
+    x: u32,
+}
+
+impl Make<i64> for Low {
+    ghost ready = { λ m _ _. m.x < 64 };
+    ghost made = { λ m _ w. pos (w % 2 ^ m.x) };
+
+    fn make(&self, _i: usize, w: u64) -> i64 {
+        (w & ((1 << self.x) - 1)) as i64
+    }
+}
+
+/// The row that the index buffer holds beside a key.
+#[derive(Drop)]
+struct RowAt<'a, T> {
+    ix: &'a [T],
+}
+
+impl<'a, T: Elt> Make<i64> for RowAt<'a, T> {
+    ghost ready = { λ m i _. (i < length m.ix.now) × (get_or (map T-Elt.bits_of m.ix.now) i 0 < 2 ^ 63) };
+    ghost made = { λ m i _. pos (get_or (map T-Elt.bits_of m.ix.now) i 0) };
+
+    fn make(&self, i: usize, _x: u64) -> i64 {
+        self.ix[i].bits() as i64
+    }
+}
+
+/// A key's distance past its `p` low bits beside its row, in the `x` low bits.
+#[derive(Drop)]
+struct Pack<const DESC: bool> {
+    base: u64,
+    p: u32,
+    x: u32,
+}
+
+impl<const DESC: bool> Make<u64> for Pack<DESC> {
+    ghost ready = {
+        λ m i k. (m.p < 64) × (m.x < 64) × (i < 2 ^ m.x) × (specs.dist DESC m.base k / 2 ^ m.p * 2 ^ m.x < 2 ^ 64)
+    };
+    ghost made = { λ m i k. specs.dist DESC m.base k / 2 ^ m.p * 2 ^ m.x + i };
+
+    fn make(&self, i: usize, k: u64) -> u64 {
+        dist::<DESC>(k, self.base) >> self.p << self.x | i as u64
+    }
+}
+
+/// `Pack` of a distance and the row that the index buffer holds beside it.
+#[derive(Drop)]
+struct PackAt<'a, T> {
+    ix: &'a [T],
+    p: u32,
+    x: u32,
+}
+
+impl<'a, T: Elt> Make<u64> for PackAt<'a, T> {
+    ghost ready = {
+        λ m i v.
+          (i < length m.ix.now) × (m.p < 64) × (m.x < 64) × (get_or (map T-Elt.bits_of m.ix.now) i 0 < 2 ^ m.x)
+            × (v / 2 ^ m.p * 2 ^ m.x < 2 ^ 64)
+    };
+    ghost made = { λ m i v. v / 2 ^ m.p * 2 ^ m.x + get_or (map T-Elt.bits_of m.ix.now) i 0 };
+
+    fn make(&self, i: usize, v: u64) -> u64 {
+        v >> self.p << self.x | self.ix[i].bits()
+    }
+}
+
+/// The last pass: the rows alone, into the answer.
+fn last<T: Elt, const DESC: bool>(
+    s: &Ksrc,
+    base: u64,
+    sh: u32,
+    d: u32,
+    j: usize,
+    packed: bool,
+    ixb: u32,
+    h: &mut [T],
+    ba: &[u64],
+    ia: &[T],
+    out: &mut [i64],
+)
+    requires readable { specs.HasKeys s.now }
+    requires small { (d ≤ 16) × (ixb < 64) }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
+    requires table { length h.old ≡ 2 ^ d }
+    requires room { length out.old ≡ s.now.n }
+    requires due {
+        (a psh : ℕ) × specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb psh packed j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+    }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures went {
+        (a psh : ℕ) → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb psh packed j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+          → specs.Went (pos 0) pos (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n (a + d) out.new
+    }
+{
+    if packed {
+        pass_buf::<T, i64, Low>(ba, sh, d, h, &Low { x: ixb }, out);
+        return;
+    }
+    if j > 0 {
+        pass_buf::<T, i64, RowAt<T>>(ba, sh, d, h, &RowAt { ix: ia }, out);
+        return;
+    }
+    pass_src::<T, i64, Row, DESC>(s, base, sh, d, h, &Row {}, out);
+}
+
+/// The pass that moves on to records: each key past its `p` low bits beside its row.
+fn pack<T: Elt, const DESC: bool>(
+    s: &Ksrc,
+    base: u64,
+    sh: u32,
+    d: u32,
+    j: usize,
+    p: u32,
+    ixb: u32,
+    h: &mut [T],
+    ba: &[u64],
+    ia: &[T],
+    bb: &mut [u64],
+)
+    requires readable { specs.HasKeys s.now }
+    requires small { (d ≤ 16) × (ixb < 64) × (p < 64) }
+    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires table { length h.old ≡ 2 ^ d }
+    requires room { length bb.old ≡ s.now.n }
+    requires word { (r : ℕ) → r < s.now.n → specs.dist DESC base (specs.key-at s.now r) / 2 ^ p * 2 ^ ixb < 2 ^ 64 }
+    requires due {
+        (a : ℕ) × specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+    }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures went {
+        (a : ℕ) → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+          → specs.Went 0 (specs.record-of (λ r. specs.dist DESC base (specs.key-at s.now r)) p ixb) (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n (a + d) bb.new
+    }
+{
+    if j > 0 {
+        pass_buf::<T, u64, PackAt<T>>(ba, sh, d, h, &PackAt { ix: ia, p, x: ixb }, bb);
+        return;
+    }
+    pass_src::<T, u64, Pack<DESC>, DESC>(s, base, sh, d, h, &Pack { base, p, x: ixb }, bb);
+}
+
+/// A pass that carries each key and its row on in two buffers.
+fn two<T: Elt, const DESC: bool>(
+    s: &Ksrc,
+    base: u64,
+    sh: u32,
+    d: u32,
+    j: usize,
+    h: &mut [T],
+    ba: &[u64],
+    ia: &[T],
+    bb: &mut [u64],
+    ib: &mut [T],
+)
+    requires readable { specs.HasKeys s.now }
+    requires small { d ≤ 16 }
+    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires table { length h.old ≡ 2 ^ d }
+    requires room { (length bb.old ≡ s.now.n) × (length ib.old ≡ s.now.n) }
+    requires due {
+        (a ixb : ℕ) × specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+    }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures went {
+        (a ixb : ℕ) → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+          → specs.Paired (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n (a + d) bb.new (map T-Elt.bits_of ib.new)
+    }
+{
+    if j > 0 {
+        pass_two::<T>(ba, ia, sh, d, h, bb, ib);
+        return;
+    }
+    pass_two_src::<T, DESC>(s, base, sh, d, h, bb, ib);
+}
+
+/// The passes of `radix`, one for each of `act`'s first `na` digits, its counts in `cnt`; after pass `jp` the rows go on as records.
+fn passes<T: Elt, const DESC: bool, const CARRY: bool>(
+    s: &Ksrc,
+    base: u64,
+    bits: u32,
+    d: u32,
+    ixb: u32,
+    cnt: &[T],
+    act: &[usize; 8],
+    na: usize,
+    jp: usize,
+    out: &mut [i64],
+) -> Result<Vec<u64>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires plan {
+        (np : ℕ) × specs.Plan (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n d np na jp ixb bits act.now CARRY (map T-Elt.bits_of cnt.now)
+    }
+    requires some { 0 < na }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures graded {
+        CARRY ≡ false → (w : List ℕ) → result ≡ Ok w
+          → specs.Graded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n out.new
+    }
+    ensures carried {
+        CARRY ≡ true → (w : List ℕ) → result ≡ Ok w
+          → (out.new ≡ out.old) × specs.Recorded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n w
+    }
+{
+    let n = s.n;
+    // two buffers serve both: a packed word is as wide as the key it replaces; one record pass needs its destination alone
+    let mut ba = pod::zeros::<u64>("asc", "a radix sort's key buffer", if na >= 2 { n } else { 0 })?;
+    let mut bb = pod::zeros::<u64>("asc", "a radix sort's key buffer", if na >= 2 || CARRY { n } else { 0 })?;
+    let mut ia = pod::zeros::<T>("asc", "a radix sort's index buffer", if jp > 0 && na >= 2 { n } else { 0 })?;
+    let mut ib = pod::zeros::<T>("asc", "a radix sort's index buffer", if jp > 0 && na >= 2 { n } else { 0 })?;
+    let mut h = pod::zeros::<T>("asc", "a radix pass's counts", 1usize << d)?;
+    let mut psh = 0;
+    let mut packed = false;
+    for j in 0..na {
+        let sh = act[j] as u32 * d - psh + if packed { ixb } else { 0 };
+        slots(cnt, act[j], d, &mut h);
+        if j + 1 == na && !CARRY {
+            last::<T, DESC>(s, base, sh, d, j, packed, ixb, &mut h, &ba, &ia, out);
+        } else if packed {
+            pass_buf::<T, u64, Word>(&ba, sh, d, &mut h, &Word {}, &mut bb);
+            core::mem::swap(&mut ba, &mut bb);
+        } else if CARRY || j == jp {
+            // the key bits below `p` are dropped: none where the records are the answer
+            let p = if CARRY { 0 } else { act[j + 1] as u32 * d };
+            pack::<T, DESC>(s, base, sh, d, j, p, ixb, &mut h, &ba, &ia, &mut bb);
+            core::mem::swap(&mut ba, &mut bb);
+            psh = p;
+            packed = true;
+        } else {
+            two::<T, DESC>(s, base, sh, d, j, &mut h, &ba, &ia, &mut bb, &mut ib);
+            core::mem::swap(&mut ba, &mut bb);
+            core::mem::swap(&mut ia, &mut ib);
+        }
+    }
+    Ok(if CARRY { ba } else { Vec::new() })
+}
+
+/// A stable radix sort, least significant digit first, by the `bits` bits of the keys' distances from `base`. The digit is `D` bits
+/// wide, or `wid` where `D` is 0. One read counts every digit, and a digit that all rows share gets no pass. The key moves with
+/// its row in a second buffer until what is left of it fits beside the row in one word. Answers the grade in `out`, or under
+/// `CARRY` the sorted records, `out` as it was.
+pub fn radix<T: Elt, const D: u32, const DESC: bool, const CARRY: bool>(
+    s: &Ksrc,
+    wid: u32,
+    bits: u32,
+    base: u64,
+    out: &mut [i64],
+) -> Result<Vec<u64>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires digit { ((D ≡ 0) × (8 ≤ wid) × (wid ≤ 16)) ⊎ ((8 ≤ D) × (D ≤ 16)) }
+    requires bits { (0 < bits) × (bits ≤ 64) }
+    requires inside { (i : ℕ) → i < s.now.n → specs.dist DESC base (specs.key-at s.now i) < 2 ^ bits }
+    requires fits { (2 ≤ s.now.n) × (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
+    requires carry { CARRY ≡ true → (x : ℕ) → 2 ^ (x - 1) < s.now.n → bits + x ≤ 64 }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures graded {
+        CARRY ≡ false → (w : List ℕ) → result ≡ Ok w
+          → specs.Graded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n out.new
+    }
+    ensures carried {
+        CARRY ≡ true → (w : List ℕ) → result ≡ Ok w
+          → (out.new ≡ out.old) × specs.Recorded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n w
+    }
+{
+    let n = s.n;
+    let dig = if D == 0 { wid } else { D };
+    let nb = 1usize << dig;
+    let np = bits.div_ceil(dig) as usize;
+    let ixb = index_bits(n);
+    let mut cnt = table::<T>(np * nb)?;
+    digits::<T, DESC>(s, base, dig, np, &mut cnt);
+    let v0 = first::<DESC>(s, base);
+    let (act, na) = active(&cnt, np, dig, n, v0);
+    if na == 0 {
+        if CARRY {
+            return records(v0, ixb, n);
+        }
+        fill(out, n, false);
+        return Ok(Vec::new());
+    }
+    let jp = pack_at(&act, na, bits, dig, ixb);
+    passes::<T, DESC, CARRY>(s, base, bits, dig, ixb, &cnt, &act, na, jp, out)
+}
+
+/// The first `nb` counters, as words.
+fn ends_of<C: Elt>(c: &[C], nb: usize) -> Result<Vec<u64>, NoRoom>
+    requires room { nb ≤ length c.now }
+    ensures ends {
+        (e : List ℕ) → result ≡ Ok e
+          → (length e ≡ nb) × ((v : ℕ) → v < nb → get_or e v 0 ≡ get_or (map C-Elt.bits_of c.now) v 0)
+    }
+{
+    let mut ends = pod::zeros::<u64>("asc", "a counting sort's bucket ends", nb)?;
+    let e = ends.as_mut_slice();
+    for v in 0..nb {
+        e[v] = c[v].bits();
+    }
+    Ok(ends)
+}
+
+/// One bucket per distance from `base`: a single stable pass, no comparisons. The table is `1 << D` long, a literal that
+/// `grade_count` picks, so masking the distance changes nothing and shows that the index is in range. Answers each
+/// bucket's end.
+pub fn count<C: Elt, const D: u32, const DESC: bool>(
+    s: &Ksrc,
+    nb: usize,
+    rank: bool,
+    base: u64,
+    out: &mut [i64],
+) -> Result<Vec<u64>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires small { D ≤ 16 }
+    requires table { nb ≤ 2 ^ D }
+    requires inside { (i : ℕ) → i < s.now.n → specs.dist DESC base (specs.key-at s.now i) < nb }
+    requires fits { (s.now.n < 2 ^ (8 * C-Elt.W)) × (s.now.n < 2 ^ 63) }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures ends {
+        (e : List ℕ) → result ≡ Ok e
+          → (length e ≡ nb)
+            × ((v : ℕ) → v < nb → get_or e v 0 ≡ specs.start (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n (suc v))
+    }
+    ensures counted {
+        (e : List ℕ) → result ≡ Ok e → specs.Counted (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n rank out.new
+    }
+{
+    let len = 1 << D;
+    let mut cnt = table::<C>(len)?;
+    let c = cnt.as_mut_slice();
+    let nblk = s.grid().nblk();
+    tally_src::<C, DESC>(s, 0, nblk, base, 0, D, c);
+    starts(c, len, nb);
+    if rank {
+        rank_src::<C, DESC>(s, 0, nblk, 0, base, 0, D, c, out);
+    } else {
+        deal_src::<C, i64, Row, DESC>(s, 0, nblk, base, 0, D, c, &Row {}, out);
+    }
+    ends_of(c, nb)
+}
+
+/// `count` at the table length that holds `nb` buckets: 256, 4096 or 65536, the most that `sk_countable` allows. Rust has a
+/// fourth arm for more buckets, which no caller reaches.
+pub fn count_by<C: Elt, const DESC: bool>(
+    s: &Ksrc,
+    nb: usize,
+    rank: bool,
+    base: u64,
+    out: &mut [i64],
+) -> Result<Vec<u64>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires table { nb ≤ 65536 }
+    requires inside { (i : ℕ) → i < s.now.n → specs.dist DESC base (specs.key-at s.now i) < nb }
+    requires fits { (s.now.n < 2 ^ (8 * C-Elt.W)) × (s.now.n < 2 ^ 63) }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures ends {
+        (e : List ℕ) → result ≡ Ok e
+          → (length e ≡ nb)
+            × ((v : ℕ) → v < nb → get_or e v 0 ≡ specs.start (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n (suc v))
+    }
+    ensures counted {
+        (e : List ℕ) → result ≡ Ok e → specs.Counted (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n rank out.new
+    }
+{
+    if nb <= 256 {
+        count::<C, 8, DESC>(s, nb, rank, base, out)
+    } else if nb <= 4096 {
+        count::<C, 12, DESC>(s, nb, rank, base, out)
+    } else {
+        count::<C, 16, DESC>(s, nb, rank, base, out)
+    }
+}
+
+/// Counting sort over the key span `span`; `rank` answers ranks instead of the grade. Returns the histogram as running
+/// totals: bucket `v` is the rows of the order before `ends[v]` and at or past `ends[v - 1]`.
+pub fn grade_count(
+    s: &Ksrc,
+    mn: u64,
+    mx: u64,
+    desc: bool,
+    rank: bool,
+    span: u64,
+    out: &mut [i64],
+) -> Result<Vec<u64>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires range { (i : ℕ) → i < s.now.n → (mn ≤ specs.key-at s.now i) × (specs.key-at s.now i ≤ mx) }
+    requires span { span ≡ mx - mn }
+    requires countable { span < 65536 }
+    requires small { s.now.n < 2 ^ 63 }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures ends {
+        (e : List ℕ) → result ≡ Ok e
+          → (length e ≡ span + 1)
+            × ((v : ℕ) → v < span + 1 → get_or e v 0 ≡ specs.start (λ i. specs.gap desc mn mx (specs.key-at s.now i)) s.now.n (suc v))
+    }
+    ensures sorted {
+        (e : List ℕ) → result ≡ Ok e → specs.Sorted (specs.sort-key desc (specs.key-at s.now)) s.now.n rank out.new
+    }
+{
+    let nb = span as usize + 1;
+    match (s.n <= u32::MAX as usize, desc) {
+        (true, true) => count_by::<u32, true>(s, nb, rank, mx, out),
+        (true, false) => count_by::<u32, false>(s, nb, rank, mn, out),
+        (false, true) => count_by::<usize, true>(s, nb, rank, mx, out),
+        (false, false) => count_by::<usize, false>(s, nb, rank, mn, out),
+    }
+}
+
+/// The keys are a permutation of `mn ..= mx`; false = they are not. Inverting the permutation reads each element once and
+/// writes each answer once; `seen` is a bitmap (125 KB at a million, stays in L2) and a column that is not a permutation
+/// exits at its first repeated key. Under `rank` the answer is the narrowed key itself.
+pub fn grade_perm(s: &Ksrc, mn: u64, mx: u64, desc: bool, rank: bool, out: &mut [i64]) -> Result<bool, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires range { (i : ℕ) → i < s.now.n → (mn ≤ specs.key-at s.now i) × (specs.key-at s.now i ≤ mx) }
+    requires span { mx - mn + 1 ≡ s.now.n }
+    requires small { s.now.n < 2 ^ 63 }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures sorted { result ≡ Ok true → specs.Sorted (specs.sort-key desc (specs.key-at s.now)) s.now.n rank out.new }
+    ensures repeated {
+        result ≡ Ok false → (i j : ℕ) × (i < j) × (j < s.now.n) × (specs.key-at s.now i ≡ specs.key-at s.now j)
+    }
+{
+    let mut seen = pod::vec_of("asc", "a permutation test's bitmap", s.n.div_ceil(64), 0u64)?;
+    let mut st = Scr::<u64>::new();
+    let kb = st.uninit(s.grid().blk());
+    for b in 0..s.grid().nblk() {
+        let (at, ks) = ksrc_part(s, b, kb);
+        for j in 0..ks.len() {
+            let v = if desc { mx - ks[j] } else { ks[j] - mn };
+            let w = seen[(v >> 6) as usize];
+            if (w >> (v & 63)) & 1 != 0 {
+                return Ok(false);
+            }
+            seen[(v >> 6) as usize] = w | 1 << (v & 63);
+            if rank {
+                out[at + j] = v as i64;
+            } else {
+                out[v as usize] = (at + j) as i64;
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Whether each key is in the asked-for order with the one before it.
 fn in_order(k: &[u64], desc: bool) -> bool
-    ensures { result ≡ true → specs.InOrder desc k.now }
+    ensures ordered { result ≡ true → specs.InOrder desc k.now }
+    ensures several { result ≡ false → 2 ≤ length k.now }
 {
     let mut j = 1;
     while j < k.len() {
@@ -293,6 +1447,7 @@ pub fn grade_runs(k: &[u64], desc: bool, out: &mut [i64]) -> bool
     ensures same { length out.new ≡ length out.old }
     ensures graded { result ≡ true → specs.Graded (specs.run-key desc k.now) (length k.now) out.new }
     ensures untouched { result ≡ false → (p : ℕ) → get_or out.new p (pos 0) ≡ get_or out.old p (pos 0) }
+    ensures several { result ≡ false → 2 ≤ length k.now }
 {
     let n = k.len();
     if in_order(k, desc) {
@@ -348,4 +1503,155 @@ fn index_bits(n: usize) -> u32
     ensures { (0 < result) × (result ≤ 64) }
 {
     width_for((n - 1) as u64) as u32
+}
+
+/// The grade of the keys' distances from `base`, or from the key up to `base` when `DESC`; `span` is their range. Under `CARRY`
+/// (the whole distance fits in a word beside a row) the answer is the sorted records and `out` stays as it was, else it is empty.
+pub fn grade_radix<const DESC: bool, const CARRY: bool>(s: &Ksrc, span: u64, base: u64, out: &mut [i64]) -> Result<Vec<u64>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { 0 < span }
+    requires inside { (i : ℕ) → i < s.now.n → specs.dist DESC base (specs.key-at s.now i) ≤ span }
+    requires fits { (2 ≤ s.now.n) × (s.now.n < 2 ^ 63) }
+    requires carry { CARRY ≡ true → (b x : ℕ) → 2 ^ (b - 1) ≤ span → 2 ^ (x - 1) < s.now.n → b + x ≤ 64 }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures graded {
+        CARRY ≡ false → (w : List ℕ) → result ≡ Ok w
+          → specs.Graded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n out.new
+    }
+    ensures carried {
+        CARRY ≡ true → (w : List ℕ) → result ≡ Ok w
+          → (out.new ≡ out.old) × specs.Recorded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n w
+    }
+{
+    let bits = width_for(span) as u32;
+    let wid = sk_digit(bits, s.n);
+    if s.n > u32::MAX as usize {
+        return radix::<usize, 0, DESC, CARRY>(s, wid, bits, base, out);
+    }
+    match wid {
+        16 => radix::<u32, 16, DESC, CARRY>(s, wid, bits, base, out),
+        14 => radix::<u32, 14, DESC, CARRY>(s, wid, bits, base, out),
+        13 => radix::<u32, 13, DESC, CARRY>(s, wid, bits, base, out),
+        10 => radix::<u32, 10, DESC, CARRY>(s, wid, bits, base, out),
+        _ => radix::<u32, 0, DESC, CARRY>(s, wid, bits, base, out),
+    }
+}
+
+/// `grade_radix` in the asked-for order, which starts at `mx` when `desc` and at `mn` if not.
+fn by_radix(s: &Ksrc, desc: bool, mn: u64, mx: u64, out: &mut [i64]) -> Result<Vec<u64>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires range { (i : ℕ) → i < s.now.n → (mn ≤ specs.key-at s.now i) × (specs.key-at s.now i ≤ mx) }
+    requires apart { mn < mx }
+    requires fits { (2 ≤ s.now.n) × (s.now.n < 2 ^ 63) }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures graded { (w : List ℕ) → result ≡ Ok w → specs.Graded (specs.sort-key desc (specs.key-at s.now)) s.now.n out.new }
+{
+    if desc {
+        grade_radix::<true, false>(s, mx - mn, mx, out)
+    } else {
+        grade_radix::<false, false>(s, mx - mn, mn, out)
+    }
+}
+
+/// Each row's place, from the grade that lists the rows in order.
+fn invert(g: &[i64], out: &mut [i64])
+    requires graded { (key : ℕ → ℕ) × specs.Graded key (length g.now) g.now }
+    requires room { length out.old ≡ length g.now }
+    ensures same { length out.new ≡ length out.old }
+    ensures ranked { specs.Placed g.now out.new (length g.now) }
+{
+    for i in 0..g.len() {
+        out[g[i] as usize] = i as i64;
+    }
+}
+
+/// What an ascending grade leaves beside (or instead of) `out` that gives the sorted keys with no gather.
+#[derive(Drop)]
+pub enum Keyed {
+    /// The radix's records, answer row `i` in word `i` as `(key - mn) << ixb | row`: the grade too, `out` unwritten.
+    Records { w: Vec<u64>, ixb: u32, mn: u64 },
+    /// The counting sort's running totals (`grade_count`), bucket `v` the key `mn + v`; the grade is in `out`.
+    Counts { ends: Vec<u64>, mn: u64 },
+}
+
+/// `grade_src`; `keyed` (an ascending grade, not ranks) also asks for what `Keyed` holds, where the engine has it: the
+/// counting sort, or the radix when a key's distance and row fit one word.
+fn grade_keyed(
+    threads: u32,
+    s: &Ksrc,
+    desc: bool,
+    rank: bool,
+    mn: u64,
+    mx: u64,
+    out: &mut [i64],
+    keyed: bool,
+) -> Result<Option<Keyed>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires range { (i : ℕ) → i < s.now.n → (mn ≤ specs.key-at s.now i) × (specs.key-at s.now i ≤ mx) }
+    requires mixed { rank ≡ true → mn < mx }
+    requires fits { (2 ≤ s.now.n) × (s.now.n < 2 ^ 62) }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures answered { (k : _) → result ≡ Ok k → specs.Answered (specs.key-at s.now) s.now.n mn mx desc rank out.new k }
+    ensures plain { (k : types.sort-Keyed) → result ≡ Ok (Some k) → (keyed ≡ true) × (desc ≡ false) × (rank ≡ false) }
+{
+    let n = s.n;
+    let span = mx - mn;
+    if span == 0 {
+        // one key: the rows in order, and no caller ranks such a source
+        fill(out, n, false);
+        return Ok(None);
+    }
+    if span == n as u64 - 1 && grade_perm(s, mn, mx, desc, rank, out)? {
+        return Ok(None);
+    }
+    if sk_countable(span, n) {
+        let ends = grade_count(s, mn, mx, desc, rank, span, out)?;
+        return Ok(if keyed && !desc && !rank { Some(Keyed::Counts { ends, mn }) } else { None });
+    }
+    let ixb = index_bits(n);
+    if keyed && !desc && !rank && width_for(span) as u32 + ixb <= 64 {
+        let w = grade_radix::<false, true>(s, span, mn, out)?;
+        return Ok(Some(Keyed::Records { w, ixb, mn }));
+    }
+    if rank {
+        let mut g = pod::zeros::<i64>("asc", "a rank's grade", n)?;
+        by_radix(s, desc, mn, mx, &mut g)?;
+        invert(&g, out);
+    } else {
+        by_radix(s, desc, mn, mx, out)?;
+    }
+    Ok(None)
+}
+
+/// The grade (or ranks) of a key source whose presorted shapes the caller has ruled out, by the key range `mn ..= mx` alone: a
+/// counting sort where `sk_countable` says the table is affordable, else the radix.
+pub fn grade_src(threads: u32, s: &Ksrc, desc: bool, rank: bool, mn: u64, mx: u64, out: &mut [i64]) -> Result<(), NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires range { (i : ℕ) → i < s.now.n → (mn ≤ specs.key-at s.now i) × (specs.key-at s.now i ≤ mx) }
+    requires mixed { rank ≡ true → mn < mx }
+    requires fits { (2 ≤ s.now.n) × (s.now.n < 2 ^ 62) }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures sorted { result ≡ Ok tt → specs.Sorted (specs.sort-key desc (specs.key-at s.now)) s.now.n rank out.new }
+{
+    grade_keyed(threads, s, desc, rank, mn, mx, out, false)?;
+    Ok(())
+}
+
+/// `grade_src` over keys already made.
+pub fn grade_keys(threads: u32, k: &[u64], desc: bool, mn: u64, mx: u64, out: &mut [i64]) -> Result<(), NoRoom>
+    requires range { (i : ℕ) → i < length k.now → (mn ≤ get_or k.now i 0) × (get_or k.now i 0 ≤ mx) }
+    requires small { length k.now < 2 ^ 62 }
+    requires room { length k.now ≤ length out.old }
+    ensures same { length out.new ≡ length out.old }
+    ensures graded { result ≡ Ok tt → specs.Graded (specs.run-key desc k.now) (length k.now) out.new }
+{
+    if k.is_empty() || grade_runs(k, desc, out) {
+        return Ok(());
+    }
+    let n = k.len();
+    grade_src(threads, &Ksrc { kind: key::SK_KEY, src: Held::Made(k), n }, desc, false, mn, mx, &mut out[..n])
 }

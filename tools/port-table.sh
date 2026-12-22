@@ -78,8 +78,9 @@ create table program as
     select path from read_csv('${work}/programs', auto_detect = false, delim = '\t', header = false, quote = '', columns = {path: 'VARCHAR'});
 create table answer as
     select unnest(string_split(names, ' ')) as key, ours, coalesce(clause, '') as clause
-    from read_csv(getenv('ANSWERS'), auto_detect = false, delim = '\t', header = false, quote = '', escape = '', comment = '#',
-        null_padding = true, columns = {names: 'VARCHAR', ours: 'VARCHAR', clause: 'VARCHAR'});
+    from read_csv(getenv('ANSWERS'), auto_detect = false, delim = '\t', header = false, quote = '', escape = '', null_padding = true,
+        columns = {names: 'VARCHAR', ours: 'VARCHAR', clause: 'VARCHAR'})
+    where not starts_with(names, '#');
 create table module as
     select m.id, m.name as module, m.source, a.key as left_out, a.clause as why
     from rel.module m left join answer a on a.ours = '!' and is_in(m.name, a.key)
@@ -106,7 +107,7 @@ create table found as
     where rank = (select min(n.rank) from near n where n.name = near.name and n.module = near.module) group by all;
 create table said as
     select d.module, d.name, a.key, a.ours, a.clause
-    from due d join answer a on a.key in (d.module || ':' || d.short, d.module || ':' || d.name, d.name, d.short, d.module)
+    from due d join answer a on a.key in (d.module || ':' || d.short, d.module || ':' || d.name, d.name, d.short, d.module) and a.ours <> '!'
     qualify row_number() over (partition by d.module, d.name order by a.key = d.module, not contains(a.key, ':')) = 1;
 create table line as
     select d.*, case when s.ours = '-' then [] when s.ours <> '=' then string_split(s.ours, ' ') else coalesce(f.ours, []) end as ours,
@@ -148,7 +149,7 @@ create table cell as
     select module, 1 as part, l1, c1, short as a, case when len(ours) = 0 then '-' else array_to_string(ours, ', ') end as b,
         case when clause = '' then 'same' else clause end as c from line
     union all
-    select module, 2, l1, i, regexp_replace(case when length(t) > 120 then t[:119] || '…' else t end, '[|]', '\\|', 'g'),
+    select module, 2, l1, i, replace(case when length(t) > 120 then t[:119] || '…' else t end, '|', '\|'),
         replace(ours, ' ', ', '), clause
     from (select *, trim(regexp_replace(substr(text, instr(text, '#guard')), '\s+', ' ', 'g')) as t from guarded);
 create table wide as
