@@ -7,7 +7,7 @@ use crate::sink::{Enc, Sink, SinkErr};
 use crate::pod::Elt;
 ghost { from native.List use get_elem? };
 ghost { from std.List use map };
-ghost { from Prim.Native.Nat use min };
+ghost { from Prim.Native.Nat use min, suc };
 ghost { from native.List use get_or };
 use crate::key::{SK_I64, SK_U64};
 use crate::kwin;
@@ -621,6 +621,7 @@ fn blocks(ks: &[Key], g: Grid, b: usize, t: &mut [u64], buf: &mut [u64]) -> (usi
     requires room { (length ks.now * 2 ^ g.lg ≤ length t.old) × (2 ^ g.lg ≤ length buf.old) }
     ensures at { (result.0 ≡ b * 2 ^ g.lg) × (result.1 ≡ min (g.n - result.0) (2 ^ g.lg)) }
     ensures long { (length t.new ≡ length t.old) × (length buf.new ≡ length buf.old) }
+    ensures inside { (0 < result.1) × (result.0 + result.1 ≤ g.n) }
     ensures codes {
         (j : ℕ) → (k : _) → get_elem? ks.now j ≡ Some k → (i : ℕ) → i < result.1
           → get_elem? t.new (j * 2 ^ g.lg + i)
@@ -802,4 +803,181 @@ fn lex_ranks(threads: u32, r: &[u64], u: &[(usize, usize)]) -> Result<Vec<u64>, 
     ensures dense { (k : _) → result ≡ Ok k → specs.Dense k }
 {
     Ok(vec![0u64; u.len()])
+}
+
+/// The rows already in `lexLe` order: for a first column in code order `sort::ascending_enc`, which decides one key
+/// alone; else one pass a block at a time over every key's codes, each row against the one before it.
+pub fn sorted(threads: u32, ks: &[Key], m: usize) -> Result<bool, NoRoom>
+    requires keys { specs.Keys ks.now m }
+    requires small { length ks.now * 65536 < 2 ^ 63 }
+    ensures yes {
+        result ≡ Ok true → (i : ℕ) → (j : ℕ) → i ≤ j → j < m
+          → specs.lex-key (specs.code-columns ks.now m) i ≤ specs.lex-key (specs.code-columns ks.now m) j
+    }
+    ensures no {
+        result ≡ Ok false → (i : ℕ) × (suc i < m)
+          × (specs.lex-key (specs.code-columns ks.now m) (suc i) < specs.lex-key (specs.code-columns ks.now m) i)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if ks.len() == 0 {
+        return Ok(true);
+    }
+    let k0 = &ks[0];
+    if m < 2 {
+        return Ok(true);
+    }
+    if k0.linear() {
+        if !sort::ascending_enc(threads, k0.kind, false, false, &k0.c)? {
+            return Ok(false);
+        }
+        if ks.len() == 1 {
+            return Ok(true);
+        }
+    }
+    let src: Blocks<u64> = Blocks::new(Src::For(k0.c), k0.c.meta.n);
+    let g = src.g;
+    let (blk, nk) = (g.blk(), ks.len());
+    let mut buf = vec![0u64; 2 * blk];
+    let mut t = vec![0u64; nk * blk];
+    let mut prev = vec![0u64; nk];
+    for b in 0..g.nblk() {
+        let (at, cnt) = blocks(ks, g, b, &mut t, &mut buf);
+        if at != 0 && !le_at(&prev, 1, 0, &t, blk, 0, nk) {
+            return Ok(false);
+        }
+        for j in 1..cnt {
+            if !le_at(&t, blk, j - 1, &t, blk, j, nk) {
+                return Ok(false);
+            }
+        }
+        for c in 0..nk {
+            prev[c] = t[c * blk + cnt - 1];
+        }
+    }
+    Ok(true)
+}
+
+/// Row `i` of the columns of `a`, each `s` words on from the one before, against row `j` of those of `b`.
+fn le_at(a: &[u64], s: usize, i: usize, b: &[u64], t: usize, j: usize, nk: usize) -> bool
+    requires first { (nk * s ≤ length a.now) × (i < s) }
+    requires second { (nk * t ≤ length b.now) × (j < t) }
+    ensures le {
+        result ≡ true → (c : ℕ) → c < nk → ((d : ℕ) → d < c → get_or a.now (d * s + i) 0 ≡ get_or b.now (d * t + j) 0)
+          → get_or a.now (c * s + i) 0 ≤ get_or b.now (c * t + j) 0
+    }
+    ensures gt {
+        result ≡ false → (c : ℕ) × (c < nk) × ((d : ℕ) → d < c → get_or a.now (d * s + i) 0 ≡ get_or b.now (d * t + j) 0)
+          × (get_or b.now (c * t + j) 0 < get_or a.now (c * s + i) 0)
+    }
+{
+    for c in 0..nk {
+        if a[c * s + i] != b[c * t + j] {
+            return a[c * s + i] < b[c * t + j];
+        }
+    }
+    true
+}
+
+/// The mixed-radix code of the run `ks` (its first column the most significant) at each row `i`, a block at a time, or
+/// at row `p[i]` under a permutation (the row-order codes read through it), with the least and greatest of them.
+fn mixed(ks: &[Key], m: usize, p: Option<&[i64]>) -> (Vec<u64>, u64, u64)
+    requires keys { specs.Keys ks.now m }
+    requires some { 0 < length ks.now }
+    requires spans {
+        (j : ℕ) → (k : _) → get_elem? ks.now j ≡ Some k → specs.linear k.kind k.w k.float k.signed k.lo k.hi
+          → specs.word-code k.w k.float k.signed k.lo ≤ specs.word-code k.w k.float k.signed k.hi
+    }
+    requires fits { specs.span-product (specs.radices ks.now) 0 (length ks.now) ≤ 2 ^ 64 }
+    requires small { (length ks.now * 65536 < 2 ^ 63) × (m < 2 ^ 62) }
+    requires rows { specs.Positions (specs.opt-now p) m }
+    requires digits {
+        (j : ℕ) → (k : _) → get_elem? ks.now j ≡ Some k → (i : ℕ) → i < m
+          → (specs.key-base k ≤ specs.ord-code k.w k.float k.signed (specs.word (specs.of k.c) i))
+            × (specs.ord-code k.w k.float k.signed (specs.word (specs.of k.c) i) < specs.key-base k + specs.key-radix k)
+    }
+    ensures long { length result.0 ≡ m }
+    ensures range {
+        (i : ℕ) → i < m → (result.1 ≤ get_or result.0 i 0) × (get_or result.0 i 0 ≤ result.2)
+    }
+    ensures order {
+        (i : ℕ) → (j : ℕ) → i < m → j < m
+          → (get_or result.0 i 0 < get_or result.0 j 0
+                → specs.lex-key (specs.code-columns ks.now m) (specs.src-row (specs.opt-now p) i)
+                  < specs.lex-key (specs.code-columns ks.now m) (specs.src-row (specs.opt-now p) j))
+            × (get_or result.0 i 0 ≡ get_or result.0 j 0
+                → specs.lex-key (specs.code-columns ks.now m) (specs.src-row (specs.opt-now p) i)
+                  ≡ specs.lex-key (specs.code-columns ks.now m) (specs.src-row (specs.opt-now p) j))
+    }
+{
+    let mut sp = Vec::new();
+    for j in 0..ks.len() {
+        sp.push(ks[j].span());
+    }
+    let src: Blocks<u64> = Blocks::new(Src::For(ks[0].c), ks[0].c.meta.n);
+    let g = src.g;
+    let (blk, nk) = (g.blk(), ks.len());
+    let mut buf = vec![0u64; 2 * blk];
+    let mut t = vec![0u64; nk * blk];
+    let mut c = vec![0u64; m];
+    for b in 0..g.nblk() {
+        let (at, cnt) = blocks(ks, g, b, &mut t, &mut buf);
+        for j in 0..cnt {
+            // a span of every 64-bit code is a run of its own, so its radix 2^64 wraps to 0 against an acc of 0
+            let mut acc = 0u64;
+            for k in 0..nk {
+                let (a, z) = sp[k];
+                acc = acc.wrapping_mul((z - a).wrapping_add(1)).wrapping_add(t[k * blk + j] - a);
+            }
+            c[at + j] = acc;
+        }
+    }
+    if let Some(p) = p {
+        c = gather(&c, p);
+    }
+    let (mn, mx) = sort::keys_range(&c);
+    (c, mn, mx)
+}
+
+/// `Kernel.ascGrade` over the key columns `ks` of `m` rows each: `None` where the rows are already in order (`sorted`),
+/// else the permutation. LSD over the runs of `groups`, the least significant first, each a stable grade of its codes
+/// read through the permutation so far; a lone column in code order with no permutation yet is graded straight off
+/// its blocks (`sort::order_enc`), every other run through its dense codes (`sort::grade_keys`).
+pub fn grade(threads: u32, ks: &[Key], m: usize) -> Result<Option<Vec<i64>>, NoRoom>
+    requires keys { specs.Keys ks.now m }
+    requires small { (length ks.now * 65536 < 2 ^ 63) × (m < 2 ^ 62) }
+    ensures none {
+        result ≡ Ok None → (i : ℕ) → (j : ℕ) → i ≤ j → j < m
+          → specs.lex-key (specs.code-columns ks.now m) i ≤ specs.lex-key (specs.code-columns ks.now m) j
+    }
+    ensures some {
+        (p : _) → result ≡ Ok (Some p) → (length p ≡ m) × specs.Graded (specs.lex-key (specs.code-columns ks.now m)) m p
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if sorted(threads, ks, m)? {
+        return Ok(None);
+    }
+    let gs = groups(ks);
+    let mut p: Option<Vec<i64>> = None;
+    for t in 0..gs.len() {
+        let g = &gs[gs.len() - 1 - t];
+        let (a, z) = (g.start, g.end);
+        let mut o = vec![0i64; m];
+        if p.is_none() && z - a == 1 && ks[a].linear() {
+            sort::order_enc(threads, ks[a].kind, false, false, &ks[a].c, &mut o)?;
+        } else {
+            let q: Option<&[i64]> = match &p {
+                None => None,
+                Some(v) => Some(&v[..]),
+            };
+            let (c, mn, mx) = mixed(&ks[a..z], m, q);
+            sort::grade_keys(threads, &c, false, mn, mx, &mut o)?;
+        }
+        p = Some(match p {
+            None => o,
+            Some(p) => gather(&p, &o),
+        });
+    }
+    Ok(p)
 }
