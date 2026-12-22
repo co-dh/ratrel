@@ -108,7 +108,7 @@ shown() {
 
 {
     printf '//! Written by tools/programs.sh from the specs of this crate.\n\n'
-    printf '#![targets("x86_64-linux")]\n#![total]\n\nuse rel::{object, program, Element, Program, Tm, Value};\n\nghost { from Rattle.rel.specs.Typed use erase };\nghost { use Rattle.rel.specs.Typed as typed };\n'
+    printf '#![targets("x86_64-linux")]\n#![total]\n\nuse rel::{object, program, Program, Shared, Tm, Value};\nuse std::sync::Arc;\n\nghost { from Rattle.rel.specs.Typed use erase };\nghost { use Rattle.rel.specs.Typed as typed };\n'
     for word in "${programs[@]}"; do
         name=${word%/frame}
         term=$(shown "listed-$name")
@@ -117,8 +117,8 @@ shown() {
         from=$(shown "from-$name")
         to=$(shown "to-$name")
         if [[ $word == */frame ]]; then
-            printf '\nfn %s_term(frame: &Value) -> Tm\n    ensures { (ok : _) → result ≡ erase (specs.%s (typed.tab frame.now ok)) }\n{\n    program!(%s)\n}\n' "$name" "$name" "${term#λ frame ok. }"
-            printf '\npub fn %s(frame: &Element<object!(%s)>) -> Program<object!(%s), object!(%s)>\n    ensures { (ok : _) → result ≡ erase (specs.%s (typed.tab frame.now ok)) }\n{\n    Program::new(%s_term(frame.value()))\n}\n' \
+            printf '\nfn %s_term(frame: &Arc<Value>) -> Tm\n    ensures { (ok : _) → result ≡ erase (specs.%s (typed.tab frame.now ok)) }\n{\n    program!(%s)\n}\n' "$name" "$name" "${term#λ frame ok. }"
+            printf '\npub fn %s(frame: &Shared<object!(%s)>) -> Program<object!(%s), object!(%s)>\n    ensures { (ok : _) → result ≡ erase (specs.%s (typed.tab frame.now ok)) }\n{\n    Program::new(%s_term(frame.value()))\n}\n' \
                 "$name" "$(shown "frame-$name")" "$from" "$to" "$name" "$name"
             continue
         fi
@@ -135,7 +135,7 @@ shown() {
     for word in "${programs[@]}"; do
         name=${word%/frame}
         printf '\npub %s-new-requires {𝓁} : needs.%s-new-requires-goal {𝓁}\n' "$name" "$name"
-        # A frame's element knows that its value has the object, which `tab` asks for.
+        # A shared frame knows that its value has the object, which `tab` asks for.
         if [[ $word == */frame ]]; then
             printf '%s-new-requires known =\n  let ok = known.value.ensures.has in ∣ (specs.%s (typed.tab known.value.result.now ok), known.%s_term.ensures.value ok) ∣₁\n' "$name" "$name" "$name"
             continue

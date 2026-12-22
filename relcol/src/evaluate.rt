@@ -1,32 +1,36 @@
 //! The evaluator: the runs of a program for a column of sources, and the table of a relation. None claims nothing, and the
-//! caller then has rel's evaluator on lists.
+//! caller then has rel's evaluator on lists. `known` has the column of each table in the program (`leaves`).
 use crate::col::{copy, gather, size, Col};
 use crate::folds::{foldl, is_nil, mapped};
+use crate::leaves::find;
 use crate::nodes;
 use crate::runs::{is_steps, nested, steps};
 use crate::shared::{again, same};
-use crate::tables::{beside, column, graded, onward, swapped, twins};
-use rel::Tm;
+use crate::tables::{beside, graded, onward, swapped, twins};
+use rel::{Tm, Value};
+use std::sync::Arc;
 ghost { from Prim.Native.Nat use ℕ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from std.List use List };
 
 /// The images of every row under the program. A row that all the others repeat is run once: without this, a count over the
 /// whole table is made anew for each row, which is quadratic.
-pub fn batch(t: &Tm, xs: &Col) -> Option<(Vec<usize>, Col)>
-    requires { specs.Fine xs.now }
+pub fn batch(t: &Tm, xs: &Col, known: &[(Arc<Value>, Col)]) -> Option<(Vec<usize>, Col)>
+    requires fine { specs.Fine xs.now }
+    requires tables { specs.Converted known.now }
     ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (raw.run t.now) xs.now at.0 at.1 }
 {
     let n = size(xs);
     if n > 1 && same(xs) {
-        let (ends, ys) = node(t, &gather(xs, &[0]))?;
+        let (ends, ys) = node(t, &gather(xs, &[0]), known)?;
         return Some(again(&ends, &ys, &vec![0; n]));
     }
-    node(t, xs)
+    node(t, xs, known)
 }
 
-fn node(t: &Tm, xs: &Col) -> Option<(Vec<usize>, Col)>
-    requires { specs.Fine xs.now }
+fn node(t: &Tm, xs: &Col, known: &[(Arc<Value>, Col)]) -> Option<(Vec<usize>, Col)>
+    requires fine { specs.Fine xs.now }
+    requires tables { specs.Converted known.now }
     ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (raw.run t.now) xs.now at.0 at.1 }
 {
     let n = size(xs);
@@ -49,25 +53,26 @@ fn node(t: &Tm, xs: &Col) -> Option<(Vec<usize>, Col)>
         Tm::At(i) => return nodes::at(*i, xs),
         Tm::SplitAt => return nodes::split(xs),
         Tm::Comp(r, s) => {
-            let (outer, ys) = batch(r, xs)?;
-            let (inner, zs) = batch(s, &ys)?;
+            let (outer, ys) = batch(r, xs, known)?;
+            let (inner, zs) = batch(s, &ys, known)?;
             return Some((nested(&outer, &inner), zs));
         }
         Tm::Pair(r, s) => {
-            let (left, ys) = batch(r, xs)?;
-            let (right, zs) = batch(s, xs)?;
+            let (left, ys) = batch(r, xs, known)?;
+            let (right, zs) = batch(s, xs, known)?;
             return Some(nodes::pair(left, ys, right, zs));
         }
         Tm::Lam(r) => {
-            let (ends, ys) = batch(r, xs)?;
+            let (ends, ys) = batch(r, xs, known)?;
             return nodes::lam(&ends, &ys);
         }
         Tm::Dom(r) => {
-            let (ends, _ys) = batch(r, xs)?;
+            let (ends, _ys) = batch(r, xs, known)?;
             return Some(nodes::dom(&ends, xs));
         }
-        Tm::Tab(_) | Tm::Conv(_, _) | Tm::Asc(_, _) => {
-            let c = table(t)?;
+        Tm::Tab(v) => return nodes::look(find(known, v)?, xs),
+        Tm::Conv(_, _) | Tm::Asc(_, _) => {
+            let c = table(t, known)?;
             return nodes::look(&c, xs);
         }
         Tm::Foldl(start, step) => return foldl(start, step, xs),
@@ -77,7 +82,7 @@ fn node(t: &Tm, xs: &Col) -> Option<(Vec<usize>, Col)>
             }
             let r = mapped(step)?;
             if let Col::List(ends, c) = xs {
-                let (inner, g) = batch(r, c)?;
+                let (inner, g) = batch(r, c, known)?;
                 if is_steps(&inner) {
                     return Some((steps(n), Col::List(ends.to_vec(), Box::new(g))));
                 }
@@ -89,34 +94,35 @@ fn node(t: &Tm, xs: &Col) -> Option<(Vec<usize>, Col)>
 }
 
 /// Every pair of the relation, as a column of pairs.
-pub fn table(t: &Tm) -> Option<Col>
+pub fn table(t: &Tm, known: &[(Arc<Value>, Col)]) -> Option<Col>
+    requires { specs.Converted known.now }
     ensures { (c : specs.Col) → result ≡ Some c → specs.Tables (raw.table t.now) c }
 {
     match t {
-        Tm::Tab(v) => return column(v),
+        Tm::Tab(v) => return Some(copy(find(known, v)?)),
         Tm::Conv(a, r) => {
-            let c = table(r)?;
+            let c = table(r, known)?;
             return swapped(a, c);
         }
         Tm::Dom(r) => {
-            let c = table(r)?;
+            let c = table(r, known)?;
             return twins(c);
         }
         Tm::Asc(a, r) => {
-            let c = table(r)?;
+            let c = table(r, known)?;
             return graded(a, c);
         }
         Tm::Comp(r, s) => {
-            let c = table(r)?;
+            let c = table(r, known)?;
             if let Col::Pair(a, b) = c {
-                let (ends, ys) = batch(s, &b)?;
+                let (ends, ys) = batch(s, &b, known)?;
                 return Some(onward(&a, &ends, ys));
             }
         }
         Tm::Pair(r, s) => {
-            let c = table(r)?;
+            let c = table(r, known)?;
             if let Col::Pair(a, b) = c {
-                let (ends, ys) = batch(s, &a)?;
+                let (ends, ys) = batch(s, &a, known)?;
                 return Some(beside(&a, &b, &ends, ys));
             }
         }
