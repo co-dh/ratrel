@@ -4,8 +4,10 @@
 //! Rust checks where a block's bytes end when it reads them. Here `attach` checks every block once, so that a `Coc` can always
 //! be read. The stored form is typed slices, not one buffer of bytes, so `Meta::parts` and `Meta::sum_info` have no counterpart.
 
-use crate::pod::Elt;
-use crate::res::res_get;
+use crate::bits::lane_width;
+use crate::ids::{lane, unpack};
+use crate::pod::{Elt, Scr};
+use crate::simd::res_unpack;
 use crate::{MAX_LG, MIN_LG};
 
 ghost { from Prim.Native.Nat use min };
@@ -216,12 +218,82 @@ impl<'a> Coc<'a> {
                 ++ drop nb out.old
         }
     {
-        let w = self.meta.w(b);
-        let p = self.pack.split_at(self.meta.off[b] as usize).1;
-        for j in 0..nb {
-            out[j] = T::wrap(base.wrapping_add(step.wrapping_mul(res_get(p, w, j))));
+        let mut w = self.meta.w(b);
+        let at = self.meta.off[b] as usize;
+        let p = self.pack.split_at(at).1.split_at(self.meta.blk() * w as usize / 8).0;
+        let out = out.split_at_mut(nb).0;
+        // the crate's `res_unpack_add` pass for step 1 is AVX-512 only: here it writes nothing
+        let mut lb = Scr::<u8, 8192>::new();
+        let p = lanes(p, &mut w, nb, lb.uninit(self.meta.blk() * 8));
+        crate::by_width!(w, load_lanes::<T>(p, base, step, out))
+    }
+}
+
+/// `COC_LOAD_SUB`: residuals of `W` < 8 bits, `8 / W` to a byte, the shift a literal per byte so the loop vectorises.
+#[inline(always)]
+pub fn load_sub<T: Elt, const W: u32>(p: &[u8], base: u64, step: u64, out: &mut [T])
+    requires width { (W ≡ 1) ⊎ (W ≡ 2) ⊎ (W ≡ 4) }
+    requires inside { length out.old * W ≤ 8 * length p.now }
+    requires small { length out.old * W < 2 ^ 64 }
+    ensures { out.new ≡ map T-Elt.elt (specs.loaded p.now W base step (length out.old)) }
+{
+    let per = 8 / W as usize;
+    let g = out.len() / per;
+    for c in 0..g {
+        for s in 0..per {
+            out[c * per + s] = T::wrap(base.wrapping_add(step.wrapping_mul(lane::<W>(p, c * per + s))));
         }
     }
+    for i in g * per..out.len() {
+        out[i] = T::wrap(base.wrapping_add(step.wrapping_mul(lane::<W>(p, i))));
+    }
+}
+
+/// `base + step * residual` (wrapping) of each residual of a block at the lane width `W`: a sub-byte lane by
+/// `load_sub`, a whole one through `ids::unpack`'s chunked load. The crate passes the sum as a closure.
+#[inline(always)]
+fn load_at<T: Elt, const W: u32>(p: &[u8], base: u64, step: u64, out: &mut [T])
+    requires width { specs.IsWidth W }
+    requires inside { length out.old * W ≤ 8 * length p.now }
+    requires small { length out.old * W < 2 ^ 64 }
+    ensures { out.new ≡ map T-Elt.elt (specs.loaded p.now W base step (length out.old)) }
+{
+    match W {
+        1 | 2 | 4 => load_sub::<T, W>(p, base, step, out),
+        _ => unpack::<W, T, _>(p, out, |_: usize, o: &mut T, r: usize| -> ()
+            ensures { o.new ≡ T-Elt.elt (specs.foRBits base.now step.now r) }
+        { *o = T::wrap(base.wrapping_add(step.wrapping_mul(r as u64))) }),
+    }
+}
+
+/// `load_at` with step 1 apart, so a column of step 1 pays no multiply once inlined.
+#[inline(always)]
+pub fn load_lanes<T: Elt, const W: u32>(p: &[u8], base: u64, step: u64, out: &mut [T])
+    requires width { specs.IsWidth W }
+    requires inside { length out.old * W ≤ 8 * length p.now }
+    requires small { length out.old * W < 2 ^ 64 }
+    ensures { out.new ≡ map T-Elt.elt (specs.loaded p.now W base step (length out.old)) }
+{
+    if step == 1 { load_at::<T, W>(p, base, 1, out) } else { load_at::<T, W>(p, base, step, out) }
+}
+
+/// The residuals of a block at a power-of-two width in place, else unpacked into `buf` (`blk * 8` bytes) with `*w`
+/// raised to the lane it now has.
+pub fn lanes<'b>(p: &'b [u8], w: &mut u8, nb: usize, buf: &'b mut [u8]) -> &'b [u8]
+    requires width { w.old ≤ 64 }
+    requires rows { nb ≤ 65536 }
+    requires inside { (nb + 7) / 8 * w.old ≤ length p.now }
+    requires room { (nb + 7) / 8 * 64 ≤ length buf.old }
+    ensures lane { specs.IsWidth w.new }
+    ensures holds { nb * w.new ≤ 8 * length result.now }
+    ensures same { (k : ℕ) → k < nb → specs.lane-of result.now w.new k ≡ specs.lane-of p.now w.old k }
+{
+    if *w & w.wrapping_sub(1) == 0 {
+        return p;
+    }
+    res_unpack(p, *w, nb, buf);
+    *w = if *w < 8 { 8 } else { lane_width(*w) };
+    buf
 }
 
 /// Rel's knoMin: whether each row of a column of `n` rows that is no null is seen, from the metadata alone, not to be the
