@@ -1,7 +1,8 @@
 //! codec.rs: the whole column's decode, and the comparison of a column with a value into a mask of bits, by blocks.
 
-use crate::cocops::{EQ, GE, GT, LE, LT};
-use crate::coc::lanes;
+use crate::cocops::{EQ, GE, GT, LE, LT, NE};
+use crate::bitblk::mask_cmp;
+use crate::coc::{lanes, Coc};
 use crate::pod::Elt;
 use crate::simd::res_vcmp;
 
@@ -165,5 +166,58 @@ fn mask_by_width(p: &[u8], nb: usize, w: u8, lo: u64, hi: u64, inv: bool, out: &
         16 => mask_at::<16>(p, nb, lo, hi, inv, out, scratch),
         32 => mask_at::<32>(p, nb, lo, hi, inv, out, scratch),
         _ => mask_at::<64>(p, nb, lo, hi, inv, out, scratch),
+    }
+}
+
+/// coc.rs `coc_mask_cmp_blk`: block `b`'s first `nb` elements of `x op v` into its zeroed words `w64`. A block whose range
+/// the threshold `v` leaves is a window on the residuals: `r - lo <= hi - lo`, inverted for `<>`, never empty there.
+pub fn mask_blk(c: &Coc, b: usize, nb: usize, op: i32, v: i64, w64: &mut [u64], scratch: &mut [u8])
+    requires code { specs.IsOp op }
+    requires block { b < c.now.meta.mblk }
+    requires rows { nb ≤ 2 ^ c.now.meta.lg }
+    requires ends { specs.Ends false (specs.of c.now) b }
+    requires exact { specs.Unwrapped (specs.of c.now) b }
+    requires room { specs.ceil nb 6 ≤ length w64.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or w64.old k 0 ≡ 0 }
+    requires spare { (nb + 7) / 8 * 64 ≤ length scratch.old }
+    ensures {
+        specs.Among (specs.Filed (specs.of c.now) b) (specs.wordRow (specs.of c.now) b op v) nb w64.old w64.new
+    }
+{
+    let m = &c.meta;
+    match blk_cmp(op, m.base[b], m.maxv[b], v, v) {
+        1 => mask_fill(w64, nb),
+        0 => {}
+        _ => {
+            if let Some(p) = c.bit_blk(b) {
+                return mask_cmp(p, nb, op, v, w64);
+            }
+            let f = m.base[b];
+            let (t, s) = (v.cast_unsigned().wrapping_sub(f.cast_unsigned()), m.step);
+            let (q, rem) = if s == 1 { (t, 0) } else { (t / s, t % s) };
+            let (lo, hi, inv) = match op {
+                LT | GE => match q.checked_sub((rem == 0) as u64) {
+                    Some(hi) => (0, hi, op == GE),
+                    None => {
+                        if op == GE {
+                            mask_fill(w64, nb);
+                        }
+                        return;
+                    }
+                },
+                LE | GT => (0, q, op == GT),
+                _ => {
+                    if rem != 0 {
+                        if op == NE {
+                            mask_fill(w64, nb);
+                        }
+                        return;
+                    }
+                    (q, q, op == NE)
+                }
+            };
+            let (at, w) = (m.off[b] as usize, m.w(b));
+            res_mask_cmp(&c.pack[at..at + m.blk() * w as usize / 8], nb, w, lo, hi, inv, w64, scratch);
+        }
     }
 }
