@@ -403,8 +403,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | rel                   | ours                                                                                                                                  | statement                                                                       |
 |-----------------------|---------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------|
-| Rel.mu                | Core.Fix.mu                                                                                                                           | same                                                                            |
-| Rel.nu                | Core.Fix.nu                                                                                                                           | same                                                                            |
+| Rel.mu                | Core.Fix.mu                                                                                                                           | over tested relations: rel takes the meet and the join over all relations       |
+| Rel.nu                | Core.Fix.nu                                                                                                                           | over tested relations: rel takes the meet and the join over all relations       |
 | Rel.mu_eq_sInf        | Core.Fix.mu_eq_sInf                                                                                                                   | the greatest test under the prefixed points: mu ranges over tests               |
 | Rel.nu_eq_sSup        | Core.Fix.nu_eq_sSup                                                                                                                   | the least test over the postfixed points: nu ranges over tests                  |
 | Rel.mu_le             | Core.Fix.mu_le                                                                                                                        | Decided Y: mu ranges over tests                                                 |
@@ -484,7 +484,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.graph_entire                                                                                                   | Core.Cat.RelOver.graph_entire                 | same                                                                                                            |
 | Rel.graph_comp_recip_of_injective                                                                                  | Core.Allegory.graph_comp_recip_of_injective   | same                                                                                                            |
 | Rel.junc_graph                                                                                                     | Core.Initial.junc_graph                       | same                                                                                                            |
-| Rel.graph_comp                                                                                                     | Core.Allegory.graph_comp_graph                | same                                                                                                            |
+| Rel.graph_comp                                                                                                     | Core.Allegory.graph_comp                      | same                                                                                                            |
 | Rel.rpair_graph                                                                                                    | Core.Allegory.rpair_graph                     | same                                                                                                            |
 | Rel.recip_comp_graph_of_surjective                                                                                 | Core.Allegory.recip_comp_graph_of_surjective  | same                                                                                                            |
 | InitialAlgebra                                                                                                     | Core.Initial.InitialAlgebra                   | the fold and fold_le are fields: rel defines the fold by mu over all relations                                  |
@@ -752,8 +752,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |   543 |
-| the statement differs                                        |    78 |
+| same                                                         |   541 |
+| the statement differs                                        |    80 |
 | no counterpart                                               |    64 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  |    23 |

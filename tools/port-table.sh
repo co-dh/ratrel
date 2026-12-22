@@ -8,7 +8,7 @@
 # fields of the records in the modules of the same path. Equal last names match: first in the record or module that rel's
 # name has before it, then in the module of the same path, then in one below it, then anywhere.
 # ANSWERS gives the rest, a line each, with tabs between: rel's names (or modules, for all in them), ours, a clause.
-#   Rel.graph_comp	Core.Allegory.graph_comp_graph		the same law under another name or in an unexpected place
+#   PowerAllegory.eq_lam	Core.Allegory.Basic.PowerObjects.eq_lam		the same law under another name or in an unexpected place
 #   Rel.mu_le	=	Decided Y	the match by name, whose statement differs so
 #   RelObj.map_x	-	why	no counterpart, for this reason
 # It fails on a declaration without an answer and on an answer without a declaration.
