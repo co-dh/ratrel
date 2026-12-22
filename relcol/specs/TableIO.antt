@@ -1,17 +1,24 @@
 -- What the files of a side hold, and that what was written is what is read.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.rel.specs.Typed use L, L⁺, Obj, P, atom, one, vec, ◌⊗◌
 from Rattle.rel.specs.Untyped use follow
 from Rattle.rel.specs.Values use Val, int, listed
 use Rattle.rel.specs.Values as values
+from Rattle.core.specs.Numbers.Int use unsigned
+from Rattle.rel.specs.Kernel.Op use fvalAt
+from Rattle.rel.specs.Kernel.Value use QAtomicType, Stored, fitsAt, floating, real, stored
 from Rattle.relcol.specs.Column use Col, Cuts, Placed, at, cuts-most, range, range-at, range-length, range-same, rows_from, size, width
+from Rattle.relcol.specs.Batch use num
 from Rattle.relcol.specs.Nums use counted
-from RattleIntegers.Integer use pos, ℤ
+from RattleIeee.Bits use of_bits, top
+from RattleIeee.Float use Format, binary32, binary64
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, ℤ
 from native.Bool use eqb, ltb
 from native.List use drop, get_or, get_or-drop, get_or-take, length, length-drop, length-take, take
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, ap₂, refl, subst, sym, ◌≡◌, ◌∙◌
 
@@ -19,6 +26,29 @@ from std.Path use ap, ap₂, refl, subst, sym, ◌≡◌, ◌∙◌
 pub data Leaf : Type 0 where
   count : ℕ → Leaf
   column : List ℤ → Leaf
+
+-- The bits of the float that an element of the format is: `fvalAt F n` is `of_bits F (bits-of F n)`.
+abbrev pub bits-of : Format → ℤ → ℕ
+bits-of F (pos k) = k
+bits-of F (negsuc k) = top F + suc k
+
+-- The element with these bits, if they are those of an element: a NaN is none, and the zero has the bits `0` alone.
+abbrev pub element-of : Format → ℕ → Option ℤ
+element-of F b =
+    let n = cond (ltb b (top F)) (pos b) (neg_ℤ (pos (b - top F))) in
+    cond (fitsAt (floating F) n && eqb (bits-of F n) b) (some n) none
+
+abbrev pub element-as : Option Stored → ℤ → Option ℤ
+element-as (some (real F)) w = element-of F (unsigned 64 w % (top F + top F))
+element-as _ w = some w
+
+-- The element that a word of a column file is. A float is stored by its bits, every other element as it is.
+abbrev pub element : QAtomicType → ℤ → Option ℤ
+element t w = element-as (stored t) w
+
+abbrev pub read-as : QAtomicType → List ℤ → Option (List ℤ)
+read-as t [] = some []
+read-as t (w ∷ ws) = follow (element t w) λ n. follow (read-as t ws) λ ns. some (n ∷ ns)
 
 abbrev pub rows : Col → List Val
 rows c = range (at c) 0 (size c)
@@ -44,7 +74,7 @@ readCells _ _ = none
 -- The rows of a side of `A` that the first files hold, and the files after them.
 abbrev pub readVals : Obj → List Leaf → Option (List Val × List Leaf)
 readVals one (count n ∷ ls) = some (range (λ _. values.one) 0 n, ls)
-readVals (atom _) (column xs ∷ ls) = some (range (λ i. int (get_or xs i (pos 0))) 0 (length xs), ls)
+readVals (atom t) (column ws ∷ ls) = follow (read-as t ws) λ xs. some (range (λ i. int (get_or xs i (pos 0))) 0 (length xs), ls)
 readVals (A ⊗ B) ls = follow (readVals A ls) λ x. follow (readVals B x.1) λ y.
   cond (eqb (length y.0) (length x.0)) (some (beside x.0 y.0, y.1)) none
 readVals (L A) ls = readCells (readVals A) ls
@@ -60,6 +90,38 @@ Stores A ls c rest = readVals A ls ≡ some (rows c, rest)
 -- What was written is read back.
 pub read-write : (A : Obj) (ls rest : List Leaf) (c d : Col) → Stores A ls c [] → Stores A ls d rest → rows d ≡ rows c
 read-write A ls rest c d written read = ap (λ p. p.0) (some-injective _ _ (sym read ∙ written))
+
+pub read-as-is : (t : QAtomicType) (ws ns : List ℤ) → length ns ≡ length ws
+    → ((i : ℕ) → i < length ws → element t (num ws i) ≡ some (num ns i)) → read-as t ws ≡ some ns
+read-as-is t [] [] len each = refl
+read-as-is t [] (n ∷ ns) len each = absurd (omega len)
+read-as-is t (w ∷ ws) [] len each = absurd (omega len)
+read-as-is t (w ∷ ws) (n ∷ ns) len each =
+    ap (λ o. follow o λ n. follow (read-as t ws) λ ns. some (n ∷ ns)) (each 0 omega)
+      ∙ ap (λ o. follow o λ ns. some (n ∷ ns)) (read-as-is t ws ns (omega len) (λ i lt. each (suc i) (omega lt)))
+
+word-whole : (o : Option Stored) (w : ℤ) → ((F : Format) → o ≢ some (real F)) → element-as o w ≡ some w
+word-whole none w whole = refl
+word-whole (some Stored.whole) w whole = refl
+word-whole (some (real F)) w whole = absurd (whole F refl)
+
+pub read-whole : (t : QAtomicType) (ws : List ℤ) → ((F : Format) → stored t ≢ some (real F)) → read-as t ws ≡ some ws
+read-whole t ws whole =
+    read-as-is t ws ws refl (λ i lt. word-whole (stored t) (num ws i) whole)
+
+pub read-long : (t : QAtomicType) (ws ns : List ℤ) (rest : List Leaf) → read-as t ws ≡ some ns → Stores (atom t) (column ws ∷ rest) (Col.long ns) rest
+read-long t ws ns rest is = ap (λ o. follow o λ xs. some (range (λ i. int (get_or xs i (pos 0))) 0 (length xs), rest)) is
+
+pub fval-bits : (F : Format) (n : ℤ) → fvalAt F n ≡ of_bits F (bits-of F n)
+fval-bits F (pos k) = refl
+fval-bits F (negsuc k) = refl
+
+-- A word with the bits of an element is read as that element.
+pub element-back : (F : Format) (n w : ℤ) → fitsAt (floating F) n ≡ true → unsigned 64 w ≡ bits-of F n → element (floating F) w ≡ some n
+element-back binary32 (pos k) w fit is = grind (fit, is)
+element-back binary32 (negsuc k) w fit is = grind (fit, is)
+element-back binary64 (pos k) w fit is = grind (fit, is)
+element-back binary64 (negsuc k) w fit is = grind (fit, is)
 
 pub nth : {A : Type 0} (f : ℕ → A) (n i : ℕ) (d : A) → i < n → get_or (range f 0 n) i d ≡ f i
 nth f n i d lt = range-at f 0 n i d lt ∙ ap f {x = 0 + i} {y = i} omega

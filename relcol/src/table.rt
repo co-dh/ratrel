@@ -1,11 +1,14 @@
 //! A table directory, as rel's Table.lean lays it out: a directory is a table and a file one column.
 use crate::col::{size, take, Col};
-use crate::nums::{Nums, Stored};
+use crate::nums::{Nums, Reader, Stored};
 use crate::places::{counted, extend, Places};
 use crate::runs::{climb, Runs};
 use core::marker::Model;
-use rel::Obj;
+use rel::{fits, floating, stored, Format, Obj, QAtomicType};
 use std::sync::Arc;
+ghost { from Rattle.core.specs.Numbers.Int use unsigned };
+ghost { use Rattle.rel.specs.Kernel.Value as atoms };
+ghost { use RattleIeee.Bits as bits };
 ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
 ghost { from native.List use drop, get_or, length };
 ghost { from std.Bool use true };
@@ -35,8 +38,84 @@ pub enum Wrong {
     Obj,
     /// The file has `n` rows and the file `first` has `want`.
     Count { at: usize, n: usize, first: usize, want: usize },
+    /// Row `row` is the word `word`, the bits of no element of `t`.
+    Word { at: usize, row: usize, word: i64, t: QAtomicType },
     /// A cell that is no slice of the `m` rows of its members.
     Cell { at: usize, row: usize, lo: usize, hi: usize, m: usize },
+}
+
+/// The bits with the sign alone.
+fn sign(f: Format) -> u64
+    ensures { result ≡ bits.top f }
+{
+    match f {
+        Format::Binary32 => 0x80000000,
+        Format::Binary64 => 0x8000000000000000,
+    }
+}
+
+/// The word of a file that holds this element.
+fn word(f: Format, n: i64) -> i64
+    requires { atoms.fitsAt (atoms.floating f) n ≡ true }
+    ensures { unsigned 64 result ≡ specs.bits-of f n }
+{
+    (if n >= 0 { n as u64 } else { sign(f) + (-n) as u64 }).cast_signed()
+}
+
+fn element(f: Format, w: i64) -> Option<i64>
+    ensures { result ≡ specs.element (atoms.floating f) w }
+{
+    let top = sign(f);
+    let b = match f {
+        Format::Binary32 => w.cast_unsigned() % 0x100000000,
+        Format::Binary64 => w.cast_unsigned(),
+    };
+    let n = if b < top { b as i64 } else { -((b - top) as i64) };
+    if fits(floating(f), n) && word(f, n).cast_unsigned() == b { Some(n) } else { None }
+}
+
+/// The words of the file that holds these elements. A number that is no element has none.
+fn words(t: QAtomicType, xs: &Stored) -> Option<Stored>
+    ensures { (ws : List ℤ) → result ≡ Some ws → specs.read-as t ws ≡ Some xs.now }
+{
+    let Some(rel::Stored::Real(f)) = stored(t) else {
+        return Some(xs.share());
+    };
+    let n = xs.len();
+    let mut rows = Reader::of(xs);
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let x = rows.at(i);
+        if !fits(t, x) {
+            return None;
+        }
+        out.push(word(f, x));
+        i += 1;
+    }
+    Some(Stored::Dense(Arc::new(out)))
+}
+
+/// The elements that the words of file `at` are, or the first word that is none.
+fn elements(t: QAtomicType, ws: &Stored, at: usize) -> Result<Stored, Wrong>
+    ensures { (xs : List ℤ) → result ≡ Ok xs → specs.read-as t ws.now ≡ Some xs }
+{
+    let Some(rel::Stored::Real(f)) = stored(t) else {
+        return Ok(ws.share());
+    };
+    let n = ws.len();
+    let mut rows = Reader::of(ws);
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let w = rows.at(i);
+        let Some(x) = element(f, w) else {
+            return Err(Wrong::Word { at, row: i, word: w, t });
+        };
+        out.push(x);
+        i += 1;
+    }
+    Ok(Stored::Dense(Arc::new(out)))
 }
 
 /// Adds these places as numbers, which `counted` reads.
@@ -66,8 +145,11 @@ fn write_vals(a: &Obj, c: &Col, out: &mut Vec<Leaf>, threads: u32) -> bool
             out.push(Leaf::One(*n));
             true
         }
-        (Obj::Atom(_), Col::Long(xs)) => {
-            out.push(Leaf::Column(xs.stored(threads)));
+        (Obj::Atom(t), Col::Long(xs)) => {
+            let Some(ws) = words(*t, &xs.stored(threads)) else {
+                return false;
+            };
+            out.push(Leaf::Column(ws));
             true
         }
         (Obj::Prod(a, b), Col::Pair(x, y)) => write_vals(a, x, out, threads) && write_vals(b, y, out, threads),
@@ -143,8 +225,8 @@ fn read_vals(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usiz
             Some(Leaf::One(n)) => Ok((Col::One(*n), at + 1)),
             _ => Err(Wrong::Missing { at }),
         },
-        Obj::Atom(_) => match ls.get(at) {
-            Some(Leaf::Column(xs)) => Ok((Col::Long(Nums::Stored(xs.share())), at + 1)),
+        Obj::Atom(t) => match ls.get(at) {
+            Some(Leaf::Column(ws)) => Ok((Col::Long(Nums::Stored(elements(*t, ws, at)?)), at + 1)),
             _ => Err(Wrong::Missing { at }),
         },
         Obj::Prod(a, b) => {
