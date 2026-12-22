@@ -3,7 +3,8 @@
 # The table of the column engines against rel: each query on the old engine (commit OLD, whose columns are vectors), on this tree's
 # engine with plain and with compressed columns on 1 thread, 8 and all, and on rel's compiled Lean, all from the same tick and ref
 # tables. Beside the times stand the cycles and cache misses of the runs, the bytes of the columns and the memory that a run took.
-#   build  both engines and their proofs with bazel, the old one in a checkout of its commit under WORK
+#   build  both engines and their proofs with bazel, the old one in a checkout of its commit under WORK; for PROCESSOR, a value
+#          of tools/BUILD.bazel, which is avx512 or for a machine without it x86-64-v3
 #   data   the tables of ROWS rows under WORK, cut from the CSVs in SOURCE and loaded by rel; then the same columns as plain i64
 #   check  one run of each cell, no times: do the answers agree?
 #   run    REPS runs of each cell, only on an idle machine; writes the table and names its file
@@ -20,6 +21,7 @@ source=${SOURCE:-/data/tmp/rel-tick-bench/1e7}
 rel=${REL:-$HOME/repo/rel}
 reps=${REPS:-7}
 max_load=2
+processor=${PROCESSOR:-avx512}
 many=$(nproc --all)
 one=${CPU:-2} eight=${CPUS:-0-7} all=0-$((many - 1))
 bin=$work/bin/$(basename "$(dirname "$root")")-$(sha256sum <<< "$root" | cut -c1-8)
@@ -81,11 +83,11 @@ bazel_build() { # TREE LOG TARGET..
 
 build() {
     [[ -f ${ENGINES_BZ:-} ]] || die "ENGINES_BZ names no file: set it to the script that builds, called with TREE LOG TARGET.."
-    # The proved crates are targets of their own: the program has no verdict, so building it alone proves nothing.
-    bazel_build "$root" "$bin/build-new.log" //bench/engines:engine_run //bench/memory:memory_run //relcol //relk
+    bazel_build "$root" "$bin/build-new.log" "--define=processor=$processor" //bench/engines:engine_run //bench/memory:memory_run
     install -m 755 "$root/bazel-bin/bench/engines/engine_run" "$bin/new"
     install -m 755 "$root/bazel-bin/bench/memory/memory_run" "$bin/memory"
     commit > "$bin/new.commit"
+    echo "$processor" > "$bin/new.processor"
 
     # The checkout is shared too, and gets this tree's driver for as long as it builds.
     exec 7> "$work/old.lock"
@@ -98,7 +100,7 @@ build() {
     fi
     ln -sfn "$(cd "$root/../rattle" && pwd -P)" "$old_tree/../rattle"
     mkdir -p "$old_tree/bench/engines/src"
-    cp "$here/BUILD.bazel" "$old_tree/bench/engines/"
+    cp "$here/old/BUILD.old" "$old_tree/bench/engines/BUILD.bazel"
     cp "$here/src/main.rt" "$here/old/form.rt" "$old_tree/bench/engines/src/"
     bazel_build "$old_tree" "$bin/build-old.log" //bench/engines:engine_run //relcol //relk
     install -m 755 "$old_tree/bazel-bin/bench/engines/engine_run" "$bin/old"
@@ -319,7 +321,7 @@ counters() {
     echo
     echo "## What a run reads and holds"
     echo
-    echo "Each cell has the figures for 1, 8 and $many threads. held: the bytes of the columns that the query is given. peak: the most memory that a run took beside them; a peak of 8 bytes a row for a column that is held in fewer shows that it was decoded whole. cycles: those of all threads in user mode, in millions. misses: cache-misses, in thousands. check: check_long of relk, the median in ms."
+    echo "Each cell has the figures for 1, 8 and $many threads. held: the bytes of the columns that the query is given. peak: the most memory that a run took beside them; a peak of 8 bytes a row for a column that is held in fewer shows that it was decoded whole. cycles: those of all threads in user mode, in millions. misses: cache-misses, in thousands. check: stored of relk, the median in ms."
     echo
     echo "| query | columns | held, MB | peak, MB | cycles | misses | check |"
     echo "|---|---|---|---|---|---|---|"
@@ -353,7 +355,7 @@ report() {
     echo "The column engines on $rows ticks: min / median of $reps runs, in ms. Load before the runs $load_before, after them $(cut -d' ' -f1-3 /proc/loadavg)."
     echo
     echo "- old: the engine of commit $(cat "$bin/old.commit"). plain and coc: commit $(cat "$bin/new.commit"), from plain columns and from rel's compressed files. Lean: rel at $(git -C "$rel" rev-parse --short=7 HEAD)."
-    echo "- The programs that call our engines have no verdict of their own; the engines below them, relcol and relk, are built with their proofs."
+    echo "- Our engines are proved programs built for $(cat "$bin/new.processor"). The program that calls the old engine has no verdict; that engine is built with its proofs."
     echo "- A heading's number is the count of threads: CPU $one for 1, $eight for 8, $all for $many. The old engine takes no thread count."
     echo "- check, in the last table, is the pass over a query's compressed columns that finds a wrong bound in a file. It is in no time here: a coc run on files needs both."
     ((rows != 10000000)) || echo "- The reported times of rel are one number each; whether they include the files' reading and writing isn't recorded."
@@ -395,6 +397,7 @@ if [[ $mode == data ]]; then data; exit; fi
 [[ $mode == check ]] || gate
 [[ -e $tables/plain/ref/sector ]] || die "no tables in $tables: run table.sh data $rows"
 for b in new old; do [[ -x $bin/$b && -e $bin/$b.commit ]] || die "no $bin/$b: run table.sh build"; done
+[[ -e $bin/new.processor ]] || die "$bin/new is of an older table.sh: run table.sh build"
 [[ $(cat "$bin/new.commit") == "$(commit)" ]] || die "$bin/new is of $(cat "$bin/new.commit"), the tree is at $(commit): run table.sh build"
 if [[ $mode == check ]]; then reps=1; else ((reps >= 5)) || die "REPS=$reps: at least 5"; fi
 # Shared for a check, which gives no times: it only keeps a run from starting beside it, and other checks and builds go on.
@@ -410,7 +413,7 @@ cd "$dir"
 measure
 agree || die "the answers differ"
 if [[ $mode == check ]]; then
-    echo "$rows rows: the answers of all $(queries | wc -l) queries agree (old $(cat "$bin/old.commit"), new $(cat "$bin/new.commit"), plain and coc, and Lean where it has the query)"
+    echo "$rows rows: the answers of all $(queries | wc -l) queries agree (old $(cat "$bin/old.commit"), new $(cat "$bin/new.commit") for $(cat "$bin/new.processor"), plain and coc, and Lean where it has the query)"
 else
     report > "$dir/table.md"
     cat "$dir/table.md"

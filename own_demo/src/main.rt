@@ -1,76 +1,124 @@
-//! Writes a column, reads it back, and reads broken files: each is refused with what is wrong.
+//! Writes a column of each atom type, reads it back, and reads broken files: each is refused with rel's text. With arguments:
+//! `read PATH TYPE NUL`, `copy PATH TYPE NUL OUT` and `csv CSV COLUMN PATH` for the files that rel wrote.
 
 use relk::blocks::Blocks;
-use relk::own::{self, Fail};
-use relk::sink::Sink;
+use relk::own::{self, Fail, Mapped, QT_I64};
+use relk::sink::{Enc, Sink};
 use std::time::Instant;
 
-const I64: u8 = 4;
+const DIR: &str = "/data/tmp/rtidx/own-demo";
 
 fn fail(what: &str, f: Fail) {
-    println!("{}: {:?}", what, f);
+    println!("{}: {}", what, f);
 }
 
-fn store(path: &str, v: &[i64]) -> bool {
-    let e = match Sink::new(v.len()) {
-        Ok(s) => match s.answer(&Blocks::<i64>::dense(v)) {
-            Ok(e) => e,
-            Err(_) => return false,
-        },
-        Err(_) => return false,
-    };
-    let c = e.coc();
-    match own::metadata(&c, v.len(), 8) {
-        Ok(m) => {
-            let parts: [&[u8]; 2] = [m.as_slice(), c.pack];
-            match own::write(path, 7, 2, v.len() as u64, &parts) {
-                Ok(()) => true,
-                Err(f) => {
-                    fail("write", f);
-                    false
-                }
-            }
+/// `v` as the kernels hold it; bit `i` of `nul` says that row `i` is null.
+fn encoded(v: &[i64], nul: &[u8]) -> Option<Enc> {
+    match Sink::new(v.len()) {
+        Ok(s) => s.answer_nul(&Blocks::<i64>::dense(v), nul).ok(),
+        Err(_) => None,
+    }
+}
+
+fn store(path: &str, t: u8, v: &[i64], nul: &[u8]) -> bool {
+    let e = match encoded(v, nul) {
+        Some(e) => e,
+        None => {
+            println!("{}: no column", path);
+            return false;
         }
+    };
+    match own::own_write(path, t, &e) {
+        Ok(()) => true,
         Err(f) => {
-            fail("metadata", f);
+            fail(path, f);
             false
         }
     }
 }
 
-fn read(what: &str, path: &str, want: &[i64]) {
-    match own::map_at(path, I64, false) {
-        Ok(m) => match m.coc() {
-            Ok(c) => {
-                if let Err(f) = own::check_ends(4, &c, false, path) {
-                    fail(what, f);
-                    return;
-                }
-                let mut bad = 0;
-                for i in 0..want.len() {
-                    if c.get(i) != want[i] {
-                        bad += 1;
+/// The rows of a column, one number for all of them, and how many are null.
+fn sum(m: &Mapped) -> String {
+    match m.coc() {
+        Ok(c) => {
+            let (mut sum, mut nulls) = (0i64, 0);
+            let mut x = [0i64; 1024];
+            for b in 0..c.meta.nblk {
+                let nb = (m.n - b * 1024).min(1024);
+                c.decode_blk(b, nb, &mut x);
+                for j in 0..nb {
+                    sum = sum.wrapping_mul(31).wrapping_add(x[j]);
+                    if c.meta.nul(b) && c.res(b, j) == 0 {
+                        nulls += 1;
                     }
                 }
-                println!("{}: {} rows, {} differ", what, m.n, bad);
             }
-            Err(_) => println!("{}: no column", what),
-        },
+            format!("ok {} rows, {} blocks, pack {} bytes, {} nulls, values {}", m.n, m.base.len(), m.pack.len(), nulls, sum)
+        }
+        Err(_) => String::from("no column"),
+    }
+}
+
+/// What the reader of a header and the reader of a column say of the file, as rel's rel_own.rs prints it.
+fn read(what: &str, path: &str, t: u8, nul: bool) {
+    match own::head_at(path) {
+        Ok((t, n)) => println!("{}: head {:?} {}", what, t, n),
+        Err(f) => println!("{}: head {}", what, f),
+    }
+    match own::map_at(path, t, nul) {
+        Ok(m) => println!("{}: {}", what, sum(&m)),
         Err(f) => fail(what, f),
     }
 }
 
-/// The good file with byte `at` set to `x`, then cut to `len` bytes.
-fn broken(what: &str, good: &[u8], at: usize, x: u8, len: usize) {
+/// The column `v` of the type `t` through a file and back.
+fn round(what: &str, t: u8, v: &[i64], nul: &[u8]) {
+    let path = format!("{}/{}@{}@{}", DIR, what, t, !nul.is_empty() as u8);
+    if !store(path.as_str(), t, v, nul) {
+        return;
+    }
+    read(what, path.as_str(), t, !nul.is_empty());
+    let m = match own::map_at(path.as_str(), t, !nul.is_empty()) {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    let c = match own::stored(4, m, what) {
+        Ok(c) => c,
+        Err(f) => {
+            fail(what, f);
+            return;
+        }
+    };
+    let c = c.coc();
+    let mut bad = 0;
+    for i in 0..v.len() {
+        let is_nul = i / 8 < nul.len() && nul[i / 8] >> (i % 8) & 1 == 1;
+        let read_nul = c.meta.nul(i / 1024) && c.res(i / 1024, i % 1024) == 0;
+        if is_nul != read_nul || (!is_nul && c.get(i) != v[i]) {
+            bad += 1;
+        }
+    }
+    println!("{}: {} rows, {} differ", what, c.meta.n, bad);
+}
+
+/// The file `good` with each byte `at` set to `x`, cut to `len` bytes, read at the type `t`.
+fn broken(what: &str, good: &[u8], edits: &[(usize, u8)], len: usize, t: u8, nul: bool) {
     let mut b = good.to_vec();
-    if at < b.len() {
+    for &(at, x) in edits {
         b[at] = x;
     }
     b.truncate(len);
-    match std::fs::write("/data/tmp/rtidx/own-demo/broken.col", b.as_slice()) {
-        Ok(()) => read(what, "/data/tmp/rtidx/own-demo/broken.col", &[]),
-        Err(e) => println!("{}: {:?}", what, e),
+    let path = format!("{}/{}@{}@{}", DIR, what, t, nul as u8);
+    match std::fs::write(path.as_str(), b.as_slice()) {
+        Ok(()) => read(what, path.as_str(), t, nul),
+        Err(e) => println!("{}: {}", what, e),
     }
+}
+
+fn bytes(what: &str, t: u8, v: &[i64], nul: &[u8]) -> Vec<u8> {
+    let path = format!("{}/{}@{}@{}", DIR, what, t, !nul.is_empty() as u8);
+    store(path.as_str(), t, v, nul);
+    std::fs::read(path.as_str()).unwrap()
 }
 
 /// What `Ends` and `Unwrapped` would cost a reader: the pass over the metadata that `check_coc` is, the whole read, and
@@ -80,7 +128,7 @@ fn costs(path: &str, n: usize) {
     for i in 0..n {
         v.push((i * 7919 % 1000) as i64 - 500);
     }
-    if !store(path, v.as_slice()) {
+    if !store(path, QT_I64, v.as_slice(), &[]) {
         return;
     }
     let bytes = match std::fs::read(path) {
@@ -109,7 +157,7 @@ fn costs(path: &str, n: usize) {
         }
         check = check.min(t.elapsed().as_nanos());
         let t = Instant::now();
-        let m = match own::map_at(path, I64, false) {
+        let m = match own::map_at(path, QT_I64, false) {
             Ok(m) => m,
             Err(f) => {
                 fail("read", f);
@@ -150,51 +198,164 @@ fn costs(path: &str, n: usize) {
     println!("{} rows, min of 7, us: check of the metadata {}, read {}, Ends over the data {}, check_ends on 1 thread {}, on 8 {}; {} wrong", n, check / 1000, read / 1000, ends / 1000, one / 1000, eight / 1000, wrong);
 }
 
+/// A write makes the directories its path lacks: removed first, or an earlier run's would answer for them.
+fn missing() {
+    let top = format!("{}/new", DIR);
+    if let Err(e) = std::fs::remove_dir_all(top.as_str()) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            println!("{}: {}", top, e);
+            std::process::exit(1);
+        }
+    }
+    let path = format!("{}/deeper/missing@4@0", top);
+    match own::own_write(path.as_str(), QT_I64, &encoded(&[7, 8, 9], &[]).unwrap()) {
+        Ok(()) => read("missing directories", path.as_str(), 4, false),
+        Err(f) => fail("missing directories", f),
+    }
+}
+
+/// Each refusal of `head`, `check` and `fit`: a file of one block, whose metadata is at byte 88 and whose pack is at 192.
+fn refusals() {
+    let good = bytes("good", QT_I64, &[5, 6], &[]);
+    let g = good.as_slice();
+    let all = g.len();
+    broken("short", g, &[], 8, 4, true);
+    broken("magic", g, &[(0, b'x')], all, 4, true);
+    broken("version", g, &[(8, 9)], all, 4, true);
+    broken("newer", g, &[(8, 11)], all, 4, true);
+    broken("kinds", g, &[(11, 1)], all, 4, true);
+    broken("kinds-0", g, &[(10, 0), (11, 1)], all, 4, true);
+    broken("kinds-255", g, &[(10, 255), (11, 255)], all, 4, true);
+    broken("atom", g, &[(9, 2)], all, 4, true);
+    broken("table", g, &[], 40, 4, true);
+    broken("align", g, &[(24, 81)], all, 4, true);
+    broken("reserved", g, &[(24, 72)], all, 4, true);
+    broken("reserved-1", g, &[(40, 160)], all, 4, true);
+    broken("outside", g, &[(33, 1)], all, 4, true);
+    broken("meta", g, &[(32, 64)], all, 4, true);
+    broken("lg", g, &[(136, 3)], all, 4, true);
+    broken("blocks", g, &[(17, 8)], all, 4, true);
+    broken("step", g, &[(145, 0)], all, 4, true);
+    broken("step-high", g, &[(152, 128)], all, 4, true);
+    broken("width", g, &[(144, 70)], all, 4, true);
+    broken("pack", g, &[(104, 8)], all, 4, true);
+    broken("general", g, &[], all, 12, true);
+    broken("code", g, &[], all, 0, true);
+    broken("layout", g, &[(16, 0)], all, 4, true);
+    broken("sumn", g, &[(128, 1)], all, 4, true);
+    broken("sumnul", g, &[(120, 1)], all, 4, true);
+    let u1 = bytes("u1-good", 0, &[0, 1], &[]);
+    broken("u1-step", u1.as_slice(), &[(145, 2)], u1.len(), 0, true);
+    let u1 = bytes("u1-wide", 0, &[0, 2], &[]);
+    broken("u1-block", u1.as_slice(), &[], u1.len(), 0, true);
+    let nul = bytes("null-good", QT_I64, &[2, 0, 1], &[2]);
+    broken("flagged", nul.as_slice(), &[], nul.len(), 4, false);
+    broken("null-none", nul.as_slice(), &[(16, 1)], nul.len(), 4, true);
+    let path = format!("{}/kind@4@1", DIR);
+    match own::write(path.as_str(), 7, 5, 3, &[]) {
+        Ok(()) => read("kind", path.as_str(), 4, true),
+        Err(f) => fail("kind", f),
+    }
+    let path = format!("{}/one@4@1", DIR);
+    match own::own_write_one(path.as_str(), 9) {
+        Ok(()) => read("one", path.as_str(), 4, true),
+        Err(f) => fail("one", f),
+    }
+    read("absent", format!("{}/none/absent@4@1", DIR).as_str(), 4, true);
+    read("directory", DIR, 4, true);
+    // what only the writer or only ours refuses
+    if let Err(f) = own::write(path.as_str(), 7, 2, 3, &[]) {
+        fail("write kinds", f);
+    }
+    if let Err(f) = own::own_write(path.as_str(), 12, &encoded(&[1], &[]).unwrap()) {
+        fail("write general", f);
+    }
+    let e = Enc { u: true, ..encoded(&[1], &[]).unwrap() };
+    if let Err(f) = own::own_write(path.as_str(), 4, &e) {
+        fail("write unsigned", f);
+    }
+    let path = format!("{}/ends@4@1", DIR);
+    broken("ends", g, &[(96, 7)], all, 4, true);
+    if let Err(f) = own::stored(1, own::map_at(path.as_str(), 4, true).unwrap(), "ends") {
+        fail("ends stored", f);
+    }
+}
+
+fn types() {
+    // each type's least and greatest word that is no null, by the bytes of an element
+    let kinds = [
+        ("u1", 0u8, 0i64, 1i64), ("u8", 1, -127, 127), ("i16", 2, -32767, 32767), ("i32", 3, -2147483647, 2147483647),
+        ("i64", 4, i64::MIN + 1, i64::MAX), ("f32", 5, -2147483647, 2147483647), ("f64", 6, i64::MIN + 1, i64::MAX), ("char", 7, 0, 127),
+        ("t8", 8, -127, 127), ("sym", 9, 0, 999999), ("date", 10, -2147483647, 2147483647), ("t11", 11, i64::MIN + 1, i64::MAX),
+    ];
+    for &(name, t, low, high) in &kinds {
+        let (mut v, mut nul) = (Vec::new(), vec![0u8; 625]);
+        for i in 0..5000usize {
+            let far = i % 1024 == 7;
+            v.push(if far { high } else if i % 1024 == 9 { low } else { (i as i64 * 7919 % 100).min(high) });
+            if i % 11 == 3 && i < 3072 {
+                nul[i / 8] |= 1 << (i % 8);
+            }
+        }
+        round(name, t, v.as_slice(), &[]);
+        round(format!("{}-null", name).as_str(), t, v.as_slice(), nul.as_slice());
+        round(format!("{}-empty", name).as_str(), t, &[], &[]);
+    }
+}
+
+fn copy(path: &str, t: u8, nul: bool, out: &str) -> Result<(), Fail> {
+    own::own_write(out, t, &own::stored(4, own::map_at(path, t, nul)?, path)?)
+}
+
+/// Column `k` of the rows after the first line of the text `csv` against the file `path`.
+fn csv(csv: &str, k: usize, path: &str) {
+    let text = std::fs::read_to_string(csv).unwrap();
+    let m = match own::map_at(path, QT_I64, false) {
+        Ok(m) => m,
+        Err(f) => return fail(path, f),
+    };
+    let c = match m.coc() {
+        Ok(c) => c,
+        Err(_) => return println!("{}: no column", path),
+    };
+    let (mut n, mut bad) = (0, 0);
+    for line in text.lines().skip(1) {
+        let want: i64 = line.split(',').nth(k).unwrap().parse().unwrap();
+        if n >= m.n || c.get(n) != want {
+            bad += 1;
+        }
+        n += 1;
+    }
+    println!("{}: {} rows, {} in the text, {} differ", path, m.n, n, bad);
+}
+
 fn main() {
-    let dir = "/data/tmp/rtidx/own-demo";
-    if let Err(e) = std::fs::create_dir_all(dir) {
-        println!("{:?}", e);
-        return;
-    }
-    let n = 100000;
-    let mut v = Vec::new();
-    for i in 0..n {
-        v.push((i * 7919 % 1000) as i64 - 500);
-    }
-    let path = "/data/tmp/rtidx/own-demo/a.col";
-    if !store(path, v.as_slice()) {
-        return;
-    }
-    read("round trip", path, v.as_slice());
-    match own::head_at(path) {
-        Ok((t, k)) => println!("head: type {:?}, {} rows", t, k),
-        Err(f) => fail("head", f),
-    }
-    let good = match std::fs::read(path) {
-        Ok(g) => g,
-        Err(e) => {
-            println!("{:?}", e);
+    let args: Vec<String> = std::env::args().collect();
+    let arg = |i: usize| args[i].as_str();
+    match args.len() {
+        5 if arg(1) == "read" => return read(arg(2), arg(2), arg(3).parse().unwrap(), arg(4) == "1"),
+        5 if arg(1) == "csv" => return csv(arg(2), arg(3).parse().unwrap(), arg(4)),
+        6 if arg(1) == "copy" => {
+            if let Err(f) = copy(arg(2), arg(3).parse().unwrap(), arg(4) == "1", arg(5)) {
+                fail(arg(2), f);
+                std::process::exit(1);
+            }
             return;
         }
-    };
-    let all = good.len();
-    broken("short", good.as_slice(), all, 0, 10);
-    broken("magic", good.as_slice(), 0, b'x', all);
-    broken("version", good.as_slice(), 8, 3, all);
-    broken("type", good.as_slice(), 9, 1, all);
-    broken("kind", good.as_slice(), 10, 9, all);
-    broken("count", good.as_slice(), 19, 1, all);
-    broken("offset", good.as_slice(), 24, 7, all);
-    broken("length", good.as_slice(), 36, 1, all);
-    broken("truncated", good.as_slice(), all, 0, all / 2);
-    read("no file", "/data/tmp/rtidx/own-demo/absent.col", &[]);
-    broken("lg", good.as_slice(), 88 + 98 * 32 + 16, 3, all);
-    broken("width", good.as_slice(), 88 + 98 * 32 + 24, 70, all);
-    broken("pack offset", good.as_slice(), 88 + 98 * 16 + 3, 255, all);
-    broken("maxv", good.as_slice(), 88 + 98 * 8 + 8 * 3, 1, all);
-    broken("base", good.as_slice(), 88 + 8 * 5 + 1, 255, all);
-    broken("sumn", good.as_slice(), 88 + 98 * 32 + 8, 1, all);
+        1 => {}
+        _ => {
+            eprintln!("own_demo [read PATH TYPE NUL | copy PATH TYPE NUL OUT | csv CSV COLUMN PATH]");
+            std::process::exit(2);
+        }
+    }
+    if let Err(e) = std::fs::create_dir_all(DIR) {
+        println!("{}: {}", DIR, e);
+        std::process::exit(1);
+    }
+    types();
+    missing();
+    refusals();
     for n in [1000000, 10000000] {
-        costs("/data/tmp/rtidx/own-demo/big.col", n);
+        costs(format!("{}/big@4@0", DIR).as_str(), n);
     }
 }
