@@ -1,0 +1,189 @@
+//! The Frame of Reference encoder, and the whole column's decode.
+
+use core::simd::i64x8;
+use core::simd::cmp::SimdOrd;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+use crate::{BLK, DEFAULT_LG};
+use crate::bits::width_for;
+use crate::old_coc::{Coc, Meta};
+ghost { from native.List use get_elem? };
+ghost { from std.Option use some };
+
+/// One block's metadata.
+#[derive(Clone, Copy)]
+pub struct EncMeta {
+    pub base: i64,
+    pub maxv: i64,
+    pub width: u8,
+    pub bsum: i64,
+}
+
+/// Bits on their way to `dst`: the low `count` of `held`, below 64, belong at byte `at`.
+#[derive(Clone, Copy)]
+struct Held {
+    held: u64,
+    count: u32,
+    at: usize,
+}
+
+/// Puts the `w` bits of `r` after those before.
+#[inline(always)]
+fn put(dst: &mut [u8], h: Held, r: u64, w: u32) -> Held
+    requires held { h.held < 2 ^ h.count }
+    requires count { h.count < 64 }
+    requires width { w ≤ 64 }
+    requires r { r < 2 ^ w }
+    requires aligned { h.at % 8 ≡ 0 }
+    requires room { 64 ≤ h.count + w → h.at + 8 ≤ length dst.old }
+    ensures sum { specs.written dst.new result.at result.held ≡ specs.written dst.old h.at h.held + 2 ^ (8 * h.at + h.count) * r }
+    ensures place { 8 * result.at + result.count ≡ 8 * h.at + h.count + w }
+    ensures next { (result.at % 8 ≡ 0) × (result.held < 2 ^ result.count) × (result.count < 64) × (length dst.new ≡ length dst.old) }
+{
+    let held = h.held | r << h.count;
+    let count = h.count + w;
+    if count < 64 {
+        return Held { held, count, at: h.at };
+    }
+    *chunk_at_mut(dst, h.at) = held.to_le_bytes();
+    Held { held: r >> 1 >> (63 - h.count), count: count - 64, at: h.at + 8 }
+}
+
+/// `v - base`, wrapping.
+#[inline(always)]
+pub fn less(v: i64, base: i64) -> u64
+    requires { base ≤ℤ v }
+    ensures { result ≡ specs.residual base v }
+{
+    v.cast_unsigned().wrapping_sub(base.cast_unsigned())
+}
+
+/// The elements of `src` minus `base` into `dst` at `w` bits.
+#[inline(never)]
+pub fn pack_block(dst: &mut [u8], src: &[i64], base: i64, w: u8)
+    requires width { w ≤ 64 }
+    requires rows { length src.now ≤ 1024 }
+    requires over { specs.Over w base src.now }
+    requires room { 128 * w ≤ length dst.old }
+    ensures packed { specs.Packed dst.new w base src.now }
+    ensures length { length dst.new ≡ length dst.old }
+{
+    if w == 0 {
+        return;
+    }
+    let w = w as u32;
+    let mut h = Held { held: 0, count: 0, at: 0 };
+    let mut i = 0;
+    if w <= 16 {
+        while i + 4 <= src.len() {
+            let r = less(src[i], base)
+                | less(src[i + 1], base) << w
+                | less(src[i + 2], base) << (2 * w)
+                | less(src[i + 3], base) << (3 * w);
+            h = put(dst, h, r, 4 * w);
+            i += 4;
+        }
+    } else if w <= 32 {
+        while i + 2 <= src.len() {
+            h = put(dst, h, less(src[i], base) | less(src[i + 1], base) << w, 2 * w);
+            i += 2;
+        }
+    }
+    while i < src.len() {
+        h = put(dst, h, less(src[i], base), w);
+        i += 1;
+    }
+    if h.count > 0 {
+        *chunk_at_mut(dst, h.at) = h.held.to_le_bytes();
+    }
+}
+
+/// The base is the minimum, the width the bit length of `max - min`, and `bsum` the wrapping sum of every element.
+pub fn encode_meta_blk(x: &[i64]) -> EncMeta
+    requires { 0 < length x.now }
+    ensures over { specs.Over result.width result.base x.now }
+    ensures under { (j : ℕ) (v : ℤ) → get_elem? x.now j ≡ some v → v ≤ℤ result.maxv }
+    ensures width { result.width ≤ 64 }
+{
+    let first = i64x8::splat(x[0]);
+    let (mut mns, mut mxs, mut ss) = (first, first, i64x8::splat(0));
+    let mut i = 0;
+    while i + 8 <= x.len() {
+        let v = i64x8::from_array(copy_chunk_at(x, i));
+        mns = mns.simd_min(v);
+        mxs = mxs.simd_max(v);
+        ss = ss + v;
+        i += 8;
+    }
+    let (mns, mxs, ss) = (mns.to_array(), mxs.to_array(), ss.to_array());
+    let (mut mn, mut mx, mut s) = (mns[0], mxs[0], ss[0]);
+    let mut k = 1;
+    while k < 8 {
+        mn = mn.min(mns[k]);
+        mx = mx.max(mxs[k]);
+        s = s.wrapping_add(ss[k]);
+        k += 1;
+    }
+    while i < x.len() {
+        mn = mn.min(x[i]);
+        mx = mx.max(x[i]);
+        s = s.wrapping_add(x[i]);
+        i += 1;
+    }
+    EncMeta { base: mn, maxv: mx, width: width_for(mx.abs_diff(mn)), bsum: s }
+}
+
+pub fn encode(x: &[i64]) -> Coc
+    ensures whole { specs.Whole result.meta.base result.meta.off result.meta.width result.pack result.meta.n }
+    ensures elems { specs.Elems result.meta.base result.meta.off result.meta.width result.pack result.meta.n x.now }
+{
+    let mut meta = Meta {
+        base: Vec::new(),
+        maxv: Vec::new(),
+        off: Vec::new(),
+        bsum: Vec::new(),
+        width: Vec::new(),
+        lg: DEFAULT_LG,
+        n: x.len(),
+    };
+    let mut pack = Vec::new();
+    let mut rest = x;
+    while rest.len() > 0 {
+        let (src, more) = rest.split_at(rest.len().min(BLK));
+        rest = more;
+        let m = encode_meta_blk(src);
+        let at = pack.len();
+        meta.base.push(m.base);
+        meta.maxv.push(m.maxv);
+        meta.off.push(at as u64);
+        meta.bsum.push(m.bsum);
+        meta.width.push(m.width);
+        pack.resize_with_copies(at + 128 * m.width as usize, 0);
+        pack_block(pack.as_mut_slice().split_at_mut(at).1, src, m.base, m.width);
+    }
+    let end = pack.len();
+    pack.resize_with_copies(end + 8, 0);
+    Coc { meta, pack }
+}
+
+/// The whole column into `out`, which is `n` long.
+pub fn decode(c: &Coc, out: &mut [i64])
+    requires whole { specs.Whole c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack c.now.meta.n }
+    requires n { length out.old ≡ c.now.meta.n }
+    ensures { specs.Elems c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack c.now.meta.n out.new }
+{
+    let mut b = 0;
+    while BLK * b < out.len() {
+        let at = BLK * b;
+        let nb = (out.len() - at).min(BLK);
+        c.decode_blk(b, nb, out.split_at_mut(at).1);
+        b += 1;
+    }
+}
+
+/// Decoding what `encode` made of `x` gives `x` back.
+pub fn round(x: &[i64], out: &mut [i64])
+    requires { length out.old ≡ length x.now }
+    ensures { out.new ≡ x.now }
+{
+    decode(&encode(x), out)
+}
