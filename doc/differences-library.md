@@ -26,6 +26,11 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | Prelude.iasc_count, Prog.gradeAscCol                             | Decided (dom c)                            |
 | Paragraph.paraDom                                                | Decided (dom ok)                           |
 | Lang.orderedDef_iff, orderedCata (AopA6_6b_SortConcrete)         | Decided Q                                  |
+| Lang.PF.alphaDen_mu                                              | Decided (α ° ≫ φ (μ …))                    |
+| Lang.forest_ind, forest_unfold                                   | flat A, K deterministic, K and S listed    |
+| Prog.scanFold_iff                                                | dom ⦇ e │ f ⦈ʳ ≡ 𝟙                         |
+| Prog.firstGt_iff, RemoveDup.least_dom                            | Decided R                                  |
+| Lang.safeG, safeComp (ours at any sum Sm)                        | Decided (dom Sm)                           |
 | Lang.partySet_sem, forest_inv, forest_ofSet and the under_* laws | Decided B                                  |
 
 ## Weaker in one hypothesis, stronger in another
@@ -41,6 +46,7 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 |---------------------------------------------|---------------------------------------------------|
 | Prog.geqTrans, geqAntisym, geqTotal         | at every object, not only long                    |
 | Detab.succRange, Prelude.maxMono, maxMonoGe | no lower bound on the range: long has no null     |
+| Lang.lamCompEstContext                      | does not ask that Λ is entire                     |
 | Prelude.maxIdem                             | no range at all                                   |
 | Prelude.iasc_simple, iasc_inj, iasc_key     | no simple column and no bound on its domain asked |
 | Obj.fin_of_flat                             | the list is given, not only known to exist        |
