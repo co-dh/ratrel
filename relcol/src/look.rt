@@ -282,8 +282,48 @@ fn parted(at: &[usize], vals: &[i64], least: i64, most: i64) -> Option<Vec<usize
     Some(st)
 }
 
-fn rows(order: &Places, st: &[usize], least: i64, most: i64, xs: &[i64]) -> (Vec<usize>, Places)
+/// The rows of the keys `xs` after those of the keys before them.
+fn probe(ends: &mut Vec<usize>, out: &mut Places, order: &Places, st: &[usize], least: i64, most: i64, xs: &[i64])
     requires table { (ks : List ℤ) × specs.Table ks order.now st.now least most }
+    requires small { length order.now < 9223372036854775808 }
+    ensures {
+        (ks : List ℤ) → specs.Table ks order.now st.now least most → (all : List ℤ) (lo : ℕ)
+          → ((j : ℕ) → j < length xs.now → specs.num all (lo + j) ≡ specs.num xs.now j)
+          → specs.Looked ks all ends.old out.old lo → specs.Looked ks all ends.new out.new (lo + length xs.now)
+    }
+{
+    let mut i = 0;
+    while i < xs.len() {
+        let (a, b) = place(st, least, most, xs[i]);
+        taken(out, order, a, b);
+        ends.push(out.len());
+        i += 1;
+    }
+}
+
+/// The rows of one key, `count` times, after those of the keys before it.
+fn again(ends: &mut Vec<usize>, out: &mut Places, order: &Places, st: &[usize], least: i64, most: i64, x: i64, count: usize)
+    requires table { (ks : List ℤ) × specs.Table ks order.now st.now least most }
+    requires small { length order.now < 9223372036854775808 }
+    ensures {
+        (ks : List ℤ) → specs.Table ks order.now st.now least most → (all : List ℤ) (lo : ℕ)
+          → ((j : ℕ) → j < count → specs.num all (lo + j) ≡ x)
+          → specs.Looked ks all ends.old out.old lo → specs.Looked ks all ends.new out.new (lo + count)
+    }
+{
+    let (a, b) = place(st, least, most, x);
+    let mut i = 0;
+    while i < count {
+        taken(out, order, a, b);
+        ends.push(out.len());
+        i += 1;
+    }
+}
+
+/// The keys are read a block at a time, so that they stay in the near cache; a block of one key is looked up once.
+fn rows(order: &Places, st: &[usize], least: i64, most: i64, xs: &Stored) -> (Vec<usize>, Places)
+    requires table { (ks : List ℤ) × specs.Table ks order.now st.now least most }
+    requires long { length xs.now < 9223372036854775808 }
     requires small { length order.now < 9223372036854775808 }
     ensures {
         (ks : List ℤ) → specs.Table ks order.now st.now least most → specs.Looked ks xs.now result.0 result.1 (length xs.now)
@@ -292,12 +332,18 @@ fn rows(order: &Places, st: &[usize], least: i64, most: i64, xs: &[i64]) -> (Vec
     let mut ends = Vec::with_capacity(xs.len() + 1);
     let mut out = Places::Span(0, 0);
     ends.push(0);
-    let mut i = 0;
-    while i < xs.len() {
-        let (a, b) = place(st, least, most, xs[i]);
-        taken(&mut out, order, a, b);
-        ends.push(out.len());
-        i += 1;
+    let xs = xs.blocks();
+    let mut room = Scr::<i64>::new();
+    let buf = room.uninit(xs.g.blk());
+    let mut b = 0;
+    while b < xs.g.nblk() {
+        let nb = xs.g.span(b).1;
+        if let Some(x) = level(&xs, b) {
+            again(&mut ends, &mut out, order, st, least, most, x, nb);
+        } else {
+            probe(&mut ends, &mut out, order, st, least, most, xs.view(b, buf));
+        }
+        b += 1;
     }
     (ends, out)
 }
@@ -328,24 +374,25 @@ impl By for Single<'_> {
 }
 
 /// The rows in the table of the places below `n`, each of which is its own key.
-fn among(n: usize, xs: &Nums) -> (Runs, Places)
+fn among(n: usize, xs: &Nums, threads: u32) -> (Runs, Places)
     requires { (n < 9223372036854775808) × (length xs.now < 9223372036854775808) }
     ensures { specs.Looked (specs.positions n) xs.now result.0 result.1 (length xs.now) }
+    total_if { 2 < this-call.lock_limit }
 {
     if let Nums::Stored(Stored::Pos(m)) = xs {
         if *m <= n {
             return (steps(*m), Places::Span(0, *m));
         }
     }
-    let xs = xs.stored();
+    let xs = xs.stored(threads);
     let p = Arc::new(Picks::all(xs.len()));
     let low = compared(true, &xs, Some(n as i64), &xs, &p);
     let r = Arc::new(compared(false, &xs, Some(0), &xs, &low));
     if r.full() {
         return (steps(xs.len()), Places::Of(xs));
     }
-    let out = picks::taken(&Nums::Stored(xs), &p, &r);
-    (Runs::Picked { p, r }, Places::Of(out.stored()))
+    let out = picks::taken(&Nums::Stored(xs), &p, &r, threads);
+    (Runs::Picked { p, r }, Places::Of(out.stored(threads)))
 }
 
 /// The starts are cheaper than a search while they are about as many as the rows.
@@ -408,21 +455,23 @@ fn tabled(ks: &Stored, rows: usize) -> Option<(Places, Vec<usize>, i64, i64)>
 }
 
 /// For each key of `xs`, the rows of `ks` that have it, in order. None where the keys of `ks` lie too far apart.
-pub fn look(ks: &Nums, xs: &Nums) -> Option<(Runs, Places)>
+pub fn look(ks: &Nums, xs: &Nums, threads: u32) -> Option<(Runs, Places)>
     requires { length ks.now + length xs.now < 9223372036854775808 }
     ensures { (at : List ℕ × List ℕ) → result ≡ Some at → specs.Looked ks.now xs.now at.0 at.1 (length xs.now) }
+    total_if { 2 < this-call.lock_limit }
 {
     if let Nums::Stored(Stored::Pos(n)) = ks {
-        return Some(among(*n, xs));
+        return Some(among(*n, xs, threads));
     }
     if ks.len() == 0 {
         return Some((Runs::of(vec![0; xs.len() + 1]), Places::Span(0, 0)));
     }
     let all = ks.len() + xs.len();
-    let (order, st, least, most) = tabled(&ks.stored(), all)?;
-    if let Some(ix) = through(&xs.stored(), Single { order: &order, st: &st, least, most }) {
+    let (order, st, least, most) = tabled(&ks.stored(threads), all)?;
+    let xs = xs.stored(threads);
+    if let Some(ix) = through(&xs, Single { order: &order, st: &st, least, most }, threads) {
         return Some((steps(xs.len()), Places::Of(ix)));
     }
-    let (ends, out) = rows(&order, &st, least, most, &xs.whole());
+    let (ends, out) = rows(&order, &st, least, most, &xs);
     Some((Runs::of(ends), out))
 }
