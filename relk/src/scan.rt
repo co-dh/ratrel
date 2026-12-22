@@ -1374,6 +1374,32 @@ fn mark(g: &mut Seg, k: usize, x: u64)
     g[k >> 6] |= x << (k & 63);
 }
 
+/// `Col::nuls` of each of `cs`, `nb` words a column.
+fn nul_cols(cs: &[Col], lo: usize, nb: usize, out: &mut [u64])
+    requires reads { specs.All (λ c. specs.Reads c (lo + nb)) cs.now }
+    requires room { length out.old ≡ length cs.now * nb }
+    ensures { out.new ≡ specs.laid (map specs.flagsOf cs.now) lo nb }
+{
+    for k in 0..cs.len() {
+        cs[k].nuls(lo, &mut out[k * nb..k * nb + nb]);
+    }
+}
+
+/// Sets bit `lo + i` of a bitmap where `v[i]` is not 0.
+fn put_bits(lo: usize, v: &[u64], bits: &mut [u8])
+    requires room { lo + length v.now ≤ 8 * length bits.old }
+    requires fits { lo + length v.now < 2 ^ 64 }
+    ensures length { length bits.new ≡ length bits.old }
+    ensures bits {
+        (j : ℕ) → specs.bitIn bits.new j
+          ≡ (specs.bitIn bits.old j || (leb lo j && not (eqb (specs.nth 0 v.now (j - lo)) 0)))
+    }
+{
+    for i in 0..v.len() {
+        if v[i] != 0 { bits[(lo + i) >> 3] |= 1 << ((lo + i) & 7); }
+    }
+}
+
 /// Whether bit `k` is the only one set.
 fn alone(g: &Seg, k: usize) -> bool
     requires row { k < 1024 }
@@ -2248,6 +2274,70 @@ impl<'a> Scan<'a> {
         ensures { result ≡ specs.nextOf self.now.rev (length self.now.seg_cls) b }
     {
         if self.rev { b.checked_sub(1) } else if b + 1 < self.seg_cls.len() { Some(b + 1) } else { None }
+    }
+
+    /// Whether a column that the scan reads may have a null row.
+    fn any_nul(&self) -> bool
+        ensures { result ≡ false → specs.NoNulls self.now }
+    {
+        if self.seed.has_nul() { return true }
+        for x in self.xs.iter() {
+            if x.has_nul() { return true }
+        }
+        false
+    }
+
+    /// `block` on the null flags: rows `lo .. lo + out.len()` of them folded by `fo` from `c`.
+    fn nul_blk(&self, fo: u8, lo: usize, c: u64, out: &mut [u64])
+        requires meant { specs.meant fo ≡ true }
+        requires ready { specs.Foldable self.now }
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires at { lo % 1024 ≡ 0 }
+        requires block { (0 < length out.old) × (length out.old ≤ 1024) × (lo + length out.old ≤ self.now.n) }
+        requires rows { length out.old ≡ specs.blockRows self.now.n (lo / 1024) }
+        ensures { out.new ≡ specs.kscanIn self.now.rev fo c (specs.span (specs.nulRow self.now) lo (length out.old)) }
+    {
+        let nb = out.len();
+        let b = lo >> DEFAULT_LG;
+        let cls = self.seg_cls[b].0;
+        let g = match cls { SegCls::Mixed => self.seg_bits(b, lo, nb), _ => [0; 16] };
+        let mut ss = Scr::<u64>::new();
+        let sd = ss.uninit(nb);
+        self.seed.nuls(lo, sd);
+        match self.xs {
+            [] => fold_none(self.rev, cls, &g, sd, c, out),
+            [x0, rest @ ..] => {
+                x0.nuls(lo, out);
+                let mut sr = Scr::<u64, 0>::new();
+                let xr = sr.uninit(rest.len() * nb);
+                nul_cols(rest, lo, nb, xr);
+                fold_many::<CAST>(fo, self.rev, cls, &g, sd, xr, rest.len(), c, out)
+            }
+        }
+    }
+
+    /// The answer's null bitmap (`Sink::write_nul`'s): the columns' null flags folded as their words are, by
+    /// `nul_fold`'s op or `first`, so a carried row keeps the flag of the row it carries. Empty where no column may hold a flag.
+    fn nul_bits(&self) -> Vec<u8>
+        requires ready { specs.Foldable self.now }
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        ensures length { (result ≡ []) ⊎ (length result ≡ specs.ceil self.now.n 3) }
+        ensures bits { (i : ℕ) → i < self.now.n → specs.bitIn result i ≡ specs.answersNul self.now i }
+    {
+        if !self.any_nul() { return Vec::new() }
+        let fo = match nul_fold(self.op) { Some((o, _)) => o, None => 18 };
+        let mut bits = vec![0u8; self.n.div_ceil(8)];
+        let mut st = Scr::<u64>::new();
+        let tmp = st.uninit(self.n.min(BLK));
+        let mut c = 0;
+        for j in 0..self.seg_cls.len() {
+            let (lo, nb) = Grid { n: self.n, lg: DEFAULT_LG }.span(self.at(j));
+            let v = &mut tmp[..nb];
+            self.nul_blk(fo, lo, c, v);
+            c = v[if self.rev { 0 } else { nb - 1 }];
+            put_bits(lo, v, &mut bits);
+        }
+        bits
     }
 
     /// Block `b`'s last row in the fold's order from `c`, where the next block's row continues it (`None` where `seg`
