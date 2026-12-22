@@ -8,7 +8,7 @@ ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ 
 ghost { from RattleIntegers.Integer use pos };
 ghost { from native.List use get_or };
 ghost { from std.List use ◌++◌ };
-ghost { from std.Bool use true };
+ghost { from std.Bool use false, true };
 
 /// The rows of `List` are lists: row `i` has the members from `ends[i]` to `ends[i + 1]`.
 #[derive(Drop)]
@@ -18,6 +18,8 @@ pub enum Col {
     Long(Vec<i64>),
     Pair(Box<Col>, Box<Col>),
     List(Vec<usize>, Box<Col>),
+    /// Rows of two shapes: row `i` is the second column's at the place `ix[i]` where `side[i]`, or else the first one's.
+    Mixed(Vec<bool>, Vec<usize>, Box<Col>, Box<Col>),
 }
 
 impl Model for Col {
@@ -26,6 +28,7 @@ impl Model for Col {
     ghost Long = { specs.long };
     ghost Pair = { specs.pair };
     ghost List = { specs.list };
+    ghost Mixed = { specs.mixed };
 }
 
 pub fn size(c: &Col) -> usize
@@ -37,6 +40,7 @@ pub fn size(c: &Col) -> usize
         Col::Long(xs) => xs.len(),
         Col::Pair(a, _) => size(a),
         Col::List(ends, _) => ends.len() - 1,
+        Col::Mixed(side, _, _, _) => side.len(),
     }
 }
 
@@ -69,6 +73,33 @@ pub fn spans(ends: &[usize], ix: &[usize]) -> (Vec<usize>, Vec<usize>)
     (new, at)
 }
 
+/// The members of `xs` at these places.
+fn picked<T: Copy>(xs: &[T], ix: &[usize]) -> Vec<T>
+    requires { (p : ℕ) → p < length ix.now → get_or ix.now p 0 < length xs.now }
+    ensures { (length result ≡ length ix.now) × ((d : T) (p : ℕ) → p < length ix.now → get_or result p d ≡ get_or xs.now (get_or ix.now p 0) d) }
+{
+    let mut out = Vec::with_capacity(ix.len());
+    let mut p = 0;
+    while p < ix.len() {
+        out.push(xs[ix[p]]);
+        p += 1;
+    }
+    out
+}
+
+fn all(side: &[bool], b: bool) -> bool
+    ensures { result ≡ true → (i : ℕ) → i < length side.now → get_or side.now i false ≡ b }
+{
+    let mut i = 0;
+    while i < side.len() {
+        if side[i] != b {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// The rows of `c` at these positions.
 pub fn gather(c: &Col, ix: &[usize]) -> Col
     requires fine { specs.Fine c.now }
@@ -88,6 +119,18 @@ pub fn gather(c: &Col, ix: &[usize]) -> Col
             let (new, at) = spans(ends, ix);
             Col::List(new, Box::new(gather(m, &at)))
         }
+        Col::Mixed(side, places, a, b) => {
+            let s = picked(side, ix);
+            let at = picked(places, ix);
+            // Rows of one shape go back to a plain column, which the other nodes take.
+            if all(&s, false) {
+                return gather(a, &at);
+            }
+            if all(&s, true) {
+                return gather(b, &at);
+            }
+            Col::Mixed(s, at, Box::new(copy(a)), Box::new(copy(b)))
+        }
     }
 }
 
@@ -99,23 +142,37 @@ pub fn copy(c: &Col) -> Col
         Col::Long(xs) => Col::Long(xs.to_vec()),
         Col::Pair(a, b) => Col::Pair(Box::new(copy(a)), Box::new(copy(b))),
         Col::List(ends, m) => Col::List(ends.to_vec(), Box::new(copy(m))),
+        Col::Mixed(side, ix, a, b) => Col::Mixed(side.to_vec(), ix.to_vec(), Box::new(copy(a)), Box::new(copy(b))),
     }
 }
 
-/// The rows of `a`, then those of `b`. None for lists and for columns of two shapes.
-pub fn append(a: &Col, b: &Col) -> Option<Col>
+/// The rows of `a`, then those of `b`, whatever the shapes.
+fn beside(a: &Col, b: &Col) -> Col
     requires { specs.Fine a.now × specs.Fine b.now × (specs.size a.now + specs.size b.now < 9223372036854775808) }
-    ensures { (c : specs.Col) → result ≡ Some c → specs.Appended a.now b.now c }
+    ensures { specs.Appended a.now b.now result }
+{
+    let mut side = vec![false; size(a)];
+    side.extend_from_slice(&vec![true; size(b)]);
+    let mut ix = Vec::with_capacity(side.len());
+    extend(&mut ix, 0, size(a));
+    extend(&mut ix, 0, size(b));
+    Col::Mixed(side, ix, Box::new(copy(a)), Box::new(copy(b)))
+}
+
+/// The rows of `a`, then those of `b`.
+pub fn append(a: &Col, b: &Col) -> Col
+    requires { specs.Fine a.now × specs.Fine b.now × (specs.size a.now + specs.size b.now < 9223372036854775808) }
+    ensures { specs.Appended a.now b.now result }
 {
     match (a, b) {
-        (Col::One(m), Col::One(n)) => Some(Col::One(*m + *n)),
+        (Col::One(m), Col::One(n)) => Col::One(*m + *n),
         (Col::Long(xs), Col::Long(ys)) => {
             let mut out = Vec::with_capacity(xs.len() + ys.len());
             out.extend_from_slice(xs);
             out.extend_from_slice(ys);
-            Some(Col::Long(out))
+            Col::Long(out)
         }
-        (Col::Pair(a, b), Col::Pair(c, d)) => Some(Col::Pair(Box::new(append(a, c)?), Box::new(append(b, d)?))),
-        _ => None,
+        (Col::Pair(a, b), Col::Pair(c, d)) => Col::Pair(Box::new(append(a, c)), Box::new(append(b, d))),
+        _ => beside(a, b),
     }
 }
