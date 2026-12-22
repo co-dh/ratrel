@@ -9,7 +9,7 @@ use crate::blocks::{Blocks, Grid, Src};
 use crate::cocops::{EQ, GE, GT, LE, LT, NE};
 use crate::codec::{blk_cmp, mask_blk};
 use crate::coc::Coc;
-use crate::enc::Producer;
+use crate::enc::{Producer, ScaledBlock, movable, shiftable};
 use crate::pod::{Elt, Scr};
 use crate::pool::{self, Fill};
 use crate::sink::{Enc, Sink, SinkErr};
@@ -2592,6 +2592,8 @@ struct ScanProd<'a, 'b> {
     step: u64,
     /// block `b` has no metadata-only answer (`Scan::varies`), so every probe declines it at one read
     varies: &'b [bool],
+    /// the answer is written at the widths of the operands' envelopes (`bound`)
+    env: bool,
     ghost ready: { specs.Foldable r.now },
     ghost written: { specs.ScanWritten r.now },
     ghost small: { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) (r.now.seed ∷ r.now.xs.now) },
@@ -2600,6 +2602,10 @@ struct ScanProd<'a, 'b> {
     ghost prepared: { post_divisors.now ≡ specs.preparedAll post.now },
     ghost cuts: { (low ≡ 1) ⊎ (low ≡ 2 ^ 64 - 1) },
     ghost steps: { 0 < step },
+    // `x * y` with every row a segment, no chain, and no cut
+    ghost product: {
+        env ≡ true → (r.now.op ≡ 2) × (r.now.seg ≡ None) × (r.now.pre.now ≡ []) × (post.now ≡ []) × (low ≡ 2 ^ 64 - 1)
+    },
 }
 
 impl ScanProd<'_, '_> {
@@ -2634,7 +2640,7 @@ impl ScanProd<'_, '_> {
     /// The one number of block `b` where the ends of operand `i` meet through the whole map.
     fn point(&self, i: usize, b: usize) -> Option<u64>
         requires { b * 1024 < self.now.r.now.n }
-        ensures { (v : _) → result ≡ Some v → specs.Pointed self.now.r.now b self.now.post.now v }
+        ensures { (v : _) → result ≡ Some v → specs.Pointed self.now.r.now b self.now.post.now (λ _. v) }
     {
         let Some((_, s)) = self.r.block_span(i, b, self.post) else { return None };
         if s.lo == s.hi { Some(s.lo.cast_unsigned()) } else { None }
@@ -2661,6 +2667,46 @@ impl ScanProd<'_, '_> {
             None => None,
         }
     }
+
+    /// Whether block `b`'s answers may be a map of a column's own words.
+    fn whole(&self, b: usize) -> bool
+        ensures { result ≡ true → self.now.low ≡ 2 ^ 64 - 1 }
+    {
+        self.low == u64::MAX && !self.has_nul && !(b < self.varies.len() && self.varies[b])
+    }
+
+    /// Block `b` as operand `i`'s, each word more by a number, where it may be moved as it stands.
+    fn shift_of(&self, i: usize, b: usize) -> Option<(Coc<'_>, usize, i64)>
+        requires whole { self.now.low ≡ 2 ^ 64 - 1 }
+        requires block { b * 1024 < self.now.r.now.n }
+        ensures {
+            (c : _) (pb : ℕ) (delta : ℤ) → result ≡ Some (c, pb, delta)
+              → specs.Moved c pb delta
+                  (specs.words (signed 64) (specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
+                × specs.OnStep false self.now.step [] (b * 1024)
+                    (specs.words (signed 64) (specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
+        }
+    {
+        let Some((col, s)) = self.r.block_span(i, b, self.post) else { return None };
+        let Some((c, d)) = self.r.shift_of(col, s) else { return None };
+        if c.meta.step == self.step && shiftable::<u64>(&c, b, b, self.r.n, d) { Some((c, b, d)) } else { None }
+    }
+
+    /// Block `b` as operand `i`'s, each word times a number and more by another; 0 is `konst`'s and 1 `shift`'s.
+    fn scale_of(&self, i: usize, b: usize) -> Option<ScaledBlock<'_>>
+        requires whole { self.now.low ≡ 2 ^ 64 - 1 }
+        requires block { b * 1024 < self.now.r.now.n }
+        ensures {
+            (s : _) → result ≡ Some s
+              → specs.ScaledTo s b
+                  (specs.words (signed 64) (specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
+        }
+    {
+        let Some((col, s)) = self.r.block_span(i, b, self.post) else { return None };
+        let Some((src, c, d)) = self.r.aff_of(col, s) else { return None };
+        if c == 0 || c == 1 || !movable::<u64>(&src, b, b, self.r.n) { return None }
+        Some(ScaledBlock { src, c, d, min: s.lo, max: s.hi })
+    }
 }
 
 impl Producer<u64> for ScanProd<'_, '_> {
@@ -2675,8 +2721,36 @@ impl Producer<u64> for ScanProd<'_, '_> {
         if self.rows(b, lo, &mut buf[..nb]) { Some(&buf[..nb]) } else { None }
     }
 
+    fn shift<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize, i64)> {
+        if !self.whole(b) { return None }
+        match self.shift_of(0, b) {
+            Some(m) => Some(m),
+            None => self.shift_of(1, b),
+        }
+    }
+
+    // The writer asks at step 1 alone. The crate also asks whether the block sums are the column's own rows': here they always are.
+    fn scale<'s>(&'s self, b: usize) -> Option<ScaledBlock<'s>> {
+        if self.step != 1 || !self.whole(b) { return None }
+        match self.scale_of(0, b) {
+            Some(s) => Some(s),
+            None => self.scale_of(1, b),
+        }
+    }
+
     fn konst(&self, b: usize) -> Option<u64> {
         self.word(b)
+    }
+
+    /// The product's envelope from the operands' block ends: the least and the greatest of the four corner products, none where
+    /// one overflows `i64` (then the whole answer is written exactly).
+    fn bound(&self, b: usize) -> Option<(i64, i64)> {
+        let r = self.r;
+        if !self.env || self.step != 1 { return None }
+        let [x] = r.xs else { return None };
+        let ((a, c), (d, e)) = (r.seed.ends(b)?, x.ends(b)?);
+        let (ad, ae, cd, ce) = (a.checked_mul(d)?, a.checked_mul(e)?, c.checked_mul(d)?, c.checked_mul(e)?);
+        Some((ad.min(ae).min(cd.min(ce)), ad.max(ae).max(cd.max(ce))))
     }
 
     // The crate tests the step on no block that a bitmap answers; here 0 and 1 stand only on step 1.
