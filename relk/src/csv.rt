@@ -3,6 +3,7 @@
 //! the model's text as bytes. The grammar is stated once, in `specs/Csv.antt`.
 
 ghost { from std.List use List };
+ghost { from std.Option use none };
 ghost { use Rattle.relk.specs.Csv as csv };
 
 /// `CsvShape`'s constructors: one atom; `V+1` (tag, idx, values, nulls); `[C]` (lo, hi, bytes); `1+V` in band.
@@ -28,7 +29,7 @@ pub const QT_GENERAL: u8 = 12;
 pub const QT_NAT: u8 = 13;
 
 /// A column as the schema declares it: header name, shape, atom, and the names of a named-element object.
-pub struct Col<'a> { pub name: &'a str, pub shape: u8, pub t: u8, pub names: Vec<&'a str> }
+pub struct Col<'a> { pub name: &'a [u8], pub shape: u8, pub t: u8, pub names: Vec<&'a [u8]> }
 
 /// The parts a column is stored as, how many hold a word per row, and how many encodings carry them.
 pub fn nparts(shape: u8) -> usize { if shape == SH_NULL || shape == SH_TEXT { 3 } else if shape == SH_OPT { 2 } else { 1 } }
@@ -354,4 +355,220 @@ fn stamp(f: &[u8]) -> Option<u64>
         if -(1i128 << 63) <= x && x < 0 { return Some((x + (1i128 << 64)) as u64) }
     }
     None
+}
+
+/// `n` appended in at least `k` digits.
+fn pad(s: &mut Vec<u8>, n: u64, k: u32)
+    ensures { s.new ≡ s.old ++ csv.pad k n }
+{
+    if k <= 1 {
+        push_dec(s, n as usize)
+    } else {
+        pad(s, n / 10, k - 1);
+        s.push(b'0' + (n % 10) as u8);
+    }
+}
+
+/// The day `z` days after 1970-01-01 as year, month, day (`civil_from_days`).
+fn civil(z: i32) -> (i64, u64, u64)
+    ensures year { result.0 ≡ (csv.civil z).year }
+    ensures month { result.1 ≡ (csv.civil z).month }
+    ensures day { result.2 ≡ (csv.civil z).day }
+{
+    let z = z as i64 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    (yoe as i64 + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+fn date_text(s: &mut Vec<u8>, z: i32)
+    ensures { s.new ≡ s.old ++ csv.dayText z }
+{
+    let (y, m, d) = civil(z);
+    pad(s, if y < 0 { 0 } else { y as u64 }, 4);
+    s.push(b'.');
+    pad(s, m, 2);
+    s.push(b'.');
+    pad(s, d, 2);
+}
+
+/// The low `k` bytes of `w` as a two's complement integer, written.
+fn signed_text(s: &mut Vec<u8>, w: u64, k: u32)
+    requires { 1 ≤ k }
+    requires { k ≤ 8 }
+    ensures { s.new ≡ s.old ++ csv.intText (csv.signedOf k w) }
+{
+    let all = 1u128 << (8 * k);
+    let low = w as u128 % all;
+    if low < 1u128 << (8 * k - 1) {
+        push_dec(s, low as usize)
+    } else {
+        s.push(b'-');
+        push_dec(s, (all - low) as usize)
+    }
+}
+
+/// A datetime's word, nanoseconds since 1970-01-01 as an `i64`, written.
+fn stamp_text(s: &mut Vec<u8>, x: i64)
+    ensures { s.new ≡ s.old ++ csv.stampText x }
+{
+    const DAY: i64 = 86_400_000_000_000;
+    let r = x.rem_euclid(DAY) as u64;
+    date_text(s, x.div_euclid(DAY) as i32);
+    s.push(b'D');
+    pad(s, r / 3_600_000_000_000, 2);
+    s.push(b':');
+    pad(s, r / 60_000_000_000 % 60, 2);
+    s.push(b':');
+    pad(s, r / 1_000_000_000 % 60, 2);
+    s.push(b'.');
+    pad(s, r % 1_000_000_000, 9);
+}
+
+/// Why the text of an atom is refused: the floats', until they are ported.
+fn why_not(t: u8) -> Option<Vec<u8>>
+    ensures { result ≡ csv.whyNot t }
+{
+    if t != QT_F32 && t != QT_F64 { return None }
+    let mut s = Vec::new();
+    if t == QT_F32 { s.extend_from_slice(b"f32: the text of a float is not ported yet") }
+    else { s.extend_from_slice(b"f64: the text of a float is not ported yet") }
+    Some(s)
+}
+
+fn has_text(t: u8) -> bool
+    ensures { result ≡ csv.hasText t }
+{
+    t == QT_U1 || t == QT_U8 || t == QT_I16 || t == QT_I32 || t == QT_I64 || t == QT_CHAR || t == QT_I8
+        || t == QT_DATE || t == QT_DATETIME || t == QT_NAT
+}
+
+/// A word written at an atom (`fmtAtom`): nothing for an atom without a text.
+fn atom_text(t: u8, w: u64, s: &mut Vec<u8>)
+    ensures { s.new ≡ s.old ++ csv.written t w }
+{
+    if t == QT_U1 {
+        s.push(if w == 0 { b'0' } else { b'1' })
+    } else if t == QT_U8 {
+        s.push(hexd((w / 16 % 16) as u8));
+        s.push(hexd((w % 16) as u8))
+    } else if t == QT_CHAR {
+        s.push((w % 256) as u8)
+    } else if t == QT_DATE {
+        let low = w % (1u64 << 32);
+        date_text(s, if low < 1u64 << 31 { low as i32 } else { (-(((1u64 << 32) - low) as i64)) as i32 })
+    } else if t == QT_DATETIME {
+        stamp_text(s, if w < 1u64 << 63 { w as i64 } else { (-(((1u128 << 64) - w as u128) as i128)) as i64 })
+    } else if t == QT_NAT {
+        push_dec(s, w as usize)
+    } else if t == QT_I8 {
+        signed_text(s, w, 1)
+    } else if t == QT_I16 {
+        signed_text(s, w, 2)
+    } else if t == QT_I32 {
+        signed_text(s, w, 4)
+    } else if t == QT_I64 {
+        signed_text(s, w, 8)
+    }
+}
+
+/// An integer of `k` bytes read: `-`? digits within its range, as its word.
+fn integer(f: &[u8], k: u32) -> Option<u64>
+    requires { 1 ≤ k }
+    requires { k ≤ 8 }
+    ensures { result ≡ csv.integer k (csv.intOf f.now) }
+{
+    let (neg, v) = int(f)?;
+    let lim = 1u128 << (8 * k - 1);
+    if (neg && v > lim) || (!neg && v >= lim) { return None }
+    if neg && v > 0 { Some(((1u128 << (8 * k)) - v) as u64) } else { Some(v as u64) }
+}
+
+/// A field read at an atom (`readAtom`).
+fn read_atom(t: u8, f: &[u8]) -> Option<u64>
+    requires { csv.whyNot t ≡ none }
+    ensures { result ≡ csv.readAtom t f.now }
+{
+    if t == QT_U1 {
+        if f.len() == 1 && f[0] == b'0' { Some(0) } else if f.len() == 1 && f[0] == b'1' { Some(1) } else { None }
+    } else if t == QT_U8 {
+        if f.len() != 2 { return None }
+        match (hexv(f[0]), hexv(f[1])) { (Some(a), Some(b)) => Some(16 * a + b), _ => None }
+    } else if t == QT_CHAR {
+        if f.len() == 1 { Some(f[0] as u64) } else { None }
+    } else if t == QT_DATE {
+        match ymd(f) { Some(d) => Some(d.rem_euclid(1i64 << 32) as u64), None => None }
+    } else if t == QT_DATETIME {
+        stamp(f)
+    } else if t == QT_NAT {
+        match digits(f) { Some(v) => if v < 1u128 << 64 { Some(v as u64) } else { None }, None => None }
+    } else if t == QT_I8 {
+        integer(f, 1)
+    } else if t == QT_I16 {
+        integer(f, 2)
+    } else if t == QT_I32 {
+        integer(f, 4)
+    } else if t == QT_I64 {
+        integer(f, 8)
+    } else {
+        None
+    }
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ csv.bytes_eq a.now b.now }
+{
+    if a.len() != b.len() { return false }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1;
+    }
+    true
+}
+
+fn index_of(names: &[&[u8]], f: &[u8]) -> Option<u64>
+    ensures { result ≡ csv.indexOf f.now 0 (csv.texts names.now) }
+{
+    let mut i = 0;
+    while i < names.len() {
+        if same_bytes(names[i], f) { return Some(i as u64) }
+        i += 1;
+    }
+    None
+}
+
+/// A column's field read (`readCell`): one of its names, the word its index, or else a text of its atom. `Err` where the
+/// atom is not ported yet.
+pub fn cell(c: &Col, f: &[u8]) -> Result<Option<u64>, Vec<u8>>
+    ensures { result ≡ csv.readNow (csv.texts c.now.names) c.now.t f.now }
+{
+    if !c.names.is_empty() { return Ok(index_of(&c.names, f)) }
+    if let Some(why) = why_not(c.t) { return Err(why) }
+    Ok(read_atom(c.t, f))
+}
+
+/// A column's word written into `s` (the model's `cell`): its name or its atom's text, and only if that reads back as the
+/// word. `Ok(false)` where the word has no such text, `Err` where the atom is not ported yet.
+pub fn text(c: &Col, w: u64, s: &mut Vec<u8>) -> Result<bool, Vec<u8>>
+    ensures answer { csv.textNow (csv.texts c.now.names) c.now.t w ≡ csv.said result s.new }
+{
+    s.clear();
+    if c.names.is_empty() {
+        if let Some(why) = why_not(c.t) { return Err(why) }
+        if !has_text(c.t) { return Ok(false) }
+        atom_text(c.t, w, s)
+    } else {
+        if w >= c.names.len() as u64 { return Ok(false) }
+        s.extend_from_slice(c.names[w as usize])
+    }
+    match cell(c, s) {
+        Ok(Some(v)) => Ok(v == w),
+        Ok(None) => Ok(false),
+        Err(why) => Err(why),
+    }
 }
