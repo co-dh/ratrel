@@ -1,6 +1,7 @@
 //! Column (a), reduce.rs: the bit-row folds of a segmented matrix (`kbitrows`).
 
-use crate::blocks::Blocks;
+use crate::blocks::{Blocks, Src};
+use crate::res::res_get;
 use core::slice::{chunk_at_mut, copy_chunk_at};
 
 ghost { from native.List use drop, length };
@@ -121,6 +122,52 @@ pub fn fixed<const K: u32>(m: &[u8], s: usize, n: usize, all: bool, o: &mut [u8]
         }
         *chunk_at_mut(o, 8 * j) = ((v ^ flip) & (!0u64 >> (64 - c))).to_le_bytes();
     }
+}
+
+/// `ends` block `b` as `(first, k)`, its element `i` being `first + i * k` (the caller rules out wrapping) with `k` a
+/// power of two at most 64 (`fixed`'s fields): proven by its packed residuals equalling those of `0, d, 2d, …`, built in
+/// `pat` once per `(w, d)`. `None` for any other block, which the caller decodes.
+pub fn fixed_len<'a>(ends: &Blocks<'a, i64>, b: usize, pat: &mut (usize, u64, Vec<u8>)) -> Option<(u64, u32)>
+    requires block { b < specs.ceil ends.now.g.n ends.now.g.lg }
+    requires held { specs.Patterned pat.old (2 ^ ends.now.g.lg) }
+    ensures held { specs.Patterned pat.new (2 ^ ends.now.g.lg) }
+    ensures some {
+        (first k : ℕ) → result ≡ Some (first, k) → (specs.PowerUpTo k 6) × (specs.Progression ends.now b first k)
+    }
+{
+    let (lo, nb) = ends.g.span(b);
+    let c = match ends.src {
+        Src::For(c) => c,
+        Src::Pos => return Some((lo as u64, 1)),
+        Src::Dense(_) => return None,
+    };
+    let w = c.meta.w(b) as usize;
+    if nb < 2 || !(1..=64).contains(&w) {
+        return None;
+    }
+    let (at, len) = (c.meta.off[b] as usize, c.meta.blk() * w / 8);
+    let p = &c.pack[at..at + len];
+    let d = res_get(p, w as u8, 1);
+    let k = c.meta.step.checked_mul(d)?;
+    // a branch where the crate filters with a closure, whose ensures would restate the test
+    if !(k.is_power_of_two() && k <= 64) {
+        return None;
+    }
+    // the two ends first, so that an irregular block builds and compares nothing
+    if res_get(p, w as u8, 0) != 0 || res_get(p, w as u8, nb - 1) != d * (nb - 1) as u64 {
+        return None;
+    }
+    if (pat.0, pat.1) != (w, d) {
+        (pat.0, pat.1) = (w, d);
+        pat.2.clear();
+        pat.2.resize_with_copies(len, 0u8);
+        for i in 0..c.meta.blk() {
+            store(pat.2.as_mut_slice(), i * w, (i as u64 * d) & (!0u64 >> (64 - w)), w as u32)
+        }
+    }
+    let (whole, rest) = (nb * w / 8, nb * w % 8);
+    let same = p[..whole] == pat.2[..whole] && (rest == 0 || (p[whole] ^ pat.2[whole]) & ((1 << rest) - 1) == 0);
+    same.then_some((c.meta.base[b].cast_unsigned(), k as u32))
 }
 
 /// The low `nbits` of `v` at bit `bit` of `o`.
