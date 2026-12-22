@@ -4,12 +4,14 @@ use crate::blocks::Grid;
 use crate::coc::Coc;
 use crate::key::{self, Keys, Pass};
 use crate::kwin::{self, keys_blk};
+use crate::pod::Elt;
 use crate::DEFAULT_LG;
 use crate::old_enc::less;
 ghost { from Prim.Native.Nat use ◌/◌, ◌%◌ };
 ghost { from native.List use drop, get_or, length };
 ghost { from RattleIntegers.Integer use pos };
 ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.List use map };
 
 /// The `d` bits of `w` from `s`.
 #[inline(always)]
@@ -22,7 +24,7 @@ fn digit(w: u64, s: u32, d: u32) -> usize
 }
 
 /// How many words have each digit.
-fn count(src: &[u64], c: &mut [usize], s: u32, d: u32)
+fn old_count(src: &[u64], c: &mut [usize], s: u32, d: u32)
     requires inside { s < 64 }
     requires small { d ≤ 16 }
     requires table { length c.old ≡ 2 ^ d }
@@ -38,7 +40,7 @@ fn count(src: &[u64], c: &mut [usize], s: u32, d: u32)
 }
 
 /// Each count becomes the sum of those before it.
-fn starts(c: &mut [usize])
+fn old_starts(c: &mut [usize])
     requires { 2 * specs.before c.old (length c.old) < 2 ^ 64 }
     ensures table { length c.new ≡ length c.old }
     ensures sums { (v : ℕ) → v < length c.old → get_or c.new v 0 ≡ specs.before c.old v }
@@ -54,7 +56,7 @@ fn starts(c: &mut [usize])
 }
 
 /// Each word to the next place of its digit.
-fn deal(src: &[u64], dst: &mut [u64], c: &mut [usize], s: u32, d: u32)
+fn old_deal(src: &[u64], dst: &mut [u64], c: &mut [usize], s: u32, d: u32)
     requires rows { length dst.old ≡ length src.now }
     requires inside { s < 64 }
     requires small { d ≤ 16 }
@@ -88,9 +90,9 @@ pub fn pass(src: &[u64], dst: &mut [u64], s: u32, d: u32)
 {
     let mut table = vec![0; 1 << d];
     let c = table.as_mut_slice();
-    count(src, c, s, d);
-    starts(c);
-    deal(src, dst, c, s, d);
+    old_count(src, c, s, d);
+    old_starts(c);
+    old_deal(src, dst, c, s, d);
 }
 
 /// Words that ascend below bit `from` and are below `2 ^ to`, in ascending order, by digits of `d` bits.
@@ -421,6 +423,97 @@ pub fn ksrc_part<'b>(s: &Ksrc<'b>, b: usize, kb: &'b mut [u64]) -> (usize, &'b [
     }
     let c = s.blk(b, kb);
     (at, &kb[..c])
+}
+
+/// A key's distance from `base`, below it where `DESC`.
+#[inline(always)]
+fn dist<const DESC: bool>(k: u64, base: u64) -> u64
+    ensures { result ≡ specs.dist DESC base k }
+{
+    if DESC { base.wrapping_sub(k) } else { k.wrapping_sub(base) }
+}
+
+/// The slot a counter holds, which it then moves past.
+#[inline(always)]
+fn bump<T: Elt>(x: &mut T) -> usize
+    requires { (T-Elt.bits_of x.old + 1 < 2 ^ (8 * T-Elt.W)) × (T-Elt.bits_of x.old + 1 < 2 ^ 64) }
+    ensures slot { result ≡ T-Elt.bits_of x.old }
+    ensures next { T-Elt.bits_of x.new ≡ T-Elt.bits_of x.old + 1 }
+{
+    let r = x.bits();
+    *x = T::wrap(r + 1);
+    r as usize
+}
+
+/// Each key counted at its digit, the `d` bits from `s` of its distance from `base`.
+#[inline(always)]
+fn tally<T: Elt, const DESC: bool>(ks: &[u64], base: u64, s: u32, d: u32, c: &mut [T])
+    requires inside { s < 64 }
+    requires small { d ≤ 16 }
+    requires table { length c.old ≡ 2 ^ d }
+    requires fits {
+        (v : ℕ) → v < 2 ^ d
+          → (get_or (map T-Elt.bits_of c.old) v 0 + length ks.now < 2 ^ (8 * T-Elt.W))
+            × (get_or (map T-Elt.bits_of c.old) v 0 + length ks.now < 2 ^ 64)
+    }
+    ensures table { length c.new ≡ 2 ^ d }
+    ensures counts {
+        (v : ℕ) → v < 2 ^ d
+          → get_or (map T-Elt.bits_of c.new) v 0
+            ≡ get_or (map T-Elt.bits_of c.old) v 0
+              + specs.cnt (specs.dig DESC base s d (λ j. get_or ks.now j 0)) v (length ks.now)
+    }
+{
+    let mut i = 0;
+    while i < ks.len() {
+        bump(&mut c[digit(dist::<DESC>(ks[i], base), s, d)]);
+        i += 1;
+    }
+}
+
+/// What a pass writes for row `i` of its run, whose key is `x`. Rust writes these as the bodies of its passes' closures.
+trait Make<U> {
+    ghost ready: { Self → ℕ → ℕ → Type 0 };
+    ghost made: { Self → ℕ → ℕ → U };
+
+    fn make(&self, i: usize, x: u64) -> U
+        requires { ready self.now i x }
+        ensures { result ≡ made self.now i x };
+}
+
+/// The rows of `ks` in order, each written at the slot its digit's counter holds.
+#[inline(always)]
+fn deal<T: Elt, U: Drop, M: Make<U>, const DESC: bool>(ks: &[u64], base: u64, s: u32, d: u32, c: &mut [T], m: &M, dst: &mut [U])
+    requires inside { s < 64 }
+    requires small { d ≤ 16 }
+    requires table { length c.old ≡ 2 ^ d }
+    requires fits { length dst.old < 2 ^ (8 * T-Elt.W) }
+    requires ready { (i : ℕ) → i < length ks.now → M-Make.ready m.now i (get_or ks.now i 0) }
+    requires slots {
+        let dv = specs.dig DESC base s d (λ j. get_or ks.now j 0) in
+        (j : ℕ) → j < length ks.now
+          → get_or (map T-Elt.bits_of c.old) (dv j) 0 + specs.cnt dv (dv j) j < length dst.old
+    }
+    ensures table { length c.new ≡ 2 ^ d }
+    ensures counts {
+        (v : ℕ) → v < 2 ^ d
+          → get_or (map T-Elt.bits_of c.new) v 0
+            ≡ get_or (map T-Elt.bits_of c.old) v 0
+              + specs.cnt (specs.dig DESC base s d (λ j. get_or ks.now j 0)) v (length ks.now)
+    }
+    ensures dealt {
+        dst.new
+          ≡ specs.deal-to (map T-Elt.bits_of c.old) (specs.dig DESC base s d (λ j. get_or ks.now j 0))
+            (λ i. M-Make.made m.now i (get_or ks.now i 0)) dst.old (length ks.now)
+    }
+{
+    let mut i = 0;
+    while i < ks.len() {
+        let x = ks[i];
+        let t = bump(&mut c[digit(dist::<DESC>(x, base), s, d)]);
+        dst[t] = m.make(i, x);
+        i += 1;
+    }
 }
 
 /// Whether each key is in the asked-for order with the one before it.
