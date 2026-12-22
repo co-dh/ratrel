@@ -2292,3 +2292,73 @@ fn step_cand(r: &Scan, post: &[(u8, u64)], t: u8, stream: bool) -> Option<(usize
     let Some(k) = c.checked_mul(s as i128) else { return None };
     if c >= 1 && k >= 2 && k < 1i128 << 63 { Some((i, k as u64)) } else { None }
 }
+
+/// Whether every word lies a multiple of `step` from the first, as `i64`s.
+fn on_step(o: &[u64], step: u64) -> bool
+    requires { 0 < step }
+    ensures { result ≡ true → (lo : ℕ) → specs.OnStep false step [] lo (specs.words (signed 64) o.now) }
+{
+    if step == 1 || o.is_empty() {
+        return true;
+    }
+    let f = o[0];
+    for i in 1..o.len() {
+        let v = o[i];
+        let d = if v.cast_signed() < f.cast_signed() { f.wrapping_sub(v) } else { v.wrapping_sub(f) };
+        if d % step != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// What `kscan` writes. The crate's `fin` and `off`, cells that its producer sets on the way, have no counterpart: the
+/// last row is read off the answer, and a block with a word off the step is refused.
+struct ScanProd<'a, 'b> {
+    r: &'b Scan<'a>,
+    post: &'b [(u8, u64)],
+    post_divisors: &'b [ChainDivisor],
+    low: u64,
+    has_nul: bool,
+    /// the answer's step; `kscan` writes again at 1 where a block refuses it
+    step: u64,
+    /// block `b` has no metadata-only answer (`Scan::varies`), so every probe declines it at one read
+    varies: &'b [bool],
+    ghost ready: { specs.Foldable r.now },
+    ghost written: { specs.ScanWritten r.now },
+    ghost small: { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) (r.now.seed ∷ r.now.xs.now) },
+    ghost carried: { specs.Carries r.now r.now.carry },
+    ghost meant: { specs.AllMeant post.now },
+    ghost prepared: { post_divisors.now ≡ specs.preparedAll post.now },
+    ghost cuts: { (low ≡ 1) ⊎ (low ≡ 2 ^ 64 - 1) },
+    ghost steps: { 0 < step },
+}
+
+impl ScanProd<'_, '_> {
+    /// The answer words of block `b`, the rows from `lo`, into `o`: whether they lie on the step.
+    fn rows(&self, b: usize, lo: usize, o: &mut [u64]) -> bool
+        requires at { lo ≡ b * 1024 }
+        requires block { (lo < self.now.r.now.n) × (length o.old ≡ specs.blockRows self.now.r.now.n b) }
+        ensures rows { o.new ≡ specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b }
+        ensures step { result ≡ true → specs.OnStep false self.now.step [] lo (specs.words (signed 64) o.new) }
+    {
+        let r = self.r;
+        let mut w64 = [0u64; BLK / 64];
+        // a compare against a constant block: the compare kernel's bits, each a row's word
+        let told = if r.op >= 9 && r.op <= 14 {
+            let mut st = Scr::<u8, 8192>::new();
+            r.cmp_blk(b, o.len(), w64.as_mut_slice(), st.uninit((o.len() + 7) / 8 * 64))
+        } else {
+            false
+        };
+        if told {
+            cmp_words(&w64, o);
+        } else {
+            r.block(lo, r.carry[b], o);
+        }
+        // `post` maps the answer words, never the carry that `r.block` folds from
+        chain(self.post, self.post_divisors, o);
+        cut(self.low, o);
+        on_step(o, self.step)
+    }
+}
