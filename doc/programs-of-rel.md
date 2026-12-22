@@ -535,7 +535,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | ldivDen_dom                          | Lang.Laws.Prog.ldivDen_dom                                | same                                                                                                                 |
 | rdivDen_ran                          | Lang.Laws.Prog.rdivDen_ran                                | same                                                                                                                 |
 | ldivDen_recip_comp_le                | Core.Allegory.Division.DivisionAllegory.rdiv_comp_self_le | at the composites that rel writes out                                                                                |
-| symDivDen                            | -                                                         | the symmetric division; rel uses the word in tests only                                                              |
+| symDivDen                            | Lang.Den.symDivDen                                        | without the two bounds that rel gives its evaluator                                                                  |
 | inU                                  | Core.Allegory.Basic.Allegory.dom                          | as a predicate on points                                                                                             |
 | inU_iff                              | Core.Allegory.Basic.Allegory.dom                          | as a predicate on points                                                                                             |
 | nilDen                               | Lang.Laws.Prog.nilGraph                                   | same                                                                                                                 |
@@ -565,8 +565,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | succDen                              | Lang.Den.succOn                                           | one relation for each kind of number, by instance; rel has one function over all types, empty where it means nothing |
 | succDen_iff                          | Lang.Den.succOn                                           | ours is the relation itself: the statement is its unfolding                                                          |
 | fstepDen                             | -                                                         | how the kernel holds a null, a NaN and a rounded float in 64 bits; our float words are stated on Float               |
-| pickAt                               | Lang.Hom.Row.max                                          | max only; min is used by no program                                                                                  |
-| pickAt_apply                         | Lang.Hom.Row.max                                          | max only; min is used by no program                                                                                  |
+| pickAt                               | Lang.Hom.Row.max, Lang.Hom.Row.min                        | a word each, at long, f64 and one ⊕ long                                                                             |
+| pickAt_apply                         | Lang.Hom.Row.max, Lang.Hom.Row.min                        | a word each, at long, f64 and one ⊕ long                                                                             |
 | stepAt                               | Lang.Den.stepOn                                           | says the integer result where i64 holds it; rel also says how wrap-around shows                                      |
 | fstepDen_iff                         | -                                                         | how the kernel holds a null, a NaN and a rounded float in 64 bits; our float words are stated on Float               |
 | arithDen                             | Lang.Den.stepOn                                           | one relation for each kind of number, by instance; rel has one function over all types, empty where it means nothing |
@@ -599,7 +599,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | lamDen                               | Lang.Den.lamDen                                           | same                                                                                                                 |
 | lamDen_iff                           | Lang.Den.lamDen_iff                                       | same                                                                                                                 |
 | lamSet_iff                           | Lang.Den.lamSet_iff                                       | same                                                                                                                 |
-| lamDen_symDiv                        | Lang.Laws.Prog.lam_iff                                    | pointwise; the order of the listing is part of the type P                                                            |
+| lamDen_symDiv                        | Lang.Den.lamDen_symDiv                                    | rel's symDivDen has two bounds for its evaluator, here none                                                          |
 | lamDen_absorb                        | Lang.Laws.Prog.absorption                                 | E written as Λ (∋ ≫ T)                                                                                               |
 | mapDen                               | Lang.Den.mapDen                                           | same                                                                                                                 |
 | mapDen_iff                           | Lang.Den.mapDen                                           | by definition the pointwise relation Maps                                                                            |
@@ -685,17 +685,17 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | RowCode.front                        | -                                                         | the row that the compiler has for a primitive, and its code; our words are the relations themselves                  |
 | RowCode.elems                        | -                                                         | the row that the compiler has for a primitive, and its code; our words are the relations themselves                  |
 | RowCode.bagify                       | -                                                         | the row that the compiler has for a primitive, and its code; our words are the relations themselves                  |
-| ymdDen                               | -                                                         | reads a date from text; rel uses it in tests only                                                                    |
-| ymdDen_iff                           | -                                                         | reads a date from text; rel uses it in tests only                                                                    |
-| castDen                              | Lang.Hom.Row.castOn                                       | between long and f64; rel has every pair of its number types                                                         |
-| castDen_iff                          | Lang.Hom.Row.castOn                                       | between long and f64; rel has every pair of its number types                                                         |
-| floatDen                             | Lang.Hom.Row.floatOn                                      | a function on Float; rel has a table of kernel operations                                                            |
-| floatDen_iff₁                        | -                                                         | how the kernel holds a null, a NaN and a rounded float in 64 bits; our float words are stated on Float               |
-| floatDen_iff₂                        | -                                                         | how the kernel holds a null, a NaN and a rounded float in 64 bits; our float words are stated on Float               |
+| ymdDen                               | Lang.Den.ymdDen                                           | the characters are their codes and the day its number, both long                                                     |
+| ymdDen_iff                           | Lang.Den.ymdDen_iff                                       | the characters are their codes and the day its number, both long                                                     |
+| castDen                              | Lang.Den.castDen                                          | between long and f64; rel has every pair of its number types                                                         |
+| castDen_iff                          | Lang.Den.castDen                                          | between long and f64; rel has every pair of its number types                                                         |
+| floatDen                             | Lang.Den.floatDen₁, Lang.Den.floatDen₂                    | a function on Float, at f64 ⟶ f64 and f64 ⟶ long; rel has a table of kernel operations and f32                       |
+| floatDen_iff₁                        | Lang.Den.floatDen₁, Lang.Den.floatDen₂                    | a function on Float, at f64 ⟶ f64 and f64 ⟶ long; rel has a table of kernel operations and f32                       |
+| floatDen_iff₂                        | Lang.Den.floatDen₁, Lang.Den.floatDen₂                    | a function on Float, at f64 ⟶ f64 and f64 ⟶ long; rel has a table of kernel operations and f32                       |
 | nulOpt                               | -                                                         | how the kernel holds a null, a NaN and a rounded float in 64 bits; our float words are stated on Float               |
 | nulOpt_order                         | -                                                         | how the kernel holds a null, a NaN and a rounded float in 64 bits; our float words are stated on Float               |
-| nulStep                              | -                                                         | how the kernel holds a null, a NaN and a rounded float in 64 bits; our float words are stated on Float               |
-| nulStep_iff                          | -                                                         | how the kernel holds a null, a NaN and a rounded float in 64 bits; our float words are stated on Float               |
+| nulStep                              | Lang.Den.nulStep                                          | the null is the left of the sum; rel holds it as the word 2⁶³                                                        |
+| nulStep_iff                          | Lang.Den.nulStep_iff                                      | the null is the left of the sum; rel holds it as the word 2⁶³                                                        |
 | stepOn                               | Lang.Den.stepOn                                           | one relation for each kind of number, by instance; rel has one function over all types, empty where it means nothing |
 | succOn                               | Lang.Den.succOn                                           | one relation for each kind of number, by instance; rel has one function over all types, empty where it means nothing |
 | mixOn                                | Lang.Hom.Row.mixOn                                        | one relation for each kind of number, by instance; rel has one function over all types, empty where it means nothing |
@@ -976,10 +976,10 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.Row.suffix                                                  | Programs.Prelude.Lean.suffix          | same                                                                                                |
 | Rel.Prog.Row.flat                                                    | Programs.Prelude.Lean.flat            | same                                                                                                |
 | Rel.Prog.Row.«$»                                                     | Lang.Hom.Row.$                        | same                                                                                                |
-| Rel.Prog.Row.ymd                                                     | -                                     | a word that rel uses in tests of its compiler only                                                  |
+| Rel.Prog.Row.ymd                                                     | Lang.Hom.Row.ymd                      | the characters are their codes and the day its number, both long                                    |
 | Rel.Prog.Row.front                                                   | Programs.Prelude.Lean.front           | same                                                                                                |
 | Rel.Prog.Row.mix                                                     | Lang.Hom.Row.mix                      | same                                                                                                |
-| Rel.Prog.symDiv                                                      | -                                     | a word that rel uses in tests of its compiler only                                                  |
+| Rel.Prog.symDiv                                                      | Lang.Hom.symDiv                       | same                                                                                                |
 | Rel.Prog.foldL                                                       | Lang.Hom.foldL                        | same                                                                                                |
 | Rel.Prog.foldR                                                       | Lang.Hom.foldR                        | same                                                                                                |
 | Rel.Prog.foldP                                                       | Lang.Hom.foldP                        | same                                                                                                |
@@ -1004,28 +1004,28 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.«term⦇_,_⦈ₚ»                                                | -                                     | a Lean notation                                                                                     |
 | Rel.Prog.Row.α                                                       | Lang.Hom.Row.α                        | same                                                                                                |
 | Rel.Prog.Row.«α°»                                                    | Lang.Hom.Row.α                        | its converse                                                                                        |
-| Rel.Prog.Row.abs                                                     | -                                     | a word that rel uses in tests of its compiler only                                                  |
-| Rel.Prog.Row.acos                                                    | -                                     | a word that rel uses in tests of its compiler only                                                  |
-| Rel.Prog.Row.asin                                                    | -                                     | a word that rel uses in tests of its compiler only                                                  |
-| Rel.Prog.Row.atan                                                    | -                                     | a word that rel uses in tests of its compiler only                                                  |
-| Rel.Prog.Row.cos                                                     | -                                     | a word that rel uses in tests of its compiler only                                                  |
+| Rel.Prog.Row.abs                                                     | Lang.Hom.Row.abs                      | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
+| Rel.Prog.Row.acos                                                    | Lang.Hom.Row.acos                     | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
+| Rel.Prog.Row.asin                                                    | Lang.Hom.Row.asin                     | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
+| Rel.Prog.Row.atan                                                    | Lang.Hom.Row.atan                     | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
+| Rel.Prog.Row.cos                                                     | Lang.Hom.Row.cos                      | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
 | Rel.Prog.Row.div                                                     | Lang.Hom.Row.div                      | same                                                                                                |
 | Rel.Prog.Row.divide                                                  | Lang.Hom.Row.divide                   | same                                                                                                |
-| Rel.Prog.Row.exp                                                     | -                                     | a word that rel uses in tests of its compiler only                                                  |
+| Rel.Prog.Row.exp                                                     | Lang.Hom.Row.exp                      | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
 | Rel.Prog.Row.floor                                                   | Lang.Hom.Row.floor                    | same                                                                                                |
 | Rel.Prog.Row.le                                                      | Programs.Prelude.Typed.le             | same                                                                                                |
-| Rel.Prog.Row.log                                                     | -                                     | a word that rel uses in tests of its compiler only                                                  |
+| Rel.Prog.Row.log                                                     | Lang.Hom.Row.log                      | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
 | Rel.Prog.Row.lt                                                      | Lang.Hom.Row.lt                       | same                                                                                                |
 | Rel.Prog.Row.max                                                     | Lang.Hom.Row.max                      | same                                                                                                |
-| Rel.Prog.Row.min                                                     | -                                     | a word that rel uses in tests of its compiler only                                                  |
+| Rel.Prog.Row.min                                                     | Lang.Hom.Row.min                      | at long, f64 and one ⊕ long; rel has its other number types also                                    |
 | Rel.Prog.Row.mod                                                     | Lang.Hom.Row.mod                      | same                                                                                                |
-| Rel.Prog.Row.neg                                                     | -                                     | 0 - x, which ours writes with minus (Programs.OddEvenJump.neg)                                      |
-| Rel.Prog.Row.round                                                   | -                                     | a word that rel uses in tests of its compiler only                                                  |
-| Rel.Prog.Row.sin                                                     | -                                     | a word that rel uses in tests of its compiler only                                                  |
+| Rel.Prog.Row.neg                                                     | Lang.Hom.Row.neg                      | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
+| Rel.Prog.Row.round                                                   | Lang.Hom.Row.round                    | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
+| Rel.Prog.Row.sin                                                     | Lang.Hom.Row.sin                      | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
 | Rel.Prog.Row.sqrt                                                    | Lang.Hom.Row.sqrt                     | same                                                                                                |
-| Rel.Prog.Row.tan                                                     | -                                     | a word that rel uses in tests of its compiler only                                                  |
+| Rel.Prog.Row.tan                                                     | Lang.Hom.Row.tan                      | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
 | Rel.Prog.Row.times                                                   | Lang.Hom.Row.times                    | same                                                                                                |
-| Rel.Prog.Row.xexp                                                    | -                                     | a word that rel uses in tests of its compiler only                                                  |
+| Rel.Prog.Row.xexp                                                    | Lang.Hom.Row.xexp                     | at f64 ⟶ f64 and f64 ⟶ long; rel has f32 also                                                       |
 | Rel.Prog.prodGuard                                                   | -                                     | the row that the compiler has for a primitive, and its code; our words are the relations themselves |
 | Rel.Prog.rpair_graph_fst                                             | Core.Allegory.rpair_fst               | for every entire S; rel says it for a graph                                                         |
 | Rel.Prog.rpair_graph_snd                                             | Core.Allegory.rpair_snd               | for every entire R; rel says it for a graph                                                         |
@@ -3791,131 +3791,131 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Left out as a whole
 
-| module                       | count | why                                                                                                 |
-|------------------------------|------:|-----------------------------------------------------------------------------------------------------|
-| Rel.Lang.AllPrograms         |     0 | elaborator: attributes, linter and commands                                                         |
-| Rel.Lang.AtomOrderTest       |     0 | tests of the compiler and its front end                                                             |
-| Rel.Lang.CataOfDen           |     6 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.ConvSpec            |    35 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.DfnLaw              |    38 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.FamBody             |    20 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.FilterSound         |    19 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.GenKBits            |    89 | compiler: the kernel code of a term means the term                                                  |
-| Rel.Lang.GenKEst             |     2 | compiler: the kernel code of a term means the term                                                  |
-| Rel.Lang.GenKFix             |     3 | compiler: the kernel code of a term means the term                                                  |
-| Rel.Lang.GenKFold            |    42 | compiler: the kernel code of a term means the term                                                  |
-| Rel.Lang.GenKHylo            |     3 | compiler: the kernel code of a term means the term                                                  |
-| Rel.Lang.GenKSpec            |    55 | compiler: the kernel code of a term means the term                                                  |
-| Rel.Lang.GenSound            |   158 | compiler: the kernel code of a term means the term                                                  |
-| Rel.Lang.GenSoundTest        |     6 | compiler: tests of it                                                                               |
-| Rel.Lang.HomAttr             |     2 | elaborator: attributes, linter and commands                                                         |
-| Rel.Lang.JoinSound           |    12 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.Laws                |  1256 | doc/laws-of-tm.md                                                                                   |
-| Rel.Lang.LitDen              |    35 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.LoopMerge           |     7 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.ObjNotation         |    11 | notation: L, P, L⁺, N, Bag are objects of Run.Core                                                  |
-| Rel.Lang.Plan                |   104 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.PreludeBind         |    36 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeBridge       |     5 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeConcat       |     3 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeDfn          |     8 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeEnds         |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeHead         |     3 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeLoop         |     1 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeMerge        |     4 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeOplus        |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeOrd          |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludePositions    |    10 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeRows         |    22 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeSetify       |     3 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeSuffix       |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeTails        |     8 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeTakeDrop     |    14 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.PreludeThinL        |     6 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant |
-| Rel.Lang.RelAttr             |    30 | elaborator: attributes, linter and commands                                                         |
-| Rel.Lang.RelCompile          |   141 | elaborator: attributes, linter and commands                                                         |
-| Rel.Lang.RelDisk             |     2 | runtime: table directories on disk                                                                  |
-| Rel.Lang.RowDen              |    38 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.TabSound            |    46 | compiler: a rewrite or a row that it builds means its source                                        |
-| Rel.Lang.Table               |     1 | runtime: table directories on disk                                                                  |
-| Rel.Lang.TableIO             |    35 | runtime: table directories on disk                                                                  |
-| Rel.Lang.Test                |   850 | tests of the compiler: its rows and kernels                                                         |
-| Rel.Lang.TestArcs            |    17 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestAsc             |    36 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestAtomLit         |     6 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestCast            |    31 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestCompileObj      |    14 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestCompileObjErr   |    30 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestCompileRangeErr |     1 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestDateLit         |     7 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestDemand          |    30 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestFixCata         |     8 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestFixFold         |     6 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestFloatArith      |   130 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestFloatObj        |    19 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestFrame           |    16 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameApp        |    54 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameAppMain    |    26 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameCols       |    59 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameGroup      |    24 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameLift       |    23 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameNull       |    49 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFramePos        |    24 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameRand       |    21 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameSchema     |    46 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameStat       |     0 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameStatBig    |    10 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameStatDay    |     5 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameStatF32    |     4 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameStatFlt    |     8 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameStatFltMom |    14 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameStatMom    |    43 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameStatQuant  |    32 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameStatSum    |    18 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameText       |     7 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFrameTyped      |    59 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc               |
-| Rel.Lang.TestFusedM          |    24 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestGenericLit      |     9 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestGenericN        |    56 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestGenericNum      |    66 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestGroups          |    10 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestHeld            |     5 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestHom             |     0 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestHylo            |    29 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestIOMain          |    20 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestLPlus           |     7 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestLiftDiv         |    26 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestNullMaxMin      |    25 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestNullband        |    10 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestPivotDisk       |    26 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestPositions       |    15 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestPreludeBare     |     0 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestPreludeBind     |     1 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestRelAttr         |    35 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestRelCompile      |    30 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestRelDisk         |    13 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestRelDiskMain     |     2 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestRelIO           |    27 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestRelInfix        |    10 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestRelModule       |     3 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestSchema          |    17 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestSchemaDisk      |     8 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestSchemaDiskText  |     5 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestSchemaText      |     7 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestSum             |    21 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestSums            |    18 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestSymDiv          |     7 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestTable           |    14 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestTopProd         |    23 | tests of the compiler and its front end                                                             |
-| Rel.Lang.TestUnbounded       |    18 | tests of the compiler and its front end                                                             |
+| module                       | count | why                                                                                                                                 |
+|------------------------------|------:|-------------------------------------------------------------------------------------------------------------------------------------|
+| Rel.Lang.AllPrograms         |     0 | elaborator: attributes, linter and commands                                                                                         |
+| Rel.Lang.AtomOrderTest       |     0 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.CataOfDen           |     6 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.ConvSpec            |    35 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.DfnLaw              |    38 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.FamBody             |    20 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.FilterSound         |    19 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.GenKBits            |    89 | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenKEst             |     2 | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenKFix             |     3 | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenKFold            |    42 | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenKHylo            |     3 | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenKSpec            |    55 | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenSound            |   158 | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenSoundTest        |     6 | compiler: tests of it                                                                                                               |
+| Rel.Lang.HomAttr             |     2 | elaborator: attributes, linter and commands                                                                                         |
+| Rel.Lang.JoinSound           |    12 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.Laws                |  1256 | doc/laws-of-tm.md                                                                                                                   |
+| Rel.Lang.LitDen              |    35 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.LoopMerge           |     7 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.ObjNotation         |    11 | notation: L, P, L⁺, N, Bag are objects of Run.Core                                                                                  |
+| Rel.Lang.Plan                |   104 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.PreludeBind         |    36 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeBridge       |     5 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeConcat       |     3 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeDfn          |     8 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeEnds         |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeHead         |     3 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeLoop         |     1 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeMerge        |     4 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeOplus        |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeOrd          |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludePositions    |    10 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeRows         |    22 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeSetify       |     3 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeSuffix       |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeTails        |     8 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeTakeDrop     |    14 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeThinL        |     6 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.RelAttr             |    30 | elaborator: attributes, linter and commands                                                                                         |
+| Rel.Lang.RelCompile          |   141 | elaborator: attributes, linter and commands                                                                                         |
+| Rel.Lang.RelDisk             |     2 | runtime: table directories on disk                                                                                                  |
+| Rel.Lang.RowDen              |    38 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.TabSound            |    46 | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.Table               |     1 | runtime: table directories on disk                                                                                                  |
+| Rel.Lang.TableIO             |    35 | runtime: table directories on disk                                                                                                  |
+| Rel.Lang.Test                |   850 | tests of the compiler: its rows and kernels; the guards of min and symDiv are asserted in words_demo                                |
+| Rel.Lang.TestArcs            |    17 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestAsc             |    36 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestAtomLit         |     6 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestCast            |    31 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestCompileObj      |    14 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestCompileObjErr   |    30 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestCompileRangeErr |     1 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestDateLit         |     7 | every day read by ymd is asserted in words_demo; the literals and the printing of a day are rel's front end                         |
+| Rel.Lang.TestDemand          |    30 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestFixCata         |     8 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestFixFold         |     6 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestFloatArith      |   130 | tests of the compiler; the guards of min, round, xexp and the words of one float are asserted in words_demo at f64, we have no f32  |
+| Rel.Lang.TestFloatObj        |    19 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestFrame           |    16 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameApp        |    54 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameAppMain    |    26 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameCols       |    59 | tests of the compiler on frame words; the guards of xexp and round are asserted in words_demo, the words are in Programs.Frame*Calc |
+| Rel.Lang.TestFrameGroup      |    24 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameLift       |    23 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameNull       |    49 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFramePos        |    24 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameRand       |    21 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameSchema     |    46 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStat       |     0 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatBig    |    10 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatDay    |     5 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatF32    |     4 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatFlt    |     8 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatFltMom |    14 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatMom    |    43 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatQuant  |    32 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatSum    |    18 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameText       |     7 | the guards of ymd are asserted in words_demo                                                                                        |
+| Rel.Lang.TestFrameTyped      |    59 | tests of the compiler on frame words; the guard of min is asserted in words_demo, the words are in Programs.Frame*Calc              |
+| Rel.Lang.TestFusedM          |    24 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestGenericLit      |     9 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestGenericN        |    56 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestGenericNum      |    66 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestGroups          |    10 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestHeld            |     5 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestHom             |     0 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestHylo            |    29 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestIOMain          |    20 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestLPlus           |     7 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestLiftDiv         |    26 | the divisions of one pair of relations are asserted in words_demo; the lifted ones test the compiler                                |
+| Rel.Lang.TestNullMaxMin      |    25 | the guards are asserted in words_demo                                                                                               |
+| Rel.Lang.TestNullband        |    10 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestPivotDisk       |    26 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestPositions       |    15 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestPreludeBare     |     0 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestPreludeBind     |     1 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelAttr         |    35 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelCompile      |    30 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelDisk         |    13 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelDiskMain     |     2 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelIO           |    27 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelInfix        |    10 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelModule       |     3 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSchema          |    17 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSchemaDisk      |     8 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSchemaDiskText  |     5 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSchemaText      |     7 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSum             |    21 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSums            |    18 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSymDiv          |     7 | the guards are asserted in words_demo                                                                                               |
+| Rel.Lang.TestTable           |    14 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestTopProd         |    23 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestUnbounded       |    18 | tests of the compiler and its front end                                                                                             |
 
 ## Counts
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |  1732 |
-| the statement differs                                        |   245 |
-| no counterpart                                               |   633 |
+| same                                                         |  1733 |
+| the statement differs                                        |   266 |
+| no counterpart                                               |   611 |
 | left out as a whole                                          |  4641 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  | 43653 |
