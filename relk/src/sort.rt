@@ -6,7 +6,7 @@ use crate::key::{self, Keys, Pass};
 use crate::ids::lane;
 use crate::kwin::{self, keys_blk};
 use crate::pod::{self, Elt, NoRoom, Scr};
-use crate::DEFAULT_LG;
+use crate::{BLK, DEFAULT_LG};
 use std::thread;
 use crate::pool::{self, map_at, run_map, Fill, Starts, COST_ARITH};
 ghost { from Prim.Native.Nat use suc, ◌/◌, ◌%◌ };
@@ -1754,6 +1754,59 @@ pub fn radix<T: Elt + Send + Sync, const D: u32, const DESC: bool, const CARRY: 
     }
     let jp = pack_at(&act, na, bits, dig, ixb);
     passes::<T, DESC, CARRY>(threads, ch, s, base, bits, dig, ixb, &cnt, &act, na, jp, out)
+}
+
+/// A stable pass over the words `a` by the `d` bits from `sh`, over `ch` chunks.
+fn pass_words(threads: u32, ch: usize, a: &[u64], sh: u32, d: u32, dst: &mut [u64]) -> Result<(), NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires same { length dst.old ≡ length a.now }
+    requires fits { length a.now < 2 ^ 63 }
+    ensures {
+        (e : _) → result ≡ Ok e
+          → specs.Slotted 0 (specs.digit-of a.now sh d) (length a.now) (λ i. get_or a.now i 0) dst.new (length a.now)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if ch > 1 {
+        return pass_chunks::<u64, Word, false>(threads, &Ksrc { kind: key::SK_KEY, src: Held::Made(a), n: a.len() }, ch, 0, sh, d, &Word {}, dst);
+    }
+    let len = 1usize << d;
+    let mut h = table::<usize>(len)?;
+    let c = h.as_mut_slice();
+    tally::<usize, false>(a, 0, sh, d, c);
+    starts(c, len, len);
+    pass_buf::<usize, u64, Word>(threads, ch, a, sh, d, c, &Word {}, dst)
+}
+
+/// The words in the order of their bits below `to`, a tie in row order, where the bits below `from` ascend already. Nothing
+/// moves beside a word, so a caller whose words are all it needs of a row sorts 8 bytes a row.
+pub fn sort_words(threads: u32, words: Vec<u64>, from: u32, to: u32) -> Result<Vec<u64>, NoRoom>
+    requires bits { (from ≤ to) × (to ≤ 64) }
+    requires fits { length words < 2 ^ 62 }
+    requires low { (i j : ℕ) → i < j → j < length words → get_or words i 0 % 2 ^ from ≤ get_or words j 0 % 2 ^ from }
+    ensures {
+        (w : List ℕ) → result ≡ Ok w → specs.Went 0 (λ i. get_or words i 0) (λ i. get_or words i 0) (length words) to w
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if from == to {
+        return Ok(words);
+    }
+    let n = words.len();
+    let d = sk_digit(to - from, n);
+    let ch = chunks(threads, n, BLK, 1usize << d);
+    let mut a = words;
+    let mut t = buffer(ch > 1 && to - from <= 2 * d, n)?;
+    let mut s = from;
+    while s < to {
+        let e = (to - s).min(d);
+        pass_words(threads, ch, &a, s, e, &mut t)?;
+        core::mem::swap(&mut a, &mut t);
+        s += e;
+    }
+    Ok(a)
 }
 
 /// The first `nb` counters, as words.
