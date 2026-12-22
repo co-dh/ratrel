@@ -107,10 +107,10 @@ END
 
 export ANTT_CACHE_DIR=$work/cache
 cd "$work/listing"
-said=$("$antt" check "$work/listed/Lib.antt" 2>&1) || { echo "$said" >&2; exit 1; }
+said=$("$antt" check --process-memory 8GiB "$work/listed/Lib.antt" 2>&1) || { echo "$said" >&2; exit 1; }
 
 shown() {
-    "$antt" nf --whole "$work/listed/Lib.antt" "$1" 2> "$work/nf.log" || { cat "$work/nf.log" >&2; exit 1; }
+    "$antt" nf --process-memory 8GiB --whole "$work/listed/Lib.antt" "$1" 2> "$work/nf.log" || { cat "$work/nf.log" >&2; exit 1; }
 }
 
 {
