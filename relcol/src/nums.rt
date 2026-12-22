@@ -1,13 +1,15 @@
 //! A column of numbers: in one of the forms that relk reads, or a verb's answers that are made when they are read. Its value is the
 //! list of its rows, so no clause of a caller speaks of the form.
 use crate::calc::{made, rows, word, Calc};
-use crate::picks::{packed, Picks};
+use crate::picks::{constant, kept, Picks};
 use core::marker::Model;
 use rel::Verb;
 use relk::blocks::Blocks;
+use relk::enc::Producer;
 use relk::pool::dense;
 use relk::pod::Elt;
 use relk::sink::Enc;
+use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
 ghost { from Rattle.rel.specs.Values use fits };
@@ -176,13 +178,17 @@ impl Nums {
         }
     }
 
+    pub fn is_dense(&self) -> bool {
+        matches!(self, Nums::Stored(Stored::Dense(_)))
+    }
+
     pub fn get(&self, i: usize) -> i64
         requires { i < length self.now }
         ensures { result ≡ specs.num self.now i }
     {
         match self {
             Nums::Stored(xs) => xs.get(i),
-            Nums::At { .. } => self.whole()[i],
+            Nums::At { xs, p } => xs.get(p.place(i)),
             Nums::Due(s) => {
                 let s: &Due = s;
                 word(s.k, s.a.get(i), s.b.get(i)).unwrap()
@@ -225,13 +231,25 @@ impl Nums {
         ensures { result ≡ self.now }
         total_if { 2 < this-call.lock_limit }
     {
+        let plain = match self {
+            Nums::Stored(xs) => return xs.share(),
+            Nums::At { xs, .. } => xs.is_dense(),
+            Nums::Due(s) => s.a.is_dense() || s.b.is_dense(),
+        };
+        self.fits();
+        match made(self, self.len(), !plain, threads) {
+            Some(xs) => xs,
+            None => Stored::Dense(self.whole()),
+        }
+    }
+
+    /// The number that every row is, as the blocks' numbers say. No row is read.
+    pub fn constant(&self) -> Option<i64>
+        ensures { (v : ℤ) → result ≡ Some v → (i : ℕ) → i < length self.now → specs.num self.now i ≡ v }
+    {
         match self {
-            Nums::Stored(xs) => xs.share(),
-            Nums::At { .. } => Stored::Dense(self.whole()),
-            Nums::Due(s) => match made(&s.calc(), s.a.len(), false, threads) {
-                Some(xs) => xs,
-                None => Stored::Dense(self.whole()),
-            },
+            Nums::Stored(xs) => constant(xs),
+            _ => None,
         }
     }
 
@@ -241,8 +259,24 @@ impl Nums {
     {
         match self {
             Nums::Stored(xs) => xs.whole(),
-            Nums::At { xs, p } => Arc::new(packed(&xs.blocks(), p)),
-            Nums::Due(s) => Arc::new(rows(&s.calc(), s.a.len()).unwrap()),
+            _ => Arc::new(rows(self, self.len()).unwrap()),
         }
+    }
+}
+
+/// A reader takes the rows a block at a time, whatever the form, so none has to decode the column.
+impl Producer<i64> for Nums {
+    ghost rows = { λ s. s };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        match self {
+            Nums::Stored(xs) => return Some(xs.blocks().range(lo, nb, buf)),
+            Nums::At { xs, p } => kept(xs, p, b, nb, buf),
+            Nums::Due(s) => {
+                let mut room = [0i64; BLK];
+                buf[..nb].copy_from_slice(s.calc().block(b, lo, nb, room.as_mut_slice())?);
+            }
+        }
+        Some(&buf[..nb])
     }
 }
