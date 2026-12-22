@@ -1,0 +1,337 @@
+//! Programs and values with objects as Rattle types, so an ill-typed run doesn't compile.
+
+use crate::floats;
+use crate::value::{collect, cons, copy, members, pair, Value};
+use crate::{eval, settle, table, Failed, Tm};
+use core::marker::{Model, PhantomData};
+
+ghost { from Rattle.pilot.specs use In };
+ghost { from Rattle.rel.specs.Typed use Obj, L, P, Typed, has, f64, long, one, ◌⊕◌, ◌⊗◌ };
+ghost { use Rattle.rel.specs.Kernel.Op as verbs };
+ghost { use Rattle.rel.specs.Words as words };
+ghost { from std.List use [], ◌∷◌ };
+ghost { from RattleIntegers.Integer use pos, ℤ };
+ghost { from std.Bool use true };
+ghost { from std.Logic use ◌↔◌ };
+
+/// An object of rel, as a type. `Kind` is only there because `keyed_by` asks for an associated type.
+pub trait Object {
+    type Kind;
+    ghost obj: { Obj };
+}
+
+#[derive(Drop)]
+pub struct Unit;
+#[derive(Drop)]
+pub struct Long;
+#[derive(Drop)]
+pub struct Float;
+#[derive(Drop)]
+pub struct Pair<A, B>(PhantomData<A>, PhantomData<B>);
+#[derive(Drop)]
+pub struct List<A>(PhantomData<A>);
+#[derive(Drop)]
+pub struct Set<A>(PhantomData<A>);
+#[derive(Drop)]
+pub struct Sum<A, B>(PhantomData<A>, PhantomData<B>);
+#[derive(Drop)]
+pub struct NonEmpty<A>(PhantomData<A>);
+
+impl Object for Unit {
+    type Kind = ();
+    ghost obj = { one };
+}
+
+impl Object for Long {
+    type Kind = ();
+    ghost obj = { long };
+}
+
+impl Object for Float {
+    type Kind = ();
+    ghost obj = { f64 };
+}
+
+impl<A: Object, B: Object> Object for Pair<A, B> {
+    type Kind = ();
+    ghost obj = { A-Object.obj ⊗ B-Object.obj };
+}
+
+impl<A: Object> Object for List<A> {
+    type Kind = ();
+    ghost obj = { L A-Object.obj };
+}
+
+impl<A: Object> Object for Set<A> {
+    type Kind = ();
+    ghost obj = { P A-Object.obj };
+}
+
+impl<A: Object, B: Object> Object for Sum<A, B> {
+    type Kind = ();
+    ghost obj = { A-Object.obj ⊕ B-Object.obj };
+}
+
+impl<A: Object> Object for NonEmpty<A> {
+    type Kind = ();
+    ghost obj = { specs.typed.L⁺ A-Object.obj };
+}
+
+/// A value of `A`.
+#[derive(Drop)]
+#[keyed_by(Object)]
+pub struct Element<A: Object> {
+    value: Value,
+    object: PhantomData<A>,
+    ghost has: { has A-Object.obj value ≡ true },
+}
+
+impl<A: Object> Model for Element<A> {
+    ghost Value = { specs.Val };
+    ghost Element = { λ value object. value };
+}
+
+fn element<A: Object>(value: Value) -> Element<A>
+    requires { has A-Object.obj value ≡ true }
+    ensures { result ≡ value }
+{
+    Element { value, object: PhantomData }
+}
+
+impl Element<Unit> {
+    pub fn unit() -> Element<Unit>
+        ensures { result ≡ specs.one }
+    {
+        element(Value::One)
+    }
+}
+
+impl Element<Long> {
+    pub fn long(n: i64) -> Element<Long>
+        ensures { result ≡ specs.int n }
+    {
+        element(Value::Int(n))
+    }
+
+    pub fn number(&self) -> i64
+        ensures { specs.int result ≡ self.now }
+    {
+        if let Value::Int(n) = &self.value {
+            return *n;
+        }
+        unreachable!()
+    }
+}
+
+impl Element<Float> {
+    /// None of a NaN. Both zeros are one element.
+    pub fn float(x: f64) -> Option<Element<Float>>
+        ensures {
+            result ≡ elim (words.ranks (verbs.rank x)) [
+                | [] ↦ None
+                | e ∷ _ ↦ Some e
+            ]
+        }
+    {
+        if let Some(r) = floats::rank(x) {
+            if floats::is_rank(r) {
+                return Some(element(Value::Int(r)));
+            }
+        }
+        None
+    }
+
+    pub fn real(&self) -> f64
+        ensures { (r : ℤ) × (specs.int r ≡ self.now) × (result ≡ verbs.fval r) }
+    {
+        if let Value::Int(r) = &self.value {
+            return floats::plain(*r);
+        }
+        unreachable!()
+    }
+}
+
+impl<A: Object> Element<List<A>> {
+    pub fn nil() -> Element<List<A>>
+        ensures { result ≡ specs.nil }
+    {
+        element(Value::Nil)
+    }
+
+    pub fn cons(first: Element<A>, rest: Element<List<A>>) -> Element<List<A>>
+        ensures { result ≡ specs.cons first rest }
+    {
+        element(cons(first.value, rest.value))
+    }
+}
+
+impl<A: Object, B: Object> Element<Pair<A, B>> {
+    pub fn pair(a: Element<A>, b: Element<B>) -> Element<Pair<A, B>>
+        ensures { result ≡ specs.pair a b }
+    {
+        element(pair(a.value, b.value))
+    }
+
+    pub fn split(&self) -> (Element<A>, Element<B>)
+        ensures { specs.pair result.0 result.1 ≡ self.now }
+    {
+        if let Value::Pair(a, b) = &self.value {
+            return (element(copy(a)), element(copy(b)));
+        }
+        unreachable!()
+    }
+}
+
+impl<A: Object, B: Object> Element<Sum<A, B>> {
+    pub fn inl(a: Element<A>) -> Element<Sum<A, B>>
+        ensures { result ≡ specs.pair (specs.int (pos 0)) a }
+    {
+        element(pair(Value::Int(0), a.value))
+    }
+
+    pub fn inr(b: Element<B>) -> Element<Sum<A, B>>
+        ensures { result ≡ specs.pair (specs.int (pos 1)) b }
+    {
+        element(pair(Value::Int(1), b.value))
+    }
+
+    /// The value on the left as `Ok`, the one on the right as `Err`.
+    pub fn either(&self) -> Result<Element<A>, Element<B>>
+        ensures left { (a : specs.Val) → result ≡ Ok a → specs.pair (specs.int (pos 0)) a ≡ self.now }
+        ensures right { (b : specs.Val) → result ≡ Err b → specs.pair (specs.int (pos 1)) b ≡ self.now }
+    {
+        if let Value::Pair(tag, x) = &self.value {
+            if let Value::Int(t) = &**tag {
+                if *t == 0 {
+                    return Ok(element(copy(x)));
+                }
+                if *t == 1 {
+                    return Err(element(copy(x)));
+                }
+            }
+        }
+        unreachable!()
+    }
+}
+
+impl<A: Object> Element<NonEmpty<A>> {
+    pub fn starting(first: Element<A>, rest: Element<List<A>>) -> Element<NonEmpty<A>>
+        ensures { result ≡ specs.cons first rest }
+    {
+        element(cons(first.value, rest.value))
+    }
+}
+
+impl<A: Object + Drop> Element<Set<A>> {
+    /// The set of these values.
+    pub fn set(values: Vec<Element<A>>) -> Element<Set<A>>
+    {
+        let mut all = Vec::new();
+        for x in values {
+            all.push(x.value);
+        }
+        element(collect(&all))
+    }
+}
+
+impl<A: Object> Element<A> {
+    pub fn value(&self) -> &Value
+        ensures { result.now ≡ self.now }
+        ensures has { has A-Object.obj result.now ≡ true }
+    {
+        &self.value
+    }
+}
+
+/// The list of some numbers, as a value.
+pub fn list(numbers: &[i64]) -> Element<List<Long>>
+    ensures { result ≡ specs.native.numbers numbers.now }
+{
+    let mut out = Element::nil();
+    let mut i = numbers.len();
+    while i > 0 {
+        i -= 1;
+        out = Element::cons(Element::long(numbers[i]), out);
+    }
+    out
+}
+
+/// A program from `A` to `B`.
+#[derive(Drop)]
+#[keyed_by(Object)]
+pub struct Program<A: Object, B: Object> {
+    term: Tm,
+    from: PhantomData<A>,
+    to: PhantomData<B>,
+    ghost typed: { Typed A-Object.obj B-Object.obj term },
+}
+
+impl<A: Object, B: Object> Model for Program<A, B> {
+    ghost Value = { specs.Tm };
+    ghost Program = { λ term from to. term };
+}
+
+impl<A: Object, B: Object> Program<A, B> {
+    pub fn new(term: Tm) -> Program<A, B>
+        requires { Typed A-Object.obj B-Object.obj term }
+        ensures { result ≡ term }
+    {
+        Program { term, from: PhantomData, to: PhantomData }
+    }
+
+    pub fn term(&self) -> &Tm
+        ensures { result.now ≡ self.now }
+    {
+        &self.term
+    }
+
+    /// The images of `x`, all of them and nothing else. It fails only if the evaluation meets a sum that no `i64` holds, or
+    /// a relation to read backwards or to number that it can't list.
+    pub fn run(&self, x: &Element<A>) -> Result<Vec<Element<B>>, Failed>
+        ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Images (specs.den self.now) x.now out }
+        ensures listed { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.run self.now x.now) out }
+        ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.run self.now x.now) }
+    {
+        let values = eval(&self.term, &x.value)?;
+        let mut out = Vec::new();
+        for value in values {
+            out.push(element(value));
+        }
+        Ok(out)
+    }
+
+    /// The same program, with each part that can be listed held as its table.
+    pub fn settle(&self) -> Program<A, B>
+        ensures means { (x y : specs.Val) → (specs.den result x y).0 ↔ (specs.den self.now x y).0 }
+        ensures held { result ≡ specs.settle self.now }
+    {
+        Program::new(settle(&self.term))
+    }
+
+    /// Every pair of the relation. It fails also if the evaluator can't list the left ends.
+    pub fn table(&self) -> Result<Vec<Element<Pair<A, B>>>, Failed>
+        ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.table self.now) out }
+        ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.table self.now) }
+    {
+        let values = table(&self.term)?;
+        let mut out = Vec::new();
+        for value in values {
+            out.push(element(value));
+        }
+        Ok(out)
+    }
+}
+
+/// The type of an object that `tools/programs.sh` wrote, as in `object!(List (Pair Long Unit))`.
+#[macro_export]
+macro_rules! object {
+    (($($t:tt)+)) => { $crate::object!($($t)+) };
+    (Unit) => { $crate::Unit };
+    (Long) => { $crate::Long };
+    (Float) => { $crate::Float };
+    (Pair $a:tt $b:tt) => { $crate::Pair<$crate::object!($a), $crate::object!($b)> };
+    (List $a:tt) => { $crate::List<$crate::object!($a)> };
+    (Set $a:tt) => { $crate::Set<$crate::object!($a)> };
+    (Sum $a:tt $b:tt) => { $crate::Sum<$crate::object!($a), $crate::object!($b)> };
+    (NonEmpty $a:tt) => { $crate::NonEmpty<$crate::object!($a)> };
+}

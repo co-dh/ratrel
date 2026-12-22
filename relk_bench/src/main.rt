@@ -1,0 +1,174 @@
+//! Checks the column kernels and times them, on the numbers that the Rust harness makes too.
+
+#![dialect(Rust)]
+
+use relk::coc::Coc;
+use relk::enc::encode;
+use relk::gather;
+use relk::scan::Op;
+use std::hint::black_box;
+use std::time::Instant;
+
+fn rand(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+/// Each block of 1024 has its own base, and residuals below 4096.
+fn random(n: usize) -> Vec<i64> {
+    let mut state = 88172645463325252;
+    let mut base = 0;
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        if i % 1024 == 0 {
+            base = (rand(&mut state) % 1000000000) as i64;
+        }
+        out.push(base + (rand(&mut state) % 4096) as i64);
+    }
+    out
+}
+
+/// Gaps from 0 to 7.
+fn sorted(n: usize) -> Vec<i64> {
+    let mut state = 88172645463325252;
+    let mut x = 0;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        x += (rand(&mut state) % 8) as i64;
+        out.push(x);
+    }
+    out
+}
+
+fn positions(n: usize) -> Vec<usize> {
+    let mut state = 1234567891011;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push((rand(&mut state) % n as u64) as usize);
+    }
+    out
+}
+
+fn decode(c: &Coc) -> Vec<i64> {
+    let mut out = vec![0; c.meta.n];
+    relk::enc::decode(c, &mut out);
+    out
+}
+
+fn check(xs: &[i64]) {
+    let c = encode(xs);
+    assert!(decode(&c) == xs, "decode");
+    for i in 0..xs.len() {
+        assert!(c.get(i) == xs[i], "get");
+    }
+}
+
+fn best<T>(rounds: usize, mut f: impl FnMut() -> T) -> u64 {
+    let mut least = u64::MAX;
+    for _ in 0..rounds {
+        let start = Instant::now();
+        let out = f();
+        least = least.min(start.elapsed().as_nanos() as u64);
+        black_box(&out);
+        drop(out);
+    }
+    least
+}
+
+fn wide(n: usize) -> Vec<i64> {
+    let mut state = 88172645463325252;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(rand(&mut state) as i64);
+    }
+    out
+}
+
+/// seen, scatter, scan and grade on dense rows.
+fn kernels(n: usize) {
+    let at = positions(n);
+    for (name, xs) in [("random", random(n)), ("sorted", sorted(n)), ("wide", wide(n))] {
+        let mut order = vec![0; n];
+        let grade = best(9, || relk::sort::grade(&xs, &mut order));
+        for i in 1..n {
+            let (a, b) = (order[i - 1], order[i]);
+            assert!(xs[a] < xs[b] || xs[a] == xs[b] && a < b, "grade");
+        }
+        let mut out = vec![0; n];
+        let scatter = best(9, || {
+            out.fill(0);
+            relk::scatter::scatter(Op::Add, &at, &xs, &mut out)
+        });
+        let scan_add = best(9, || relk::scan::scan(Op::Add, 0, &xs, &mut out));
+        let scan_min = best(9, || relk::scan::scan(Op::Min, i64::MAX, &xs, &mut out));
+        let sum = best(9, || relk::scan::reduce(Op::Add, 0, &xs));
+        let min = best(9, || relk::scan::reduce(Op::Min, i64::MAX, &xs));
+        let mut g = vec![0; n];
+        let seen = if name == "sorted" { best(9, || relk::seen::seen(&xs, &mut g, &mut order)) } else { 0 };
+        let mut first = vec![0; n];
+        let group = best(9, || relk::group::group(&xs, &mut order, &mut g, &mut first));
+        println!("{name} {n}: group {group} grade {grade} scatter-add {scatter} scan-add {scan_add} scan-min {scan_min} sum {sum} min {min} seen {seen} ns");
+    }
+    // R: random keys below 2 n; S: the odd ones below n, shuffled
+    let m = n / 2;
+    let mut state = 1234567891011;
+    let mut r = Vec::with_capacity(n);
+    for _ in 0..n {
+        r.push((rand(&mut state) % (2 * n as u64)) as i64);
+    }
+    let mut s = Vec::with_capacity(m);
+    for i in 0..m {
+        s.push(2 * i as i64 + 1);
+    }
+    for i in (1..m).rev() {
+        s.swap(i, (rand(&mut state) % (i as u64 + 1)) as usize);
+    }
+    let (a, b) = relk::join::join1(&r, &s).unwrap();
+    let odd = r.iter().filter(|&&x| x % 2 == 1 && x < n as i64).count();
+    assert!(a.len() == odd && (0..odd).all(|p| r[a[p]] == s[b[p]]), "join");
+    println!("join {n} with {m}: {} ns, {} rows", best(9, || relk::join::join1(&r, &s)), odd);
+}
+
+fn main() {
+    for n in [1000000, 10000000] {
+        kernels(n);
+    }
+    let mut state = 88172645463325252;
+    check(&[]);
+    check(&[i64::MIN, i64::MAX, 0, -1, 1]);
+    for width in 1..=64 {
+        for n in [1, 7, 63, 64, 65, 1023, 1024, 1025, 3000] {
+            let mut xs = Vec::new();
+            for _ in 0..n {
+                xs.push(rand(&mut state) as i64 >> (64 - width));
+            }
+            check(&xs);
+        }
+    }
+    println!("decode and get give back every list");
+    for n in [1000000, 10000000] {
+        let at = positions(n);
+        for (name, xs) in [("random", random(n)), ("sorted", sorted(n))] {
+            let c = encode(&xs);
+            let out = gather::enc(&at, &c);
+            for j in 0..n {
+                assert!(out[j] == xs[at[j]], "gather");
+            }
+            let encoded = best(9, || encode(&xs));
+            let decoded = best(9, || decode(&c));
+            let gathered = best(9, || gather::enc(&at, &c));
+            let mut out = vec![0; n];
+            let into = best(9, || relk::enc::decode(&c, &mut out));
+            let mut metas = 0;
+            let meta = best(9, || {
+                for b in 0..n / 1024 {
+                    metas += relk::enc::encode_meta_blk(&xs[b * 1024..b * 1024 + 1024]).width as u64;
+                }
+            });
+            black_box(&metas);
+            println!("{name} {n}: encode {encoded} decode {decoded} gather {gathered} into {into} meta {meta} ns");
+        }
+    }
+}

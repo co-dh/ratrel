@@ -1,0 +1,204 @@
+//! The functions on values that a program may call, beside the evaluator's own constructors.
+
+use crate::value::{cons, copy, pair, Value};
+use crate::{append, floats, has, one, Failed, Obj, Overflow};
+use core::marker::Model;
+
+ghost { from Prim.Native.Nat use ◌^◌ };
+ghost { from RattleIntegers.Integer use negsuc, pos, ◌≤ℤ◌ };
+ghost { use Rattle.rel.specs.Words as words };
+ghost { use Rattle.rel.specs.Kernel.Op as verbs };
+
+/// A verb on two numbers.
+#[derive(Drop, Clone, Copy)]
+pub enum Verb {
+    Add,
+    Sub,
+    Mul,
+    /// The quotient of two floats. Numbers have none.
+    Divide,
+    Lesser,
+    Greater,
+    /// The quotient rounded down.
+    Idiv,
+    Imod,
+}
+
+impl Model for Verb {
+    ghost Value = { verbs.Verb };
+    ghost Add = { verbs.add };
+    ghost Sub = { verbs.sub };
+    ghost Mul = { verbs.mul };
+    ghost Divide = { verbs.divide };
+    ghost Lesser = { verbs.lesser };
+    ghost Greater = { verbs.greater };
+    ghost Idiv = { verbs.idiv };
+    ghost Imod = { verbs.imod };
+}
+
+#[derive(Drop, Clone)]
+pub enum Op {
+    Inl,
+    Inr,
+    /// Back from a sum: the value under the tag, if it is this one.
+    Unl,
+    Unr,
+    /// The value itself, if the object has it.
+    To(Obj),
+    /// A list to its splits, the shortest first part first.
+    Splits,
+    Verb(Verb),
+    /// splitmix64 at the counter, halved.
+    Mix,
+    /// A verb on two floats. The words from here on hold a float as its rank.
+    Real(Verb),
+    /// The square root.
+    Root,
+    /// The float rounded down.
+    Ground,
+    /// An `i64` as the float that is the same number, if there is one, and back.
+    Widen,
+    Narrow,
+}
+
+impl Model for Op {
+    ghost Value = { words.Op };
+    ghost Inl = { words.Op.inl };
+    ghost Inr = { words.Op.inr };
+    ghost Unl = { words.Op.unl };
+    ghost Unr = { words.Op.unr };
+    ghost To = { words.Op.to };
+    ghost Splits = { words.Op.splits };
+    ghost Verb = { words.Op.verb };
+    ghost Mix = { words.Op.mix };
+    ghost Real = { words.Op.real };
+    ghost Root = { words.Op.root };
+    ghost Ground = { words.Op.ground };
+    ghost Widen = { words.Op.widen };
+    ghost Narrow = { words.Op.narrow };
+}
+
+/// The value under this tag, if `x` has it.
+fn under(right: bool, x: &Value) -> Vec<Value>
+    ensures left { right ≡ false → result ≡ words.under-left x.now }
+    ensures right { right ≡ true → result ≡ words.under-right x.now }
+{
+    if let Value::Pair(tag, y) = x {
+        if let Value::Int(t) = &**tag {
+            if *t == (if right { 1 } else { 0 }) {
+                return one(copy(y));
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// These splits with `first` put before each.
+fn longer(first: &Value, rests: &[Value]) -> Vec<Value>
+    ensures { result ≡ words.longer first.now rests.now }
+{
+    let mut out = Vec::new();
+    for p in rests {
+        if let Value::Pair(ys, zs) = p {
+            out.push(pair(cons(copy(first), copy(ys)), copy(zs)));
+        }
+    }
+    out
+}
+
+fn split(x: &Value) -> Vec<Value>
+    ensures { result ≡ words.split x.now }
+{
+    match x {
+        Value::Nil => return one(pair(Value::Nil, Value::Nil)),
+        Value::Cons(first, rest) => {
+            let mut out = one(pair(Value::Nil, copy(x)));
+            append(&mut out, &longer(first, &split(rest)));
+            return out;
+        }
+        _ => return Vec::new(),
+    }
+}
+
+/// The quotient rounded down.
+fn quotient(m: i64, n: i64) -> i128
+    requires { ¬ (n ≡ pos 0) }
+    ensures value { result ≡ verbs.quotient m n }
+    ensures low { negsuc (2 ^ 64) ≤ℤ result }
+    ensures high { result ≤ℤ pos (2 ^ 64) }
+{
+    if n > 0 { (m as i128).div_euclid(n as i128) } else { (-(m as i128)).div_euclid(-(n as i128)) }
+}
+
+fn answer(k: Verb, m: i64, n: i64) -> Option<i128>
+    ensures { result ≡ words.answer k m n }
+{
+    let (a, b) = (m as i128, n as i128);
+    match k {
+        Verb::Add => return Some(a + b),
+        Verb::Sub => return Some(a - b),
+        Verb::Mul => return Some(a * b),
+        Verb::Divide => return None,
+        Verb::Lesser => return Some(if n < m { b } else { a }),
+        Verb::Greater => return Some(if n < m { a } else { b }),
+        Verb::Idiv => return if n == 0 { None } else { Some(quotient(m, n)) },
+        Verb::Imod => return if n == 0 { None } else { Some(a - b * quotient(m, n)) },
+    }
+}
+
+fn verb(k: Verb, x: &Value) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (words.apply (words.Op.verb k) x.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (words.apply (words.Op.verb k) x.now) }
+{
+    if let Value::Pair(a, b) = x {
+        if let (Value::Int(m), Value::Int(n)) = (&**a, &**b) {
+            return match answer(k, *m, *n) {
+                None => Ok(Vec::new()),
+                Some(c) => {
+                    if (i64::MIN as i128) <= c && c <= (i64::MAX as i128) {
+                        Ok(one(Value::Int(c as i64)))
+                    } else {
+                        Err(Failed::Overflow(Overflow { left: *m, right: *n }))
+                    }
+                }
+            };
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn mixed(n: i64) -> i64
+    ensures { result ≡ pos (verbs.mixWord (verbs.unsigned n)) }
+{
+    // The factor added after the product, not one before it, keeps the sum linear for the proof.
+    let z = n.cast_unsigned().wrapping_mul(11400714819323198485).wrapping_add(11400714819323198485);
+    let z = (z ^ (z >> 30)).wrapping_mul(13787848793156543929);
+    let z = (z ^ (z >> 27)).wrapping_mul(10723151780598845931);
+    ((z ^ (z >> 31)) / 2) as i64
+}
+
+pub fn apply(o: &Op, x: &Value) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (words.apply o.now x.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (words.apply o.now x.now) }
+{
+    match o {
+        Op::Inl => return Ok(one(pair(Value::Int(0), copy(x)))),
+        Op::Inr => return Ok(one(pair(Value::Int(1), copy(x)))),
+        Op::Unl => return Ok(under(false, x)),
+        Op::Unr => return Ok(under(true, x)),
+        Op::To(a) => return if has(a, x) { Ok(one(copy(x))) } else { Ok(Vec::new()) },
+        Op::Splits => return Ok(split(x)),
+        Op::Verb(k) => return verb(*k, x),
+        Op::Real(k) => return Ok(floats::real(*k, x)),
+        Op::Root => return Ok(floats::root(x)),
+        Op::Ground => return Ok(floats::ground(x)),
+        Op::Widen => return Ok(floats::widen(x)),
+        Op::Narrow => return Ok(floats::narrow(x)),
+        Op::Mix => {
+            if let Value::Int(n) = x {
+                return Ok(one(Value::Int(mixed(*n))));
+            }
+        }
+    }
+    Ok(Vec::new())
+}

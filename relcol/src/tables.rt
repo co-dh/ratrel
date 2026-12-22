@@ -1,0 +1,236 @@
+//! The tables of relations as columns: from a value, and from the table of a part.
+use crate::col::{copy, gather, size, Col};
+use crate::keys::keys;
+use crate::runs::owners;
+use crate::sets::sets;
+use rel::{Obj, Value};
+ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Untyped use each, follow, spread };
+ghost { from Rattle.rel.specs.Values use Val, fits, members };
+ghost { use Rattle.rel.specs.Values as values };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from native.List use length };
+ghost { from std.Bool use true };
+ghost { from std.List use List };
+ghost { from std.Option use Option, some };
+
+/// A column with no row, for rows of this value's shape.
+fn shape(v: &Value) -> Option<Col>
+    ensures { (c : specs.Col) → result ≡ Some c → specs.Fine c × (specs.size c ≡ 0) }
+{
+    match v {
+        Value::One => Some(Col::One(0)),
+        Value::Int(_) => Some(Col::Long(Vec::new())),
+        Value::Pair(a, b) => {
+            let x = shape(a)?;
+            let y = shape(b)?;
+            Some(Col::Pair(Box::new(x), Box::new(y)))
+        }
+        _ => None,
+    }
+}
+
+/// Adds a row, if the value has the column's shape.
+fn push(c: &mut Col, v: &Value) -> bool
+    requires { specs.Fine c.old }
+    ensures { result ≡ true → specs.Grown c.old v.now c.new }
+{
+    match (c, v) {
+        (Col::One(n), Value::One) => {
+            if *n == usize::MAX {
+                return false;
+            }
+            *n += 1;
+            true
+        }
+        (Col::Long(xs), Value::Int(k)) => {
+            xs.push(*k);
+            true
+        }
+        (Col::Pair(a, b), Value::Pair(v, w)) => push(a, v) && push(b, w),
+        _ => false,
+    }
+}
+
+/// The column whose one row is this value.
+pub fn single(v: &Value) -> Option<Col>
+    ensures { (c : specs.Col) → result ≡ Some c → specs.Fine c × (specs.size c ≡ 1) × (specs.at c 0 ≡ v.now) }
+{
+    let mut c = shape(v)?;
+    if push(&mut c, v) {
+        return Some(c);
+    }
+    None
+}
+
+/// The members of a value as the rows of a column.
+pub fn column(v: &Value) -> Option<Col>
+    ensures { (c : specs.Col) → result ≡ Some c → specs.Tables (some (members v.now)) c }
+{
+    let mut c = match v {
+        Value::Cons(x, _) => shape(x)?,
+        _ => Col::Pair(Box::new(Col::One(0)), Box::new(Col::One(0))),
+    };
+    let mut rest = v;
+    while let Value::Cons(x, more) = rest {
+        if !push(&mut c, x) {
+            return None;
+        }
+        rest = &**more;
+    }
+    Some(c)
+}
+
+/// Whether every row is a value of `a`.
+fn has(a: &Obj, c: &Col) -> bool
+    requires { specs.Fine c.now }
+    ensures { result ≡ true → specs.Has a.now c.now }
+{
+    match (a, c) {
+        (Obj::One, Col::One(_)) => true,
+        (Obj::Long, Col::Long(_xs)) => true,
+        (Obj::Prod(a, b), Col::Pair(x, y)) => has(a, x) && has(b, y),
+        _ => false,
+    }
+}
+
+/// The distinct rows, ascending.
+fn set(a: &Col) -> Option<Col>
+    requires { specs.Fine a.now }
+    ensures { (g : specs.Col) → result ≡ Some g → specs.Set-of a.now g }
+{
+    let ks = keys(a)?;
+    let mut ends = Vec::with_capacity(2);
+    ends.push(0);
+    ends.push(size(a));
+    let (_, out) = sets(&ends, &ks)?;
+    Some(gather(a, &out))
+}
+
+fn numbers(n: usize) -> Vec<i64>
+    requires { n < 4611686018427387904 }
+    ensures { (length result ≡ n) × ((i : ℕ) → i < n → (specs.num result i ≡ pos i) × (fits (pos i) ≡ true)) }
+{
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        out.push(i as i64);
+        i += 1;
+    }
+    out
+}
+
+/// The table read from right to left.
+pub fn swapped(a: &Obj, table: Col) -> Option<Col>
+    requires { specs.Fine table }
+    ensures {
+        (c : specs.Col) → result ≡ Some c → (o : Option (List Val)) → specs.Tables o table
+          → specs.Tables (follow o λ ps. some (spread (raw.swap a.now) ps)) c
+    }
+{
+    if let Col::Pair(x, y) = table {
+        if has(a, &x) {
+            return Some(Col::Pair(y, x));
+        }
+    }
+    None
+}
+
+/// Each distinct left end, paired with itself.
+pub fn twins(table: Col) -> Option<Col>
+    requires { specs.Fine table }
+    ensures {
+        (c : specs.Col) → result ≡ Some c → (o : Option (List Val)) → specs.Tables o table
+          → specs.Tables (follow o λ ps. some (spread raw.twin (members (raw.gather (spread raw.left ps) values.nil)))) c
+    }
+{
+    if let Col::Pair(x, _) = table {
+        let g = set(&x)?;
+        return Some(Col::Pair(Box::new(copy(&g)), Box::new(g)));
+    }
+    None
+}
+
+/// The distinct left ends, numbered in order.
+pub fn graded(a: &Obj, table: Col) -> Option<Col>
+    requires { specs.Fine table }
+    ensures {
+        (c : specs.Col) → result ≡ Some c → (o : Option (List Val)) → specs.Tables o table
+          → specs.Tables (follow o λ ps. some (raw.graded a.now ps)) c
+    }
+{
+    if let Col::Pair(x, _) = table {
+        if has(a, &x) {
+            let g = set(&x)?;
+            let n = size(&g);
+            if n < 4611686018427387904 {
+                return Some(Col::Pair(Box::new(Col::Long(numbers(n))), Box::new(g)));
+            }
+        }
+    }
+    None
+}
+
+/// Each left end with the images of its right end, which `ends` and `ys` hold.
+pub fn onward(a: &Col, ends: &[usize], ys: Col) -> Col
+    requires { specs.Fine a.now × specs.Shaped (specs.size a.now) ends.now ys }
+    ensures {
+        (o : Option (List Val)) (f : Val → Option (List Val)) (b : specs.Col) → specs.Tables o (specs.pair a.now b) → specs.Answers f b ends.now ys
+          → specs.Tables (follow o (each (raw.onward f))) result
+    }
+{
+    let own = owners(ends);
+    Col::Pair(Box::new(gather(a, &own)), Box::new(ys))
+}
+
+/// Each left end with its right end and an image of the left end.
+pub fn beside(a: &Col, b: &Col, ends: &[usize], ys: Col) -> Col
+    requires { specs.Fine a.now × specs.Fine b.now × (specs.size b.now ≡ specs.size a.now) × specs.Shaped (specs.size a.now) ends.now ys }
+    ensures {
+        (o : Option (List Val)) (f : Val → Option (List Val)) → specs.Tables o (specs.pair a.now b.now) → specs.Answers f a.now ends.now ys
+          → specs.Tables (follow o (each (raw.beside f))) result
+    }
+{
+    let own = owners(ends);
+    let left = gather(a, &own);
+    let right = gather(b, &own);
+    Col::Pair(Box::new(left), Box::new(Col::Pair(Box::new(right), Box::new(ys))))
+}
+
+/// The value of a row.
+fn row(c: &Col, i: usize) -> Value
+    requires { specs.Fine c.now × (i < specs.size c.now) }
+    ensures { result ≡ specs.at c.now i }
+{
+    match c {
+        Col::One(_) => Value::One,
+        Col::Long(xs) => Value::Int(xs[i]),
+        Col::Pair(a, b) => rel::pair(row(a, i), row(b, i)),
+        Col::List(ends, c) => {
+            let hi = ends[i + 1];
+            let lo = ends[i];
+            let mut list = Value::Nil;
+            let mut k = hi;
+            while k > lo {
+                k -= 1;
+                list = rel::cons(row(c, k), list);
+            }
+            list
+        }
+    }
+}
+
+pub fn rows(c: &Col) -> Vec<Value>
+    requires { specs.Fine c.now }
+    ensures { result ≡ specs.range (specs.at c.now) 0 (specs.size c.now) }
+{
+    let n = size(c);
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        out.push(row(c, i));
+        i += 1;
+    }
+    out
+}

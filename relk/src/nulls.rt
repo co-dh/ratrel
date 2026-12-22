@@ -1,0 +1,147 @@
+//! A column with nulls in band: a block that holds one has a word that stands for null, below its other rows.
+use crate::BLK;
+use crate::coc::Coc;
+use crate::enc::{decode, encode};
+ghost { from Prim.Native.Nat use ℕ, ◌/◌ };
+ghost { from RattleIntegers.Integer use pos, ℤ };
+ghost { from native.List use get_or };
+ghost { from std.Bool use Bool, false, true };
+ghost { from std.List use List };
+
+#[derive(Drop)]
+pub struct Nulls {
+    pub coc: Coc,
+    /// The word of each block, and whether the block uses it.
+    pub fill: Vec<i64>,
+    pub flag: Vec<bool>,
+}
+
+/// Whether a row from `lo` to `hi` is null, and a word below all that are not; None where no word is below.
+fn fill_of(x: &[i64], nul: &[bool], lo: usize, hi: usize) -> Option<(bool, i64)>
+    requires { (length nul.now ≡ length x.now) × (lo ≤ hi) × (hi ≤ length x.now) }
+    ensures {
+        (f : Bool × ℤ) → result ≡ Some f → (i : ℕ) → lo ≤ i → i < hi → specs.Stands f.0 f.1 (get_or nul.now i false) (get_or x.now i (pos 0))
+    }
+{
+    let mut any = false;
+    let mut least = i64::MAX;
+    let mut i = lo;
+    while i < hi {
+        if nul[i] {
+            any = true;
+        } else if x[i] < least {
+            least = x[i];
+        }
+        i += 1;
+    }
+    if any && least == i64::MIN {
+        return None;
+    }
+    Some((any, least.wrapping_sub(1)))
+}
+
+/// The word and the flag of every block.
+fn fills(x: &[i64], nul: &[bool]) -> Option<(Vec<bool>, Vec<i64>)>
+    requires { length nul.now ≡ length x.now }
+    ensures {
+        (f : List Bool × List ℤ) → result ≡ Some f
+          → specs.Filled f.0 f.1 nul.now x.now (length x.now) × (length x.now ≤ 1024 * length f.0) × (length f.1 ≡ length f.0)
+    }
+{
+    let mut flag = Vec::new();
+    let mut fill = Vec::new();
+    let mut at = 0;
+    while at < x.len() {
+        let end = x.len() - (x.len() - at).saturating_sub(BLK);
+        match fill_of(x, nul, at, end) {
+            Some((any, word)) => {
+                flag.push(any);
+                fill.push(word);
+            }
+            None => return None,
+        }
+        at = end;
+    }
+    Some((flag, fill))
+}
+
+/// The rows with each null as its block's word.
+fn filled(x: &[i64], nul: &[bool], fill: &[i64]) -> Vec<i64>
+    requires { (length nul.now ≡ length x.now) × (length x.now ≤ 1024 * length fill.now) }
+    ensures {
+        (length result ≡ length x.now)
+          × ((i : ℕ) → i < length x.now →
+              get_or result i (pos 0) ≡ specs.word_of (get_or fill.now (i / 1024) (pos 0)) (get_or nul.now i false) (get_or x.now i (pos 0)))
+    }
+{
+    let mut y = vec![0; x.len()];
+    let mut i = 0;
+    while i < x.len() {
+        y[i] = if nul[i] { fill[i / BLK] } else { x[i] };
+        i += 1;
+    }
+    y
+}
+
+/// The rows of `x`, null where `nul` says. None where a block with a null has no word below its rows.
+pub fn encode_nul(x: &[i64], nul: &[bool]) -> Option<Nulls>
+    requires { length nul.now ≡ length x.now }
+    ensures whole {
+        (c : types.nulls-Nulls) → result ≡ Some c
+          → specs.Whole c.coc.meta.base c.coc.meta.off c.coc.meta.width c.coc.pack c.coc.meta.n
+    }
+    ensures blocks {
+        (c : types.nulls-Nulls) → result ≡ Some c
+          → (c.coc.meta.n ≤ 1024 * length c.flag) × (length c.fill ≡ length c.flag) × (c.coc.meta.n ≡ length x.now)
+    }
+    ensures rows {
+        (c : types.nulls-Nulls) → result ≡ Some c → specs.Filled c.flag c.fill nul.now x.now (length x.now)
+          × ((i : ℕ) → i < length x.now →
+              specs.elem c.coc.meta.base c.coc.meta.off c.coc.meta.width c.coc.pack i
+                ≡ specs.word_of (get_or c.fill (i / 1024) (pos 0)) (get_or nul.now i false) (get_or x.now i (pos 0)))
+    }
+{
+    match fills(x, nul) {
+        Some((flag, fill)) => {
+            let y = filled(x, nul, &fill);
+            Some(Nulls { coc: encode(&y), fill, flag })
+        }
+        None => None,
+    }
+}
+
+/// The rows into `out` and which are null into `nul`, both `n` long. A null row's number has no meaning.
+pub fn decode_nul(c: &Nulls, out: &mut [i64], nul: &mut [bool])
+    requires whole { specs.Whole c.now.coc.meta.base c.now.coc.meta.off c.now.coc.meta.width c.now.coc.pack c.now.coc.meta.n }
+    requires blocks { (c.now.coc.meta.n ≤ 1024 * length c.now.flag) × (length c.now.fill ≡ length c.now.flag) }
+    requires n { (length out.old ≡ c.now.coc.meta.n) × (length nul.old ≡ c.now.coc.meta.n) }
+    ensures rows { specs.Elems c.now.coc.meta.base c.now.coc.meta.off c.now.coc.meta.width c.now.coc.pack c.now.coc.meta.n out.new }
+    ensures nulls {
+        (length nul.new ≡ length out.new)
+          × ((i : ℕ) → i < length out.new →
+              get_or nul.new i false
+                ≡ specs.is_word (get_or c.now.flag (i / 1024) false) (get_or c.now.fill (i / 1024) (pos 0)) (get_or out.new i (pos 0)))
+    }
+{
+    decode(&c.coc, out);
+    let mut i = 0;
+    while i < out.len() {
+        nul[i] = c.flag[i / BLK] && out[i] == c.fill[i / BLK];
+        i += 1;
+    }
+}
+
+/// Decoding what `encode_nul` made gives the nulls back and each row that is not null.
+pub fn round_nul(x: &[i64], nul: &[bool], out: &mut [i64], nul_out: &mut [bool]) -> bool
+    requires { (length nul.now ≡ length x.now) × (length out.old ≡ length x.now) × (length nul_out.old ≡ length x.now) }
+    ensures nulls { result ≡ true → nul_out.new ≡ nul.now }
+    ensures rows { result ≡ true → (i : ℕ) → i < length x.now → get_or nul.now i false ≡ false → get_or out.new i (pos 0) ≡ get_or x.now i (pos 0) }
+{
+    match encode_nul(x, nul) {
+        Some(c) => {
+            decode_nul(&c, out, nul_out);
+            true
+        }
+        None => false,
+    }
+}

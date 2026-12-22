@@ -1,0 +1,886 @@
+//! Relation programs over numbers, pairs, lists and sets, and one proved evaluator for them.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod floats;
+pub mod native;
+pub mod program;
+mod typed;
+mod value;
+mod words;
+
+pub use typed::{list, Element, Float, List, Long, NonEmpty, Object, Pair, Program, Set, Sum, Unit};
+pub use value::{cons, copy, pair, Value};
+pub use words::{Op, Verb};
+use core::cmp::Ordering;
+use core::marker::Model;
+ghost { from native.List use get_elem? };
+ghost { from std.Bool use cond, not };
+ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌, ◌-ℤ◌ };
+ghost { from Rattle.rel.specs.Run.Core use ◌⊕◌ };
+
+use value::{collect, compare, contains, is_list, listed, members, starts};
+
+/// A relation program. `run` gives a value's images.
+#[derive(Drop)]
+#[total]
+pub enum Tm {
+    /// Every value to this one.
+    Lit(Value),
+    Id,
+    Outl,
+    Outr,
+    /// A pair of numbers to its sum, if an `i64` holds it.
+    Plus,
+    /// A pair of numbers to itself, if the first is at least the second.
+    Geq,
+    /// A pair of numbers to itself, if the first is less than the second.
+    Lt,
+    /// A list or a set to each member.
+    Mem,
+    Comp(Box<Tm>, Box<Tm>),
+    Join(Box<Tm>, Box<Tm>),
+    /// A value to the pairs of an image under each.
+    Pair(Box<Tm>, Box<Tm>),
+    /// A value to the set of its images.
+    Lam(Box<Tm>),
+    /// A list to those members whose pair with each other member the test keeps.
+    Est(Box<Tm>),
+    /// The right fold: the images of `One` under the first at `Nil`, and the second's of `(x, u)` at `Cons`.
+    Foldr(Box<Tm>, Box<Tm>),
+    /// A value to the images under both.
+    Meet(Box<Tm>, Box<Tm>),
+    /// A value to the images under the first that are none under the second.
+    Diff(Box<Tm>, Box<Tm>),
+    /// Every value to the numbers from the first to the second.
+    Range(i64, i64),
+    /// A value to those images under the first that the third gives to every image under the second.
+    Div(Box<Tm>, Box<Tm>, Box<Tm>),
+    /// A set to the members of the greatest fixed point inside it.
+    Nu(Box<Tm>),
+    /// A finite relation held as a set of pairs, and a value beside it, to its images.
+    App,
+    /// A finite relation, held as the list of its pairs.
+    Tab(Value),
+    /// The relation backwards. Its images are values of the object, which the relation starts from.
+    Conv(Obj, Box<Tm>),
+    /// A value to itself, if it has an image.
+    Dom(Box<Tm>),
+    /// A pair of numbers to its difference, if an `i64` holds it.
+    Minus,
+    /// A pair of a member and a list to the longer list.
+    Cons,
+    /// The left fold: the images of `One` under the first at the start, and the second's of `(u, x)` for each member.
+    Foldl(Box<Tm>, Box<Tm>),
+    /// A list to its member at this position.
+    At(u64),
+    /// A pair of a list and a number to the first so many members and the rest.
+    SplitAt,
+    /// A list to its last member.
+    Last,
+    /// A position to the member at it, of the values of the object that have an image, ascending.
+    Asc(Obj, Box<Tm>),
+    /// A function of `words`.
+    Op(Op),
+    /// The left fold of `(v, xs)` from `v`.
+    Loop(Box<Tm>),
+    /// The right fold of `(xs, v)` from `v`.
+    Loopr(Box<Tm>),
+}
+
+impl Model for Tm {
+    ghost Value = { specs.Tm };
+    ghost Lit = { specs.lit };
+    ghost Id = { specs.id };
+    ghost Outl = { specs.outl };
+    ghost Outr = { specs.outr };
+    ghost Plus = { specs.plus };
+    ghost Geq = { specs.geq };
+    ghost Lt = { specs.lt };
+    ghost Mem = { specs.mem };
+    ghost Comp = { specs.comp };
+    ghost Join = { specs.join };
+    ghost Pair = { specs.pair };
+    ghost Lam = { specs.lam };
+    ghost Est = { specs.est };
+    ghost Foldr = { specs.foldr };
+    ghost Meet = { specs.meet };
+    ghost Diff = { specs.diff };
+    ghost Range = { specs.range };
+    ghost Div = { specs.div };
+    ghost Nu = { specs.nu };
+    ghost App = { specs.app };
+    ghost Tab = { specs.tab };
+    ghost Conv = { specs.conv };
+    ghost Dom = { specs.dom };
+    ghost Minus = { specs.minus };
+    ghost Cons = { specs.cons };
+    ghost Foldl = { specs.foldl };
+    ghost At = { specs.at };
+    ghost SplitAt = { specs.splitAt };
+    ghost Last = { specs.last };
+    ghost Asc = { specs.asc };
+    ghost Op = { specs.op };
+    ghost Loop = { specs.loop };
+    ghost Loopr = { specs.loopʳ };
+}
+
+/// The object of a program's values, for the programs that have to test for it.
+#[derive(Drop, Clone)]
+#[total]
+pub enum Obj {
+    One,
+    Long,
+    Prod(Box<Obj>, Box<Obj>),
+    List(Box<Obj>),
+    Set(Box<Obj>),
+    Sum(Box<Obj>, Box<Obj>),
+    NonEmpty(Box<Obj>),
+    /// Lists of this length.
+    Vector(u64, Box<Obj>),
+    /// A float, held as its rank.
+    Float,
+}
+
+impl Model for Obj {
+    ghost Value = { specs.typed.Obj };
+    ghost One = { specs.typed.one };
+    ghost Long = { specs.typed.long };
+    ghost Prod = { specs.typed.◌⊗◌ };
+    ghost List = { specs.typed.L };
+    ghost Set = { specs.typed.P };
+    ghost Sum = { specs.typed.◌⊕◌ };
+    ghost NonEmpty = { specs.typed.L⁺ };
+    ghost Vector = { specs.typed.vec };
+    ghost Float = { specs.typed.f64 };
+}
+
+fn is_int(v: &Value) -> bool
+    ensures { result ≡ specs.typed.has specs.typed.long v.now }
+{
+    // Only a field that the body reads is known to be an `i64`.
+    if let Value::Int(n) = v { *n <= i64::MAX } else { false }
+}
+
+fn is_float(v: &Value) -> bool
+    ensures { result ≡ specs.typed.has specs.typed.f64 v.now }
+{
+    if let Value::Int(n) = v { floats::is_rank(*n) } else { false }
+}
+
+fn long_as(size: u64, v: &Value) -> bool
+    ensures { result ≡ specs.typed.long-as size v.now }
+{
+    let mut left = size;
+    let mut rest = v;
+    while left > 0 {
+        if let Value::Cons(_, more) = rest {
+            rest = more;
+            left -= 1;
+        } else {
+            return false;
+        }
+    }
+    if let Value::Nil = rest { true } else { false }
+}
+
+/// Whether `v` is a value of `a` under the tag 0, or one of `b` under the tag 1.
+fn tagged(a: &Obj, b: &Obj, v: &Value) -> bool
+    ensures { result ≡ specs.typed.has (a.now ⊕ b.now) v.now }
+{
+    if let Value::Pair(tag, x) = v {
+        if let Value::Int(t) = &**tag {
+            if *t == 0 {
+                return has(a, x);
+            }
+            if *t == 1 {
+                return has(b, x);
+            }
+        }
+    }
+    false
+}
+
+fn has(a: &Obj, v: &Value) -> bool
+    ensures { result ≡ specs.typed.has a.now v.now }
+{
+    match a {
+        Obj::One => return if let Value::One = v { true } else { false },
+        Obj::Long => return is_int(v),
+        Obj::Prod(b, c) => return if let Value::Pair(x, y) = v { has(b, x) && has(c, y) } else { false },
+        Obj::List(b) => return all_have(b, v),
+        Obj::Set(b) => return all_have(b, v) && ascends(v),
+        Obj::Sum(b, c) => return tagged(b, c, v),
+        Obj::NonEmpty(b) => return all_have(b, v) && if let Value::Cons(_, _) = v { true } else { false },
+        Obj::Vector(n, b) => return all_have(b, v) && long_as(*n, v),
+        Obj::Float => return is_float(v),
+    }
+}
+
+fn all_have(a: &Obj, v: &Value) -> bool
+    ensures { result ≡ specs.typed.all (specs.typed.has a.now) v.now }
+{
+    let mut rest = v;
+    while let Value::Cons(first, more) = rest {
+        if !has(a, first) {
+            return false;
+        }
+        rest = more;
+    }
+    if let Value::Nil = rest { true } else { false }
+}
+
+/// The order is transitive, so it is enough that neighbours ascend.
+fn ascends(v: &Value) -> bool
+    ensures { result ≡ specs.typed.ascends v.now }
+{
+    let mut rest = v;
+    while let Value::Cons(first, more) = rest {
+        match &**more {
+            Value::Nil => {}
+            Value::Cons(second, _) => {
+                if let Ordering::Less = compare(first, second) {
+                } else {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        rest = more;
+    }
+    true
+}
+
+/// Why an evaluation has no answer.
+#[derive(Clone, Copy)]
+pub enum Failed {
+    Overflow(Overflow),
+    /// A relation is read backwards or numbered, and isn't one that the evaluator can list.
+    Infinite,
+}
+
+/// No `i64` holds this sum, which the answer needed.
+#[derive(Clone, Copy)]
+pub struct Overflow {
+    pub left: i64,
+    pub right: i64,
+}
+
+fn one(v: Value) -> Vec<Value>
+    ensures { result ≡ [ v ] }
+{
+    let mut out = Vec::new();
+    out.push(v);
+    out
+}
+
+fn append(out: &mut Vec<Value>, more: &[Value])
+    ensures { out.new ≡ out.old ++ more.now }
+{
+    for v in more {
+        out.push(copy(v));
+    }
+}
+
+fn plus(x: &Value) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.add x.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.add x.now) }
+{
+    if let Value::Pair(a, b) = x {
+        if let (Value::Int(m), Value::Int(n)) = (&**a, &**b) {
+            return match m.checked_add(*n) {
+                Some(sum) => Ok(one(Value::Int(sum))),
+                None => Err(Failed::Overflow(Overflow { left: *m, right: *n })),
+            };
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn geq(x: &Value) -> Vec<Value>
+    ensures { result ≡ specs.at_least x.now }
+{
+    if let Value::Pair(a, b) = x {
+        if let (Value::Int(m), Value::Int(n)) = (&**a, &**b) {
+            if *m >= *n {
+                return one(copy(x));
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn lt(x: &Value) -> Vec<Value>
+    ensures { result ≡ specs.less_than x.now }
+{
+    if let Value::Pair(a, b) = x {
+        if let (Value::Int(m), Value::Int(n)) = (&**a, &**b) {
+            if *m < *n {
+                return one(copy(x));
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn pairs(left: &[Value], right: &[Value]) -> Vec<Value>
+    ensures { result ≡ specs.pairs left.now right.now }
+{
+    let mut out = Vec::new();
+    for a in left {
+        for b in right {
+            out.push(pair(copy(a), copy(b)));
+        }
+    }
+    out
+}
+
+/// The images of all of `xs`, in order.
+fn each(t: &Tm, xs: &[Value]) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.each (specs.run t.now) xs.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.each (specs.run t.now) xs.now) }
+{
+    let mut out = Vec::new();
+    for x in xs {
+        let more = eval(t, x)?;
+        append(&mut out, &more);
+    }
+    Ok(out)
+}
+
+/// Whether `test` keeps the pair of `b` and each other member.
+fn keeps(test: &Tm, b: &Value, all: &[Value]) -> Result<bool, Failed>
+    ensures ok { (out : Bool) → result ≡ Ok out → specs.Gives (specs.keeps (specs.run test.now) b.now all.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.keeps (specs.run test.now) b.now all.now) }
+{
+    for c in all {
+        if let Ordering::Equal = compare(c, b) {
+        } else {
+            let both = pair(copy(b), copy(c));
+            let image = eval(test, &both)?;
+            if !contains(&image, &both) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn best(test: &Tm, all: &[Value]) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.best (specs.run test.now) all.now all.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.best (specs.run test.now) all.now all.now) }
+{
+    let mut out = Vec::new();
+    for b in all {
+        if keeps(test, b, all)? {
+            out.push(copy(b));
+        }
+    }
+    Ok(out)
+}
+
+/// The fold's images of the list `items`, from its end, where `starts` are those of `Nil`.
+fn fold(step: &Tm, items: Vec<Value>, starts: Vec<Value>) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.folds (specs.run step.now) starts items) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.folds (specs.run step.now) starts items) }
+{
+    let mut items = items;
+    let mut out = starts;
+    while let Some(x) = items.pop() {
+        let heads = one(x);
+        out = each(step, &pairs(&heads, &out))?;
+    }
+    Ok(out)
+}
+
+/// The values of `xs` that `image` contains, or those that it doesn't.
+fn keep(xs: Vec<Value>, image: &[Value], wanted: bool) -> Vec<Value>
+    ensures { result ≡ specs.keep (λ y. cond wanted (specs.contains image.now y) (not (specs.contains image.now y))) xs }
+{
+    let mut out = Vec::new();
+    for x in xs {
+        if contains(image, &x) == wanted {
+            out.push(x);
+        }
+    }
+    out
+}
+
+fn range(lo: i64, hi: i64) -> Vec<Value>
+    ensures { result ≡ specs.upto lo (specs.count (hi +ℤ pos 1 -ℤ lo)) }
+{
+    let mut out = Vec::new();
+    if lo <= hi {
+        let mut n = lo;
+        while n < hi {
+            out.push(Value::Int(n));
+            n += 1;
+        }
+        out.push(Value::Int(hi));
+    }
+    out
+}
+
+/// The candidates that `t` gives to every one of `xs`.
+fn narrow(t: &Tm, xs: &[Value], candidates: Vec<Value>) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.narrow (specs.run t.now) xs.now candidates) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.narrow (specs.run t.now) xs.now candidates) }
+{
+    let mut out = candidates;
+    for x in xs {
+        let image = eval(t, x)?;
+        out = keep(out, &image, true);
+    }
+    Ok(out)
+}
+
+/// Sifts the set by the images of itself until nothing goes.
+fn rounds(t: &Tm, start: Vec<Value>) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.rounds (specs.run t.now) start start) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.rounds (specs.run t.now) start start) }
+{
+    let mut out = start;
+    let mut fuel = out.len();
+    while fuel > 0 {
+        fuel -= 1;
+        let image = eval(t, &listed(&out))?;
+        let before = out.len();
+        out = keep(out, &image, true);
+        if out.len() == before {
+            return Ok(out);
+        }
+    }
+    Ok(out)
+}
+
+fn minus(x: &Value) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.run specs.minus x.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.run specs.minus x.now) }
+{
+    if let Value::Pair(a, b) = x {
+        if let (Value::Int(m), Value::Int(n)) = (&**a, &**b) {
+            return match m.checked_sub(*n) {
+                Some(difference) => Ok(one(Value::Int(difference))),
+                None => Err(Failed::Overflow(Overflow { left: *m, right: *n })),
+            };
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// The left fold's images of the list `items`, where `starts` are those of the empty list.
+fn foldl(step: &Tm, items: Vec<Value>, starts: Vec<Value>) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.foldls (specs.run step.now) starts items) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.foldls (specs.run step.now) starts items) }
+{
+    let mut out = starts;
+    for x in items {
+        let next = one(x);
+        out = each(step, &pairs(&out, &next))?;
+    }
+    Ok(out)
+}
+
+/// The member at `i`, if there is one.
+fn nth(all: Vec<Value>, i: u64) -> Vec<Value>
+    ensures { result ≡ specs.given (get_elem? all i) }
+{
+    if i < all.len() as u64 {
+        return one(copy(&all[i as usize]));
+    }
+    Vec::new()
+}
+
+/// The last member, if there is one.
+fn ending(all: Vec<Value>) -> Vec<Value>
+    ensures { result ≡ specs.ending all }
+{
+    let mut all = all;
+    match all.pop() {
+        Some(end) => return one(end),
+        None => return Vec::new(),
+    }
+}
+
+fn cut(x: &Value) -> Vec<Value>
+    ensures { result ≡ specs.cut x.now }
+{
+    if let Value::Pair(list, size) = x {
+        if let Value::Int(n) = &**size {
+            if *n >= 0 && is_list(list) {
+                if let Some((first, rest)) = starts(list, *n as u64) {
+                    return one(pair(first, rest));
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+/// What the pairs of a finite relation give at `x`.
+fn look(x: &Value, table: &[Value]) -> Vec<Value>
+    ensures { result ≡ specs.spread (specs.look x.now) table.now }
+{
+    let mut out = Vec::new();
+    for p in table {
+        if let Value::Pair(a, b) = p {
+            if let Ordering::Equal = compare(a, x) {
+                out.push(copy(b));
+            }
+        }
+    }
+    out
+}
+
+/// The same for the list of the pairs as a value, which a search needs no copy of.
+fn look_in(x: &Value, table: &Value) -> Vec<Value>
+    ensures { result ≡ specs.spread (specs.look x.now) (specs.members table.now) }
+{
+    let mut out = Vec::new();
+    let mut rest = table;
+    while let Value::Cons(p, more) = rest {
+        if let Value::Pair(a, b) = &**p {
+            if let Ordering::Equal = compare(a, x) {
+                out.push(copy(b));
+            }
+        }
+        rest = more;
+    }
+    out
+}
+
+fn swapped(a: &Obj, table: &[Value]) -> Vec<Value>
+    ensures { result ≡ specs.spread (specs.swap a.now) table.now }
+{
+    let mut out = Vec::new();
+    for p in table {
+        if let Value::Pair(x, y) = p {
+            if has(a, x) {
+                out.push(pair(copy(y), copy(x)));
+            }
+        }
+    }
+    out
+}
+
+/// The left ends of the pairs.
+fn lefts(table: &[Value]) -> Vec<Value>
+    ensures { result ≡ specs.spread specs.left table.now }
+{
+    let mut out = Vec::new();
+    for p in table {
+        if let Value::Pair(x, _) = p {
+            out.push(copy(x));
+        }
+    }
+    out
+}
+
+/// Those that are values of the object.
+fn sources(a: &Obj, table: &[Value]) -> Vec<Value>
+    ensures { result ≡ specs.spread (specs.source a.now) table.now }
+{
+    let mut out = Vec::new();
+    for p in table {
+        if let Value::Pair(x, _) = p {
+            if has(a, x) {
+                out.push(copy(x));
+            }
+        }
+    }
+    out
+}
+
+/// The left ends that are values of the object, numbered in ascending order.
+fn graded(a: &Obj, table: &[Value]) -> Vec<Value>
+    ensures { result ≡ specs.graded a.now table.now }
+{
+    let all = members(&collect(&sources(a, table)));
+    let mut out = Vec::new();
+    let mut i: u64 = 0;
+    for x in &all {
+        if i <= i64::MAX as u64 {
+            out.push(pair(Value::Int(i as i64), copy(x)));
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Each left end once, beside itself, in ascending order.
+fn twins(table: &[Value]) -> Vec<Value>
+    ensures { result ≡ specs.spread specs.twin (specs.members (specs.gather (specs.spread specs.left table.now) specs.nil)) }
+{
+    let all = members(&collect(&lefts(table)));
+    let mut out = Vec::new();
+    for x in &all {
+        out.push(pair(copy(x), copy(x)));
+    }
+    out
+}
+
+/// The pairs that reach from each pair's left end through its right end and `t`.
+fn onward(t: &Tm, ps: &[Value]) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.each (specs.onward (specs.run t.now)) ps.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.each (specs.onward (specs.run t.now)) ps.now) }
+{
+    let mut out = Vec::new();
+    for p in ps {
+        if let Value::Pair(a, b) = p {
+            let images = eval(t, b)?;
+            let heads = one(copy(a));
+            let more = pairs(&heads, &images);
+            append(&mut out, &more);
+        }
+    }
+    Ok(out)
+}
+
+/// The pairs with an image of the left end under `t` put beside the right end.
+fn beside(t: &Tm, ps: &[Value]) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.each (specs.beside (specs.run t.now)) ps.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.each (specs.beside (specs.run t.now)) ps.now) }
+{
+    let mut out = Vec::new();
+    for p in ps {
+        if let Value::Pair(a, b) = p {
+            let images = eval(t, a)?;
+            let rights = one(copy(b));
+            let ends = pairs(&rights, &images);
+            let heads = one(copy(a));
+            let more = pairs(&heads, &ends);
+            append(&mut out, &more);
+        }
+    }
+    Ok(out)
+}
+
+/// Every pair of a relation, if the evaluator can list its left ends.
+fn table(t: &Tm) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.table t.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.table t.now) }
+{
+    match t {
+        Tm::Tab(v) => Ok(members(v)),
+        Tm::Conv(a, r) => {
+            let ps = table(r)?;
+            Ok(swapped(a, &ps))
+        }
+        Tm::Dom(r) => {
+            let ps = table(r)?;
+            Ok(twins(&ps))
+        }
+        Tm::Asc(a, r) => {
+            let ps = table(r)?;
+            Ok(graded(a, &ps))
+        }
+        Tm::Comp(r, s) => {
+            let ps = table(r)?;
+            onward(s, &ps)
+        }
+        Tm::Join(r, s) => {
+            let mut out = table(r)?;
+            let more = table(s)?;
+            append(&mut out, &more);
+            Ok(out)
+        }
+        Tm::Pair(r, s) => {
+            let ps = table(r)?;
+            beside(s, &ps)
+        }
+        Tm::Meet(r, _) | Tm::Diff(r, _) | Tm::Div(r, _, _) => {
+            let ps = table(r)?;
+            onward(t, &twins(&ps))
+        }
+        _ => Err(Failed::Infinite),
+    }
+}
+
+pub fn eval(t: &Tm, x: &Value) -> Result<Vec<Value>, Failed>
+    ensures ok { (out : List specs.Val) → result ≡ Ok out → specs.Gives (specs.run t.now x.now) out }
+    ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.run t.now x.now) }
+{
+    match t {
+        Tm::Lit(v) => return Ok(one(copy(v))),
+        Tm::Id => return Ok(one(copy(x))),
+        Tm::Outl => {
+            if let Value::Pair(a, _) = x {
+                return Ok(one(copy(a)));
+            }
+        }
+        Tm::Outr => {
+            if let Value::Pair(_, b) = x {
+                return Ok(one(copy(b)));
+            }
+        }
+        Tm::Plus => return plus(x),
+        Tm::Geq => return Ok(geq(x)),
+        Tm::Lt => return Ok(lt(x)),
+        Tm::Mem => {
+            if is_list(x) {
+                return Ok(members(x));
+            }
+        }
+        Tm::Comp(r, s) => {
+            let middle = eval(r, x)?;
+            return each(s, &middle);
+        }
+        Tm::Join(r, s) => {
+            let mut out = eval(r, x)?;
+            let more = eval(s, x)?;
+            append(&mut out, &more);
+            return Ok(out);
+        }
+        Tm::Pair(r, s) => {
+            let left = eval(r, x)?;
+            let right = eval(s, x)?;
+            return Ok(pairs(&left, &right));
+        }
+        Tm::Lam(r) => {
+            let images = eval(r, x)?;
+            return Ok(one(collect(&images)));
+        }
+        Tm::Est(test) => {
+            if is_list(x) {
+                return best(test, &members(x));
+            }
+        }
+        Tm::Foldr(start, step) => {
+            if is_list(x) {
+                let end = Value::One;
+                let starts = eval(start, &end)?;
+                return fold(step, members(x), starts);
+            }
+        }
+        Tm::Meet(r, s) => {
+            let out = eval(r, x)?;
+            let more = eval(s, x)?;
+            return Ok(keep(out, &more, true));
+        }
+        Tm::Diff(r, s) => {
+            let out = eval(r, x)?;
+            let more = eval(s, x)?;
+            return Ok(keep(out, &more, false));
+        }
+        Tm::Range(lo, hi) => return Ok(range(*lo, *hi)),
+        Tm::Div(v, r, s) => {
+            let candidates = eval(v, x)?;
+            let divisor = eval(r, x)?;
+            return narrow(s, &divisor, candidates);
+        }
+        Tm::App => {
+            if let Value::Pair(set, a) = x {
+                if is_list(set) {
+                    return Ok(look_in(a, set));
+                }
+            }
+        }
+        Tm::Nu(body) => {
+            if is_list(x) {
+                return rounds(body, members(x));
+            }
+        }
+        Tm::Tab(v) => return Ok(look_in(x, v)),
+        Tm::Conv(a, r) => {
+            let ps = table(r)?;
+            return Ok(look(x, &swapped(a, &ps)));
+        }
+        Tm::Dom(r) => {
+            let images = eval(r, x)?;
+            if !images.is_empty() {
+                return Ok(one(copy(x)));
+            }
+        }
+        Tm::Minus => return minus(x),
+        Tm::Cons => {
+            if let Value::Pair(first, rest) = x {
+                return Ok(one(cons(copy(first), copy(rest))));
+            }
+        }
+        Tm::Foldl(start, step) => {
+            if is_list(x) {
+                let end = Value::One;
+                let starts = eval(start, &end)?;
+                return foldl(step, members(x), starts);
+            }
+        }
+        Tm::At(i) => {
+            if is_list(x) {
+                return Ok(nth(members(x), *i));
+            }
+        }
+        Tm::SplitAt => return Ok(cut(x)),
+        Tm::Last => {
+            if is_list(x) {
+                return Ok(ending(members(x)));
+            }
+        }
+        Tm::Asc(a, r) => {
+            let ps = table(r)?;
+            return Ok(look(x, &graded(a, &ps)));
+        }
+        Tm::Op(o) => return words::apply(o, x),
+        Tm::Loop(step) => {
+            if let Value::Pair(start, list) = x {
+                if is_list(list) {
+                    return foldl(step, members(list), one(copy(start)));
+                }
+            }
+        }
+        Tm::Loopr(step) => {
+            if let Value::Pair(list, start) = x {
+                if is_list(list) {
+                    return fold(step, members(list), one(copy(start)));
+                }
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// The same program with every part that can be listed replaced by its table, so that a run lists each part once.
+/// A part whose listing fails stays as it is.
+pub fn settle(t: &Tm) -> Tm
+    ensures { result ≡ specs.settle t.now }
+{
+    let out = match t {
+        Tm::Lit(v) => Tm::Lit(copy(v)),
+        Tm::Id => Tm::Id,
+        Tm::Outl => Tm::Outl,
+        Tm::Outr => Tm::Outr,
+        Tm::Plus => Tm::Plus,
+        Tm::Geq => Tm::Geq,
+        Tm::Lt => Tm::Lt,
+        Tm::Mem => Tm::Mem,
+        Tm::Comp(r, s) => program::comp(settle(r), settle(s)),
+        Tm::Join(r, s) => program::join(settle(r), settle(s)),
+        Tm::Pair(r, s) => program::pair(settle(r), settle(s)),
+        Tm::Lam(r) => program::lam(settle(r)),
+        Tm::Est(r) => program::est(settle(r)),
+        Tm::Foldr(r, s) => program::foldr(settle(r), settle(s)),
+        Tm::Meet(r, s) => program::meet(settle(r), settle(s)),
+        Tm::Diff(r, s) => program::diff(settle(r), settle(s)),
+        Tm::Range(lo, hi) => Tm::Range(*lo, *hi),
+        Tm::Div(v, r, s) => program::div(settle(v), settle(r), settle(s)),
+        Tm::Nu(r) => program::nu(settle(r)),
+        Tm::App => Tm::App,
+        Tm::Tab(v) => return Tm::Tab(copy(v)),
+        Tm::Conv(a, r) => program::conv(a.clone(), settle(r)),
+        Tm::Dom(r) => program::dom(settle(r)),
+        Tm::Minus => Tm::Minus,
+        Tm::Cons => Tm::Cons,
+        Tm::Foldl(r, s) => program::foldl(settle(r), settle(s)),
+        Tm::At(i) => Tm::At(*i),
+        Tm::SplitAt => Tm::SplitAt,
+        Tm::Last => Tm::Last,
+        Tm::Asc(a, r) => program::asc(a.clone(), settle(r)),
+        Tm::Op(o) => Tm::Op(o.clone()),
+        Tm::Loop(r) => program::step_left(settle(r)),
+        Tm::Loopr(r) => program::step_right(settle(r)),
+    };
+    match table(&out) {
+        Ok(pairs) => Tm::Tab(collect(&pairs)),
+        Err(_) => out,
+    }
+}
