@@ -1,10 +1,11 @@
 //! The union, the meet and the difference of two programs, whose runs on one column are known.
+use crate::calc::made;
 use crate::col::{append, copy, gather, size, Col};
 use crate::matching::matching;
 use crate::nodes::{flipped, keep};
 use crate::nums::Nums;
 use crate::places::extend;
-use crate::runs::{nested, owners, some, Runs};
+use crate::runs::{nested, some, Owners, Runs};
 ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌ };
 ghost { from Rattle.rel.specs.Untyped use follow };
 ghost { from Rattle.rel.specs.Values use Val };
@@ -34,20 +35,21 @@ fn merged(left: &[usize], right: &[usize], m: usize) -> (Vec<usize>, Vec<usize>)
 }
 
 /// The images of each row under both.
-pub fn join(left: &[usize], ys: &Col, right: &[usize], zs: &Col) -> Option<(Runs, Col)>
+pub fn join(left: &[usize], ys: &Col, right: &[usize], zs: &Col, threads: u32) -> Option<(Runs, Col)>
     requires { (n : ℕ) × specs.Shaped n left.now ys.now × specs.Shaped n right.now zs.now }
     ensures {
         (at : List ℕ × specs.Col) → result ≡ Some at → (f : Val → Option (List Val)) (g : Val → Option (List Val)) (xs : specs.Col)
           → specs.Answers f xs left.now ys.now → specs.Answers g xs right.now zs.now
           → specs.Answers (λ x. follow (f x) λ a. follow (g x) λ b. some (a ++ b)) xs at.0 at.1
     }
+    total_if { 2 < this-call.lock_limit }
 {
     let m = size(ys);
     if m < 4611686018427387904 {
         if size(zs) < 4611686018427387904 {
-            let c = append(ys, zs);
+            let c = append(ys, zs, threads);
             let (ends, ix) = merged(left, right, m);
-            let out = gather(&c, &ix);
+            let out = gather(&c, &ix, threads);
             return Some((Runs::of(ends), out));
         }
     }
@@ -55,59 +57,52 @@ pub fn join(left: &[usize], ys: &Col, right: &[usize], zs: &Col) -> Option<(Runs
 }
 
 /// The pairs of both tables.
-pub fn union(a: &Col, b: &Col) -> Option<Col>
+pub fn union(a: &Col, b: &Col, threads: u32) -> Option<Col>
     requires { specs.Fine a.now × specs.Fine b.now }
     ensures {
         (c : specs.Col) → result ≡ Some c → (o : Option (List Val)) (p : Option (List Val)) → specs.Tables o a.now → specs.Tables p b.now
           → specs.Tables (follow o λ ps. follow p λ qs. some (ps ++ qs)) c
     }
+    total_if { 2 < this-call.lock_limit }
 {
     if size(a) < 4611686018427387904 {
         if size(b) < 4611686018427387904 {
-            return Some(append(a, b));
+            return Some(append(a, b, threads));
         }
     }
     None
 }
 
-/// The number of each image's row.
-fn tags(own: &[usize]) -> Vec<i64>
-    requires { (q : ℕ) → q < length own.now → get_or own.now q 0 < 4611686018427387904 }
-    ensures { specs.Tagged own.now result }
-{
-    let mut out = Vec::with_capacity(own.len());
-    let mut q = 0;
-    while q < own.len() {
-        out.push(own[q] as i64);
-        q += 1;
-    }
-    out
-}
-
-/// Each image beside the number of its row.
-fn tagged(ends: &[usize], ys: &Col) -> Col
+/// Each image beside the number of its row, which is made and encoded a block at a time. None where there is no room.
+fn tagged(ends: &[usize], ys: &Col, threads: u32) -> Option<Col>
     requires { (n : ℕ) × (n < 4611686018427387904) × specs.Shaped n ends.now ys.now }
-    ensures { (own : List ℕ) × (ts : List ℤ) × specs.Owned ends.now own (length ends.now - 1) × specs.Tagged own ts × (result ≡ specs.pair (specs.long ts) ys.now) }
+    ensures {
+        (c : specs.Col) → result ≡ Some c
+          → (own : List ℕ) × (ts : List ℤ) × specs.Owned ends.now own (length ends.now - 1) × specs.Tagged own ts × (c ≡ specs.pair (specs.long ts) ys.now)
+    }
+    total_if { 2 < this-call.lock_limit }
 {
-    let own = owners(ends);
-    Col::Pair(Box::new(Col::Long(Nums::of(tags(&own)))), Box::new(copy(ys)))
+    let own = made(&Owners { ends }, ends[ends.len() - 1], true, threads)?;
+    Some(Col::Pair(Box::new(Col::Long(Nums::Stored(own))), Box::new(copy(ys))))
 }
 
 /// The images of each row on the left that the right has too, or without `also` those that it doesn't have. The number of
 /// the row beside each image makes this one matching for the whole column.
-pub fn sift(also: bool, left: &Runs, ys: &Col, right: &[usize], zs: &Col) -> Option<(Runs, Col)>
+pub fn sift(also: bool, left: &Runs, ys: &Col, right: &[usize], zs: &Col, threads: u32) -> Option<(Runs, Col)>
     requires { (n : ℕ) × (n < 4611686018427387904) × specs.Shaped n left.now ys.now × specs.Shaped n right.now zs.now }
     ensures {
         (at : List ℕ × specs.Col) → result ≡ Some at → (f : Val → Option (List Val)) (g : Val → Option (List Val)) (xs : specs.Col)
           → specs.Answers f xs left.now ys.now → specs.Answers g xs right.now zs.now → specs.Answers (specs.sift also f g) xs at.0 at.1
     }
+    total_if { 2 < this-call.lock_limit }
 {
     if size(ys) < 4611686018427387904 {
         if size(zs) < 4611686018427387904 {
-            let (ends, _ix) = matching(&tagged(right, zs), &tagged(&left.whole(), ys))?;
+            // The ends of runs are decoded: one number for a row of the left side, not for an image, and read in any order.
+            let (ends, _ix) = matching(&tagged(right, zs, threads)?, &tagged(&left.whole(), ys, threads)?, threads)?;
             let had = some(&ends.whole());
             let mask = if also { had } else { flipped(&had) };
-            let (inner, out) = keep(&mask, ys);
+            let (inner, out) = keep(&mask, ys, threads);
             return Some((nested(left, &inner), out));
         }
     }

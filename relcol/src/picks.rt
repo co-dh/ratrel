@@ -2,7 +2,7 @@
 use crate::calc::repeated;
 use crate::nums::{Nums, Stored};
 use relk::bitblk::live;
-use relk::blocks::{Blocks, Src};
+use relk::enc::Producer;
 use relk::codec::{blk_cmp, mask_blk, mask_fill};
 use relk::cocops::{GE, LT};
 use relk::pod::Elt;
@@ -24,28 +24,74 @@ pub struct Picks {
     pub n: usize,
     pub words: Vec<u64>,
     pub count: usize,
+    /// For each 1024 of the picked rows: the word that the first is in, and how many are picked before that word.
+    starts: Vec<(usize, usize)>,
     ghost counted: { count ≡ length (specs.picks (specs.on n count words) 0 n) },
     ghost worded: { specs.Worded n count words },
+    ghost begun: { (count ≡ n) ⊎ specs.Begun n (specs.on n count words) count starts },
 }
 
 impl Picks {
     pub fn all(n: usize) -> Picks
         ensures { (result.n ≡ n) × (result.count ≡ n) }
     {
-        Picks { n, words: Vec::new(), count: n }
+        Picks { n, words: Vec::new(), count: n, starts: Vec::new() }
     }
 
     pub fn of(n: usize, words: Vec<u64>) -> Picks
         requires { (length words ≡ ceil n 6) × specs.Clear n words }
         ensures { (result.n ≡ n) × ((i : ℕ) → i < n → specs.pick result i ≡ specs.bit words i) }
     {
+        let mut starts = Vec::with_capacity(n / BLK + 1);
         let mut count = 0;
         let mut j = 0;
         while j < words.len() {
-            count += words[j].count_ones() as usize;
+            let more = count + words[j].count_ones() as usize;
+            if more.div_ceil(BLK) > starts.len() {
+                starts.push((j, count));
+            }
+            count = more;
             j += 1;
         }
-        Picks { n, words, count }
+        Picks { n, words, count, starts }
+    }
+
+    /// The word that the first of block `b` of the picked rows is in, and how many are picked before that word.
+    fn start(&self, b: usize) -> (usize, usize)
+        requires { b * 1024 < self.now.count }
+        ensures { specs.Begins self.now.n (specs.live self.now) b result }
+    {
+        if self.full() { (b * 16, b * BLK) } else { self.starts[b] }
+    }
+
+    /// The number of the row that is picked after `i` others.
+    pub fn place(&self, i: usize) -> usize
+        requires { i < self.now.count }
+        ensures { result ≡ get_or (specs.places self.now) i 0 }
+    {
+        let (mut j, mut at) = self.start(i / BLK);
+        let mut w = self.word(j);
+        while at + (w.count_ones() as usize) <= i {
+            at += w.count_ones() as usize;
+            j += 1;
+            w = self.word(j);
+        }
+        while at < i {
+            w ^= 1 << w.trailing_zeros();
+            at += 1;
+        }
+        j * 64 + w.trailing_zeros() as usize
+    }
+
+    /// Are fewer than 16 rows of block `k` picked? The answer only chooses the way to read them.
+    fn few(&self, k: usize) -> bool {
+        let mut some = 0u32;
+        let mut j = k.saturating_mul(16);
+        while j < self.words.len() && j / 16 == k {
+            some = some.wrapping_add(self.words[j].count_ones());
+            j += 1;
+        }
+        !self.full() && some < 16
     }
 
     pub fn full(&self) -> bool
@@ -95,33 +141,34 @@ pub fn places_of(p: &Picks) -> Vec<usize>
     out
 }
 
-/// The rows of `xs` that are picked.
-pub fn packed(xs: &Blocks<i64>, p: &Picks) -> Vec<i64>
-    requires { p.now.n ≡ length (specs.elements xs.now) }
-    ensures { result ≡ map (specs.num (specs.elements xs.now)) (specs.places p.now) }
+/// Block `b` of the rows of `xs` that are picked. A block of `xs` with few of them is not decoded.
+pub fn kept(xs: &Stored, p: &Picks, b: usize, nb: usize, out: &mut [i64])
+    requires { (p.now.n ≡ length xs.now) × (b * 1024 + nb ≤ p.now.count) × (0 < nb) × (nb ≤ length out.old) }
+    ensures { (i : ℕ) → i < nb → specs.num out.new i ≡ specs.num xs.now (get_or (specs.places p.now) (b * 1024 + i) 0) }
 {
-    let places = matches!(xs.src, Src::Pos);
-    let mut out: Vec<i64> = Vec::with_capacity(p.count);
-    let mut buf = [0i64; BLK];
-    let mut k = 0;
-    while k < p.n.div_ceil(BLK) {
-        let nb = (p.n - k * BLK).min(BLK);
-        // A row of a column of places is its own number.
-        let x: &[i64] = if places { &[] } else { xs.range(k * BLK, nb, buf.as_mut_slice()) };
-        let mut j = 0;
-        while j < nb.div_ceil(64) {
-            let mut w = p.word(k * 16 + j);
-            while w != 0 {
+    let c = xs.blocks();
+    let mut tile = [0i64; BLK];
+    let lo = b * BLK;
+    let (mut j, mut at) = p.start(b);
+    while at < lo + nb {
+        let k = j / 16;
+        let from = k * BLK;
+        let few = p.few(k);
+        let x: &[i64] = if few { &[] } else { c.range(from, (p.n - from).min(BLK), tile.as_mut_slice()) };
+        while j / 16 == k && at < lo + nb {
+            let mut w = p.word(j);
+            while w != 0 && at < lo + nb {
                 let t = w.trailing_zeros();
-                let i = j * 64 + t as usize;
-                out.push(if places { i64::wrap((k * BLK + i) as u64) } else { x[i] });
+                if at >= lo {
+                    let i = j * 64 + t as usize;
+                    out[at - lo] = if few { xs.get(i) } else { x[i - from] };
+                }
+                at += 1;
                 w ^= 1 << t;
             }
             j += 1;
         }
-        k += 1;
     }
-    out
 }
 
 /// The end of each row of `p`'s run, which has a place where `r` picks the row.
@@ -267,20 +314,32 @@ fn pairs(less: bool, xs: &[i64], ys: &[i64], out: &mut [u64])
     }
 }
 
-/// What `compared` reads by: the two columns, a number that stands for the second, and room for a block of each.
+/// What `compared` reads: the two columns, and a number that stands for the second.
 #[derive(Drop)]
 struct Reads<'a> {
-    a: &'a Stored,
+    a: &'a Nums,
     v: Option<i64>,
-    b: &'a Stored,
-    x: Blocks<'a, i64>,
-    y: Blocks<'a, i64>,
+    b: &'a Nums,
+}
+
+/// `ends` of a column that is stored.
+fn reach(xs: &Nums, b: usize, nb: usize) -> Option<(i64, i64)>
+    requires { (0 < nb) × (nb ≤ 1024) × (1024 * b + nb ≤ length xs.now) }
+    ensures {
+        (lo hi : ℤ) → result ≡ Some (lo, hi) → (j : ℕ) → j < nb
+          → (lo ≤ℤ specs.num xs.now (1024 * b + j)) × (specs.num xs.now (1024 * b + j) ≤ℤ hi)
+    }
+{
+    match xs {
+        Nums::Stored(xs) => ends(xs, b, nb),
+        _ => None,
+    }
 }
 
 /// Block `k`'s answers: by its ends, or else by its residuals, or else by its values. `r` holds `v`, where there is one.
-fn decided(less: bool, c: &Reads, k: usize, nb: usize, out: &mut [u64], l: &mut [i64], r: &mut [i64], scratch: &mut [u8])
-    requires reads { specs.Sides c.now.a.now c.now.b.now c.now.x c.now.y }
-    requires rows { (0 < nb) × (nb ≤ 1024) × (1024 * k + nb ≤ length c.now.a.now) × (length c.now.b.now ≡ length c.now.a.now) }
+fn decided(less: bool, c: &Reads, k: usize, lo: usize, nb: usize, out: &mut [u64], l: &mut [i64], r: &mut [i64], scratch: &mut [u8])
+    requires at { lo ≡ k * 1024 }
+    requires rows { (0 < nb) × (nb ≡ min (length c.now.a.now - 1024 * k) 1024) × (length c.now.b.now ≡ length c.now.a.now) }
     requires room { (ceil nb 6 ≤ length out.old) × (length l.old ≡ 1024) × (length r.old ≡ 1024) × (length scratch.old ≡ 8192) }
     requires zeroed { (j : ℕ) → j < ceil nb 6 → get_or out.old j 0 ≡ 0 }
     requires number { (v : ℤ) → c.now.v ≡ Some v → (j : ℕ) → j < 1024 → specs.num r.old j ≡ v }
@@ -292,9 +351,9 @@ fn decided(less: bool, c: &Reads, k: usize, nb: usize, out: &mut [u64], l: &mut 
     let op = if less { LT } else { GE };
     let other = match c.v {
         Some(v) => Some((v, v)),
-        None => ends(c.b, k, nb),
+        None => reach(c.b, k, nb),
     };
-    if let (Some((al, ah)), Some((bl, bh))) = (ends(c.a, k, nb), other) {
+    if let (Some((al, ah)), Some((bl, bh))) = (reach(c.a, k, nb), other) {
         let by = blk_cmp(op, al, ah, bl, bh);
         if by == 0 {
             return;
@@ -303,16 +362,16 @@ fn decided(less: bool, c: &Reads, k: usize, nb: usize, out: &mut [u64], l: &mut 
             return mask_fill(out, nb);
         }
     }
-    if let (Stored::For(e), Some(v)) = (c.a, c.v) {
+    if let (Nums::Stored(Stored::For(e)), Some(v)) = (c.a, c.v) {
         if !e.u && e.step == 1 && e.width[k] < 128 {
             return mask_blk(&e.coc(), k, nb, op, v, out, scratch);
         }
     }
-    let x = c.x.range(k * BLK, nb, l);
+    let x = c.a.block(k, lo, nb, l).unwrap();
     if c.v.is_some() {
         pairs(less, x, r, out)
     } else {
-        pairs(less, x, c.y.range(k * BLK, nb, r), out)
+        pairs(less, x, c.b.block(k, lo, nb, r).unwrap(), out)
     }
 }
 
@@ -342,7 +401,7 @@ fn meet(out: &mut [u64], ws: &[u64])
 }
 
 /// The rows of `among` where `a < b`, or without `less` where it isn't. `v`, where given, stands for each row of `b`.
-pub fn compared(less: bool, a: &Stored, v: Option<i64>, b: &Stored, among: &Picks) -> Picks
+pub fn compared(less: bool, a: &Nums, v: Option<i64>, b: &Nums, among: &Picks) -> Picks
     requires { (length a.now ≡ among.now.n) × (length b.now ≡ among.now.n) }
     ensures {
         (result.n ≡ among.now.n) × ((i : ℕ) → i < among.now.n
@@ -352,15 +411,16 @@ pub fn compared(less: bool, a: &Stored, v: Option<i64>, b: &Stored, among: &Pick
     let n = among.n;
     let mut words = vec![0u64; n.div_ceil(64)];
     let (mut l, mut r, mut scratch) = ([0i64; BLK], [v.unwrap_or(0); BLK], [0u8; 8192]);
-    let c = Reads { a, v, b, x: a.blocks(), y: b.blocks() };
+    let c = Reads { a, v, b };
     let mut k = 0;
     while k < n.div_ceil(BLK) {
-        let nb = (n - k * BLK).min(BLK);
+        let lo = k * BLK;
+        let nb = (n - lo).min(BLK);
         let (at, m) = (k * 16, nb.div_ceil(64));
         if among.full() {
-            decided(less, &c, k, nb, &mut words[at..at + m], &mut l, &mut r, &mut scratch);
+            decided(less, &c, k, lo, nb, &mut words[at..at + m], &mut l, &mut r, &mut scratch);
         } else if !none(&among.words[at..at + m]) {
-            decided(less, &c, k, nb, &mut words[at..at + m], &mut l, &mut r, &mut scratch);
+            decided(less, &c, k, lo, nb, &mut words[at..at + m], &mut l, &mut r, &mut scratch);
             meet(&mut words[at..at + m], &among.words[at..at + m]);
         }
         k += 1;
@@ -369,17 +429,17 @@ pub fn compared(less: bool, a: &Stored, v: Option<i64>, b: &Stored, among: &Pick
 }
 
 /// `compared`, with a number for a column that holds only one.
-fn among(less: bool, a: &Stored, b: &Stored, p: &Picks) -> Picks
+fn among(less: bool, a: &Nums, b: &Nums, p: &Picks) -> Picks
     requires { (length a.now ≡ p.now.n) × (length b.now ≡ p.now.n) }
     ensures {
         (result.n ≡ p.now.n) × ((i : ℕ) → i < p.now.n
           → specs.pick result i ≡ (specs.pick p.now i && specs.than less (specs.num a.now i) (specs.num b.now i)))
     }
 {
-    let v = constant(b);
+    let v = b.constant();
     if v.is_none() {
         // v < x is that x < v + 1 isn't so.
-        if let Some(v) = constant(a) {
+        if let Some(v) = a.constant() {
             if v < i64::MAX {
                 return compared(!less, b, Some(v + 1), b, p);
             }
@@ -389,58 +449,63 @@ fn among(less: bool, a: &Stored, b: &Stored, p: &Picks) -> Picks
 }
 
 /// The rows where `a < b`, or without `less` where it isn't: those there were, and those that stay.
-pub fn chosen(less: bool, a: &Nums, b: &Nums) -> (Arc<Picks>, Arc<Picks>)
+pub fn chosen(less: bool, a: &Nums, b: &Nums, threads: u32) -> (Arc<Picks>, Arc<Picks>)
     requires { length b.now ≡ length a.now }
     ensures { specs.Among result.0 result.1 × (result.0.count ≡ length a.now) }
     ensures rows { (i : ℕ) → i < length a.now → specs.stays result.0 result.1 i ≡ specs.than less (specs.num a.now i) (specs.num b.now i) }
+    total_if { 2 < this-call.lock_limit }
 {
     match (a, b) {
         (Nums::At { xs: c, p }, Nums::At { xs: d, p: q }) => {
             if p.same(q) {
-                return (p.clone(), Arc::new(among(less, c, d, p)));
+                return (p.clone(), Arc::new(among(less, &Nums::Stored(c.share()), &Nums::Stored(d.share()), p)));
             }
         }
         // One number stands beside every row of the whole column too, so no row has to be moved.
         (Nums::At { xs: c, p }, Nums::Stored(d)) => {
             if let Some(v) = constant(d) {
-                return (p.clone(), Arc::new(compared(less, c, Some(v), c, p)));
+                let c = Nums::Stored(c.share());
+                return (p.clone(), Arc::new(compared(less, &c, Some(v), &c, p)));
             }
         }
         (Nums::Stored(d), Nums::At { xs: c, p }) => {
             if let Some(v) = constant(d) {
                 if v < i64::MAX {
-                    return (p.clone(), Arc::new(compared(!less, c, Some(v + 1), c, p)));
+                    let c = Nums::Stored(c.share());
+                    return (p.clone(), Arc::new(compared(!less, &c, Some(v + 1), &c, p)));
                 }
             }
         }
         _ => {}
     }
     let all = Picks::all(a.len());
-    let r = among(less, &a.stored(), &b.stored(), &all);
+    let r = among(less, a, b, &all);
     (Arc::new(all), Arc::new(r))
 }
 
 /// `r` of the rows that `p` picks, for a column with a row for each of `p`'s.
-pub fn taken(xs: &Nums, p: &Picks, r: &Arc<Picks>) -> Nums
+pub fn taken(xs: &Nums, p: &Picks, r: &Arc<Picks>, threads: u32) -> Nums
     requires { specs.Among p.now r.now × (length xs.now ≡ p.now.count) }
     ensures { result ≡ map (specs.num xs.now) (specs.picks (specs.stays p.now r.now) 0 p.now.count) }
+    total_if { 2 < this-call.lock_limit }
 {
     match xs {
         Nums::At { xs: c, p: q } => {
             let r = if q.same(p) { r.clone() } else { widened(q, &narrowed(p, r)) };
             placed(c, r)
         }
-        _ => thinned(&xs.stored(), p, r),
+        _ => thinned(&xs.stored(threads), p, r, threads),
     }
 }
 
 /// `taken` for a column that has all its rows. One number stays one number, whichever rows are taken.
-fn thinned(xs: &Stored, p: &Picks, r: &Arc<Picks>) -> Nums
+fn thinned(xs: &Stored, p: &Picks, r: &Arc<Picks>, threads: u32) -> Nums
     requires { specs.Among p.now r.now × (length xs.now ≡ p.now.count) }
     ensures { result ≡ map (specs.num xs.now) (specs.picks (specs.stays p.now r.now) 0 p.now.count) }
+    total_if { 2 < this-call.lock_limit }
 {
     if let Some(v) = constant(xs) {
-        if let Some(ys) = repeated(v, r.count) {
+        if let Some(ys) = repeated(v, r.count, threads) {
             return ys;
         }
     }

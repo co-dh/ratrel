@@ -5,8 +5,11 @@ use crate::nums::Nums;
 use crate::picks::{apart, constant};
 use crate::runs::{steps, Runs};
 use relk::enc::Producer;
+use relk::pool::{cut, worth, COST_ARITH};
 use relk::BLK;
-ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
+use std::thread;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { use Rattle.relk.specs.Pool as pool };
 ghost { from Rattle.rel.specs.Values use Val };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
@@ -26,91 +29,132 @@ fn each(xs: &[i64], v: i64) -> bool
     true
 }
 
-/// Whether every row of `p` is `v`. False claims nothing.
-fn one<P: Producer<i64>>(p: &P, n: usize, v: i64) -> bool
-    requires { length (P-Producer.rows p.now) ≡ n }
-    ensures { result ≡ true → (i : ℕ) → i < n → specs.num (P-Producer.rows p.now) i ≡ v }
+/// Whether every row of blocks `lo` to `hi` of `p` is `v`. False claims nothing.
+fn one<P: Producer<i64>>(p: &P, n: usize, lo: usize, hi: usize, v: i64) -> bool
+    requires rows { length (P-Producer.rows p.now) ≡ n }
+    requires part { (lo ≤ hi) × (hi * 1024 < n + 1024) }
+    ensures { result ≡ true → specs.Even (P-Producer.rows p.now) v (lo * 1024) (hi * 1024) }
+    total_if { ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf) }
+    panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
 {
     let mut buf = [0i64; BLK];
-    let (mut b, mut at) = (0, 0);
-    while at < n {
-        let m = (n - at).min(BLK);
-        match p.block(b, at, m, buf.as_mut_slice()) {
+    let mut b = lo;
+    while b < hi {
+        let nb = (n - b * BLK).min(BLK);
+        match p.block(b, b * BLK, nb, buf.as_mut_slice()) {
             Some(xs) if each(xs, v) => {}
             _ => return false,
         }
         b += 1;
-        at += m;
     }
     true
 }
 
-/// `same` for a column of numbers, a block at a time in whichever form it is.
-fn level(xs: &Nums) -> bool
+/// `one` of the slices from `k` on, each on a thread of its own.
+fn one_from<P: Producer<i64>>(p: &P, n: usize, units: usize, parts: u32, k: u32, v: i64) -> bool
+    requires rows { length (P-Producer.rows p.now) ≡ n }
+    requires part { k < parts }
+    requires units { units * 1024 < n + 1024 }
+    ensures { result ≡ true → specs.Even (P-Producer.rows p.now) v (pool.sliceStart units parts k * 1024) (units * 1024) }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf) }
+    panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
+{
+    let (lo, hi) = cut(units, parts, k);
+    if hi == units {
+        return one(p, n, lo, hi, v);
+    }
+    let (a, b) = thread::join(
+        move ||
+            requires { (length (P-Producer.rows p.now) ≡ n) × (lo ≤ hi) × (hi * 1024 < n + 1024) }
+            ensures { result ≡ true → specs.Even (P-Producer.rows p.now) v (lo * 1024) (hi * 1024) }
+            total_if { ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf) }
+            panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
+        { one(p, n, lo, hi, v) },
+        move ||
+            requires { (length (P-Producer.rows p.now) ≡ n) × (k + 1 < parts) × (units * 1024 < n + 1024) }
+            ensures { result ≡ true → specs.Even (P-Producer.rows p.now) v (pool.sliceStart units parts (k + 1) * 1024) (units * 1024) }
+            total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf) }
+            panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
+        { one_from(p, n, units, parts, k + 1, v) },
+    );
+    a && b
+}
+
+/// Whether every row of `p` is `v`. False claims nothing. Most columns differ in the first block, which no thread is started for.
+fn every<P: Producer<i64>>(p: &P, n: usize, v: i64, threads: u32) -> bool
+    requires { length (P-Producer.rows p.now) ≡ n }
+    ensures { result ≡ true → (i : ℕ) → i < n → specs.num (P-Producer.rows p.now) i ≡ v }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf) }
+    panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
+{
+    let units = n.div_ceil(BLK);
+    if worth(threads, units, COST_ARITH, 8 * BLK) {
+        return one(p, n, 0, 1.min(units), v) && one_from(p, n, units, threads, 0, v);
+    }
+    one(p, n, 0, units, v)
+}
+
+/// `same` for a column of numbers: by the numbers of its blocks, or else a block at a time in whichever form it is.
+fn level(xs: &Nums, threads: u32) -> bool
     ensures { result ≡ true → (i : ℕ) → i < length xs.now → specs.num xs.now i ≡ specs.num xs.now 0 }
+    total_if { 2 < this-call.lock_limit }
 {
     let n = xs.len();
     if n == 0 {
         return true;
     }
     match xs {
-        Nums::Stored(s) => {
-            if constant(s).is_some() {
-                return true;
-            }
-            one(&s.blocks(), n, s.get(0))
-        }
-        Nums::At { xs: s, p } => {
-            if apart(s, p) {
-                return false;
-            }
-            let s = xs.stored();
-            one(&s.blocks(), n, s.get(0))
-        }
-        Nums::Due(s) => one(&s.calc(), n, xs.get(0)),
+        Nums::Stored(s) if constant(s).is_some() => return true,
+        Nums::At { xs: s, p } if apart(s, p) => return false,
+        _ => {}
     }
+    every(xs, n, xs.get(0), threads)
 }
 
 /// Whether every row is the first one. False claims nothing.
-pub fn same(c: &Col) -> bool
+pub fn same(c: &Col, threads: u32) -> bool
     requires { specs.Fine c.now }
     ensures { result ≡ true → (i : ℕ) → i < specs.size c.now → specs.at c.now i ≡ specs.at c.now 0 }
+    total_if { 2 < this-call.lock_limit }
 {
     match c {
         Col::One(_) => true,
-        Col::Long(xs) => level(xs),
-        Col::Pair(a, b) => same(a) && same(b),
+        Col::Long(xs) => level(xs, threads),
+        Col::Pair(a, b) => same(a, threads) && same(b, threads),
         Col::List(_, _) | Col::Mixed(_, _, _, _) => false,
     }
 }
 
 /// The one row of `c`, `n` times, in a few numbers for each block. None for a row that has a list.
-fn repeat(c: &Col, n: usize) -> Option<Col>
+fn repeat(c: &Col, n: usize, threads: u32) -> Option<Col>
     requires { specs.Fine c.now × (specs.size c.now ≡ 1) }
     ensures { (d : specs.Col) → result ≡ Some d → specs.Constant (specs.at c.now 0) n d }
+    total_if { 2 < this-call.lock_limit }
 {
     match c {
         Col::One(_) => Some(Col::One(n)),
-        Col::Long(xs) => Some(Col::Long(repeated(xs.get(0), n)?)),
-        Col::Pair(a, b) => Some(Col::Pair(Box::new(repeat(a, n)?), Box::new(repeat(b, n)?))),
+        Col::Long(xs) => Some(Col::Long(repeated(xs.get(0), n, threads)?)),
+        Col::Pair(a, b) => Some(Col::Pair(Box::new(repeat(a, n, threads)?), Box::new(repeat(b, n, threads)?))),
         _ => None,
     }
 }
 
 /// The images `ys` of one row, for each of `n` rows that are equal to it.
-pub fn again(ends: &Runs, ys: &Col, n: usize) -> (Runs, Col)
+pub fn again(ends: &Runs, ys: &Col, n: usize, threads: u32) -> (Runs, Col)
     requires { specs.Fine ys.now × specs.Cuts ends.now (specs.size ys.now) × (length ends.now ≡ 2) }
     ensures {
         (f : Val → Option (List Val)) (us : specs.Col) (xs : specs.Col) → specs.Answers f us ends.now ys.now → n ≡ specs.size xs
           → ((i : ℕ) → i < specs.size xs → specs.at xs i ≡ specs.at us 0) → specs.Answers f xs result.0 result.1
     }
+    total_if { 2 < this-call.lock_limit }
 {
     if size(ys) == 1 {
-        if let Some(zs) = repeat(ys, n) {
+        if let Some(zs) = repeat(ys, n, threads) {
             return (steps(n), zs);
         }
     }
+    // One run: two ends.
     let (new, at) = spans(&ends.whole(), &vec![0; n]);
-    let zs = gather(ys, &at);
+    let zs = gather(ys, &at, threads);
     (Runs::of(new), zs)
 }

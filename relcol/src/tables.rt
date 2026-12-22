@@ -3,9 +3,10 @@ use crate::col::{append, copy, gather, size, take, Col};
 use crate::keys::keys;
 use crate::nodes::some_of;
 use crate::nums::{Nums, Stored};
-use crate::runs::{is_steps, owners, Runs};
+use crate::places::Places;
+use crate::runs::{is_steps, owned, Runs};
 use crate::sets::distinct;
-use rel::{Obj, Rest, Value};
+use rel::{Obj, QAtomicType, Rest, Value};
 ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from Rattle.rel.specs.Untyped use each, follow, spread };
@@ -36,9 +37,10 @@ pub fn single(v: &Value) -> Option<Col>
 /// A column with no row, for rows of this value's shape.
 fn shape(v: &Value) -> Option<Col>
     ensures { (c : specs.Col) → result ≡ Some c → specs.Fine c × (specs.size c ≡ 0) }
+    total_if { 2 < this-call.lock_limit }
 {
     let c = single(v)?;
-    Some(gather(&c, &[]))
+    Some(gather(&c, &[], 1))
 }
 
 /// Whether the column holds rows of this value's kind. Either answer is right: it decides which side of two takes the row.
@@ -50,6 +52,7 @@ fn takes(c: &Col, v: &Value) -> bool {
 fn push(c: &mut Col, v: &Value) -> bool
     requires { specs.Fine c.old }
     ensures { result ≡ true → specs.Grown c.old v.now c.new }
+    total_if { 2 < this-call.lock_limit }
 {
     match (&mut *c, v) {
         (Col::One(n), Value::One) => {
@@ -79,7 +82,8 @@ fn push(c: &mut Col, v: &Value) -> bool
     // A row of another shape: the column gets a second side.
     if size(c) < 4611686018427387904 {
         if let Some(last) = single(v) {
-            *c = append(c, &last);
+            // A literal is short.
+            *c = append(c, &last, 1);
             return true;
         }
     }
@@ -89,6 +93,7 @@ fn push(c: &mut Col, v: &Value) -> bool
 /// The members of a value as the rows of a column.
 pub fn column(v: &Value) -> Option<Col>
     ensures { (c : specs.Col) → result ≡ Some c → specs.Tables (some (members v.now)) c }
+    total_if { 2 < this-call.lock_limit }
 {
     let mut c = match Rest::of(v).next() {
         Some(x) => shape(x)?,
@@ -126,7 +131,7 @@ fn has(a: &Obj, c: &Col) -> bool
 {
     match (a, c) {
         (Obj::One, Col::One(_)) => true,
-        (Obj::Long, Col::Long(xs)) => {
+        (Obj::Atom(QAtomicType::I64), Col::Long(xs)) => {
             xs.fits();
             true
         }
@@ -136,12 +141,13 @@ fn has(a: &Obj, c: &Col) -> bool
 }
 
 /// The distinct rows, ascending.
-fn set(a: &Col) -> Option<Col>
+fn set(a: &Col, threads: u32) -> Option<Col>
     requires { specs.Fine a.now }
     ensures { (g : specs.Col) → result ≡ Some g → specs.Set-of a.now g }
+    total_if { 2 < this-call.lock_limit }
 {
-    let out = distinct(a)?;
-    Some(take(a, out))
+    let out = distinct(a, threads)?;
+    Some(take(a, out, threads))
 }
 
 /// The table read from right to left.
@@ -161,31 +167,33 @@ pub fn swapped(a: &Obj, table: Col) -> Option<Col>
 }
 
 /// Each distinct left end, paired with itself.
-pub fn twins(table: Col) -> Option<Col>
+pub fn twins(table: Col, threads: u32) -> Option<Col>
     requires { specs.Fine table }
     ensures {
         (c : specs.Col) → result ≡ Some c → (o : Option (List Val)) → specs.Tables o table
           → specs.Tables (follow o λ ps. some (spread raw.twin (members (raw.gather (spread raw.left ps) values.nil)))) c
     }
+    total_if { 2 < this-call.lock_limit }
 {
     if let Col::Pair(x, _) = table {
-        let g = set(&x)?;
+        let g = set(&x, threads)?;
         return Some(Col::Pair(Box::new(copy(&g)), Box::new(g)));
     }
     None
 }
 
 /// The distinct left ends, numbered in order.
-pub fn graded(a: &Obj, table: Col) -> Option<Col>
+pub fn graded(a: &Obj, table: Col, threads: u32) -> Option<Col>
     requires { specs.Fine table }
     ensures {
         (c : specs.Col) → result ≡ Some c → (o : Option (List Val)) → specs.Tables o table
           → specs.Tables (follow o λ ps. some (raw.graded a.now ps)) c
     }
+    total_if { 2 < this-call.lock_limit }
 {
     if let Col::Pair(x, _) = table {
         if has(a, &x) {
-            return counted(Box::new(set(&x)?));
+            return counted(Box::new(set(&x, threads)?));
         }
     }
     None
@@ -221,44 +229,50 @@ fn counted(g: Box<Col>) -> Option<Col>
 }
 
 /// Each left end with the images of its right end, which `ends` and `ys` hold.
-pub fn onward(a: &Col, ends: &Runs, ys: Col) -> Col
+pub fn onward(a: &Col, ends: &Runs, ys: Col, threads: u32) -> Col
     requires { specs.Fine a.now × specs.Shaped (specs.size a.now) ends.now ys }
     ensures {
         (o : Option (List Val)) (f : Val → Option (List Val)) (b : specs.Col) → specs.Tables o (specs.pair a.now b) → specs.Answers f b ends.now ys
           → specs.Tables (follow o (each (raw.onward f))) result
     }
+    total_if { 2 < this-call.lock_limit }
 {
     if is_steps(ends) {
         return Col::Pair(Box::new(copy(a)), Box::new(ys));
     }
     if let Runs::Picked { p, r } = ends {
-        return Col::Pair(Box::new(some_of(p, r, a)), Box::new(ys));
+        return Col::Pair(Box::new(some_of(p, r, a, threads)), Box::new(ys));
     }
-    let own = owners(&ends.whole());
-    Col::Pair(Box::new(gather(a, &own)), Box::new(ys))
+    let own = owned(&ends.whole(), threads);
+    Col::Pair(Box::new(take(a, Places::Of(own), threads)), Box::new(ys))
 }
 
 /// Each left end with its right end and an image of the left end.
-pub fn beside(a: &Col, b: &Col, ends: &Runs, ys: Col) -> Col
+pub fn beside(a: &Col, b: &Col, ends: &Runs, ys: Col, threads: u32) -> Col
     requires { specs.Fine a.now × specs.Fine b.now × (specs.size b.now ≡ specs.size a.now) × specs.Shaped (specs.size a.now) ends.now ys }
     ensures {
         (o : Option (List Val)) (f : Val → Option (List Val)) → specs.Tables o (specs.pair a.now b.now) → specs.Answers f a.now ends.now ys
           → specs.Tables (follow o (each (raw.beside f))) result
     }
+    total_if { 2 < this-call.lock_limit }
 {
     if is_steps(ends) {
         return Col::Pair(Box::new(copy(a)), Box::new(Col::Pair(Box::new(copy(b)), Box::new(ys))));
     }
     if let Runs::Picked { p, r } = ends {
-        return Col::Pair(Box::new(some_of(p, r, a)), Box::new(Col::Pair(Box::new(some_of(p, r, b)), Box::new(ys))));
+        return Col::Pair(
+            Box::new(some_of(p, r, a, threads)),
+            Box::new(Col::Pair(Box::new(some_of(p, r, b, threads)), Box::new(ys))),
+        );
     }
-    let own = owners(&ends.whole());
-    let left = gather(a, &own);
-    let right = gather(b, &own);
+    let own = owned(&ends.whole(), threads);
+    let left = take(a, Places::Of(own.share()), threads);
+    let right = take(b, Places::Of(own), threads);
     Col::Pair(Box::new(left), Box::new(Col::Pair(Box::new(right), Box::new(ys))))
 }
 
-/// The same column with its numbers and ends in memory, so that `row` takes the same time at each row.
+/// The same column with its numbers and ends in memory, so that `row` takes the same time at each row. Only for an answer that
+/// becomes a `Value`, which takes more room than the column.
 fn settled(c: &Col) -> Col
     ensures { result ≡ c.now }
 {

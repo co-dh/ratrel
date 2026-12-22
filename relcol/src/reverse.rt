@@ -1,11 +1,15 @@
 //! Every list of a column reversed: the prelude's `reverse`, a left fold that puts each member in front of the ones before it.
-use crate::col::{gather, Col};
-use crate::runs::{owners, steps, Runs};
+use crate::calc::made;
+use crate::col::{size, take, Col};
+use crate::places::Places;
+use crate::runs::{steps, Owners, Runs};
 use rel::Tm;
-ghost { from Prim.Native.Nat use ℕ };
+use relk::enc::Producer;
+use relk::BLK;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.rel.specs.Values as values };
-ghost { from native.List use length };
+ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
 ghost { from std.List use List };
 
@@ -23,31 +27,56 @@ pub fn is_turning(t: &Tm) -> bool
     false
 }
 
-/// For each place, the one as far from the other end of its list.
-fn mirrored(ends: &[usize], own: &[usize]) -> Vec<usize>
-    requires { specs.Within ends.now own.now }
-    ensures { specs.Mirrored ends.now own.now result (length own.now) }
+/// The place as far from the other end of list `r` as `at` is from its own.
+fn turned(ends: &[usize], r: usize, at: usize) -> usize
+    requires { (suc r < length ends.now) × (get_or ends.now r 0 ≤ at) × (at < get_or ends.now (suc r) 0) }
+    ensures { result ≡ specs.mirror ends.now r at }
 {
-    let mut out = Vec::with_capacity(own.len());
-    let mut q = 0;
-    while q < own.len() {
-        let i = own[q];
-        out.push(ends[i] + (ends[i + 1] - 1 - q));
-        q += 1;
-    }
-    out
+    ends[r] + (ends[r + 1] - 1 - at)
 }
 
-pub fn reverse(xs: &Col) -> Option<(Runs, Col)>
+/// For each place, the one as far from the other end of its list, made when a block is read.
+#[derive(Clone, Copy)]
+struct Mirror<'a> {
+    of: Owners<'a>,
+    ghost small: { length (specs.owners of.ends.now) < 9223372036854775808 },
+}
+
+impl Producer<i64> for Mirror<'_> {
+    ghost rows = { λ s. specs.mirrors s.of.ends.now };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut room = [0i64; BLK];
+        let own = self.of.block(b, lo, nb, room.as_mut_slice())?;
+        let mut j = 0;
+        while j < nb {
+            buf[j] = turned(self.of.ends, own[j].cast_unsigned() as usize, lo + j) as i64;
+            j += 1;
+        }
+        Some(&buf[..nb])
+    }
+
+    fn konst(&self, _b: usize) -> Option<i64> {
+        None
+    }
+}
+
+pub fn reverse(xs: &Col, threads: u32) -> Option<(Runs, Col)>
     requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
     ensures {
         (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (raw.run (raw.foldl (raw.lit values.nil) specs.turning)) xs.now at.0 at.1
     }
+    total_if { 2 < this-call.lock_limit }
 {
     if let Col::List(ends, c) = xs {
-        let whole = ends.whole();
-        let turned = gather(c, &mirrored(&whole, &owners(&whole)));
-        return Some((steps(ends.rows()), Col::List(ends.share(), Box::new(turned))));
+        let n = size(c);
+        if n < 4611686018427387904 {
+            // One end for each list, not for each member.
+            let whole = ends.whole();
+            let places = made(&Mirror { of: Owners { ends: &whole } }, n, true, threads)?;
+            let turned = take(c, Places::Of(places), threads);
+            return Some((steps(ends.rows()), Col::List(ends.share(), Box::new(turned))));
+        }
     }
     None
 }

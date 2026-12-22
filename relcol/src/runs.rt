@@ -1,11 +1,17 @@
 //! Runs of places, one run for each row of a batch.
 use core::marker::Model;
+use crate::calc::{made, rows};
+use crate::nums::Stored;
 use crate::picks::{ends_of, marked, narrowed, widened, Picks};
+use relk::enc::Producer;
+use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { from native.List use get_or, length, replicate };
 ghost { from std.Bool use cond, false, true };
-ghost { from std.List use List, [], ◌++◌, ◌∷◌ };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from native.Bool use ltb };
+ghost { from std.List use List, [], map, ◌++◌, ◌∷◌ };
 ghost { from std.Path use ◌≡◌ };
 
 /// The ends of the runs of a batch: row `i` has the places from `ends[i]` to `ends[i + 1]`. Its value is the list of the ends, so no
@@ -56,7 +62,8 @@ impl Runs {
         }
     }
 
-    /// The ends in memory of their own, for a reader that takes them one by one.
+    /// The ends in memory of their own, for a reader that takes them one by one. There is one for each run, not for each place,
+    /// and a reader asks for both ends of a run. A selection or one place a row is `Picked` or `Steps` and should be met first.
     pub fn whole(&self) -> Arc<Vec<usize>>
         ensures { result ≡ self.now }
     {
@@ -197,24 +204,58 @@ fn within(outer: &[usize], inner: &[usize]) -> Vec<usize>
     out
 }
 
-fn fill(own: &mut Vec<usize>, i: usize, to: usize)
-    ensures { own.new ≡ own.old ++ replicate (to - length own.old) i }
+/// The number of the run that each place lies in, made when a block is read: 8 bytes a place are never in memory at once.
+#[derive(Clone, Copy)]
+pub struct Owners<'a> {
+    pub ends: &'a [usize],
+    ghost cuts: { (m : ℕ) × specs.Cuts ends.now m },
+}
+
+/// The run that holds the place `at`.
+fn run_at(ends: &[usize], at: usize) -> usize
+    requires { (m : ℕ) × specs.Cuts ends.now m × (at < m) }
+    ensures { (suc result < length ends.now) × (get_or ends.now result 0 ≤ at) × (at < get_or ends.now (suc result) 0) }
 {
-    while own.len() < to {
-        own.push(i);
+    ends.partition_point(|e: &usize| -> bool ensures { result ≡ ltb e.now (suc at.now) } { *e <= at }) - 1
+}
+
+impl Producer<i64> for Owners<'_> {
+    ghost rows = { λ s. map pos (specs.owners s.ends.now) };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut r = run_at(self.ends, lo);
+        let mut j = 0;
+        while j < nb {
+            if self.ends[r + 1] <= lo + j {
+                r += 1;
+            } else {
+                buf[j] = r as i64;
+                j += 1;
+            }
+        }
+        Some(&buf[..nb])
+    }
+
+    fn konst(&self, b: usize) -> Option<i64> {
+        let lo = b * BLK;
+        let r = run_at(self.ends, lo);
+        let rest = self.ends[self.ends.len() - 1] - lo;
+        if self.ends[r + 1] - lo >= rest.min(BLK) { Some(r as i64) } else { None }
     }
 }
 
-/// The run that each place lies in.
-pub fn owners(ends: &[usize]) -> Vec<usize>
+/// The run that each place lies in, encoded: few bits a place, and a long run is a constant block.
+pub fn owned(ends: &[usize], threads: u32) -> Stored
     requires { (m : ℕ) × specs.Cuts ends.now m }
-    ensures { specs.Owned ends.now result (length ends.now - 1) }
+    ensures { specs.Owned ends.now (specs.counted result) (length ends.now - 1) }
+    ensures counts { (q : ℕ) → specs.num result q ≡ pos (get_or (specs.counted result) q 0) }
+    total_if { 2 < this-call.lock_limit }
 {
-    let mut own = Vec::with_capacity(ends[ends.len() - 1]);
-    let mut i = 0;
-    while i < ends.len() - 1 {
-        fill(&mut own, i, ends[i + 1]);
-        i += 1;
+    let by = Owners { ends };
+    let n = ends[ends.len() - 1];
+    match made(&by, n, true, threads) {
+        Some(own) => own,
+        // No block is refused, so only the room for the encoded column was missing.
+        None => Stored::Dense(Arc::new(rows(&by, n, threads).unwrap())),
     }
-    own
 }
