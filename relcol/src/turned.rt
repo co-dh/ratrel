@@ -1,0 +1,182 @@
+//! A column with each of its lists reversed, made when it is read, so a list that nobody reads costs no pass over its rows.
+use crate::nums::{Nums, Stored};
+use crate::picks::{constant, kept, lit, narrowed, placed, widened, Picks};
+use crate::runs::run_at;
+use relk::BLK;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use false, true };
+ghost { from std.List use List, map };
+ghost { from std.Path use ◌≡◌ };
+
+/// The rows of `xs` that `p` picks, with each list of them reversed.
+#[derive(Drop)]
+pub struct Turned {
+    pub xs: Stored,
+    pub p: Arc<Picks>,
+    pub ends: Arc<Vec<usize>>,
+    ghost long: { length xs ≡ p.n },
+    ghost cuts: { specs.Cuts ends (length (specs.places p)) },
+}
+
+/// The place as far from the other end of list `r` as `at` is from its own.
+#[inline(always)]
+pub fn mirror(ends: &[usize], r: usize, at: usize) -> usize
+    requires { (suc r < length ends.now) × (get_or ends.now r 0 ≤ at) × (at < get_or ends.now (suc r) 0) }
+    ensures { result ≡ specs.mirror ends.now r at }
+{
+    ends[r] + (ends[r + 1] - 1 - at)
+}
+
+/// `x` from its last row to its first.
+#[inline(always)]
+fn flip(x: &[i64], out: &mut [i64])
+    requires { length x.now ≡ length out.old }
+    ensures { (i : ℕ) → i < length out.old → specs.num out.new i ≡ specs.num x.now (length out.old - 1 - i) }
+{
+    let n = out.len();
+    let mut i = 0;
+    while i < n {
+        out[i] = x[n - 1 - i];
+        i += 1;
+    }
+}
+
+/// The next rows from `at` on that are picked and follow each other, before `e`.
+fn next(p: &Picks, at: usize, e: usize) -> (usize, usize)
+    requires { (at ≤ e) × (e ≤ p.now.n) }
+    ensures { specs.Next (specs.pick p.now) at e result }
+{
+    let mut at = at;
+    while at < e {
+        let w = p.word(at / 64) >> (at % 64);
+        if w != 0 {
+            let t = w.trailing_zeros() as usize;
+            if t >= e - at {
+                return (e, e);
+            }
+            let m = (w >> t).trailing_ones() as usize;
+            return (at + t, at + t + m.min(e - at - t));
+        }
+        at += (64 - at % 64).min(e - at);
+    }
+    (e, e)
+}
+
+/// Each picked row as far from the other end of its list, and the ends of what is picked of the lists.
+fn mirrored(p: &Picks, ends: &[usize]) -> (Picks, Vec<usize>)
+    requires { specs.Cuts ends.now p.now.n }
+    ensures picks { (result.0.n ≡ p.now.n) × specs.Mirrors ends.now (specs.pick p.now) (specs.pick result.0) }
+    ensures ends { specs.Tallied (specs.pick p.now) ends.now result.1 (length ends.now) }
+{
+    let mut words = vec![0u64; p.n.div_ceil(64)];
+    let mut new = Vec::with_capacity(ends.len());
+    new.push(0);
+    let mut count = 0;
+    let mut i = 0;
+    while i < ends.len() - 1 {
+        let (s, e) = (ends[i], ends[i + 1]);
+        let mut at = s;
+        while at < e {
+            let (lo, hi) = next(p, at, e);
+            lit(&mut words, s + (e - hi), s + (e - lo));
+            count += hi - lo;
+            at = hi;
+        }
+        new.push(count);
+        i += 1;
+    }
+    (Picks::of(p.n, words), new)
+}
+
+impl Turned {
+    pub fn get(&self, q: usize) -> i64
+        requires { q < length (specs.places self.now.p) }
+        ensures { result ≡ specs.num (specs.turned self.now.ends (map (specs.num self.now.xs) (specs.places self.now.p))) q }
+    {
+        self.xs.get(self.p.place(mirror(&self.ends, run_at(&self.ends, q), q)))
+    }
+
+    /// Block `k` of the rows before they are reversed.
+    fn fetch(&self, k: usize, nb: usize, out: &mut [i64])
+        requires { (0 < nb) × (nb ≤ length out.old) × (k * 1024 + nb ≤ self.now.p.count) }
+        ensures { (i : ℕ) → i < nb → specs.num out.new i ≡ specs.num (map (specs.num self.now.xs) (specs.places self.now.p)) (k * 1024 + i) }
+    {
+        if self.p.full() {
+            self.xs.blocks().fill(k * BLK, nb, out);
+        } else {
+            kept(&self.xs, &self.p, k, nb, out);
+        }
+    }
+
+    /// `out.len()` rows from `lo` on. A block of them lies in few blocks of what is reversed, each fetched once in a row.
+    pub fn fill(&self, lo: usize, out: &mut [i64])
+        requires { (0 < length out.old) × (lo + length out.old ≤ length (specs.places self.now.p)) }
+        ensures {
+            (j : ℕ) → j < length out.old
+              → specs.num out.new j ≡ specs.num (specs.turned self.now.ends (map (specs.num self.now.xs) (specs.places self.now.p))) (lo + j)
+        }
+    {
+        let ends: &[usize] = &self.ends;
+        let n = self.p.count;
+        let mut tile = [0i64; BLK];
+        // No block has this number.
+        let mut have = n;
+        let mut r = run_at(ends, lo);
+        let mut j = 0;
+        while j < out.len() {
+            if ends[r + 1] <= lo + j {
+                r += 1;
+            } else {
+                let at = mirror(ends, r, lo + j);
+                let k = at / BLK;
+                if k != have {
+                    self.fetch(k, (n - k * BLK).min(BLK), &mut tile);
+                    have = k;
+                }
+                let m = (at + 1 - ends[r].max(k * BLK)).min(out.len() - j);
+                flip(&tile[at % BLK + 1 - m..at % BLK + 1], &mut out[j..j + m]);
+                j += m;
+            }
+        }
+    }
+
+    /// `r` of the rows that `p` picks, for a column with a row for each of `p`'s: what is picked is mirrored, and no row is read.
+    pub fn taken(&self, p: &Picks, r: &Arc<Picks>) -> Nums
+        requires { specs.Among p.now r.now × (length (specs.places self.now.p) ≡ p.now.count) }
+        ensures {
+            result ≡ map (specs.num (specs.turned self.now.ends (map (specs.num self.now.xs) (specs.places self.now.p))))
+              (specs.picks (specs.stays p.now r.now) 0 p.now.count)
+        }
+    {
+        // Read for the proof alone: only a plain reference to the picks says that they count their rows.
+        let _held: &Picks = &self.p;
+        let (q, ends) = mirrored(&narrowed(p, r), &self.ends);
+        Nums::Turned(Arc::new(Turned { xs: self.xs.share(), p: widened(&self.p, &Arc::new(q)), ends: Arc::new(ends) }))
+    }
+}
+
+/// `xs` with each list reversed. Reversed again by the same ends it is as it was.
+pub fn turn(xs: &Nums, ends: &Arc<Vec<usize>>, threads: u32) -> Nums
+    requires { specs.Cuts ends.now (length xs.now) }
+    ensures { result ≡ specs.turned ends.now xs.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    match xs {
+        Nums::At { xs, p } => return Nums::Turned(Arc::new(Turned { xs: xs.share(), p: p.clone(), ends: ends.clone() })),
+        Nums::Turned(t) => {
+            let t: &Turned = t;
+            if t.ends.as_slice() == ends.as_slice() {
+                return placed(&t.xs, t.p.clone());
+            }
+        }
+        _ => {}
+    }
+    let xs = xs.stored(threads);
+    if constant(&xs).is_some() {
+        return Nums::Stored(xs);
+    }
+    let p = Arc::new(Picks::all(xs.len()));
+    Nums::Turned(Arc::new(Turned { xs, p, ends: ends.clone() }))
+}

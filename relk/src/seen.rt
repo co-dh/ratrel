@@ -2,6 +2,7 @@
 use crate::enc::Producer;
 use crate::asc::Key;
 use crate::sink::SinkErr;
+use std::thread;
 ghost { from native.List use get_or };
 ghost { from std.Logic use ◌≢◌ };
 ghost { from Prim.Native.Nat use ℕ, min };
@@ -138,7 +139,7 @@ fn one_block(key: &Key, lo: usize, nb: usize, x: &mut [u64], buf: &mut [u64], w:
 /// first out-of-order pair stops it.
 fn one_slice(key: &Key, n: usize, b0: usize, b1: usize, ws: &mut [u64]) -> Option<usize>
     requires width { (1 ≤ key.now.w) × (key.now.w ≤ 8) }
-    requires fits { n ≡ (specs.of key.now.c).n }
+    requires fits { n ≤ (specs.of key.now.c).n }
     requires small { n < 2 ^ 62 }
     requires blocks { (b0 < b1) × ((b1 - 1) * 1024 < n) }
     requires words { length ws.old ≡ (min (b1 * 1024) n - b0 * 1024 + 63) / 64 }
@@ -336,6 +337,87 @@ fn any_slice(src: &[Src], n: usize, b0: usize, b1: usize, ws: &mut [u64]) -> Opt
         b += 1;
     }
     None
+}
+
+/// One slice on the path its columns allow.
+fn slice(src: &[Src], n: usize, b0: usize, b1: usize, ws: &mut [u64]) -> Option<usize>
+    requires fit { specs.src-fits src.now n }
+    requires fits { n < 2 ^ 62 }
+    requires blocks { (b0 < b1) × ((b1 - 1) * 1024 < n) }
+    requires words { length ws.old ≡ (min (b1 * 1024) n - b0 * 1024 + 63) / 64 }
+    requires zero { specs.Unused ws.old 0 }
+    ensures long { length ws.new ≡ length ws.old }
+    ensures marked {
+        result ≡ None → specs.GroupsMarked (specs.src-cmp src.now) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) ws.new
+    }
+    ensures first {
+        (r : ℕ) → result ≡ Some r
+          → specs.FirstInversion (specs.src-cmp src.now) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) r
+    }
+{
+    if src.len() == 1 {
+        if let Src::Code(k) = &src[0] {
+            return one_slice(k, n, b0, b1, ws);
+        }
+    }
+    any_slice(src, n, b0, b1, ws)
+}
+
+/// The blocks `b0 .. b1` on up to `parts` threads, the last on this one: the earlier slice's out-of-order row comes first.
+fn split(src: &[Src], n: usize, b0: usize, b1: usize, ws: &mut [u64], parts: u32) -> Option<usize>
+    requires fit { specs.src-fits src.now n }
+    requires fits { n < 2 ^ 62 }
+    requires blocks { (b0 < b1) × ((b1 - 1) * 1024 < n) }
+    requires words { length ws.old ≡ (min (b1 * 1024) n - b0 * 1024 + 63) / 64 }
+    requires zero { specs.Unused ws.old 0 }
+    ensures long { length ws.new ≡ length ws.old }
+    ensures marked {
+        result ≡ None → specs.GroupsMarked (specs.src-cmp src.now) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) ws.new
+    }
+    ensures first {
+        (r : ℕ) → result ≡ Some r
+          → specs.FirstInversion (specs.src-cmp src.now) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) r
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if parts <= 1 || b1 - b0 <= 1 {
+        return slice(src, n, b0, b1, ws);
+    }
+    let k = (b1 - b0) / parts as usize;
+    let mid = b0 + if k > 0 && k < b1 - b0 { k } else { 1 };
+    let (left, right) = ws.split_at_mut((mid - b0) * 16);
+    let (a, b) = thread::join(
+        move ||
+            requires {
+                specs.src-fits src.now n × (n < 2 ^ 62) × (b0 < mid) × ((mid - 1) * 1024 < n)
+                  × (length left.old ≡ (min (mid * 1024) n - b0 * 1024 + 63) / 64) × specs.Unused left.old 0
+            }
+            ensures {
+                (length left.new ≡ length left.old)
+                  × (result ≡ None → specs.GroupsMarked (specs.src-cmp src.now) (b0 * 1024) (min (mid * 1024) n - b0 * 1024) left.new)
+                  × ((r : ℕ) → result ≡ Some r
+                      → specs.FirstInversion (specs.src-cmp src.now) (b0 * 1024) (min (mid * 1024) n - b0 * 1024) r)
+            }
+        { slice(src, n, b0, mid, left) },
+        move ||
+            requires {
+                specs.src-fits src.now n × (n < 2 ^ 62) × (mid < b1) × ((b1 - 1) * 1024 < n)
+                  × (length right.old ≡ (min (b1 * 1024) n - mid * 1024 + 63) / 64) × specs.Unused right.old 0 × (0 < parts)
+            }
+            ensures {
+                (length right.new ≡ length right.old)
+                  × (result ≡ None → specs.GroupsMarked (specs.src-cmp src.now) (mid * 1024) (min (b1 * 1024) n - mid * 1024) right.new)
+                  × ((r : ℕ) → result ≡ Some r
+                      → specs.FirstInversion (specs.src-cmp src.now) (mid * 1024) (min (b1 * 1024) n - mid * 1024) r)
+            }
+            total_if { 2 < this-call.lock_limit }
+        { split(src, n, mid, b1, right, parts - 1) },
+    );
+    if a.is_some() {
+        a
+    } else {
+        b
+    }
 }
 
 /// `at[b]`: the starts before block `b`, off the starts' `bits` of `n` rows.
