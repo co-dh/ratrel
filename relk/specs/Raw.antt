@@ -1,0 +1,143 @@
+-- What `Enc.raw` reads from a column of `kscan`: row i's word, 0 past what the column holds.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.relk.specs.Blocks use vals
+from Rattle.relk.specs.Of use of
+from Rattle.relk.specs.Column use nth
+from Rattle.relk.specs.Cols use fill-step, length-span, map-span, nth-drop, nul, span, span-same, take-drop-span
+from Rattle.relk.specs.Dividing use All
+from Rattle.relk.specs.Fields use listed
+from Rattle.relk.types use Blk, Cat, Dense, For, One, Pos, scan-Col, scan-Raw
+from native.Bool use ltb
+from native.Bits use bit_and-two-pow-sub-one, bit_and_assoc, bit_and_comm
+from native.List use drop, drop-drop, drop_left, drop_of_length-le, get_elem?, length, length-drop, replicate, set, take, take-nil
+from native.Nat use add-mul
+from std.Bool use Bool, cond, false, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The bytes of an element.
+abbrev pub IsBytes : ℕ → Type 0
+IsBytes w = (w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 4) ⊎ (w ≡ 8)
+
+-- Element i of `w` bytes, zero-extended; one that the payload cuts short reads its low bytes.
+abbrev pub bytesAt : List ℕ → (w i : ℕ) → ℕ
+bytesAt p w i = of_little_endian (take w (drop (i * w) p))
+
+abbrev pub word64 : ℕ → ℕ
+word64 v = v % 2 ^ 64
+
+-- Row i of a source.
+abbrev pub rowAt : scan-Raw → ℕ → ℕ
+rowAt (Dense p w) i = bytesAt p.now w i
+rowAt (Blk s w m) i = bit_and (nth 0 (vals word64 s) i % 2 ^ (8 * w)) m
+
+-- Row i of sources that lie end to end, each `(first row, end, source)`, and of a column.
+abbrev pub rawIn : List (ℕ × ℕ × scan-Raw) → ℕ → ℕ
+rawIn [] i = 0
+rawIn ((a, e, c) ∷ segs) i = cond (ltb i e) (rowAt c (i - a)) (rawIn segs i)
+
+abbrev pub rawAt : scan-Col → ℕ → ℕ
+rawAt (One c) i = rowAt c i
+rawAt (Cat segs) i = rawIn segs.now i
+
+-- A source's elements have a width.
+abbrev pub Wide : scan-Raw → Type 0
+Wide (Dense p w) = IsBytes w
+Wide (Blk s w m) = IsBytes w
+
+-- The rows below n may be read: a `Cat`'s sources lie end to end from row 0 past n.
+abbrev pub Tiled : (from : ℕ) → List (ℕ × ℕ × scan-Raw) → ℕ → Type 0
+Tiled from [] n = n ≤ from
+Tiled from ((a, e, c) ∷ segs) n = (a ≡ from) × (from ≤ e) × Wide c × Tiled e segs n
+
+abbrev pub Reads : scan-Col → ℕ → Type 0
+Reads (One c) n = Wide c
+Reads (Cat segs) n = Tiled 0 segs.now n
+
+-- Every column of a scan may be read on its n rows; no seg starts a segment at every row.
+abbrev pub ScanReads : (seg : Option scan-Col) (seed : scan-Col) (xs : List scan-Col) (n : ℕ) → Type 0
+ScanReads seg seed xs n = ((c : scan-Col) → seg ≡ some c → Reads c n) × Reads seed n × All (λ c. Reads c n) xs
+
+-- Whether row i is null: residual 0 in a flagged block of a frame-of-reference source, and nowhere else.
+abbrev pub rowNul : scan-Raw → ℕ → Bool
+rowNul (Dense p w) i = false
+rowNul (Blk s w m) i = elim s.src [ For c ↦ ltb i c.meta.n && nul (of c) i | Dense d ↦ false | Pos ↦ false ]
+
+abbrev pub nulIn : List (ℕ × ℕ × scan-Raw) → ℕ → Bool
+nulIn [] i = false
+nulIn ((a, e, c) ∷ segs) i = cond (ltb i e) (rowNul c (i - a)) (nulIn segs i)
+
+abbrev pub colNul : scan-Col → ℕ → Bool
+colNul (One c) i = rowNul c i
+colNul (Cat segs) i = nulIn segs.now i
+
+pub part-nth : (l : List ℕ) (lo k : ℕ) → lo + k ≤ length l → take k (drop lo l) ≡ span (nth 0 l) lo k
+part-nth l lo k h =
+    ap (λ l. take k (drop lo l)) (listed 0 l) ∙ take-drop-span (nth 0 l) 0 (length l) lo k h ∙ ap (λ a. span (nth 0 l) a k) omega
+
+-- One more place of a list that is filled with the values of f.
+pub fill-one : {A : Type 0} (f : ℕ → A) (old now : List A) (i : ℕ) (v : A) → i < length old
+    → now ≡ span f 0 i ++ drop i old → v ≡ f i → set now i v ≡ span f 0 (suc i) ++ drop (suc i) old
+fill-one f old now i v inside is same =
+    fill-step f (λ i. i) old now 0 i v inside (is ∙ ap (λ l. l ++ drop i old) (sym (map-span f (λ i. i) 0 i))) (same ∙ ap f omega)
+    ∙ ap (λ l. l ++ drop (suc i) old) (map-span f (λ i. i) 0 (suc i))
+
+pub filled-all : {A : Type 0} (f : ℕ → A) (old now : List A) (i : ℕ) → length old ≤ i → i ≤ length old
+    → now ≡ span f 0 i ++ drop i old → now ≡ span f 0 (length old)
+filled-all f old now i past inside is =
+    is ∙ ap (λ l. span f 0 i ++ l) (drop_of_length-le old {i = i} past) ∙ append-nil (span f 0 i) ∙ ap (span f 0) omega
+
+-- Zeros above a number's bytes are no digits.
+pub padded : (p : List ℕ) (n : ℕ) → of_little_endian (p ++ replicate n 0) ≡ of_little_endian p
+unfolding replicate
+padded [] zero = refl
+padded [] (suc n) = ap (λ v. 0 + 256 * v) (padded [] n)
+padded (b ∷ p) n = ap (λ v. b + 256 * v) (padded p n)
+
+pub bytes-past : (p : List ℕ) (w i : ℕ) → length p ≤ i * w → bytesAt p w i ≡ 0
+bytes-past p w i h = ap (λ l. of_little_endian (take w l)) (drop_of_length-le p {i = i * w} h) ∙ ap of_little_endian (take-nil w)
+
+-- The elements of a payload that begins at element lo, or past its end.
+pub bytes-from : (p : List ℕ) (w lo at i : ℕ) → (at ≡ lo * w) ⊎ ((at ≡ length p) × (length p ≤ lo * w))
+    → bytesAt (drop at p) w i ≡ bytesAt p w (lo + i)
+bytes-from p w lo at i (inl is) =
+    ap (λ l. of_little_endian (take w l)) (drop-drop (i * w) at p ∙ ap (λ k. drop k p) (omega (is, add-mul lo i w)))
+bytes-from p w lo at i (inr (is, past)) =
+    bytes-past (drop at p) w i (omega (length-drop at p, is)) ∙ sym (bytes-past p w (lo + i) (omega (past, add-mul lo i w)))
+
+pub nth-lt : (l : List ℕ) (m i : ℕ) → 0 < m → ((j v : ℕ) → get_elem? l j ≡ some v → v < m) → nth 0 l i < m
+nth-lt [] m i some-m h = some-m
+nth-lt (x ∷ l) m zero some-m h = h 0 x refl
+nth-lt (x ∷ l) m (suc i) some-m h = nth-lt l m i some-m (λ j. h (suc j))
+
+-- The mask below 8 w bits joined to m, for the widths under a word.
+pub low-keep : (m w : ℕ) → IsBytes w → (w ≡ 8 → ⊥) → bit_and m ((1 * 2 ^ (8 * w)) % 2 ^ 64 - 1) ≡ bit_and m (2 ^ (8 * w) - 1)
+low-keep m w wide apart =
+    let both = λ (k : ℕ) (e : w ≡ k) (same : bit_and m ((1 * 2 ^ (8 * k)) % 2 ^ 64 - 1) ≡ bit_and m (2 ^ (8 * k) - 1)).
+      ap (λ w. bit_and m ((1 * 2 ^ (8 * w)) % 2 ^ 64 - 1)) e ∙ same ∙ sym (ap (λ w. bit_and m (2 ^ (8 * w) - 1)) e) in
+    elim wide [
+      | inl e ↦ both 1 e refl
+      | inr (inl e) ↦ both 2 e refl
+      | inr (inr (inl e)) ↦ both 4 e refl
+      | inr (inr (inr e)) ↦ absurd (apart e)
+    ]
+
+pub cut-low : (v m k : ℕ) → bit_and v (bit_and m (2 ^ k - 1)) ≡ bit_and (v % 2 ^ k) m
+cut-low v m k =
+    ap (bit_and v) (bit_and_comm m (2 ^ k - 1)) ∙ sym (bit_and_assoc v (2 ^ k - 1) m)
+    ∙ ap (λ a. bit_and a m) (bit_and-two-pow-sub-one k v)
+
+pub span-from : {A : Type 0} (f g : ℕ → A) (lo k : ℕ) → ((i : ℕ) → i < k → f (lo + i) ≡ g i) → span f lo k ≡ span g 0 k
+span-from f g lo k same = span-same f g lo 0 k (λ i h. same i h ∙ ap g omega)
+
+-- The part of a list that is not yet filled.
+pub rest-is : (f : ℕ → ℕ) (old now : List ℕ) (i : ℕ) → now ≡ span f 0 i ++ drop i old → nth 0 now i ≡ nth 0 old i
+rest-is f old now i is =
+    let whole : drop i now ≡ drop i old =
+      ap (drop i) is ∙ ap (λ k. drop k (span f 0 i ++ drop i old)) (sym (length-span f 0 i)) ∙ drop_left (span f 0 i) (drop i old) in
+    ap (nth 0 now) {x = i} {y = i + 0} omega ∙ sym (nth-drop 0 now i 0) ∙ ap (λ l. nth 0 l 0) whole ∙ nth-drop 0 old i 0
+    ∙ ap (nth 0 old) {x = i + 0} {y = i} omega

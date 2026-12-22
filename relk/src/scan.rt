@@ -5,13 +5,17 @@
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
 use crate::simd::prefix_add;
+use crate::blocks::Blocks;
+use crate::pod::{Elt, Scr};
+use crate::DEFAULT_LG;
 
-ghost { from Prim.Native.Nat use ℕ };
+ghost { from Prim.Native.Nat use bit_and, ℕ };
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
 ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
 ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
 ghost { from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌ };
 ghost { from native.Bool use eqb };
-ghost { from native.List use length };
+ghost { from native.List use drop, length };
 ghost { from std.Option use none, some };
 ghost { from Rattle.relk.types use Aff };
 ghost { from std.Bool use not, ◌||◌ };
@@ -359,6 +363,172 @@ pub fn cast_word(code: u8, x: u64) -> u64
         6 => to_f64(v),
         _ => NONE,
     }
+}
+
+/// The writer's block size, `kscan`'s answer grid: a block of rows is computed whole in one scratch of this many words.
+const BLK: usize = 1 << DEFAULT_LG;
+
+/// One column of `kscan` as `Enc.raw s n` reads it, a block of rows at a time: a dense payload of `w`-byte elements,
+/// or a block source of `w`-byte elements cut by the mask `m` (`!0`, or `1` for a boolean `foR`, which `raw` reads at
+/// its one bit). Each form reads 0 past what it holds, as `raw` does. The crate's `Dense` and `Blk` are `Col`'s own arms;
+/// a type that holds a slice of itself has no transparent model in Rattle, and no `Cat` holds a `Cat`, so they stand apart.
+/// A block source is of words here, cut to `w` bytes after it is read, so `load` takes no scratch.
+#[derive(Clone, Copy)]
+pub enum Raw<'a> {
+    Dense(&'a [u8], usize),
+    Blk(Blocks<'a, u64>, usize, u64),
+}
+
+/// A column, or sources read one after the other: rows `a .. e` of the stream are rows `0 ..` of its source, so a `kscan`
+/// stream is read a block at a time like one column.
+#[derive(Clone, Copy)]
+pub enum Col<'a> {
+    One(Raw<'a>),
+    Cat(&'a [(usize, usize, Raw<'a>)]),
+}
+
+impl<'a> Raw<'a> {
+    /// `Col::load` of one source.
+    pub fn load(&self, lo: usize, out: &mut [u64])
+        requires { specs.Wide self.now }
+        ensures { out.new ≡ specs.span (specs.rowAt self.now) lo (length out.old) }
+    {
+        match *self {
+            Raw::Dense(p, w) => widen(&p[lo.saturating_mul(w).min(p.len())..], w, out),
+            Raw::Blk(bl, w, m) => load_blk(&bl, w, m, lo, out),
+        }
+    }
+}
+
+impl<'a> Col<'a> {
+    /// Rows `lo .. lo + out.len()` as words into `out`, each zero-extended from its width.
+    pub fn load(&self, lo: usize, out: &mut [u64])
+        requires { specs.Reads self.now (lo + length out.old) }
+        ensures { out.new ≡ specs.span (specs.rawAt self.now) lo (length out.old) }
+    {
+        match *self {
+            Col::One(c) => c.load(lo, out),
+            Col::Cat(segs) => {
+                'seg: for &(a, e, c) in segs {
+                    let (x, y) = (a.saturating_sub(lo), e.saturating_sub(lo).min(out.len()));
+                    if x < y {
+                        c.load(lo.saturating_sub(a), &mut out[x..y]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `Col::load` of a block source.
+fn load_blk(bl: &Blocks<u64>, w: usize, m: u64, lo: usize, out: &mut [u64])
+    requires { specs.IsBytes w }
+    ensures { out.new ≡ specs.span (specs.rowAt (types.Blk bl.now w m)) lo (length out.old) }
+{
+    let got = bl.g.n.saturating_sub(lo).min(out.len());
+    if got != 0 {
+        load_held(bl, w, m, lo, &mut out[..got]);
+    }
+    for i in got..out.len() {
+        out[i] = 0;
+    }
+}
+
+/// `load_blk` of rows that the source holds. One on the writer's grid is decoded straight into `out`; a source's rows
+/// start mid-block in a stream, so only a block-aligned `lo` is on the grid.
+fn load_held(bl: &Blocks<u64>, w: usize, m: u64, lo: usize, out: &mut [u64])
+    requires wide { specs.IsBytes w }
+    requires some { 0 < length out.old }
+    requires held { lo + length out.old ≤ bl.now.g.n }
+    ensures { out.new ≡ specs.span (specs.rowAt (types.Blk bl.now w m)) lo (length out.old) }
+{
+    let got = out.len();
+    if bl.g.lg == DEFAULT_LG && lo & (BLK - 1) == 0 && got <= BLK {
+        bl.load(lo >> bl.g.lg, got, out);
+    } else {
+        let mut st = Scr::<u64>::new();
+        out.copy_from_slice(bl.range(lo, got, st.uninit(got)));
+    }
+    cut(if w == 8 { m } else { m & ((1 << (8 * w)) - 1) }, out);
+}
+
+/// Every word of `out` cut to the bits of `keep`.
+fn cut(keep: u64, out: &mut [u64])
+    ensures { out.new ≡ specs.span (λ i. bit_and (specs.nth 0 out.old i) keep) 0 (length out.old) }
+{
+    if keep == !0 {
+        return;
+    }
+    for i in 0..out.len() {
+        out[i] &= keep;
+    }
+}
+
+/// The `w`-byte elements of `x` zero-extended into `out`, 0 past `x`; an element `x` cuts short reads its low bytes, as
+/// `raw`'s `rd` does.
+fn widen(x: &[u8], w: usize, out: &mut [u64])
+    requires { specs.IsBytes w }
+    ensures { out.new ≡ specs.span (specs.bytesAt x.now w) 0 (length out.old) }
+{
+    let mut k = (x.len() / w).min(out.len());
+    match w {
+        1 => widen_at::<u8>(x, k, out),
+        2 => widen_at::<u16>(x, k, out),
+        4 => widen_at::<u32>(x, k, out),
+        _ => widen_at::<u64>(x, k, out),
+    }
+    if k < out.len() {
+        out[k] = short(&x[k * w..]);
+        k += 1;
+    }
+    for i in k..out.len() {
+        out[i] = 0;
+    }
+}
+
+/// The number of at most 8 bytes.
+fn short(x: &[u8]) -> u64
+    requires { length x.now ≤ 8 }
+    ensures { result ≡ of_little_endian x.now }
+{
+    let mut a = [0; 8];
+    a[..x.len()].copy_from_slice(x);
+    u64::from_le_bytes(a)
+}
+
+/// The first `k` elements of `x` zero-extended into `out`.
+#[inline(always)]
+fn widen_at<T: Elt>(x: &[u8], k: usize, out: &mut [u64])
+    requires room { k ≤ length out.old }
+    requires inside { k * T-Elt.W ≤ length x.now }
+    ensures { out.new ≡ specs.span (specs.bytesAt x.now T-Elt.W) 0 k ++ drop k out.old }
+{
+    for i in 0..k {
+        out[i] = T::load(x, i * T::W).bits();
+    }
+}
+
+/// How a block's rows start segments, once the scan's first row is made to start one.
+#[derive(Clone, Copy)]
+enum SegCls { None, All, Mixed }
+
+/// `kscan`'s columns, read a block of rows at a time, and the carry into each block (`carry[b]`, the answer of the row the
+/// fold reaches the block from: `lo - 1`, or `lo + nb` under `rev`). `fill` is the word standing for a null row of a column.
+struct Scan<'a> {
+    op: u8,
+    rev: bool,
+    n: usize,
+    seg: Option<Col<'a>>,
+    seed: Col<'a>,
+    xs: &'a [Col<'a>],
+    pre: &'a [(u8, u64)],
+    pre_divisors: &'a [ChainDivisor],
+    fill: Option<u64>,
+    carry: Vec<u64>,
+    seg_cls: Vec<(SegCls, bool)>,
+    ghost reads: { specs.ScanReads seg seed xs.now n },
+    ghost meant: { specs.AllMeant pre.now },
+    ghost prepared: { pre_divisors.now ≡ specs.preparedAll pre.now },
 }
 
 /// How `min` (5) and `max` (6) order null: the op folding the null flags (`or` 16, `and` 15) and the identity word a
@@ -783,14 +953,6 @@ macro_rules! rows { ($rev:expr, $n:expr, $i:ident => $body:block) => {
         }
     }
 } }
-
-/// Per-block effective segment-start classification (after forcing the scan's first row to 1).
-#[derive(Clone, Copy)]
-enum SegCls {
-    None,
-    All,
-    Mixed,
-}
 
 /// A bit for each row of a block: whether the row starts a segment.
 type Seg = [u64; 16];
