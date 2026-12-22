@@ -1,0 +1,228 @@
+//! The order of a column's rows by value, which reads an encoded column a block at a time.
+use crate::col::{take, Col};
+use crate::look::groups;
+use crate::nums::{Nums, Stored};
+use crate::places::Places;
+use relk::key::{SK_I64, SK_KEY};
+use relk::pod::{self, Elt, NoRoom, Scr};
+use relk::sink::Enc;
+use relk::sort::{grade_keyed, keys_range, order_keyed, Held, Keyed, Ksrc};
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use min, ℕ, ◌%◌, ◌+◌, ◌*◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use false, true };
+ghost { from std.List use List, ◌++◌ };
+ghost { from Rattle.relk.specs use Exact, Grade, ofEnc };
+ghost { from Rattle.relk.types use sort-Keyed as sort_Keyed };
+
+/// What makes the unsigned order of the words the signed one of the numbers.
+const FLIP: u64 = 1 << 63;
+
+/// How far a number lies above the least `i64`.
+#[inline(always)]
+fn height(x: i64) -> u64
+    ensures { result ≡ positive_part (x +ℤ pos (2 ^ 63)) }
+{
+    x.cast_unsigned() ^ FLIP
+}
+
+/// The number that lies `k` above the least `i64`.
+#[inline(always)]
+fn number(k: u64) -> i64
+    ensures { result ≡ pos k -ℤ pos (2 ^ 63) }
+{
+    (k ^ FLIP).cast_signed()
+}
+
+/// Whether every row is its block's base and a multiple of the step, with no wrap and no null, so that a block is ordered as its
+/// residuals are. The widths tell it: no row is read.
+fn steady(c: &Enc) -> bool
+    ensures { result ≡ true → Exact 4 (ofEnc c.now) }
+{
+    if c.u {
+        return false;
+    }
+    let mut b = 0;
+    while b < c.width.len() {
+        let w = c.width[b] as u32;
+        if w > 64 || w > 0 && (c.step - 1) >> (64 - w) != 0 {
+            return false;
+        }
+        b += 1;
+    }
+    true
+}
+
+/// The least and the greatest number, or numbers around them that the metadata has.
+pub fn bounds(ks: &Stored) -> (i64, i64)
+    ensures { (i : ℕ) → i < length ks.now → (result.0 ≤ℤ specs.num ks.now i) × (specs.num ks.now i ≤ℤ result.1) }
+{
+    if let Stored::For(c) = ks {
+        if steady(c) {
+            let (lo, hi) = Ksrc { kind: SK_I64, src: Held::Pack(c.coc()), n: c.n }.range();
+            return (number(lo), number(hi));
+        }
+    }
+    let xs = ks.blocks();
+    let mut room = Scr::<i64>::new();
+    let buf = room.uninit(xs.g.blk());
+    let (mut least, mut most) = (i64::MAX, i64::MIN);
+    let mut b = 0;
+    while b < xs.g.nblk() {
+        (least, most) = widened(xs.view(b, buf), least, most);
+        b += 1;
+    }
+    (least, most)
+}
+
+/// The two numbers, moved apart to hold the rows `xs`.
+fn widened(xs: &[i64], least: i64, most: i64) -> (i64, i64)
+    ensures wider { (result.0 ≤ℤ least) × (most ≤ℤ result.1) }
+    ensures holds { (j : ℕ) → j < length xs.now → (result.0 ≤ℤ specs.num xs.now j) × (specs.num xs.now j ≤ℤ result.1) }
+{
+    let (mut lo, mut hi) = (least, most);
+    let mut j = 0;
+    while j < xs.len() {
+        lo = lo.min(xs[j]);
+        hi = hi.max(xs[j]);
+        j += 1;
+    }
+    (lo, hi)
+}
+
+/// The heights of the rows `xs`, from `lo` on.
+fn heights(xs: &[i64], out: &mut [u64], lo: usize)
+    requires { lo + length xs.now ≤ length out.old }
+    ensures same { length out.new ≡ length out.old }
+    ensures before { (p : ℕ) → p < lo → get_or out.new p 0 ≡ get_or out.old p 0 }
+    ensures made { (j : ℕ) → j < length xs.now → get_or out.new (lo + j) 0 ≡ specs.height xs.now j }
+{
+    let mut j = 0;
+    while j < xs.len() {
+        out[lo + j] = height(xs[j]);
+        j += 1;
+    }
+}
+
+/// The sort of the rows by number. With `ends` it may leave the sorted numbers instead of `out`.
+fn keyed(ks: &Stored, out: &mut [i64], ends: bool, threads: u32) -> Result<Option<Keyed>, NoRoom>
+    requires room { length out.old ≡ length ks.now }
+    ensures same { length out.new ≡ length out.old }
+    ensures answered { (k : _) → result ≡ Ok k → specs.Arranged ks.now out.new k }
+    ensures plain { (k : sort_Keyed) → result ≡ Ok (Some k) → (ends ≡ true) × (1 < length ks.now) }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = ks.len();
+    if n >> 62 != 0 {
+        return Err(NoRoom { k: "relcol", what: "the order of a column", n });
+    }
+    if n < 2 {
+        if n == 1 {
+            out[0] = 0;
+        }
+        return Ok(None);
+    }
+    if let Stored::For(c) = ks {
+        if steady(c) {
+            return order_keyed(threads, SK_I64, false, false, &c.coc(), out, ends);
+        }
+    }
+    let mut k = pod::zeros::<u64>("relcol", "the keys of a sort", n)?;
+    let xs = ks.blocks();
+    let mut room = Scr::<i64>::new();
+    let buf = room.uninit(xs.g.blk());
+    let mut b = 0;
+    while b < xs.g.nblk() {
+        let lo = xs.g.span(b).0;
+        heights(xs.view(b, buf), &mut k, lo);
+        b += 1;
+    }
+    let (mn, mx) = keys_range(&k);
+    grade_keyed(threads, &Ksrc { kind: SK_KEY, src: Held::Made(&k), n }, false, false, mn, mx, out, ends)
+}
+
+/// The groups of the sorted numbers, where `ends[v]` rows lie no higher than `mn + v`.
+fn counts(ends: &[u64], mn: u64) -> (Vec<usize>, Vec<i64>)
+    ensures same { length result.0 ≡ length result.1 }
+    ensures levels { (keys : List ℤ) (e : ℕ → ℕ) (n : ℕ) → specs.Buckets keys e ends.now mn n → specs.Levels keys result.1 result.0 n }
+{
+    let mut at = Vec::new();
+    let mut vals = Vec::new();
+    let mut from = 0;
+    let mut v = 0;
+    while v < ends.len() {
+        let to = ends[v] as usize;
+        if from < to {
+            at.push(from);
+            vals.push(number(mn.wrapping_add(v as u64)));
+            from = to;
+        }
+        v += 1;
+    }
+    (at, vals)
+}
+
+/// The groups of the sorted numbers from the words `(height - mn) << ixb | row`, whose rows go to `out`.
+fn records(w: &[u64], ixb: u32, mn: u64, out: &mut [i64]) -> (Vec<usize>, Vec<i64>)
+    requires room { length out.old ≡ length w.now }
+    requires small { ixb < 63 }
+    ensures same { length result.0 ≡ length result.1 }
+    ensures size { length out.new ≡ length w.now }
+    ensures order { (p : ℕ) → p < length w.now → specs.num out.new p ≡ pos (get_or w.now p 0 % 2 ^ ixb) }
+    ensures levels {
+        (keys : List ℤ) (e : ℕ → ℕ) → specs.Recorded-keys keys e w.now ixb mn → specs.Levels keys result.1 result.0 (length w.now)
+    }
+{
+    let low = (1u64 << ixb) - 1;
+    let mut at = Vec::new();
+    let mut vals = Vec::new();
+    let mut last = 0;
+    let mut p = 0;
+    while p < w.len() {
+        let k = w[p] >> ixb;
+        out[p] = (w[p] & low) as i64;
+        if p == 0 || k != last {
+            at.push(p);
+            vals.push(number(mn.wrapping_add(k)));
+            last = k;
+        }
+        p += 1;
+    }
+    (at, vals)
+}
+
+/// The order of the rows by number, equal ones in row order.
+pub fn order(ks: &Stored, threads: u32) -> Result<Places, NoRoom>
+    ensures { (order : List ℕ) → result ≡ Ok order → (length order ≡ length ks.now) × Grade ks.now order }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut out = pod::zeros::<i64>("relcol", "the order of a column", ks.len())?;
+    keyed(ks, &mut out, false, threads)?;
+    Ok(Places::Of(Stored::Dense(Arc::new(out))))
+}
+
+/// The order of the rows by number, and the groups of the numbers in that order. None claims nothing.
+pub fn graded(ks: &Stored, threads: u32) -> Result<Option<(Places, Vec<usize>, Vec<i64>)>, NoRoom>
+    ensures { (t : List ℕ × List ℕ × List ℤ) → result ≡ Ok (Some t) → specs.Sorted ks.now t.2 t.0 t.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = ks.len();
+    let mut out = pod::zeros::<i64>("relcol", "the order of a column", n)?;
+    let (mut at, vals) = match keyed(ks, &mut out, true, threads)? {
+        Some(Keyed::Counts { ends, mn }) => counts(&ends, mn),
+        Some(Keyed::Records { w, ixb, mn }) => records(&w, ixb, mn, &mut out),
+        None => {
+            let to = Stored::Dense(Arc::new(out));
+            let c = Col::Long(Nums::Stored(ks.share()));
+            if let Col::Long(keys) = take(&c, Places::Of(to.share()), threads) {
+                if let Some((at, vals)) = groups(&keys.stored(threads)) {
+                    return Ok(Some((Places::Of(to), at, vals)));
+                }
+            }
+            return Ok(None);
+        }
+    };
+    at.push(n);
+    Ok(Some((Places::Of(Stored::Dense(Arc::new(out))), at, vals)))
+}
