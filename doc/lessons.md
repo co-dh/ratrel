@@ -57,7 +57,8 @@ copying values. Sorting, joining and sharing a `let` come first when the columns
 
 ## Laws over any allegory (`Core/Allegory`)
 - A structure is a record over the hom family (`Core/Allegory/Structures`), and a parameter of the file that proves its
-  laws, which has the same name (`Core/Allegory/Basic/Allegory`). It is not an instance argument: AnTT can't read it back from `≤`. The richer ones are records over one `𝒜`:
+  laws, which has the same name (`Core/Allegory/Basic/Allegory`). It is not an instance argument: AnTT can't read it
+  back from `≤`. The richer ones are records over one `𝒜`:
   `DistributiveAllegory 𝒜`, `DivisionAllegory 𝒜`, `PowerObjects 𝒜`, `PowerAllegory 𝒜`.
 
 ```
