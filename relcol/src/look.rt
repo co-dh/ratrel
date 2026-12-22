@@ -1,7 +1,8 @@
 //! The rows of a table that have a key, for many keys at once.
 use crate::nums::{Nums, Stored};
-use crate::places::{extend, Places};
+use crate::places::Places;
 use crate::runs::{steps, Runs};
+use crate::through::{through, By};
 use core::simd::cmp::SimdPartialEq;
 use core::simd::i64x4;
 use core::slice::copy_chunk_at;
@@ -17,6 +18,7 @@ ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌-ℤ◌, ◌≤�
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
 ghost { from std.List use List, ◌++◌ };
+ghost { from std.Logic use ◌⊎◌ };
 
 /// The first place from `s` on whose key isn't below `v` above `least`.
 fn skip(keys: &[i64], least: i64, v: u64, s: usize) -> usize
@@ -53,10 +55,11 @@ pub fn starts(keys: &[i64], least: i64, span: usize) -> Vec<usize>
 /// The places of a key among the sorted ones.
 fn place(st: &[usize], least: i64, most: i64, x: i64) -> (usize, usize)
     requires { length st.now ≡ magnitude (most -ℤ least) + 2 }
-    ensures {
+    ensures found {
         (keys : List ℤ) → specs.Between least most keys → specs.Starts keys least (magnitude (most -ℤ least)) st.now
           → specs.Found keys x result.0 result.1
     }
+    ensures at { (result ≡ (0, 0)) ⊎ (result.0 ≡ get_or st.now (residual least x) 0) }
 {
     if x < least || x > most {
         return (0, 0);
@@ -66,7 +69,7 @@ fn place(st: &[usize], least: i64, most: i64, x: i64) -> (usize, usize)
 }
 
 /// The number that every row of block `b` is, where the block's metadata says so.
-fn level(xs: &Blocks<i64>, b: usize) -> Option<i64>
+pub fn level(xs: &Blocks<i64>, b: usize) -> Option<i64>
     requires { b < ceil xs.now.g.n xs.now.g.lg }
     ensures { (v : ℤ) → result ≡ Some v → (i : ℕ) → i < xs.now.g.n → i / 2 ^ xs.now.g.lg ≡ b → specs.num (specs.elements xs.now) i ≡ v }
 {
@@ -162,38 +165,28 @@ fn each(at: &mut Vec<usize>, vals: &mut Vec<i64>, lo: usize, xs: &[i64]) -> bool
     true
 }
 
-fn copied(out: &mut Vec<usize>, xs: &[usize], lo: usize, hi: usize)
-    requires { hi ≤ length xs.now }
-    ensures { out.new ≡ out.old ++ specs.range (λ k. get_or xs.now k 0) lo (hi - lo) }
+/// Adds the places that `order` has from `lo` to `hi`.
+fn taken(out: &mut Places, order: &Places, lo: usize, hi: usize)
+    requires inside { (lo ≤ hi) × (hi ≤ length order.now) }
+    requires below { (k : ℕ) → k < length order.now → get_or order.now k 0 < length order.now }
+    requires small { length order.now < 9223372036854775808 }
+    ensures { out.new ≡ out.old ++ specs.range (λ k. get_or order.now k 0) lo (hi - lo) }
 {
+    if let Places::Span(from, _to) = order {
+        out.add(*from + lo, *from + hi);
+        return;
+    }
     let mut k = lo;
     while k < hi {
-        out.push(xs[k]);
+        let p = order.get(k);
+        out.add(p, p + 1);
         k += 1;
     }
 }
 
-/// Adds the places that `order` has from `lo` to `hi`.
-fn taken(out: &mut Places, order: &Places, lo: usize, hi: usize)
-    requires { (lo ≤ hi) × (hi ≤ length order.now) }
-    ensures { out.new ≡ out.old ++ specs.range (λ k. get_or order.now k 0) lo (hi - lo) }
-{
-    match order {
-        Places::Span(from, _to) => out.add(*from + lo, *from + hi),
-        Places::Each(ix) => match out {
-            Places::Span(a, b) => {
-                let mut all = Vec::new();
-                extend(&mut all, *a, *b);
-                copied(&mut all, ix, lo, hi);
-                *out = Places::Each(all);
-            }
-            Places::Each(all) => copied(all, ix, lo, hi),
-        },
-    }
-}
-
 fn rows(order: &Places, at: &[usize], st: &[usize], least: i64, most: i64, xs: &[i64]) -> (Vec<usize>, Places)
-    requires { (ks : List ℤ) × specs.Table ks order.now at.now st.now least most }
+    requires table { (ks : List ℤ) × specs.Table ks order.now at.now st.now least most }
+    requires small { length order.now < 9223372036854775808 }
     ensures {
         (ks : List ℤ) → specs.Table ks order.now at.now st.now least most → specs.Looked ks xs.now result.0 result.1 (length xs.now)
     }
@@ -211,6 +204,57 @@ fn rows(order: &Places, at: &[usize], st: &[usize], least: i64, most: i64, xs: &
     (ends, out)
 }
 
+/// The one row of a table that has a key. A key that none has, or more, refuses its block.
+#[derive(Clone, Copy)]
+struct Single<'a> {
+    order: &'a Places,
+    at: &'a [usize],
+    st: &'a [usize],
+    least: i64,
+    most: i64,
+    ghost table: { (ks : List ℤ) × specs.Table ks order.now at.now st.now least most },
+    ghost small: { length order.now < 9223372036854775808 },
+}
+
+impl By for Single<'_> {
+    ghost at = { λ s x. pos (specs.spot s.order.now s.at.now s.st.now s.least x) };
+    ghost shown = { λ s x. specs.Met s.order.now s.at.now s.st.now s.least s.most x };
+
+    #[inline(always)]
+    fn row(&self, x: i64) -> Option<i64> {
+        let (a, b) = place(self.st, self.least, self.most, x);
+        let p = self.at[a];
+        if self.at[b] != p + 1 {
+            return None;
+        }
+        Some(self.order.get(p) as i64)
+    }
+}
+
+/// Whether every number lies from 0 up to `n`. A block's metadata may say so without its rows.
+fn within(xs: &Blocks<i64>, n: usize) -> bool
+    requires { n < 9223372036854775808 }
+    ensures { result ≡ true → (i : ℕ) → i < xs.now.g.n → specs.Place n (specs.num (specs.elements xs.now) i) }
+{
+    let mut room = Scr::<i64>::new();
+    let buf = room.uninit(xs.g.blk());
+    let mut b = 0;
+    while b < xs.g.nblk() {
+        let sure = match xs.reach(b) {
+            Some((_, hi)) => hi < n as u64,
+            None => false,
+        };
+        if !sure {
+            let (lo, hi) = bounds(xs.view(b, buf));
+            if lo < 0 || hi >= n as i64 {
+                return false;
+            }
+        }
+        b += 1;
+    }
+    true
+}
+
 /// The rows in the table of the places below `n`, each of which is its own key.
 fn among(n: usize, xs: &Nums) -> (Runs, Places)
     requires { (n < 9223372036854775808) × (length xs.now < 9223372036854775808) }
@@ -220,6 +264,10 @@ fn among(n: usize, xs: &Nums) -> (Runs, Places)
         if *m <= n {
             return (steps(*m), Places::Span(0, *m));
         }
+    }
+    let xs = xs.stored();
+    if within(&xs.blocks(), n) {
+        return (steps(xs.len()), Places::Of(xs.share()));
     }
     let xs = xs.whole();
     let mut ends = Vec::with_capacity(xs.len() + 1);
@@ -284,6 +332,9 @@ pub fn look(ks: &Nums, xs: &Nums) -> Option<(Runs, Places)>
         return None;
     }
     let st = starts(&vals, least, most.abs_diff(least) as usize);
+    if let Some(ix) = through(&xs.stored(), Single { order: &order, at: &at, st: &st, least, most }) {
+        return Some((steps(xs.len()), Places::Of(ix)));
+    }
     let (ends, out) = rows(&order, &at, &st, least, most, &xs.whole());
     Some((Runs::of(ends), out))
 }
