@@ -11,9 +11,10 @@ use relk::blocks::Blocks;
 use relk::enc::Producer;
 use relk::old_sort::grade;
 use relk::BLK;
-ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌ };
 ghost { from Rattle.core.specs.Numbers.Int use unsigned };
 ghost { from Rattle.relk.specs use span };
+ghost { from Rattle.relk.specs.Blocks use part };
 ghost { from RattleIntegers.Integer use pos };
 ghost { from native.List use get_or, length };
 ghost { from std.List use ◌++◌ };
@@ -146,6 +147,9 @@ pub fn take(c: &Col, ix: Places, threads: u32) -> Col
         if *lo == 0 && *hi == size(c) {
             return copy(c);
         }
+        if *lo < *hi {
+            return cut(c, *lo, *hi, threads);
+        }
     }
     if let Places::Of(ix) = &ix {
         return pulled(c, ix, threads);
@@ -253,6 +257,61 @@ fn climbs(ix: &Stored, rows: usize) -> bool {
     far / 2048 < (rows / xs.g.n) as u64
 }
 
+/// `out.len()` rows of one block, from row `from` on.
+fn lay(xs: &Nums, from: usize, out: &mut [i64])
+    requires { (0 < length out.old) × (from % 1024 + length out.old ≤ 1024) × (from + length out.old ≤ length xs.now) }
+    ensures { out.new ≡ part xs.now from (length out.old) }
+{
+    let mut tile = [0i64; BLK];
+    let (b, at) = (from / BLK, from % BLK);
+    let x = xs.block(b, from - at, (xs.len() - (from - at)).min(BLK), tile.as_mut_slice()).unwrap();
+    out.copy_from_slice(&x[at..at + out.len()]);
+}
+
+/// `n` rows of a column that follow each other, from `lo` on. A block of them lies in two of its blocks.
+#[derive(Clone, Copy)]
+struct Part<'a> {
+    xs: &'a Nums,
+    lo: usize,
+    n: usize,
+    ghost inside: { (lo + n ≤ length xs.now) × (lo + n < 18446744073709551616) },
+}
+
+impl Producer<i64> for Part<'_> {
+    ghost rows = { λ s. part s.xs.now s.lo s.n };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let from = self.lo + lo;
+        let m = nb.min(BLK - from % BLK);
+        lay(self.xs, from, &mut buf[..m]);
+        if m < nb {
+            lay(self.xs, from + m, &mut buf[m..nb]);
+        }
+        Some(&buf[..nb])
+    }
+}
+
+/// `gather` at the places from `lo` to `hi`.
+fn cut(c: &Col, lo: usize, hi: usize, threads: u32) -> Col
+    requires { specs.Fine c.now × (lo < hi) × (hi ≤ specs.size c.now) }
+    ensures fine { specs.Fine result × (specs.size result ≡ hi - lo) }
+    ensures rows { (p : ℕ) → p < hi - lo → specs.at result p ≡ specs.at c.now (lo + p) }
+    total_if { 2 < this-call.lock_limit }
+{
+    match c {
+        Col::One(_) => return Col::One(hi - lo),
+        Col::Pair(a, b) => return Col::Pair(Box::new(cut(a, lo, hi, threads)), Box::new(cut(b, lo, hi, threads))),
+        Col::Long(xs) => {
+            xs.fits();
+            if let Some(ys) = made(&Part { xs, lo, n: hi - lo }, hi - lo, !xs.is_dense(), threads) {
+                return Col::Long(Nums::Stored(ys));
+            }
+        }
+        _ => {}
+    }
+    gather(c, &Places::Span(lo, hi).whole(), threads)
+}
+
 /// `gather` at places that are a column.
 fn pulled(c: &Col, ix: &Stored, threads: u32) -> Col
     requires fine { specs.Fine c.now }
@@ -262,6 +321,7 @@ fn pulled(c: &Col, ix: &Stored, threads: u32) -> Col
     total_if { 2 < this-call.lock_limit }
 {
     match c {
+        Col::One(_) => return Col::One(ix.len()),
         Col::Pair(a, b) => return Col::Pair(Box::new(pulled(a, ix, threads)), Box::new(pulled(b, ix, threads))),
         Col::Long(xs) if !xs.is_dense() && (ix.len() <= xs.len() / 8 || climbs(ix, xs.len())) => {
             xs.fits();
@@ -269,7 +329,7 @@ fn pulled(c: &Col, ix: &Stored, threads: u32) -> Col
                 return Col::Long(Nums::Stored(ys));
             }
         }
-        // A few rows of a verb's answers are made alone.
+        // Many places without order would unpack a block for each row, so they read the column whole. A few are read alone.
         Col::Long(xs) => {
             if matches!(xs, Nums::Stored(Stored::Dense(_))) || ix.len() > xs.len() / 8 {
                 if let Some(ys) = through(ix, Among { xs: &xs.whole() }, threads) {
@@ -279,6 +339,7 @@ fn pulled(c: &Col, ix: &Stored, threads: u32) -> Col
         }
         _ => {}
     }
+    // The members' places are laid out from these one by one, which takes them in memory.
     gather(c, &counted(&ix.whole()), threads)
 }
 
