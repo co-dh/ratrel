@@ -1,8 +1,13 @@
 //! The stable order of one key column, by radix passes over words that hold a key above its row.
 use crate::bits::width_for;
+use crate::blocks::Grid;
+use crate::coc::Coc;
+use crate::key::{self, Keys, Pass};
+use crate::kwin::{self, keys_blk};
+use crate::DEFAULT_LG;
 use crate::old_enc::less;
 ghost { from Prim.Native.Nat use ◌/◌, ◌%◌ };
-ghost { from native.List use get_or };
+ghost { from native.List use drop, get_or, length };
 ghost { from RattleIntegers.Integer use pos };
 ghost { from std.Logic use ◌⊎◌ };
 
@@ -306,6 +311,98 @@ pub fn keys_range(k: &[u64]) -> (u64, u64)
         i += 1;
     }
     m.done()
+}
+
+/// What holds a source's keys: a dense payload's elements, keys already made, or an encoded column. Rust casts the bytes of
+/// made keys to words in place; here they stay a slice of words, as `blocks::Src` keeps a dense payload.
+#[derive(Clone, Copy)]
+pub enum Held<'a> {
+    Elems(&'a [u8]),
+    Made(&'a [u64]),
+    Pack(Coc<'a>),
+}
+
+/// The keys of a dense payload or of an encoded column, `n` of them.
+#[derive(Clone, Copy)]
+pub struct Ksrc<'a> {
+    pub kind: u8,
+    pub src: Held<'a>,
+    pub n: usize,
+}
+
+/// Keys `at .. at + k.len()` of a dense payload.
+#[derive(Drop)]
+pub struct Blk<'k> {
+    at: usize,
+    k: &'k mut [u64],
+}
+impl Pass for Blk<'_> {
+    type Out = ();
+    ghost ready = { λ self n. self.at + length self.k.old ≤ n };
+    ghost gives = { λ self keys _ _. self.k.new ≡ specs.span (λ i. get_or keys i 0) self.at (length self.k.old) };
+
+    #[inline(always)]
+    fn run<K: Keys + Drop>(self, mut s: K, n: usize) {
+        for j in 0..self.k.len() {
+            self.k[j] = s.at(self.at + j);
+        }
+    }
+}
+
+impl<'a> Ksrc<'a> {
+    /// This source's grid: the column's own blocks, or the writer's for a dense payload.
+    pub fn grid(&self) -> Grid
+        ensures { (result.n ≡ self.now.n) × (result.lg ≡ specs.lg-of self.now) }
+    {
+        let lg = match self.src {
+            Held::Pack(c) => c.meta.lg,
+            _ => DEFAULT_LG,
+        };
+        Grid { n: self.n, lg }
+    }
+
+    /// Block `b`'s keys into `k`; answers their count.
+    pub fn blk(&self, b: usize, k: &mut [u64]) -> usize
+        requires readable { specs.HasKeys self.now }
+        requires block { b < specs.blocks-in self.now }
+        requires room { specs.count-of self.now b ≤ length k.old }
+        ensures count { result ≡ specs.count-of self.now b }
+        ensures keys { k.new ≡ specs.span (specs.key-at self.now) (b * 2 ^ specs.lg-of self.now) result ++ drop result k.old }
+    {
+        let (at, cnt) = self.grid().span(b);
+        match self.src {
+            Held::Pack(c) => keys_blk(self.kind, &c, b, &mut k[..cnt]),
+            Held::Made(p) => k[..cnt].copy_from_slice(&p[at..at + cnt]),
+            Held::Elems(p) => {
+                let m = key::bytes(self.kind, self.n).expect("ksrc_blk: dense kind");
+                key::each(self.kind, &p[..m], self.n, Blk { at, k: &mut k[..cnt] }).expect("ksrc_blk: the payload is short")
+            }
+        }
+        cnt
+    }
+
+    /// The least and greatest key, off the block metadata for a pack; `(u64::MAX, 0)` for none.
+    pub fn range(&self) -> (u64, u64)
+        requires readable { specs.HasKeys self.now }
+        requires honest { specs.Honest self.now }
+        ensures none { self.now.n ≡ 0 → (result.0 ≡ 2 ^ 64 - 1) × (result.1 ≡ 0) }
+        ensures holds { (i : ℕ) → i < self.now.n → (result.0 ≤ specs.key-at self.now i) × (specs.key-at self.now i ≤ result.1) }
+    {
+        if let Held::Pack(c) = self.src {
+            return kwin::range(self.kind, &c);
+        }
+        if self.n == 0 {
+            return (!0, 0);
+        }
+        match self.src {
+            Held::Made(p) => keys_range(&p[..self.n]),
+            Held::Elems(p) => {
+                let m = key::bytes(self.kind, self.n).expect("ksrc_range: dense kind");
+                key::each(self.kind, &p[..m], self.n, key::Range).expect("ksrc_range: the payload is short")
+            }
+            _ => unreachable!(),
+        }
+    }
 }
 
 /// Whether each key is in the asked-for order with the one before it.
