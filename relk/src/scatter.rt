@@ -5,7 +5,8 @@ use crate::blocks::Blocks;
 use crate::old_scan::{op_word as old_word, Op};
 use crate::scan::{op_eval, op_word};
 use crate::enc::Producer;
-use crate::pod::Scr;
+use crate::pod::{vec_of, zeros, Scr};
+use crate::sink::{Enc, Sink, SinkErr};
 use crate::{BLK, DEFAULT_LG};
 use core::slice::fill_copies;
 ghost { from Prim.Native.Nat use min, suc, ℕ };
@@ -14,6 +15,7 @@ ghost { from Rattle.core.specs.Numbers.Unsigned use div_ceil };
 ghost { from native.List use get_elem?, get_or, length, replicate };
 ghost { from std.List use List, map };
 ghost { from std.Option use some };
+ghost { from std.Logic use ◌≢◌ };
 
 /// The op of a plain write.
 const LAST: u8 = 19;
@@ -585,8 +587,64 @@ fn fold_part<S: Side<SHIFT>, const SHIFT: u32>(op: u8, v: &[u64], p: &[S], base:
     }
 }
 
+/// Pass V on the chunk of blocks `k0 .. k1` of `ix`: its rows by answer block, block `b` from `pr[b]` on, first by group
+/// of `2^SHIFT` cells straight into place (few streams), then each group by block through a scratch.
+fn deal_chunk<S: Side<SHIFT>, const SHIFT: u32>(ix: &Blocks<u64>, e: &Blocks<u64>, base: u64, k0: usize, k1: usize, pr: &[u32], gc: &mut [u32], v: &mut [u64], p: &mut [S], bi: &mut [u64], be: &mut [u64], st: &mut Vec<u64>, sp: &mut Vec<S>)
+    requires shift { (10 ≤ SHIFT) × (SHIFT ≤ 18) }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires room {
+        (2 ^ ix.now.g.lg ≤ length bi.old) × (2 ^ ix.now.g.lg ≤ length be.old) × (2 ^ e.now.g.lg ≤ length be.old)
+    }
+    requires blocks { (k0 ≤ k1) × (k1 ≤ specs.ceil ix.now.g.n ix.now.g.lg) }
+    requires size { (length v.old ≡ length (specs.chunkOf (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n (2 ^ ix.now.g.lg) k0 k1)) × (length p.old ≡ length v.old) × (length v.old < 2 ^ 32) }
+    requires groups { length gc.old ≡ div_ceil (length pr.now - 1) (2 ^ (SHIFT - 10)) }
+    requires inside { (0 < length pr.now) × ((r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i / 1024 + 1 < length pr.now) }
+    requires starts {
+        specs.Summed (specs.wordsOf ix.now) (specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) k0) (specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) k1) pr.now
+    }
+    ensures {
+        let rows = specs.chunkOf (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n (2 ^ ix.now.g.lg) k0 k1 in
+        let at = λ (b : ℕ). specs.below (specs.placeOf 10) b rows in
+        specs.Dealt (specs.placeOf 10) (λ r. S-Side.word r.1 r.0 base) 0 (length pr.now - 1) at rows v.new
+          × specs.Dealt (specs.placeOf 10) (λ r. S-Side.side r.1 r.0 base) 0 (length pr.now - 1) at rows p.new
+    }
+{
+    to_groups::<S, SHIFT>(ix, e, base, k0, k1, pr, gc, v, p, bi, be);
+    to_blocks::<S, SHIFT>(ix, e, base, k0, k1, pr, v, p, st, sp);
+}
+
+/// Pass V, chunk after chunk: each chunk's rows by answer block in the chunk's own place of `v` and `p`.
+fn pass_v<S: Side<SHIFT>, const SHIFT: u32>(ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, base: u64, kc: usize, pre: &[u32], gc: &mut [u32], v: &mut [u64], p: &mut [S])
+    requires shift { (10 ≤ SHIFT) × (SHIFT ≤ 18) }
+    requires rows { (e.now.g.n ≡ ix.now.g.n) × (length v.old ≡ ix.now.g.n) × (length p.old ≡ ix.now.g.n) }
+    requires chunks { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
+    requires counts { length pre.now ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc * (div_ceil n 1024 + 1) }
+    requires groups { length gc.old ≡ div_ceil (div_ceil n 1024) (2 ^ (SHIFT - 10)) }
+    requires below { (r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i < n }
+    requires table {
+        specs.SummedAll (specs.wordsOf ix.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1)
+          (div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) pre.now
+    }
+    ensures {
+        (c : ℕ) → c < div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc
+          → specs.Placed (λ r. S-Side.word r.1 r.0 base) (λ r. S-Side.side r.1 r.0 base) (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n
+            (2 ^ ix.now.g.lg) kc (div_ceil n 1024) pre.now v.new p.new c
+    }
+{
+    let (nk, w1) = (ix.g.nblk(), n.div_ceil(BLK) + 1);
+    let sc = ix.g.blk().max(e.g.blk());
+    let (mut bi, mut be) = (Scr::<u64>::new(), Scr::<u64>::new());
+    let (mut st, mut sp) = (Vec::new(), Vec::new());
+    for c in 0..nk.div_ceil(kc) {
+        let (s, t) = (chunk_row(ix, kc, c), chunk_row(ix, kc, c + 1));
+        let k1 = ((c + 1) * kc).min(nk);
+        deal_chunk::<S, SHIFT>(ix, e, base, c * kc, k1, &pre[c * w1..(c + 1) * w1], gc, &mut v[s..t], &mut p[s..t], bi.uninit(sc), be.uninit(sc), &mut st, &mut sp);
+    }
+}
+
 /// The answer where `ix` does not ascend: chunk `c`, of `kc` blocks of `ix`, has its rows by answer block in its own place of
 /// `v` and `p`, block `b`'s from `pre[c * (nbl + 1) + b]` on.
+#[derive(Drop)]
 #[keyed_by(Side)]
 struct Grouped<'a, S: Side<SHIFT>, const SHIFT: u32> {
     op: u8,
@@ -650,6 +708,47 @@ impl<'a, S: Side<SHIFT>, const SHIFT: u32> Producer<u64> for Grouped<'a, S, SHIF
         let o = buf.split_at_mut(nb).0;
         self.fill(b, o);
         Some(o)
+    }
+}
+
+/// Pass V of `blocks` and its write: `pre` pass 1's counts per chunk of `kc` blocks of `ix`, `on` the answer's null bits (empty: none).
+fn grouped<S: Side<SHIFT>, const SHIFT: u32>(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, pre: &[u32], kc: usize, base: u64, on: &[u8]) -> Result<Enc, SinkErr>
+    requires shift { (10 ≤ SHIFT) × (SHIFT ≤ 18) }
+    requires meant { specs.meant op ≡ true }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires chunks { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
+    requires counts { length pre.now ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc * (div_ceil n 1024 + 1) }
+    requires below { (r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i < n }
+    requires packs { (r x : ℕ) → get_elem? (specs.wordsOf e.now) r ≡ some x → (x < 2 ^ 64) × S-Side.packs x base }
+    requires table {
+        specs.SummedAll (specs.wordsOf ix.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1)
+          (div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) pre.now
+    }
+    ensures answer {
+        (c : types.sink-Enc) → result ≡ Ok c
+          → specs.Answered on.now (specs.cells (specs.eval op) (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 (replicate n fill)) (specs.ofEnc c)
+    }
+    ensures refused { (result ≢ Err types.Producer) × ((h : types.sink-HeldRow) → result ≢ Err (types.Row h)) }
+{
+    // a group of `2^gb` answer blocks holds the `2^SHIFT` cells an offset reaches
+    let gb = SHIFT - DEFAULT_LG;
+    let mut v = match vec_of("scatter", "the rows' values", ix.g.n, 0u64) {
+        Ok(v) => v,
+        Err(e) => return Err(SinkErr::Room(e)),
+    };
+    let mut p = match vec_of("scatter", "the rows' offsets", ix.g.n, S::row(0, 0, 0).1) {
+        Ok(p) => p,
+        Err(e) => return Err(SinkErr::Room(e)),
+    };
+    let mut gc = match zeros::<u32>("scatter", "the groups' ends", n.div_ceil(BLK).div_ceil(1 << gb)) {
+        Ok(gc) => gc,
+        Err(e) => return Err(SinkErr::Room(e)),
+    };
+    pass_v::<S, SHIFT>(ix, e, n, base, kc, pre, &mut gc, &mut v, &mut p);
+    let g = Grouped::<S, SHIFT> { op, ix: *ix, e: *e, n, fill, kc, base, pre, v: &v, p: &p };
+    match Sink::new(n) {
+        Ok(s) => s.answer_nul(&g, on),
+        Err(e) => Err(e),
     }
 }
 
