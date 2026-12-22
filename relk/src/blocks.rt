@@ -1,0 +1,172 @@
+//! The block source: a column read a block at a time, whatever its kind. Every kernel walks a column's grid and reads a block
+//! through `load` or `view`, so the grid arithmetic is written once here and each kind is one decoder. A clause speaks of
+//! `specs.vals`, the column's elements as a list.
+//!
+//! Rust keeps a dense payload as bytes and names an element's width at each read. Here the payload is a slice of its elements,
+//! so a view of it stays in place, the element is a parameter of `Blocks`, and `load_w` has no counterpart: a caller picks
+//! `T` by `by_width!`. Nor have `walk` and `tiles`, which are iterators: a loop over `0..nblk()` asks `span` or `tile`.
+//! `Blocks::of` and the tags read Lean's objects.
+
+use crate::coc::Coc;
+use crate::pod::{Elt, Scr};
+use crate::DEFAULT_LG;
+
+ghost { from Prim.Native.Nat use max, min };
+ghost { from native.List use drop, length };
+
+/// The kinds a column's blocks come from: a dense payload, FoR (`Coc`), or the positions. Element `i` of `Pos` is `i`, computed
+/// from the loop index and stored nowhere.
+#[derive(Clone, Copy)]
+pub enum Src<'a, T> {
+    Dense(&'a [T]),
+    For(Coc<'a>),
+    Pos,
+}
+
+/// The block grid of a column of `n` elements, `1 << lg` a block: what a source reads by and a `Sink` writes by.
+#[derive(Clone, Copy)]
+pub struct Grid {
+    pub n: usize,
+    pub lg: u32,
+    ghost small: { lg ≤ 16 },
+}
+
+impl Grid {
+    pub fn blk(&self) -> usize
+        ensures is { result ≡ 2 ^ self.now.lg }
+        ensures small { result ≤ 65536 }
+        ensures some { 0 < result }
+    {
+        1 << self.lg
+    }
+
+    pub fn nblk(&self) -> usize
+        ensures { result ≡ specs.ceil self.now.n self.now.lg }
+    {
+        self.n.div_ceil(self.blk())
+    }
+
+    /// Block `b`'s first element and element count.
+    pub fn span(&self, b: usize) -> (usize, usize)
+        requires block { b < specs.ceil self.now.n self.now.lg }
+        ensures lo { result.0 ≡ b * 2 ^ self.now.lg }
+        ensures count { result.1 ≡ min (self.now.n - result.0) (2 ^ self.now.lg) }
+        ensures some { 0 < result.1 }
+        ensures inside { result.0 + result.1 ≤ self.now.n }
+    {
+        let lo = b << self.lg;
+        (lo, (self.n - lo).min(self.blk()))
+    }
+
+    /// Of a block `b` that elements `lo .. hi` cross: its first element, and where its part of the range begins and ends. The
+    /// blocks that they cross are `lo >> lg .. hi.div_ceil(blk)`.
+    pub fn tile(&self, b: usize, lo: usize, hi: usize) -> (usize, usize, usize)
+        requires crossed { (lo / 2 ^ self.now.lg ≤ b) × (b < specs.ceil hi self.now.lg) }
+        requires inside { hi ≤ self.now.n }
+        ensures at { result.0 ≡ b * 2 ^ self.now.lg }
+        ensures from { result.1 ≡ max lo result.0 }
+        ensures to { result.2 ≡ min hi (result.0 + 2 ^ self.now.lg) }
+    {
+        let at = b << self.lg;
+        (at, lo.max(at), at + (hi - at).min(self.blk()))
+    }
+}
+
+/// A block source: `src` read on its grid `g`.
+#[derive(Clone, Copy)]
+pub struct Blocks<'a, T> {
+    pub src: Src<'a, T>,
+    pub g: Grid,
+    ghost fits: { specs.Gridded src g },
+}
+
+impl<'a, T: Elt> From<Coc<'a>> for Blocks<'a, T> {
+    fn from(c: Coc<'a>) -> Self {
+        Blocks::new(Src::For(c), c.meta.n)
+    }
+}
+
+impl<'a, T: Elt> Blocks<'a, T> {
+    /// `n` elements of `src` on its grid: an encoded column's own block size, the writer's for a payload with none.
+    pub fn new(src: Src<'a, T>, n: usize) -> Self
+        requires { specs.AtLeast src n }
+        ensures src { result.src ≡ src }
+        ensures n { result.g.n ≡ n }
+    {
+        let lg = match src {
+            Src::For(c) => c.meta.lg,
+            _ => DEFAULT_LG,
+        };
+        Blocks { src, g: Grid { n, lg } }
+    }
+
+    /// A dense payload.
+    pub fn dense(p: &'a [T]) -> Self
+        ensures { specs.vals T-Elt.elt result ≡ p.now }
+    {
+        Blocks::new(Src::Dense(p), p.len())
+    }
+
+    /// The positions `0 .. n`, on the writer's grid.
+    pub fn pos(n: usize) -> Self
+        ensures { specs.vals T-Elt.elt result ≡ specs.span T-Elt.elt 0 n }
+    {
+        Blocks::new(Src::Pos, n)
+    }
+
+    /// Block `b`'s first `cnt` elements into `out`.
+    pub fn load(&self, b: usize, cnt: usize, out: &mut [T])
+        requires block { b < specs.ceil self.now.g.n self.now.g.lg }
+        requires rows { cnt ≤ min (self.now.g.n - b * 2 ^ self.now.g.lg) (2 ^ self.now.g.lg) }
+        requires room { cnt ≤ length out.old }
+        ensures { out.new ≡ specs.part (specs.vals T-Elt.elt self.now) (b * 2 ^ self.now.g.lg) cnt ++ drop cnt out.old }
+    {
+        let lo = b << self.g.lg;
+        match self.src {
+            Src::For(c) => c.decode_blk(b, cnt, out),
+            Src::Pos => {
+                for k in 0..cnt {
+                    out[k] = T::wrap((lo + k) as u64);
+                }
+            }
+            Src::Dense(d) => out[..cnt].copy_from_slice(&d[lo..lo + cnt]),
+        }
+    }
+
+    /// Block `b`: a slice of a dense payload in place, else restored into `buf`, a block's size long.
+    pub fn view<'b>(&self, b: usize, buf: &'b mut [T]) -> &'b [T]
+    where
+        'a: 'b,
+        requires block { b < specs.ceil self.now.g.n self.now.g.lg }
+        requires room { 2 ^ self.now.g.lg ≤ length buf.old }
+        ensures {
+            result.now
+              ≡ specs.part (specs.vals T-Elt.elt self.now) (b * 2 ^ self.now.g.lg)
+                (min (self.now.g.n - b * 2 ^ self.now.g.lg) (2 ^ self.now.g.lg))
+        }
+    {
+        let (lo, nb) = self.g.span(b);
+        if let Src::Dense(d) = self.src {
+            return &d[lo..lo + nb];
+        }
+        self.load(b, nb, buf);
+        &buf[..nb]
+    }
+
+    /// Elements `at .. at + cnt`, as the slice of `buf` they are restored into: one or more of this source's own blocks,
+    /// whichever its block size cuts them from.
+    pub fn range<'b>(&self, at: usize, cnt: usize, buf: &'b mut [T]) -> &'b [T]
+        requires inside { at + cnt ≤ self.now.g.n }
+        requires room { cnt ≤ length buf.old }
+        ensures { result.now ≡ specs.part (specs.vals T-Elt.elt self.now) at cnt }
+    {
+        let mut st = Scr::<T>::new();
+        let tmp = st.uninit(self.g.blk());
+        for b in at >> self.g.lg..(at + cnt).div_ceil(self.g.blk()) {
+            let (blo, s, e) = self.g.tile(b, at, at + cnt);
+            let x = self.view(b, tmp);
+            buf[s - at..e - at].copy_from_slice(&x[s - blo..e - blo]);
+        }
+        &buf[..cnt]
+    }
+}
