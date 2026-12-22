@@ -2,9 +2,10 @@
 use crate::calc::repeated;
 use crate::nums::{Nums, Stored};
 use relk::bitblk::live;
-use relk::blocks::Blocks;
+use relk::blocks::{Blocks, Src};
 use relk::codec::{blk_cmp, mask_blk, mask_fill};
 use relk::cocops::{GE, LT};
+use relk::pod::Elt;
 use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
@@ -99,18 +100,21 @@ pub fn packed(xs: &Blocks<i64>, p: &Picks) -> Vec<i64>
     requires { p.now.n ≡ length (specs.elements xs.now) }
     ensures { result ≡ map (specs.num (specs.elements xs.now)) (specs.places p.now) }
 {
+    let places = matches!(xs.src, Src::Pos);
     let mut out: Vec<i64> = Vec::with_capacity(p.count);
     let mut buf = [0i64; BLK];
     let mut k = 0;
     while k < p.n.div_ceil(BLK) {
         let nb = (p.n - k * BLK).min(BLK);
-        let x = xs.range(k * BLK, nb, buf.as_mut_slice());
+        // A row of a column of places is its own number.
+        let x: &[i64] = if places { &[] } else { xs.range(k * BLK, nb, buf.as_mut_slice()) };
         let mut j = 0;
         while j < nb.div_ceil(64) {
             let mut w = p.word(k * 16 + j);
             while w != 0 {
                 let t = w.trailing_zeros();
-                out.push(x[j * 64 + t as usize]);
+                let i = j * 64 + t as usize;
+                out.push(if places { i64::wrap((k * BLK + i) as u64) } else { x[i] });
                 w ^= 1 << t;
             }
             j += 1;
@@ -385,10 +389,11 @@ fn among(less: bool, a: &Stored, b: &Stored, p: &Picks) -> Picks
 }
 
 /// The rows where `a < b`, or without `less` where it isn't: those there were, and those that stay.
-pub fn chosen(less: bool, a: &Nums, b: &Nums) -> (Arc<Picks>, Arc<Picks>)
+pub fn chosen(less: bool, a: &Nums, b: &Nums, threads: u32) -> (Arc<Picks>, Arc<Picks>)
     requires { length b.now ≡ length a.now }
     ensures { specs.Among result.0 result.1 × (result.0.count ≡ length a.now) }
     ensures rows { (i : ℕ) → i < length a.now → specs.stays result.0 result.1 i ≡ specs.than less (specs.num a.now i) (specs.num b.now i) }
+    total_if { 2 < this-call.lock_limit }
 {
     match (a, b) {
         (Nums::At { xs: c, p }, Nums::At { xs: d, p: q }) => {
@@ -412,35 +417,45 @@ pub fn chosen(less: bool, a: &Nums, b: &Nums) -> (Arc<Picks>, Arc<Picks>)
         _ => {}
     }
     let all = Picks::all(a.len());
-    let r = among(less, &a.stored(), &b.stored(), &all);
+    let r = among(less, &a.stored(threads), &b.stored(threads), &all);
     (Arc::new(all), Arc::new(r))
 }
 
 /// `r` of the rows that `p` picks, for a column with a row for each of `p`'s.
-pub fn taken(xs: &Nums, p: &Picks, r: &Arc<Picks>) -> Nums
+pub fn taken(xs: &Nums, p: &Picks, r: &Arc<Picks>, threads: u32) -> Nums
     requires { specs.Among p.now r.now × (length xs.now ≡ p.now.count) }
     ensures { result ≡ map (specs.num xs.now) (specs.picks (specs.stays p.now r.now) 0 p.now.count) }
+    total_if { 2 < this-call.lock_limit }
 {
     match xs {
         Nums::At { xs: c, p: q } => {
             let r = if q.same(p) { r.clone() } else { widened(q, &narrowed(p, r)) };
-            Nums::At { xs: c.share(), p: r }
+            placed(c, r)
         }
-        _ => thinned(&xs.stored(), p, r),
+        _ => thinned(&xs.stored(threads), p, r, threads),
     }
 }
 
 /// `taken` for a column that has all its rows. One number stays one number, whichever rows are taken.
-fn thinned(xs: &Stored, p: &Picks, r: &Arc<Picks>) -> Nums
+fn thinned(xs: &Stored, p: &Picks, r: &Arc<Picks>, threads: u32) -> Nums
     requires { specs.Among p.now r.now × (length xs.now ≡ p.now.count) }
     ensures { result ≡ map (specs.num xs.now) (specs.picks (specs.stays p.now r.now) 0 p.now.count) }
+    total_if { 2 < this-call.lock_limit }
 {
     if let Some(v) = constant(xs) {
-        if let Some(ys) = repeated(v, r.count) {
+        if let Some(ys) = repeated(v, r.count, threads) {
             return ys;
         }
     }
-    Nums::At { xs: xs.share(), p: narrowed(p, r) }
+    placed(xs, narrowed(p, r))
+}
+
+/// The rows of a column that `p` picks. A column with every row picked is the column, which keeps its blocks.
+fn placed(xs: &Stored, p: Arc<Picks>) -> Nums
+    requires { p.n ≡ length xs.now }
+    ensures { result ≡ map (specs.num xs.now) (specs.places p) }
+{
+    if p.full() { Nums::Stored(xs.share()) } else { Nums::At { xs: xs.share(), p } }
 }
 
 /// The first row picked holds another number than the last word's first. It saves a copy, and claims nothing.
