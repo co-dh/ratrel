@@ -7,9 +7,10 @@ use core::slice::copy_chunk_at;
 use crate::pool::{run_map, Fill, COST_ARITH};
 use crate::sink::{Enc, Sink, SinkErr};
 use crate::old_coc::Coc;
+use crate::enc::decode;
 ghost { from native.List use get_elem?, get_or };
 ghost { from RattleIntegers.Integer use pos };
-ghost { from Rattle.core.specs.Numbers.Int use signed };
+ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
 ghost { from std.List use map };
 ghost { from std.Option use some };
 ghost { from RattleGenerated.Prelude use Err, Ok };
@@ -154,6 +155,54 @@ pub fn put<X: Copy, R: Rd<X>>(o: &mut [i64], x: &[X], rd: &R)
         o[j] = rd.rd(x[j]).cast_signed();
         j += 1;
     }
+}
+
+/// The source's rows from `at` on, decoded into a scratch: offset `i` reads word `i & (len - 1)`, in bounds by its mask, so
+/// the loop has no panic edge; a row past `n` reads some word, which nothing sees since the block is then refused.
+#[derive(Drop)]
+pub struct Local<'a> { pub d: &'a [i64], pub at: usize }
+
+impl<'a> Rd<i32> for Local<'a> {
+    ghost at = { λ s x. specs.localWord s.d.now (unsigned 32 x) };
+
+    fn rd(&self, x: i32) -> u64 {
+        let k = (x.cast_unsigned() as usize) & self.d.len().wrapping_sub(1);
+        if k < self.d.len() { self.d[k].cast_unsigned() } else { 0 }
+    }
+}
+
+impl<'a> Rd<i64> for Local<'a> {
+    ghost at = { λ s x. specs.localWord s.d.now ((unsigned 64 x + 2 ^ 64 - s.at) % 2 ^ 64) };
+
+    fn rd(&self, x: i64) -> u64 {
+        let k = (x.cast_unsigned() as usize).wrapping_sub(self.at) & self.d.len().wrapping_sub(1);
+        if k < self.d.len() { self.d[k].cast_unsigned() } else { 0 }
+    }
+}
+
+/// Blocks `p0 .. p1` of `e` decoded into a scratch of a power of two words, zero past the rows.
+pub fn local_e<'s, 'c>(e: &coc::Coc<'c>, p0: usize, p1: usize, s: &'s mut Scr<i64, 4096>) -> Local<'s>
+    requires order { p0 < p1 }
+    requires few { p1 ≤ p0 + 4 }
+    requires inside { p1 ≤ specs.ceil e.now.meta.n e.now.meta.lg }
+    ensures at { result.at ≡ p0 * 2 ^ e.now.meta.lg }
+    ensures holds {
+        (i : ℕ) → p0 * 2 ^ e.now.meta.lg ≤ i → i < p1 * 2 ^ e.now.meta.lg → i < e.now.meta.n
+          → specs.localWord result.d.now (i - result.at) ≡ specs.word (specs.of e.now) i
+    }
+{
+    let at = p0 << e.meta.lg;
+    let m = ((p1 - p0) << e.meta.lg).next_power_of_two();
+    let k = e.meta.n.min(p1 << e.meta.lg) - at;
+    let d = s.uninit(m);
+    let (head, tail) = d.split_at_mut(k);
+    decode(&e.blocks(p0, p1), head);
+    let mut j = 0;
+    while j < tail.len() {
+        tail[j] = 0;
+        j += 1;
+    }
+    Local { d, at }
 }
 
 /// A pack of whole-byte residuals read at a row: its residual over `base`, 0 past the pack.
