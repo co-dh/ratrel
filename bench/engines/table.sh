@@ -6,9 +6,11 @@
 #   build  both engines and their proofs with bazel, the old one in a checkout of its commit under WORK
 #   data   the tables of ROWS rows under WORK, cut from the CSVs in SOURCE and loaded by rel; then the same columns as plain i64
 #   check  one run of each cell, no times: do the answers agree?
-#   run    REPS runs of each cell, only on an idle machine; writes WORK/ROWS/table.md
+#   run    REPS runs of each cell, only on an idle machine; writes the table and names its file
 # rel's repository is read and never written. ENGINES_BZ names the script that builds, called with TREE LOG TARGET..: it limits
-# the jobs, where a bare bazel takes every CPU and the memory of whatever else runs. Trees share WORK's tables, not its programs.
+# the jobs, where a bare bazel takes every CPU and the memory of whatever else runs.
+# Trees share WORK/ROWS, which holds the tables and the answers of the old engine and of rel, and is not written again once it is
+# made. All else that a run or a check writes is in a directory of the tree. A check runs beside other work; a run runs alone.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -72,19 +74,22 @@ commit() { echo "$(git -C "$root" rev-parse --short=7 HEAD)$([[ -z $(git -C "$ro
 
 bazel_build() { # TREE LOG TARGET..
     local rc=0
-    bash "$ENGINES_BZ" "$@" || rc=$?
+    # bazel leaves a server behind, which would keep this script's locks.
+    bash "$ENGINES_BZ" "$@" 7>&- 8>&- || rc=$?
     ((rc == 0)) || { tail -40 "$2" >&2; die "the build of $1 failed (rc $rc), log $2"; }
 }
 
 build() {
     [[ -f ${ENGINES_BZ:-} ]] || die "ENGINES_BZ names no file: set it to the script that builds, called with TREE LOG TARGET.."
-    mkdir -p "$bin"
     # The proved crates are targets of their own: the program has no verdict, so building it alone proves nothing.
     bazel_build "$root" "$bin/build-new.log" //bench/engines:engine_run //bench/memory:memory_run //relcol //relk
     install -m 755 "$root/bazel-bin/bench/engines/engine_run" "$bin/new"
     install -m 755 "$root/bazel-bin/bench/memory/memory_run" "$bin/memory"
     commit > "$bin/new.commit"
 
+    # The checkout is shared too, and gets this tree's driver for as long as it builds.
+    exec 7> "$work/old.lock"
+    flock 7
     if [[ ! -e $old_tree/MODULE.bazel ]]; then
         rm -rf "$old_tree.part"
         mkdir -p "$old_tree.part"
@@ -98,6 +103,7 @@ build() {
     bazel_build "$old_tree" "$bin/build-old.log" //bench/engines:engine_run //relcol //relk
     install -m 755 "$old_tree/bazel-bin/bench/engines/engine_run" "$bin/old"
     echo "${OLD:0:7}" > "$bin/old.commit"
+    exec 7>&-
 }
 
 lean() { # THREADS CPUS QUERY REPS, in the directory of the tables
@@ -116,14 +122,21 @@ ours() { # BINARY ARGUMENT.., on the CPUs of on, or else on one, under the comma
 
 data() {
     [[ -x $bin/new ]] || die "no $bin/new: run table.sh build"
-    mkdir -p "$dir"/{out,answer,plain/tick,plain/ref}
-    head -n $((rows + 1)) "$source/tick.csv" > "$dir/tick.csv"
-    local got=$(($(wc -l < "$dir/tick.csv") - 1))
+    exec 7> "$work/$rows.lock"
+    flock 7
+    [[ ! -e $tables ]] || { echo "the tables of $rows rows are in $tables already"; return; }
+    # Made beside its place and moved there whole, so that a reader needs no lock.
+    local part=$tables.part
+    rm -rf "$part"
+    mkdir -p "$part"/plain/{tick,ref}
+    head -n $((rows + 1)) "$source/tick.csv" > "$part/tick.csv"
+    local got=$(($(wc -l < "$part/tick.csv") - 1))
     ((got == rows)) || die "$source/tick.csv has $got rows, not $rows"
-    cp "$source/ref.csv" "$dir/"
-    cd "$dir"
+    cp "$source/ref.csv" "$part/"
+    cd "$part"
     lean 8 "$eight" load 1
-    ours new "$dir" plain
+    ours new "$part" plain
+    mv -T "$part" "$tables"
 }
 
 gate() {
@@ -146,7 +159,7 @@ cell_ours() { # ENGINE FORM QUERY THREADS
         mkfifo -m 600 "${fifos[@]}"
         counted=(perf stat -x, -o "$dir/perf.out" -e cycles:u,cache-misses --delay=-1 --control="fifo:${fifos[0]},${fifos[1]}" --)
     fi
-    ours "$([[ $1 == old ]] && echo old || echo new)" "$dir" "$dir/answer" "$2" "$3" "$reps" "$4" "${fifos[@]}" > "$dir/cell.out" 2> "$dir/cell.err" ||
+    ours "$([[ $1 == old ]] && echo old || echo new)" "$tables" "$dir/answer" "$2" "$3" "$reps" "$4" "${fifos[@]}" > "$dir/cell.out" 2> "$dir/cell.err" ||
         { cat "$dir/cell.err" >&2; die "$1 failed on $3 with $4 threads"; }
     [[ $mode == check ]] || awk -F, -v OFS='\t' -v e="$1" -v t="$4" -v q="$3" -v reps="$reps" '
         $3 ~ /^cycles/ && $1 ~ /^[0-9]+$/ { c = $1 / reps; n++ }  $3 ~ /^cache-misses/ && $1 ~ /^[0-9]+$/ { m = $1 / reps; n++ }
@@ -167,25 +180,35 @@ cell_lean() { # THREADS CPUS QUERY FILES
         END { if (!n) exit 1 }' "$dir/cell.out" >> "$cells" || die "rel printed no time for $3: $(cat "$dir/cell.out")"
 }
 
-measure() {
-    : > "$cells"
-    : > "$counts"
-    : > "$dir/lean.said"
+cells_old() {
+    local q op files
+    while read -r q op files; do
+        [[ $mode == check ]] || gate 600
+        echo "old $q" >&2
+        cell_ours old plain "$q" 1
+    done < <(queries)
+}
+
+cells_new() {
     local q op files t
     while read -r q op files; do
         [[ $mode == check ]] || gate 600
         echo "$q" >&2
-        cell_ours old plain "$q" 1
         for t in 1 8 "$many"; do
             cell_ours plain plain "$q" "$t"
             cell_ours coc coc "$q" "$t"
         done
     done < <(queries)
+}
+
+cells_lean() {
+    local q op files t
     for t in 1 8; do
         while read -r q op files; do
+            [[ $files != - ]] || continue
             [[ $mode == check ]] || gate 600
+            echo "Lean $q, $t" >&2
             case $files in
-                -) ;;
                 *.chk.csv)
                     # one run of rel's check writes all four
                     [[ $q != cproj ]] || lean "$t" "$(cpus "$t")" check 1 > "$dir/cell.out" 2>&1 || { cat "$dir/cell.out" >&2; die "rel failed on check"; }
@@ -196,12 +219,67 @@ measure() {
     done
 }
 
+# rel's commit, and what its files have changed since, but for its texts, on which no answer rests.
+rel_version() {
+    local at since
+    at=$(git -C "$rel" rev-parse --short=7 HEAD) || return 1
+    since=$(git -C "$rel" diff HEAD -- . ':!doc' ':!*.md') || return 1
+    [[ -z $since ]] || at+=-$(sha256sum <<< "$since" | cut -c1-8)
+    echo "$at"
+}
+
+# The cells of an engine whose answers can't change: they are kept beside the tables, without times. The name of the file says of
+# which version, and of which driver, whose hash of an answer and list of queries they rest on. Where it is missing they run.
+kept() { # NAME VERSION COMMAND
+    local to=$cells cells=$dir/kept.tsv file
+    file=$tables/answers/$1-$2-$(cat "$here/src/main.rt" <(queries) | sha256sum | cut -c1-8).tsv
+    if [[ ! -e $file ]]; then
+        : > "$cells"
+        "$3"
+        owed "$1" < "$cells" || die "$1 did not answer every query"
+        mkdir -p "$tables/answers"
+        awk -F'\t' -v OFS='\t' '{ print $1, $2, $3, "-", "-", "-", "-", "-", $9, $10 }' "$cells" > "$file.$$"
+        mv "$file.$$" "$file"
+    fi
+    echo "$1: the answers in $file"
+    cat "$file" >> "$to"
+}
+
+measure() {
+    : > "$cells"
+    : > "$counts"
+    : > "$dir/lean.said"
+    if [[ $mode == check ]]; then
+        cells_new
+        kept old "${OLD:0:7}" cells_old
+        local rel_at
+        rel_at=$(rel_version)
+        kept lean "$rel_at" cells_lean
+    else
+        cells_old
+        cells_new
+        cells_lean
+    fi
+}
+
+# Prints every cell without an answer that the engines of WHICH owe, of the lines of cells.tsv on stdin; fails if there is one.
+owed() { # WHICH, all for every engine
+    awk -F'\t' -v which="$1" -v many="$many" '
+        function owe(e, t, q) { if ((which == "all" || which == e) && !((e, t, q) in had)) { print q ": no answer of " e " with " t " threads"; bad = 1 } }
+        FILENAME == "-" { if ($9 ~ /^[0-9]+$/ && $10 ~ /^[0-9]+$/) had[$1, $2, $3]; next }
+        { split($0, w, " "); q = w[1]; n++
+          owe("old", 1, q)
+          split("1 8 " many, at, " "); for (i = 1; i <= 3; i++) { owe("plain", at[i], q); owe("coc", at[i], q) }
+          if (w[3] != "-") { owe("lean", 1, q); owe("lean", 8, q) } }
+        END { exit bad || !n }' - <(queries)
+}
+
 # Prints every query whose answers differ; fails if there is one, or if a cell has no answer.
 agree() {
-    awk -F'\t' -v want="$(queries | wc -l)" '
-        { a = $9 " rows, hash " $10; if (!($3 in first)) { first[$3] = a; by[$3] = $1; n++ }
+    owed all < "$cells" && awk -F'\t' '
+        { a = $9 " rows, hash " $10; if (!($3 in first)) { first[$3] = a; by[$3] = $1 }
           else if (first[$3] != a) { print $3 ": " $1 " with " $2 " threads has " a ", but " by[$3] " has " first[$3]; bad = 1 } }
-        END { if (n != want) { print n " queries have an answer, not " want; bad = 1 }; exit bad }' "$cells"
+        END { exit bad }' "$cells"
 }
 
 render() { # TITLE, the columns of cells.tsv whose sum is the time, rel's reported times
@@ -301,22 +379,32 @@ report() {
 
 mode=${1:-}
 case $mode in
-    build) (($# == 1)) || die "usage: table.sh build"; build; exit ;;
+    build) (($# == 1)) || die "usage: table.sh build" ;;
     data | check | run) [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || die "usage: table.sh $mode ROWS" ;;
     *) die "usage: table.sh build | data ROWS | check ROWS | run ROWS" ;;
 esac
-rows=$2 dir=$work/$2 cells=$work/$2/cells.tsv counts=$work/$2/counts.tsv
+mkdir -p "$bin"
+exec 8> "$bin/lock"
+flock -n 8 || die "$bin/lock is held: another table.sh of this tree is running"
+if [[ $mode == build ]]; then build; exit; fi
+rows=$2 tables=$work/$2 dir=$bin/$2
+cells=$dir/cells.tsv counts=$dir/counts.tsv
 lean_bin=$(cd "$rel" && elan which lean)
 if [[ $mode == data ]]; then data; exit; fi
 
 [[ $mode == check ]] || gate
-[[ -e $dir/plain/ref/sector ]] || die "no tables in $dir: run table.sh data $rows"
+[[ -e $tables/plain/ref/sector ]] || die "no tables in $tables: run table.sh data $rows"
 for b in new old; do [[ -x $bin/$b && -e $bin/$b.commit ]] || die "no $bin/$b: run table.sh build"; done
 [[ $(cat "$bin/new.commit") == "$(commit)" ]] || die "$bin/new is of $(cat "$bin/new.commit"), the tree is at $(commit): run table.sh build"
 if [[ $mode == check ]]; then reps=1; else ((reps >= 5)) || die "REPS=$reps: at least 5"; fi
+# Shared for a check, which gives no times: it only keeps a run from starting beside it, and other checks and builds go on.
 exec 9> /data/tmp/bench.lock
-flock -n 9 || die "/data/tmp/bench.lock is held: another bench is running"
+flock -n "$([[ $mode == check ]] && echo -s || echo -x)" 9 || die "/data/tmp/bench.lock is held: a bench is running"
 load_before=$(cut -d' ' -f1-3 /proc/loadavg)
+mkdir -p "$dir"/{out,answer}
+# rel's driver reads its tables from the directory that it runs in, and writes its answers there.
+ln -sfn "$tables/tick" "$dir/tick"
+ln -sfn "$tables/ref" "$dir/ref"
 cd "$dir"
 [[ $mode == check ]] || memory > "$dir/memory.md"
 measure
@@ -326,4 +414,5 @@ if [[ $mode == check ]]; then
 else
     report > "$dir/table.md"
     cat "$dir/table.md"
+    echo "table.sh: written to $dir/table.md" >&2
 fi
