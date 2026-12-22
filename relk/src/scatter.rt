@@ -3,9 +3,12 @@
 //! are read a block at a time. A clause speaks of `specs.cells`, the cells after a list of rows.
 use crate::blocks::Blocks;
 use crate::old_scan::{op_word as old_word, Op};
-use crate::scan::op_word;
-ghost { from Prim.Native.Nat use ℕ };
-ghost { from native.List use get_elem?, length };
+use crate::scan::{op_eval, op_word};
+use crate::DEFAULT_LG;
+ghost { from Prim.Native.Nat use suc, ℕ };
+ghost { from std.Bool use false, true };
+ghost { from Rattle.core.specs.Numbers.Unsigned use div_ceil };
+ghost { from native.List use get_elem?, get_or, length };
 ghost { from std.Option use some };
 
 /// Elements `lo .. lo + nb` of `bl`: a block of its own grid as `view` has it, any other span cut from the blocks it crosses.
@@ -14,7 +17,7 @@ where
     'a: 'b,
     requires inside { lo + nb ≤ bl.now.g.n }
     requires room { (nb ≤ length buf.old) × (2 ^ bl.now.g.lg ≤ length buf.old) }
-    ensures { result.now ≡ specs.part (specs.words bl.now) lo nb }
+    ensures { result.now ≡ specs.part (specs.wordsOf bl.now) lo nb }
 {
     let b = lo >> bl.g.lg;
     if nb > 0 && bl.g.span(b) == (lo, nb) { bl.view(b, buf) } else { bl.range(lo, nb, buf) }
@@ -41,10 +44,10 @@ fn fold_range(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, r0: usize, r1: usize, i
         (2 ^ ix.now.g.lg ≤ length bi.old) × (2 ^ ix.now.g.lg ≤ length be.old) × (2 ^ e.now.g.lg ≤ length be.old)
     }
     requires inside {
-        (r i : ℕ) → r0 ≤ r → r < r1 → get_elem? (specs.words ix.now) r ≡ some i → (i0 ≤ i) × (i < i0 + length o.old)
+        (r i : ℕ) → r0 ≤ r → r < r1 → get_elem? (specs.wordsOf ix.now) r ≡ some i → (i0 ≤ i) × (i < i0 + length o.old)
     }
     ensures {
-        o.new ≡ specs.cells (specs.eval op) (specs.cutRows (specs.pairs (specs.words ix.now) (specs.words e.now)) r0 r1) i0 o.old
+        o.new ≡ specs.cells (specs.eval op) (specs.cutRows (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) r0 r1) i0 o.old
     }
 {
     for b in r0 >> ix.g.lg..r1.div_ceil(ix.g.blk()) {
@@ -52,6 +55,144 @@ fn fold_range(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, r0: usize, r1: usize, i
         let is = rows(ix, s, t - s, bi);
         let es = rows(e, s, t - s, be);
         fold_rows(op, is, es, i0, o);
+    }
+}
+
+/// Whether every index is below `n`.
+fn all_below(is: &[u64], n: usize) -> bool
+    ensures { result ≡ true → (j i : ℕ) → get_elem? is.now j ≡ some i → i < n }
+{
+    let mut top = 0;
+    for j in 0..is.len() {
+        top = top.max(is[j]);
+    }
+    top < n as u64
+}
+
+/// Pass 1 on indices known to be below `n`: each row's answer block counted in `p`, a place above; whether they ascend from
+/// `prev` on, and the last.
+fn count_good(is: &[u64], n: usize, asc: bool, prev: u64, p: &mut [u32]) -> (bool, u64)
+    requires below { (j i : ℕ) → get_elem? is.now j ≡ some i → i < n }
+    requires room { length p.old ≡ div_ceil n 1024 + 1 }
+    requires small { (b : ℕ) → get_or p.old b 0 + length is.now < 2 ^ 32 }
+    ensures counts { specs.Counted is.now (length is.now) p.old p.new }
+    ensures climbs { result.0 ≡ true → (asc ≡ true) × specs.Climbs is.now (length is.now) prev result.1 }
+{
+    let mut up = asc;
+    let mut last = prev;
+    for j in 0..is.len() {
+        let i = is[j];
+        up = up && last <= i;
+        last = i;
+        p[(i >> DEFAULT_LG) as usize + 1] += 1;
+    }
+    (up, last)
+}
+
+/// Pass 1 on a block's rows: `count_good`, up to the first row that names no cell below `n` or whose step fails.
+fn count_rows(op: u8, is: &[u64], es: &[u64], n: usize, asc: bool, prev: u64, p: &mut [u32]) -> (Option<usize>, bool, u64)
+    requires meant { specs.meant op ≡ true }
+    requires rows { length es.now ≡ length is.now }
+    requires room { length p.old ≡ div_ceil n 1024 + 1 }
+    requires small { (b : ℕ) → get_or p.old b 0 + length is.now < 2 ^ 32 }
+    ensures bad { (r : ℕ) → result.0 ≡ Some r → specs.FirstBad (specs.fails op 0) n (specs.pairs is.now es.now) r }
+    ensures good { result.0 ≡ None → specs.Good (specs.fails op 0) n (specs.pairs is.now es.now) }
+    ensures counts { result.0 ≡ None → specs.Counted is.now (length is.now) p.old p.new }
+    ensures climbs { result.0 ≡ None → result.1 ≡ true → (asc ≡ true) × specs.Climbs is.now (length is.now) prev result.2 }
+{
+    let mut up = asc;
+    let mut last = prev;
+    for j in 0..is.len() {
+        let i = is[j];
+        if i >= n as u64 || op_eval(op, 0, es[j]).is_err() {
+            return (Some(j), up, last);
+        }
+        up = up && last <= i;
+        last = i;
+        p[(i >> DEFAULT_LG) as usize + 1] += 1;
+    }
+    (None, up, last)
+}
+
+/// Pass 1 on block `k` of `ix`: its first row that is an error, else whether its indices ascend from `prev` on, and the last.
+/// `e` is read only for an op that can fail, or to find the first of the errors.
+fn count_block(op: u8, fails: bool, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, k: usize, asc: bool, prev: u64, p: &mut [u32], bi: &mut [u64], be: &mut [u64]) -> (Option<usize>, bool, u64)
+    requires meant { specs.meant op ≡ true }
+    requires fails { fails ≡ false → (x : ℕ) → specs.fails op 0 x ≡ false }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires room {
+        (2 ^ ix.now.g.lg ≤ length bi.old) × (2 ^ ix.now.g.lg ≤ length be.old) × (2 ^ e.now.g.lg ≤ length be.old)
+    }
+    requires table { length p.old ≡ div_ceil n 1024 + 1 }
+    requires block { k < specs.ceil ix.now.g.n ix.now.g.lg }
+    requires small { (b : ℕ) → get_or p.old b 0 + 2 ^ ix.now.g.lg < 2 ^ 32 }
+    ensures bad {
+        (r : ℕ) → result.0 ≡ Some r
+          → specs.FirstIn (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now))
+            (specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) k) r
+    }
+    ensures good {
+        result.0 ≡ None → specs.Passed (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) (specs.wordsOf ix.now)
+            (specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) k) (specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) (suc k)) asc result.1 prev result.2 p.old p.new
+    }
+{
+    let (lo, nb) = ix.g.span(k);
+    let is = rows(ix, lo, nb, bi);
+    if !fails && all_below(is, n) {
+        let (up, last) = count_good(is, n, asc, prev, p);
+        return (None, up, last);
+    }
+    let es = rows(e, lo, nb, be);
+    let (bad, up, last) = count_rows(op, is, es, n, asc, prev, p);
+    match bad {
+        Some(j) => (Some(lo + j), up, last),
+        None => (None, up, last),
+    }
+}
+
+/// Pass 1 on the chunk of blocks `k0 .. k1` of `ix`, up to its first error.
+fn count_chunk(op: u8, fails: bool, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, k0: usize, k1: usize, asc: bool, prev: u64, p: &mut [u32], bi: &mut [u64], be: &mut [u64]) -> (Option<usize>, bool, u64)
+    requires meant { specs.meant op ≡ true }
+    requires fails { fails ≡ false → (x : ℕ) → specs.fails op 0 x ≡ false }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires room {
+        (2 ^ ix.now.g.lg ≤ length bi.old) × (2 ^ ix.now.g.lg ≤ length be.old) × (2 ^ e.now.g.lg ≤ length be.old)
+    }
+    requires table { length p.old ≡ div_ceil n 1024 + 1 }
+    requires blocks { (k0 ≤ k1) × (k1 ≤ specs.ceil ix.now.g.n ix.now.g.lg) }
+    requires small { (b : ℕ) → get_or p.old b 0 + (k1 - k0) * 2 ^ ix.now.g.lg < 2 ^ 32 }
+    ensures bad {
+        (r : ℕ) → result.0 ≡ Some r
+          → specs.FirstIn (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now))
+            (specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) k0) r
+    }
+    ensures good {
+        result.0 ≡ None → specs.Passed (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) (specs.wordsOf ix.now)
+            (specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) k0) (specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) k1) asc result.1 prev result.2 p.old p.new
+    }
+{
+    let mut up = asc;
+    let mut last = prev;
+    for k in k0..k1 {
+        let (bad, u, l) = count_block(op, fails, ix, e, n, k, up, last, p, bi, be);
+        if bad.is_some() {
+            return (bad, u, l);
+        }
+        up = u;
+        last = l;
+    }
+    (None, up, last)
+}
+
+/// Each count becomes the sum up to it.
+fn sums(p: &mut [u32])
+    requires small { specs.before p.old (length p.old) < 2 ^ 32 }
+    ensures { (b : ℕ) → b < length p.old → get_or p.new b 0 ≡ specs.before p.old (suc b) }
+{
+    let mut at = 0;
+    for b in 0..p.len() {
+        at += p[b];
+        p[b] = at;
     }
 }
 
