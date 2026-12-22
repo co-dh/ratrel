@@ -1,0 +1,231 @@
+//! What a program reads of its tables. The rest can hold anything, so a query attaches only the columns that are read.
+use core::marker::Model;
+use rel::{Obj, Tm, Value};
+use std::sync::Arc;
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { from std.List use [], ◌++◌ };
+
+/// The part of a value that is read.
+#[derive(Drop)]
+#[total]
+pub enum Need {
+    Free,
+    /// Only whether it is an `i64`, and whether it is a float.
+    Kind(bool, bool),
+    Whole,
+    Both(Box<Need>, Box<Need>),
+}
+
+impl Model for Need {
+    ghost Value = { specs.Need };
+    ghost Free = { specs.free };
+    ghost Kind = { specs.kind };
+    ghost Whole = { specs.whole };
+    ghost Both = { specs.both };
+}
+
+fn both(p: Need, q: Need) -> Need
+    ensures { result ≡ specs.both p q }
+{
+    Need::Both(Box::new(p), Box::new(q))
+}
+
+fn same(n: &Need) -> Need
+    ensures { result ≡ n.now }
+{
+    match n {
+        Need::Free => Need::Free,
+        Need::Kind(l, f) => Need::Kind(*l, *f),
+        Need::Whole => Need::Whole,
+        Need::Both(p, q) => both(same(p), same(q)),
+    }
+}
+
+/// What either needs.
+fn lub(m: &Need, n: &Need) -> Need
+    ensures { result ≡ specs.lub m.now n.now }
+{
+    match (m, n) {
+        (Need::Free, _) => same(n),
+        (_, Need::Free) => same(m),
+        (Need::Kind(l, f), Need::Kind(m, g)) => Need::Kind(*l || *m, *f || *g),
+        (Need::Both(p, q), Need::Both(r, s)) => both(lub(p, r), lub(q, s)),
+        _ => Need::Whole,
+    }
+}
+
+fn fst(n: &Need) -> Need
+    ensures { result ≡ specs.fst n.now }
+{
+    match n {
+        Need::Whole => Need::Whole,
+        Need::Both(p, _) => same(p),
+        _ => Need::Free,
+    }
+}
+
+fn snd(n: &Need) -> Need
+    ensures { result ≡ specs.snd n.now }
+{
+    match n {
+        Need::Whole => Need::Whole,
+        Need::Both(_, q) => same(q),
+        _ => Need::Free,
+    }
+}
+
+/// The part, and what tells whether the value is one of `a`.
+fn holds(a: &Obj, n: &Need) -> Need
+    ensures { result ≡ specs.holds a.now n.now }
+{
+    match (a, n) {
+        (Obj::Long, Need::Free) => Need::Kind(true, false),
+        (Obj::Long, Need::Kind(_, f)) => Need::Kind(true, *f),
+        (Obj::Float, Need::Free) => Need::Kind(false, true),
+        (Obj::Float, Need::Kind(l, _)) => Need::Kind(*l, true),
+        (Obj::Prod(a, b), Need::Free) => both(holds(a, n), holds(b, n)),
+        (Obj::Prod(a, b), Need::Both(p, q)) => both(holds(a, p), holds(b, q)),
+        _ => Need::Whole,
+    }
+}
+
+/// What `t` reads of its source, where `n` is read of its images.
+pub fn back(t: &Tm, n: &Need) -> Need
+    ensures { result ≡ specs.back t.now n.now }
+{
+    // Named, as proofs don't see the value of a constant behind a `&`.
+    let (free, whole) = (Need::Free, Need::Whole);
+    match t {
+        Tm::Lit(_) | Tm::Range(_, _) => return Need::Free,
+        Tm::Id => return same(n),
+        Tm::Outl => return both(same(n), Need::Free),
+        Tm::Outr => return both(Need::Free, same(n)),
+        Tm::Comp(r, s) => return back(r, &back(s, n)),
+        Tm::Join(r, s) => return lub(&back(r, n), &back(s, n)),
+        Tm::Pair(r, s) => return lub(&back(r, &fst(n)), &back(s, &snd(n))),
+        Tm::Dom(r) => return lub(n, &back(r, &free)),
+        Tm::Lam(r) => return back(r, &whole),
+        Tm::Meet(r, s) => return lub(&back(r, &whole), &back(s, &whole)),
+        Tm::Diff(r, s) => return lub(&back(r, &whole), &back(s, &whole)),
+        Tm::Div(v, r, _) => return lub(&back(v, &whole), &back(r, &whole)),
+        _ => {}
+    }
+    Need::Whole
+}
+
+/// Asks for `n` of the table. The uses of one table are one pointer, and it stands once in `out`.
+fn ask(out: &mut Vec<(Arc<Value>, Need)>, v: &Arc<Value>, n: Need)
+    ensures { specs.Grows out.old out.new [ (v.now, n) ] }
+{
+    let mut i = 0;
+    while i < out.len() {
+        if Arc::ptr_eq(&out[i].0, v) {
+            let m = lub(&out[i].1, &n);
+            out[i].1 = m;
+            return;
+        }
+        i += 1;
+    }
+    out.push((v.clone(), n));
+}
+
+/// Asks for what both `r` and `s` read of their tables, where all of their images is read.
+fn wants_both(r: &Tm, s: &Tm, out: &mut Vec<(Arc<Value>, Need)>)
+    ensures { specs.Grows out.old out.new (specs.wants r.now specs.whole ++ specs.wants s.now specs.whole) }
+{
+    let whole = Need::Whole;
+    wants(r, &whole, out);
+    wants(s, &whole, out);
+}
+
+/// Asks for what `t` reads of its tables, where `n` is read of its images.
+fn wants(t: &Tm, n: &Need, out: &mut Vec<(Arc<Value>, Need)>)
+    ensures { specs.Grows out.old out.new (specs.wants t.now n.now) }
+{
+    let (free, whole) = (Need::Free, Need::Whole);
+    match t {
+        Tm::Tab(v) => return ask(out, v, both(Need::Whole, same(n))),
+        Tm::Conv(a, r) => return owes(r, &both(holds(a, n), Need::Whole), out),
+        Tm::Asc(_, r) => return owes(r, &both(Need::Whole, Need::Free), out),
+        Tm::Comp(r, s) => {
+            wants(r, &back(s, n), out);
+            return wants(s, n, out);
+        }
+        Tm::Join(r, s) => {
+            wants(r, n, out);
+            return wants(s, n, out);
+        }
+        Tm::Pair(r, s) => {
+            wants(r, &fst(n), out);
+            return wants(s, &snd(n), out);
+        }
+        Tm::Dom(r) => return wants(r, &free, out),
+        Tm::Lam(r) => return wants(r, &whole, out),
+        Tm::Est(r) => return wants(r, &whole, out),
+        Tm::Nu(r) => return wants(r, &whole, out),
+        Tm::Loop(r) => return wants(r, &whole, out),
+        Tm::Loopr(r) => return wants(r, &whole, out),
+        Tm::Meet(r, s) => return wants_both(r, s, out),
+        Tm::Diff(r, s) => return wants_both(r, s, out),
+        Tm::Foldr(r, s) => return wants_both(r, s, out),
+        Tm::Foldl(r, s) => return wants_both(r, s, out),
+        Tm::Div(v, r, s) => {
+            wants(v, &whole, out);
+            return wants_both(r, s, out);
+        }
+        _ => {}
+    }
+}
+
+/// The same where `n` is read of the pairs of `t`'s table.
+fn owes(t: &Tm, n: &Need, out: &mut Vec<(Arc<Value>, Need)>)
+    ensures { specs.Grows out.old out.new (specs.owes t.now n.now) }
+{
+    let whole = Need::Whole;
+    match t {
+        Tm::Tab(v) => return ask(out, v, same(n)),
+        Tm::Conv(a, r) => return owes(r, &both(holds(a, &snd(n)), fst(n)), out),
+        Tm::Dom(r) => return owes(r, &both(Need::Whole, Need::Free), out),
+        Tm::Asc(_, r) => return owes(r, &both(Need::Whole, Need::Free), out),
+        Tm::Comp(r, s) => {
+            let q = snd(n);
+            owes(r, &both(fst(n), back(s, &q)), out);
+            return wants(s, &q, out);
+        }
+        Tm::Join(r, s) => {
+            owes(r, n, out);
+            return owes(s, n, out);
+        }
+        Tm::Pair(r, s) => {
+            let q = snd(n);
+            let w = snd(&q);
+            owes(r, &both(lub(&fst(n), &back(s, &w)), fst(&q)), out);
+            return wants(s, &w, out);
+        }
+        Tm::Meet(r, s) => {
+            owes(r, &both(Need::Whole, Need::Free), out);
+            return wants_both(r, s, out);
+        }
+        Tm::Diff(r, s) => {
+            owes(r, &both(Need::Whole, Need::Free), out);
+            return wants_both(r, s, out);
+        }
+        Tm::Div(v, r, s) => {
+            owes(v, &both(Need::Whole, Need::Free), out);
+            wants(v, &whole, out);
+            return wants_both(r, s, out);
+        }
+        _ => {}
+    }
+}
+
+/// Each table of `t` once, and what `t`'s own table reads of it. With other tables that agree in these parts, the answer is the same.
+pub fn reads(t: &Tm) -> Vec<(Arc<Value>, Need)>
+    ensures { (g : Val → Val) → specs.Keeps g result → raw.table (specs.put g t.now) ≡ raw.table t.now }
+{
+    let whole = Need::Whole;
+    let mut out = Vec::new();
+    owes(t, &whole, &mut out);
+    out
+}

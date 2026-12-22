@@ -1,5 +1,5 @@
 //! A verb on two columns, made a block at a time, and the two ways to keep the rows of a `Producer`.
-use crate::nums::Nums;
+use crate::nums::{Due, Nums, Stored};
 use relk::blocks::Blocks;
 use relk::enc::Producer;
 use relk::sink::Sink;
@@ -20,8 +20,9 @@ ghost { from std.List use List };
 ghost { from std.Option use some };
 
 /// The verb's answer, if there is one and an `i64` holds it.
-fn word(k: Verb, m: i64, n: i64) -> Option<i64>
-    ensures { (c : ℤ) → result ≡ Some c → (words.answer k m n ≡ some c) × (fits c ≡ true) }
+pub fn word(k: Verb, m: i64, n: i64) -> Option<i64>
+    ensures some { (c : ℤ) → result ≡ Some c → (words.answer k m n ≡ some c) × (fits c ≡ true) }
+    ensures none { result ≡ None → (c : ℤ) → words.answer k m n ≡ some c → fits c ≡ true → ⊥ }
 {
     match k {
         Verb::Add => m.checked_add(n),
@@ -97,7 +98,7 @@ pub struct Calc<'a> {
 
 impl<'a> Producer<i64> for Calc<'a> {
     ghost rows = { λ s. specs.worked s.k (specs.elements s.a) (specs.elements s.b) s.a.g.n };
-    ghost refused = { λ _. ⊤ };
+    ghost refused = { λ s. ((i : ℕ) → i < s.a.g.n → specs.Works s.k (specs.elements s.a) (specs.elements s.b) i) → ⊥ };
     ghost held = { λ s b. (i : ℕ) → i < s.a.g.n → i / 1024 ≡ b → specs.Works s.k (specs.elements s.a) (specs.elements s.b) i };
 
     fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
@@ -137,9 +138,10 @@ impl Producer<i64> for Repeat {
 }
 
 /// The rows of `p` in memory of their own. None where it refuses a block.
-fn whole<P: Producer<i64>>(p: &P, n: usize) -> Option<Vec<i64>>
+pub fn rows<P: Producer<i64>>(p: &P, n: usize) -> Option<Vec<i64>>
     requires { length (P-Producer.rows p.now) ≡ n }
-    ensures { (c : List ℤ) → result ≡ Some c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
+    ensures none { result ≡ None → P-Producer.refused p.now }
+    ensures some { (c : List ℤ) → result ≡ Some c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
 {
     let mut out = Vec::with_capacity(n);
     let mut buf = [0i64; BLK];
@@ -153,7 +155,7 @@ fn whole<P: Producer<i64>>(p: &P, n: usize) -> Option<Vec<i64>>
 }
 
 /// The rows of `p` as a column, encoded or not. None where it refuses a block, or there is no room.
-pub fn made<P: Producer<i64>>(p: &P, n: usize, coc: bool) -> Option<Nums>
+pub fn made<P: Producer<i64>>(p: &P, n: usize, coc: bool) -> Option<Stored>
     requires rows { length (P-Producer.rows p.now) ≡ n }
     requires fits {
         ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) → (i : ℕ) → i < n → fits (specs.num (P-Producer.rows p.now) i) ≡ true
@@ -161,29 +163,67 @@ pub fn made<P: Producer<i64>>(p: &P, n: usize, coc: bool) -> Option<Nums>
     ensures { (c : List ℤ) → result ≡ Some c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
 {
     if !coc {
-        return Some(Nums::of(whole(p, n)?));
+        return Some(Stored::Dense(Arc::new(rows(p, n)?)));
     }
     match Sink::new(n) {
         Ok(s) => match s.answer::<i64, P>(p) {
-            Ok(c) => Some(Nums::For(Arc::new(c))),
+            Ok(c) => Some(Stored::For(Arc::new(c))),
             Err(_) => None,
         },
         Err(_) => None,
     }
 }
 
-/// The verb on each row, encoded where neither column is dense. None where a row has no answer that an `i64` holds.
+/// The rows of a column lie from the first of these numbers to the second, as its blocks' numbers say. No row is read.
+fn reach(xs: &Blocks<i64>) -> Option<(i128, i128)>
+    ensures bounded { (at : ℤ × ℤ) → result ≡ Some at → specs.Bounded at }
+    ensures within { (at : ℤ × ℤ) → result ≡ Some at → (i : ℕ) → i < xs.now.g.n → specs.Ranged at (specs.num (specs.elements xs.now) i) }
+{
+    let (lo, bits) = xs.word_span()?;
+    if bits >= 64 {
+        return None;
+    }
+    let lo = lo.cast_signed() as i128;
+    let hi = lo + (1i128 << bits) - 1;
+    // Past the largest `i64` the words start again from the least.
+    if hi > i64::MAX as i128 { None } else { Some((lo, hi)) }
+}
+
+/// Whether the verb has an answer that an `i64` holds, whatever the numbers in these two ranges.
+fn sure(k: Verb, x: (i128, i128), y: (i128, i128)) -> bool
+    requires { specs.Bounded x × specs.Bounded y }
+    ensures { result ≡ true → specs.Sure k x y }
+{
+    let (least, most) = (i64::MIN as i128, i64::MAX as i128);
+    match k {
+        Verb::Add => x.0 + y.0 >= least && x.1 + y.1 <= most,
+        Verb::Sub => x.0 - y.1 >= least && x.1 - y.0 <= most,
+        Verb::Mul => x.1.max(-x.0) * y.1.max(-y.0) <= most,
+        Verb::Lesser | Verb::Greater => true,
+        Verb::Idiv | Verb::Imod => y.0 > 0,
+        Verb::Divide => false,
+    }
+}
+
+/// The verb on each row. Where the blocks' numbers show that every row has an answer, the answers are made when they are read.
+/// None where a row has no answer that an `i64` holds.
 pub fn calc(k: Verb, a: &Nums, b: &Nums) -> Option<Nums>
     requires { length b.now ≡ length a.now }
     ensures { (c : List ℤ) → result ≡ Some c → specs.Worked k a.now b.now c }
 {
-    let n = a.len();
-    made(&Calc { k, a: a.blocks(&mut Vec::new()), b: b.blocks(&mut Vec::new()) }, n, !a.is_dense() && !b.is_dense())
+    let (a, b) = (a.stored(), b.stored());
+    let s = Calc { k, a: a.blocks(), b: b.blocks() };
+    if let (Some(x), Some(y)) = (reach(&s.a), reach(&s.b)) {
+        if sure(k, x, y) {
+            return Some(Nums::Due(Arc::new(Due { k, a: a.share(), b: b.share() })));
+        }
+    }
+    Some(Nums::Stored(made(&s, a.len(), !a.is_dense() && !b.is_dense())?))
 }
 
 /// `n` rows of one number.
 pub fn repeated(v: i64, n: usize) -> Option<Nums>
     ensures { (c : List ℤ) → result ≡ Some c → c ≡ replicate n v }
 {
-    made(&Repeat { v, n }, n, true)
+    Some(Nums::Stored(made(&Repeat { v, n }, n, true)?))
 }
