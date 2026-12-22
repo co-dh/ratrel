@@ -10,6 +10,7 @@ use crate::sink::{Enc, Sink, SinkErr};
 use crate::{BLK, DEFAULT_LG};
 use core::slice::fill_copies;
 ghost { from Prim.Native.Nat use min, suc, ℕ };
+ghost { from native.Bool use ltb };
 ghost { from std.Bool use false, true };
 ghost { from Rattle.core.specs.Numbers.Unsigned use div_ceil };
 ghost { from native.List use get_elem?, get_or, length, replicate };
@@ -899,6 +900,191 @@ fn first_error(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, r: usize, sb
     }
 }
 
+/// How many of the ascending `xs` are below `x`.
+fn below(xs: &[u64], x: u64) -> usize
+    requires { specs.Sorted xs.now (length xs.now) }
+    ensures { result ≡ specs.under xs.now x }
+{
+    xs.partition_point(|y: &u64| -> bool ensures { result ≡ ltb y.now x.now } { *y < x })
+}
+
+/// Whether the step fails at none of `es`.
+fn all_good(op: u8, es: &[u64]) -> bool
+    requires { specs.meant op ≡ true }
+    ensures { result ≡ true → (j x : ℕ) → get_elem? es.now j ≡ some x → specs.fails op 0 x ≡ false }
+{
+    for j in 0..es.len() {
+        if op_eval(op, 0, es[j]).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// `blocks` in one pass over `ix` and `e` where `ix`'s metadata orders its blocks: answer block `b` takes its rows from the
+/// index blocks whose ends `los .. his` meet its cells, found by binary search, and cuts them out of each by binary search.
+/// Nothing vouches for the ends, so each block that is read is checked against them; every block meets some answer block.
+#[derive(Clone, Copy)]
+struct Ordered<'a> {
+    op: u8,
+    ix: Blocks<'a, u64>,
+    e: Blocks<'a, u64>,
+    n: usize,
+    fill: u64,
+    los: &'a [u64],
+    his: &'a [u64],
+    fails: bool,
+    ghost meant: { specs.meant op ≡ true },
+    ghost rows: { e.g.n ≡ ix.g.n },
+    ghost sure: { fails ≡ false → (x : ℕ) → specs.fails op 0 x ≡ false },
+    ghost chained: { specs.Chained los.now his.now (specs.ceil ix.g.n ix.g.lg) n },
+}
+
+impl<'a> Ordered<'a> {
+    /// Index block `k`'s rows folded into the cells from `i0` on; `false` where its ends are not the metadata's or a step fails.
+    fn cut(&self, k: usize, i0: usize, bi: &mut [u64], be: &mut [u64], o: &mut [u64]) -> bool
+        requires block { k < specs.ceil self.now.ix.g.n self.now.ix.g.lg }
+        requires inside { i0 + length o.old ≤ self.now.n }
+        requires room {
+            (2 ^ self.now.ix.g.lg ≤ length bi.old) × (2 ^ self.now.ix.g.lg ≤ length be.old) × (2 ^ self.now.e.g.lg ≤ length be.old)
+        }
+        ensures cells {
+            result ≡ true
+              → o.new ≡ specs.cells (specs.eval self.now.op)
+                  (specs.cutRows (specs.pairs (specs.wordsOf self.now.ix) (specs.wordsOf self.now.e)) (specs.rowOf self.now.ix.g.n (2 ^ self.now.ix.g.lg) k)
+                    (specs.rowOf self.now.ix.g.n (2 ^ self.now.ix.g.lg) (suc k))) i0 o.old
+        }
+        ensures seen {
+            result ≡ true
+              → specs.BlockTrue (specs.fails self.now.op 0) (specs.pairs (specs.wordsOf self.now.ix) (specs.wordsOf self.now.e)) self.now.los.now self.now.his.now self.now.ix.g.n (2 ^ self.now.ix.g.lg)
+                  i0 (i0 + length o.old) k
+        }
+    {
+        let (lo, nb) = self.ix.g.span(k);
+        // a block of one value (width 0): under a plain write only its last row's element stays, so WHERE's destinations,
+        // constant across a run of dropped rows, cost one word a block
+        if self.op == LAST {
+            if let Some((a, z)) = self.ix.reach(k) {
+                if a == z && a == self.los[k] && a == self.his[k] {
+                    if i0 as u64 <= a && a - (i0 as u64) < o.len() as u64 {
+                        let x = rows(&self.e, lo + nb - 1, 1, be)[0];
+                        o[a as usize - i0] = x;
+                    }
+                    return true;
+                }
+            }
+        }
+        let is = rows(&self.ix, lo, nb, bi);
+        // a binary search is sound only on rows seen to ascend between the ends that the search over the blocks trusted
+        if !is.is_sorted() || is[0] != self.los[k] || is[nb - 1] != self.his[k] {
+            return false;
+        }
+        let (r0, r1) = (below(is, i0 as u64), below(is, (i0 + o.len()) as u64));
+        let es = rows(&self.e, lo + r0, r1 - r0, be);
+        if self.fails && !all_good(self.op, es) {
+            return false;
+        }
+        fold_rows(self.op, &is[r0..r1], es, i0, o);
+        true
+    }
+
+    fn fill(&self, b: usize, o: &mut [u64]) -> bool
+        requires block { b * 1024 < self.now.n }
+        requires count { length o.old ≡ specs.cellsIn self.now.n b }
+        ensures cells {
+            result ≡ true
+              → o.new ≡ specs.cellsAt (specs.eval self.now.op) (specs.pairs (specs.wordsOf self.now.ix) (specs.wordsOf self.now.e)) self.now.los.now self.now.his.now self.now.ix.g.n (2 ^ self.now.ix.g.lg)
+                  self.now.n self.now.fill b
+        }
+        ensures seen {
+            result ≡ true
+              → specs.Checked (specs.fails self.now.op 0) (specs.pairs (specs.wordsOf self.now.ix) (specs.wordsOf self.now.e)) self.now.los.now self.now.his.now self.now.ix.g.n (2 ^ self.now.ix.g.lg) self.now.n b
+        }
+    {
+        fill_copies(o, self.fill);
+        let i0 = b << DEFAULT_LG;
+        let (p, q) = (below(self.his, i0 as u64), below(self.los, (i0 + o.len()) as u64));
+        let sc = self.ix.g.blk().max(self.e.g.blk());
+        let (mut bi, mut be) = (Scr::<u64>::new(), Scr::<u64>::new());
+        let (is, es) = (bi.uninit(sc), be.uninit(sc));
+        for k in p..q {
+            if !self.cut(k, i0, is, es, o) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+impl<'a> Producer<u64> for Ordered<'a> {
+    ghost rows = {
+        λ s. specs.orderedRows (specs.eval s.op) (specs.pairs (specs.wordsOf s.ix) (specs.wordsOf s.e)) s.los.now s.his.now s.ix.g.n (2 ^ s.ix.g.lg) s.n s.fill
+    };
+    ghost refused = { λ _. ⊤ };
+    ghost held = {
+        λ s b. specs.Checked (specs.fails s.op 0) (specs.pairs (specs.wordsOf s.ix) (specs.wordsOf s.e)) s.los.now s.his.now s.ix.g.n (2 ^ s.ix.g.lg) s.n b
+    };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [u64]) -> Option<&'s [u64]> {
+        let o = buf.split_at_mut(nb).0;
+        if self.fill(b, o) { Some(o) } else { None }
+    }
+
+    /// An answer block that no index block reaches holds `fill` on every cell: one word, no row written.
+    fn konst(&self, b: usize) -> Option<u64> {
+        let lo = b << DEFAULT_LG;
+        let to = lo + (self.n - lo).min(BLK);
+        if below(self.his, lo as u64) == below(self.los, to as u64) { Some(self.fill) } else { None }
+    }
+}
+
+/// The answer where `ix`'s metadata orders its blocks (each block's greatest index at most the next one's least) below `n`.
+/// `None` answers nothing and leaves it to the general path: the metadata does not, a block is not as its metadata says, or a
+/// step fails, whose row the general path finds.
+fn ordered(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64) -> Option<Result<Enc, SinkErr>>
+    requires meant { specs.meant op ≡ true }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    ensures good {
+        (c : types.sink-Enc) → result ≡ Some (Ok c)
+          → specs.GoodIn (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 ix.now.g.n
+    }
+    ensures answer {
+        (c : types.sink-Enc) → result ≡ Some (Ok c)
+          → specs.Answered [] (specs.cells (specs.eval op) (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 (replicate n fill)) (specs.ofEnc c)
+    }
+    ensures refused { (result ≢ Some (Err types.Producer)) × ((h : types.sink-HeldRow) → result ≢ Some (Err (types.Row h))) }
+{
+    let nk = ix.g.nblk();
+    let mut los = match zeros::<u64>("scatter", "the index blocks' least indices", nk) {
+        Ok(los) => los,
+        Err(e) => return Some(Err(SinkErr::Room(e))),
+    };
+    let mut his = match zeros::<u64>("scatter", "the index blocks' greatest indices", nk) {
+        Ok(his) => his,
+        Err(e) => return Some(Err(SinkErr::Room(e))),
+    };
+    let mut top = 0u64;
+    for k in 0..nk {
+        let Some((lo, hi)) = ix.bounds(k) else { return None };
+        if lo > hi || lo < top || hi >= n as u64 {
+            return None;
+        }
+        los[k] = lo;
+        his[k] = hi;
+        top = hi;
+    }
+    let fails = op_eval(op, 0, 0).is_err();
+    let sink = match Sink::new(n) {
+        Ok(sink) => sink,
+        Err(e) => return Some(Err(e)),
+    };
+    match sink.answer(&Ordered { op, ix: *ix, e: *e, n, fill, los: &los, his: &his, fails }) {
+        Ok(c) => Some(Ok(c)),
+        Err(SinkErr::Producer) => None,
+        Err(e) => Some(Err(e)),
+    }
+}
+
 /// The column of `n` cells that start as `fill`, each folded under `op` over the rows of `ix` and `e` that name it, in row
 /// order; `nul` the null bits of `e`. Pass 1 reads `ix` a block at a time for the first error, the rows of each answer block
 /// and whether `ix` ascends; pass 2 writes each answer block from its rows alone.
@@ -931,6 +1117,15 @@ pub fn blocks(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, nu
         (result ≢ Err (Write types.Producer)) × ((h : types.sink-HeldRow) → result ≢ Err (Write (types.Row h)))
     }
 {
+    // `ordered` writes no null bits, so a column with nulls takes the general path
+    if nul.is_none() {
+        if let Some(r) = ordered(op, ix, e, n, fill) {
+            return match r {
+                Ok(c) => Ok(c),
+                Err(e) => Err(ScatterErr::Write(e)),
+            };
+        }
+    }
     // room for the last chunk's end, which may pass the last block
     if ix.g.n > usize::MAX - (1 << 32) {
         return Err(ScatterErr::Write(SinkErr::Rows(ix.g.n)));
