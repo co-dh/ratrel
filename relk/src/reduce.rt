@@ -6,6 +6,10 @@ use crate::res::res_get;
 use core::slice::{chunk_at_mut, copy_chunk_at};
 
 ghost { from native.List use drop, length, replicate, drop };
+ghost { from native.Bits use test_bit };
+ghost { from Rattle.relk.types use Pos };
+ghost { from native.Bool use leb, ltb };
+ghost { from std.Bool use ◌||◌, ◌&&◌ };
 ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
 
 /// The first `n` elements of the `u1` `foR` column `c` as one bitmap, LSB first, then `PAD` zero bytes: a block is its
@@ -277,6 +281,81 @@ pub fn bit_rows_fixed<'a>(all: bool, ends: &Blocks<'a, i64>, ni: usize, m: &[u8]
     }
     out.truncate(g.div_ceil(8));
     Some(out)
+}
+
+/// The fold over bits `k0 .. k1` of `m`: one masked word for a segment of at most 64.
+fn seg_bit(m: &[u8], k0: usize, k1: usize, all: bool) -> bool
+    requires order { k0 ≤ k1 }
+    requires padded { k1 / 8 + 9 ≤ length m.now }
+    ensures { result ≡ specs.folded all (specs.bits (of_little_endian m.now) k0 (k1 - k0)) (k1 - k0) }
+{
+    let c = k1 - k0;
+    if c <= 64 {
+        let mask = ((1u128 << c) - 1) as u64;
+        let x = load64(m, k0) & mask;
+        if all { x == mask } else { x != 0 }
+    } else {
+        span(m, k0, k1, all)
+    }
+}
+
+/// The row of one segment at bit `at` of `o`: the fold of rows `k0 .. k1` of `idx` in the `na * w`-bit matrix `m`, a word
+/// of `acc` at a time. `is` reads `idx`, unless it is the positions.
+fn mat_row<'s, 'a>(
+    all: bool, w: usize, na: usize, k0: usize, k1: usize, idx: &'s Blocks<'a, i64>, is: &mut Option<Seq<'s, 'a>>,
+    acc: &mut [u64], m: &[u8], at: usize, o: &mut [u8],
+)
+    requires order { k0 ≤ k1 }
+    requires rows { k1 ≤ idx.now.g.n }
+    requires wide { 0 < w }
+    requires below { specs.NoneReach idx.now na idx.now.g.n }
+    requires room { na * w / 8 + 9 ≤ length m.now }
+    requires reader { (q : _) → is.old ≡ Some q → q.src ≡ idx }
+    requires direct { is.old ≡ None → idx.now.src ≡ Pos }
+    requires words { length acc.old ≡ (w + 63) / 64 }
+    requires fits { (at + w + 7) / 8 ≤ length o.old }
+    requires bits_small { na * w < 2 ^ 63 }
+    requires at_small { at + w < 2 ^ 63 }
+    ensures reader { (q : _) → is.new ≡ Some q → q.src ≡ idx }
+    ensures direct { is.new ≡ None → idx.now.src ≡ Pos }
+    ensures length { length o.new ≡ length o.old }
+    ensures words { length acc.new ≡ length acc.old }
+    ensures bits {
+        (i : ℕ) → test_bit (of_little_endian o.new) i
+            ≡ (test_bit (of_little_endian o.old) i || (leb at i && ltb i (at + w)
+                && specs.MatBit all (of_little_endian m.now) w idx.now k0 k1 (i - at)))
+    }
+{
+    acc.fill(if all { !0u64 } else { 0u64 });
+    for k in k0..k1 {
+        let i = match is {
+            Some(q) => q.get(k).cast_unsigned() as usize,
+            None => k,
+        };
+        // `idx_over` trusts the writer's `maxv`: a row it let past `na` reads zeros, as past `m` it does
+        if i >= na {
+            if all {
+                acc.fill(0u64);
+            }
+        } else {
+            for t in 0..acc.len() {
+                let v = load64(m, i * w + 64 * t);
+                if all {
+                    acc[t] &= v
+                } else {
+                    acc[t] |= v
+                }
+            }
+        }
+    }
+    for t in 0..acc.len() {
+        let a = acc[t];
+        let nbits = (w - 64 * t).min(64) as u32;
+        let v = if nbits == 64 { a } else { a & ((1u64 << nbits) - 1) };
+        if v != 0 {
+            store(o, at + 64 * t, v, nbits)
+        }
+    }
 }
 
 /// The low `nbits` of `v` at bit `bit` of `o`.

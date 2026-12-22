@@ -15,6 +15,7 @@ from native.Nat use add-mul-mod_self_left, lt_of_le_of_lt
 from native.Bool use eqb, leb, ltb
 from native.Bits use test_bit-bit_and, test_bit-div-two-pow
 from std.Logic use ◌≢◌
+from Rattle.relk.specs.Reduce use allAny, MatBit, elemAt
 from native.Bits use bit_xor-zero, bit_xor_assoc, zero-bit_xor, eq_of_test_bit-eq, digit_laws
 from Prim.Native.Nat use bit_xor
 from Rattle.relk.specs.Stream use digit-high
@@ -50,6 +51,8 @@ from native.Nat use div-add-mod', mul-le-mul_left, pow-add, pow-le-pow_right
 from std.Bool use Bool, false, not, true
 from std.Logic use ◌≢◌
 from Rattle.relk.crate.needs use
+    reduce-mat_row-overflow_sub-v-goal, reduce-mat_row-loop-k-init-goal, reduce-mat_row-loop-t-preserved-goal, reduce-mat_row-loop-k-preserved-goal, reduce-mat_row-loop-t-2-preserved-goal,
+    reduce-seg_bit-overflow_sub-mask-goal, reduce-seg_bit-cast-mask-goal, reduce-seg_bit-returns-goal,
     reduce-bit_rows_fixed-cast-deref_mut-goal,
     reduce-bit_rows_fixed-loop-b-preserved-goal,
     reduce-bit_rows_fixed-loop-r-init-goal,
@@ -3911,3 +3914,309 @@ reduce-col_bits-returns-clause-bits known =
     let covers : n ≤ ceil n col.lg * l = ceil-covers n l pos-l in
     let up : ceil n col.lg * l ≤ b * l = mul-le-mul_right l done in
     λ i h. known.loop-b.invariant.1 i (omega (h, covers, up)) h
+
+pub reduce-seg_bit-overflow_sub-mask {𝓁} : reduce-seg_bit-overflow_sub-mask-goal {𝓁}
+reduce-seg_bit-overflow_sub-mask known =
+    let c = known.c.result in
+    subst (λ v. 1 ≤ v) (sym (word-mask c known.if-c-le64.is)) (omega (two-pow-pos c))
+
+pub reduce-seg_bit-cast-mask {𝓁} : reduce-seg_bit-cast-mask-goal {𝓁}
+reduce-seg_bit-cast-mask known =
+    let c = known.c.result in
+    let small : 2 ^ c ≤ 2 ^ 64 = pow-le-pow_right {n = 2} omega known.if-c-le64.is in
+    subst (λ v. v - 1 < 2 ^ 64) (sym (word-mask c known.if-c-le64.is)) (omega (small, two-pow-pos c))
+
+pub reduce-seg_bit-returns {𝓁} : reduce-seg_bit-returns-goal {𝓁}
+reduce-seg_bit-returns known =
+    let N = of_little_endian known.args.m.now in
+    let k0 = known.args.k0 in
+    let c = known.c.result in
+    let out : known.if-c-le64.value ≡ folded known.args.all (bits N k0 c) c =
+      elim known.if-c-le64.branch [
+        inl way ↦
+          let low : way.x.result ≡ bits N k0 c =
+            way.x.is ∙ masked-load N k0 c _ _ way.if-c-le64.is way.load64.ensures.value way.mask.is in
+          let full : way.mask.result ≡ 2 ^ c - 1 = way.mask.is ∙ ap (λ v. v - 1) (word-mask c way.if-c-le64.is) in
+          way.value-is ∙ (elim way.if-all.branch [
+            inl a ↦ a.value-is ∙ ap (λ v. eqb v way.mask.result) low ∙ ap (λ v. eqb (bits N k0 c) v) full
+              ∙ sym (ap (λ z. folded z (bits N k0 c) c) a.if-all.is)
+          | inr a ↦ a.value-is ∙ ap (λ v. not (eqb v 0)) low ∙ sym (ap (λ z. folded z (bits N k0 c) c) a.if-all.is)
+          ])
+      | inr way ↦ way.value-is ∙ way.span.ensures.value ∙ ap (λ n. folded known.args.all (bits N k0 n) n) (sym known.c.is)
+      ] in
+    subst (λ n. known.if-c-le64.value ≡ folded known.args.all (bits N k0 n) n) known.c.is out
+
+-- ---- one segment's row
+
+rep-get : (n v t x : ℕ) → get_elem? (replicate n v) t ≡ some x → x ≡ v
+unfolding replicate
+rep-get zero v t x e = absurd grind
+rep-get (suc n) v zero x e = grind (e)
+rep-get (suc n) v (suc t) x e = rep-get n v t x e
+
+get-lt : (xs : List ℕ) (t x : ℕ) → get_elem? xs t ≡ some x → t < length xs
+get-lt [] t x e = absurd grind
+get-lt (y ∷ ys) zero x e = omega
+get-lt (y ∷ ys) (suc t) x e = omega (get-lt ys t x e)
+
+all-word : (all : Bool) (v b : ℕ) → b < 64 → v ≡ cond all (2 ^ 64 - 1) 0 → test_bit v b ≡ all
+unfolding test_bit
+all-word true v b h e =
+    ap (λ a. test_bit a b) e ∙ test_bit-two-pow-sub-one 64 b ∙ (let yes : ltb b 64 ≡ true = grind (h) in yes)
+all-word false v b h e = ap (λ a. test_bit a b) e ∙ grind (test_bit-zero b)
+
+load-bit : (M p b : ℕ) → b < 64 → test_bit (bits M p 64) b ≡ test_bit M (p + b)
+load-bit M p b h =
+    let yes : ltb b 64 ≡ true = grind (h) in
+    test_bit-mod-two-pow 64 (M / 2 ^ p) b ∙ ap (λ a. a && test_bit (M / 2 ^ p) b) yes ∙ test_bit-div-two-pow p M b
+
+pos-row : (ix : blocks-Blocks ℤ) (k : ℕ) → ix.src ≡ Pos → k < ix.g.n → ix.g.n < 2 ^ 64 → rowWord ix k ≡ k
+pos-row ix k e h small =
+    let V : ℕ → ℤ = λ v. signed 64 (v % 2 ^ 64) in
+    let at : vals V ix ≡ span V 0 ix.g.n =
+      ap (λ s. elim s [ Dense d ↦ take ix.g.n d.now | For c ↦ span (λ i. V (word (of c) i)) 0 ix.g.n | Pos ↦ span V 0 ix.g.n ]) e in
+    ap (λ l. unsigned 64 (nth (pos 0) l k)) at ∙ span-word (λ i. i) ix.g.n k h (omega (h, small))
+
+any-snoc : (all : Bool) (f : ℕ → Bool) (k0 k : ℕ) → k0 ≤ k
+    → allAny all f k0 (k + 1 - k0) ≡ cond all (allAny all f k0 (k - k0) && f k) (allAny all f k0 (k - k0) || f k)
+any-snoc all f k0 k h =
+    let n = k - k0 in
+    let last : k0 + n ≡ k = omega (h) in
+    ap (λ m. allAny all f k0 m) {x = k + 1 - k0} {y = suc n} omega
+    ∙ ap (λ j. cond all (allAny all f k0 n && f j) (allAny all f k0 n || f j)) last
+
+pub reduce-mat_row-overflow_sub-v {𝓁} : reduce-mat_row-overflow_sub-v-goal {𝓁}
+reduce-mat_row-overflow_sub-v known =
+    let n = known.nbits.result in
+    let h : n ≤ 63 = omega (known.nbits.is, known.min.ensures.value, known.if-nbits-eq64.is) in
+    let small : 2 ^ n ≤ 2 ^ 63 = pow-le-pow_right {n = 2} omega h in
+    let same : 1 * 2 ^ n % 2 ^ 64 ≡ 2 ^ n =
+      ap (λ v. v % 2 ^ 64) {x = 1 * 2 ^ n} {y = 2 ^ n} omega ∙ mod-eq_of_lt {n = 2 ^ n} {m = 2 ^ 64} (omega small) in
+    subst (λ v. 1 ≤ v) (sym same) (omega (two-pow-pos n))
+
+pub reduce-mat_row-loop-k-init {𝓁} : reduce-mat_row-loop-k-init-goal {𝓁}
+reduce-mat_row-loop-k-init known =
+    let value : known.if-all.value ≡ cond known.args.all (2 ^ 64 - 1) 0 =
+      elim known.if-all.branch [
+        inl way ↦ way.value-is ∙ ap (λ a. cond a (2 ^ 64 - 1) 0) (sym way.if-all.is)
+      | inr way ↦ way.value-is ∙ ap (λ a. cond a (2 ^ 64 - 1) 0) (sym way.if-all.is) ] in
+    let filled : known.borrow-fill.new ≡ replicate (length known.args.acc.old) known.if-all.value =
+      clones-eq _ _ known.fill.ensures.value in
+    ( omega
+    , known.borrow-fill.length ∙ known.requires.words
+    , known.requires.reader
+    , known.requires.direct
+    , λ t x b e h.
+        let is : x ≡ known.if-all.value = rep-get _ _ t x (ap (λ l. get_elem? l t) (sym filled) ∙ e) in
+        all-word known.args.all x b h (is ∙ value)
+        ∙ ap (λ m. allAny known.args.all
+            (λ k. test_bit (of_little_endian known.args.m.now) (rowWord known.args.idx.now k * known.args.w + (64 * t + b)))
+            known.args.k0 m) {x = 0} {y = known.args.k0 - known.args.k0} omega )
+
+pub reduce-mat_row-loop-t-preserved {𝓁} : reduce-mat_row-loop-t-preserved-goal {𝓁}
+reduce-mat_row-loop-t-preserved known =
+    let ix = known.args.idx.now in
+    let M = of_little_endian known.args.m.now in
+    let w = known.args.w in
+    let k0 = known.args.k0 in
+    let k = known.loop-k.k in
+    let t = known.loop-t.t in
+    let i = known.match-is.i in
+    let F : ℕ → ℕ → Bool = λ j n. test_bit M (rowWord ix n * w + j) in
+    let row : i ≡ rowWord ix k =
+      elim known.match-is.branch [
+        inl way ↦
+          let src : way.in-Some.field-0.src ≡ known.args.idx = known.loop-k.invariant.2 way.in-Some.field-0 way.in-Some.is in
+          way.i-is ∙ way.i.is ∙ way.cast_unsigned.ensures.value
+          ∙ ap (unsigned 64) way.get.ensures.at ∙ ap (λ s. unsigned 64 (elemAt s.now k)) src
+      | inr way ↦
+          way.i-is ∙ sym (pos-row ix k (known.loop-k.invariant.3 way.in-None.is)
+            (omega (known.loop-k-test.is, known.requires.rows))
+            (omega (known.ranges.idx-g-n, known.wide_words.address_space))) ] in
+    let next : (t + 1) % address_space known.target ≡ t + 1 =
+      mod-eq_of_lt (omega (known.loop-t-test.is, known.len.range)) in
+    let low : k0 ≤ k = known.loop-k.invariant.0 in
+    let step : (acc : List ℕ) (l : ℕ) (op : ℕ → ℕ → ℕ) (join : Bool → Bool → Bool) (e0 : ℕ)
+        → acc ≡ set known.loop-t.acc t (op e0 l) → get_elem? known.loop-t.acc t ≡ some e0
+        → l ≡ bits M (i * w + 64 * t) 64
+        → ((b : ℕ) → test_bit (op e0 l) b ≡ join (test_bit e0 b) (test_bit l b))
+        → ((p q : Bool) → join p q ≡ cond known.args.all (p && q) (p || q))
+        → (u x b : ℕ) → get_elem? acc u ≡ some x → b < 64
+        → test_bit x b ≡ allAny known.args.all (F (64 * u + b)) k0 (cond (ltb u ((t + 1) % address_space known.target)) (k + 1 - k0) (k - k0)) =
+      λ acc l op join e0 is had load bitwise-is joins u x b e h.
+        let now : get_elem? (set known.loop-t.acc t (op e0 l)) u ≡ some x = ap (λ a. get_elem? a u) (sym is) ∙ e in
+        elim (set-get known.loop-t.acc t (op e0 l) u x now) [
+          inl other ↦
+            let same : ltb u ((t + 1) % address_space known.target) ≡ ltb u t = grind (next, other.0) in
+            known.loop-t.invariant.1 u x b other.1 h
+            ∙ ap (λ c. allAny known.args.all (F (64 * u + b)) k0 (cond c (k + 1 - k0) (k - k0))) (sym same)
+        | inr this ↦
+            let here : ltb u ((t + 1) % address_space known.target) ≡ true = grind (next, this.0) in
+            let not-yet : ltb t t ≡ false = grind in
+            let old : test_bit e0 b ≡ allAny known.args.all (F (64 * t + b)) k0 (k - k0) =
+              known.loop-t.invariant.1 t e0 b had h
+              ∙ ap (λ c. allAny known.args.all (F (64 * t + b)) k0 (cond c (k + 1 - k0) (k - k0))) not-yet in
+            let read : test_bit l b ≡ F (64 * t + b) k =
+              ap (λ a. test_bit a b) load ∙ load-bit M (i * w + 64 * t) b h
+              ∙ ap (test_bit M) {x = i * w + 64 * t + b} {y = i * w + (64 * t + b)} omega
+              ∙ ap (λ r. test_bit M (r * w + (64 * t + b))) row in
+            ap (λ a. test_bit a b) this.1 ∙ bitwise-is b ∙ joins _ _
+            ∙ ap₂ (λ p q. cond known.args.all (p && q) (p || q)) old read
+            ∙ sym (any-snoc known.args.all (F (64 * t + b)) k0 k low)
+            ∙ ap₂ (λ c v. allAny known.args.all (F (64 * v + b)) k0 (cond c (k + 1 - k0) (k - k0))) (sym here) (sym this.0) ] in
+    elim known.if-all-else-i-na.branch [
+      inl way ↦
+        ( known.if-all-else-i-na.acc-keeps_length ∙ known.loop-t.invariant.0
+        , step known.if-all-else-i-na.acc known.load64-v.result bit_and (λ p q. p && q) way.element-acc.value way.acc-is
+            way.element-acc.is known.load64-v.ensures.value (test_bit-bit_and way.element-acc.value known.load64-v.result)
+            (λ p q. ap (λ a. cond a (p && q) (p || q)) (sym way.if-all-else-i-na.is)) )
+    | inr way ↦
+        ( known.if-all-else-i-na.acc-keeps_length ∙ known.loop-t.invariant.0
+        , step known.if-all-else-i-na.acc known.load64-v.result bit_or (λ p q. p || q) way.element-acc.value way.acc-is
+            way.element-acc.is known.load64-v.ensures.value (test_bit-bit_or way.element-acc.value known.load64-v.result)
+            (λ p q. ap (λ a. cond a (p && q) (p || q)) (sym way.if-all-else-i-na.is)) ) ]
+
+pub reduce-mat_row-loop-k-preserved {𝓁} : reduce-mat_row-loop-k-preserved-goal {𝓁}
+reduce-mat_row-loop-k-preserved known =
+    let ix = known.args.idx.now in
+    let w = known.args.w in
+    let k0 = known.args.k0 in
+    let k = known.loop-k.k in
+    let next : (k + 1) % address_space known.target ≡ k + 1 =
+      mod-eq_of_lt (omega (known.loop-k-test.is, known.ranges.k1)) in
+    let inside : k < ix.g.n = omega (known.loop-k-test.is, known.requires.rows) in
+    let row : known.match-is.i ≡ rowWord ix k =
+      elim known.match-is.branch [
+        inl way ↦
+          let src : way.in-Some.field-0.src ≡ known.args.idx = known.loop-k.invariant.2 way.in-Some.field-0 way.in-Some.is in
+          way.i-is ∙ way.i.is ∙ way.cast_unsigned.ensures.value
+          ∙ ap (unsigned 64) way.get.ensures.at ∙ ap (λ s. unsigned 64 (elemAt s.now k)) src
+      | inr way ↦
+          way.i-is ∙ sym (pos-row ix k (known.loop-k.invariant.3 way.in-None.is) inside
+            (omega (known.ranges.idx-g-n, known.wide_words.address_space))) ] in
+    elim known.if-i-na.branch [
+      inl way ↦
+        absurd (omega (way.if-i-na.is, row, known.requires.below k inside))
+    | inr way ↦
+        ( omega (known.loop-k.invariant.0, next)
+        , known.if-i-na.acc-keeps_length ∙ known.loop-k.invariant.1
+        , λ q e. elim known.match-is.branch [
+              inl some-way ↦
+                let is : some-way.borrow-q.new ≡ q =
+                  ap (elim [ some v ↦ v | std.Option.none ↦ some-way.borrow-q.new ]) (sym some-way.is-is ∙ e) in
+                ap (λ s. s.src) (sym is) ∙ some-way.get.ensures.same
+                ∙ known.loop-k.invariant.2 some-way.in-Some.field-0 some-way.in-Some.is
+            | inr none-way ↦ known.loop-k.invariant.2 q (sym none-way.is-is ∙ e) ]
+        , λ e. elim known.match-is.branch [
+              inl some-way ↦ absurd (grind (sym some-way.is-is ∙ e))
+            | inr none-way ↦ known.loop-k.invariant.3 (sym none-way.is-is ∙ e) ]
+        , λ t x b e h.
+            let had : get_elem? way.loop-t.acc t ≡ some x = ap (λ a. get_elem? a t) (sym way.acc-is) ∙ e in
+            let done : ltb t way.loop-t.t ≡ true =
+              let under = get-lt way.loop-t.acc t x had in
+              let size = way.len.ensures.value in
+              let full : t < way.loop-t.t =
+                omega (under, size, way.loop-t.acc-keeps_length, way.loop-t-test.is) in
+              grind (full) in
+            way.loop-t.invariant.1 t x b had h
+            ∙ ap₂ (λ c n. allAny known.args.all
+                (λ j. test_bit (of_little_endian known.args.m.now) (rowWord ix j * w + (64 * t + b))) k0
+                (cond c (n - k0) (k - k0))) done (sym next) ) ]
+
+pub reduce-mat_row-loop-t-2-preserved {𝓁} : reduce-mat_row-loop-t-2-preserved-goal {𝓁}
+reduce-mat_row-loop-t-2-preserved known =
+    let ix = known.args.idx.now in
+    let M = of_little_endian known.args.m.now in
+    let w = known.args.w in
+    let at = known.args.at in
+    let k0 = known.args.k0 in
+    let k1 = known.args.k1 in
+    let k = known.loop-k.k in
+    let t = known.loop-t-2.t in
+    let n = known.nbits.result in
+    let v = known.if-nbits-eq64.v in
+    let e0 = known.element-acc.value in
+    let A0 = of_little_endian known.args.o.old in
+    let A = of_little_endian known.loop-t-2.o in
+    let next : (t + 1) % address_space known.target ≡ t + 1 =
+      mod-eq_of_lt (omega (known.loop-t-2-test.is, known.len-2.range)) in
+    let inside : 64 * t < w =
+      omega (known.loop-t-2-test.is, known.len-2.ensures.value, known.loop-k.invariant.1) in
+    let width : n ≡ min (w - 64 * t) 64 = known.nbits.is ∙ known.min.ensures.value in
+    let grown : min (64 * (t + 1)) w ≡ 64 * t + n = omega (inside, width) in
+    let before : min (64 * t) w ≡ 64 * t = omega (inside) in
+    let count : k - k0 ≡ k1 - k0 =
+      let case : (k0 < k) ⊎ (k ≡ k0) = omega (known.loop-k.invariant.0) in
+      elim case [
+        inl more ↦ omega (known.loop-k.is-between.1 more, known.loop-k-test.is)
+      | inr same ↦ omega (same, known.loop-k-test.is, known.requires.order) ] in
+    let vbit : (j : ℕ) → test_bit v j ≡ (ltb j n && test_bit e0 j) = λ j.
+      elim known.if-nbits-eq64.branch [
+        inl way ↦
+          let whole : e0 % 2 ^ 64 ≡ e0 = mod-eq_of_lt known.ranges-a.a in
+          ap (λ a. test_bit a j) way.v-is ∙ ap (λ a. test_bit a j) (sym whole) ∙ test_bit-mod-two-pow 64 e0 j
+          ∙ ap (λ m. ltb j m && test_bit e0 j) (sym way.if-nbits-eq64.is)
+      | inr way ↦
+          let h : n ≤ 63 = omega (width, way.if-nbits-eq64.is) in
+          let small : 2 ^ n ≤ 2 ^ 63 = pow-le-pow_right {n = 2} omega h in
+          let mask : 1 * 2 ^ n % 2 ^ 64 - 1 ≡ 2 ^ n - 1 =
+            ap (λ m. m - 1) (ap (λ m. m % 2 ^ 64) {x = 1 * 2 ^ n} {y = 2 ^ n} omega
+              ∙ mod-eq_of_lt {n = 2 ^ n} {m = 2 ^ 64} (omega small)) in
+          let both : test_bit v j ≡ (test_bit e0 j && ltb j n) =
+            ap (λ a. test_bit a j) (way.v-is ∙ way.v.is ∙ ap (bit_and e0) mask) ∙ test_bit-bit_and e0 (2 ^ n - 1) j
+            ∙ ap (λ a. test_bit e0 j && a) (test_bit-two-pow-sub-one n j) in
+          both ∙ grind ] in
+    let stored : of_little_endian known.if-v-ne0.o ≡ bit_or A (v * 2 ^ (at + 64 * t)) =
+      elim known.if-v-ne0.branch [
+        inl way ↦ ap of_little_endian way.o-is ∙ way.store.ensures.value
+      | inr way ↦
+          ap of_little_endian way.o-is ∙ sym (bit_or-zero A)
+          ∙ ap (bit_or A) {x = 0} {y = v * 2 ^ (at + 64 * t)}
+              (sym (ap (λ a. a * 2 ^ (at + 64 * t)) way.if-v-ne0.is ∙ omega)) ] in
+    ( known.if-v-ne0.o-keeps_length ∙ known.loop-t-2.invariant.0
+    , λ i.
+        let j = i - (at + 64 * t) in
+        let M' = MatBit known.args.all M w ix k0 k1 (i - at) in
+        let new : test_bit (of_little_endian known.if-v-ne0.o) i
+              ≡ (test_bit A i || (leb (at + 64 * t) i && (ltb j n && test_bit e0 j))) =
+          ap (λ a. test_bit a i) stored ∙ test_bit-bit_or A (v * 2 ^ (at + 64 * t)) i
+          ∙ ap (λ a. test_bit A i || a)
+              (test_bit-mul-two-pow (at + 64 * t) v i ∙ ap (λ a. leb (at + 64 * t) i && a) (vbit j)) in
+        let old : test_bit A i ≡ (test_bit A0 i || (leb at i && ltb i (at + 64 * t) && M')) =
+          known.loop-t-2.invariant.1 i ∙ ap (λ m. test_bit A0 i || (leb at i && ltb i (at + m) && M')) before in
+        let goal : (test_bit A i || (leb (at + 64 * t) i && (ltb j n && test_bit e0 j)))
+              ≡ (test_bit A0 i || (leb at i && ltb i (at + (64 * t + n)) && M')) =
+          let case : (i < at + 64 * t) ⊎ ((at + 64 * t ≤ i × i < at + 64 * t + n) ⊎ (at + 64 * t + n ≤ i)) = omega in
+          elim case [
+            inl under ↦
+              let none : leb (at + 64 * t) i ≡ false = grind (under) in
+              let same : ltb i (at + 64 * t) ≡ ltb i (at + (64 * t + n)) = grind (under) in
+              ap₂ (λ p q. p || (q && (ltb j n && test_bit e0 j))) (old ∙ ap (λ c. test_bit A0 i || (leb at i && c && M')) same) none
+              ∙ grind
+          | inr rest ↦ elim rest [
+              inl here ↦
+                let past : ltb i (at + 64 * t) ≡ false = grind (here.0) in
+                let yes : leb (at + 64 * t) i ≡ true = grind (here.0) in
+                let from : leb at i ≡ true = grind (here.0) in
+                let small : ltb j n ≡ true = grind (here.0, here.1) in
+                let all-in : ltb i (at + (64 * t + n)) ≡ true = grind (here.1) in
+                let low : j < 64 = omega (here.0, here.1, width) in
+                let read : test_bit e0 j ≡ M' =
+                  known.loop-k.invariant.4 t e0 j known.element-acc.is low
+                  ∙ ap₂ (λ p m. allAny known.args.all (λ r. test_bit M (rowWord ix r * w + p)) k0 m)
+                      {x = 64 * t + j} {y = i - at} (omega (here.0)) count in
+                ap₂ (λ p q. p || (leb (at + 64 * t) i && q)) (old ∙ ap (λ c. test_bit A0 i || (leb at i && c && M')) past)
+                  (ap₂ (λ a b. a && b) small read)
+                ∙ ap (λ a. (test_bit A0 i || (leb at i && false && M')) || (a && (true && M'))) yes
+                ∙ grind
+                ∙ sym (ap₂ (λ a b. test_bit A0 i || (a && b && M')) from all-in)
+            | inr above ↦
+                let gone : ltb j n ≡ false = grind (above) in
+                let out : ltb i (at + (64 * t + n)) ≡ false = grind (above) in
+                let past : ltb i (at + 64 * t) ≡ false = grind (above) in
+                ap₂ (λ p q. p || (leb (at + 64 * t) i && (q && test_bit e0 j)))
+                  (old ∙ ap (λ c. test_bit A0 i || (leb at i && c && M')) (past ∙ sym out)) gone
+                ∙ grind ] ] in
+        new ∙ goal
+        ∙ ap (λ m. test_bit A0 i || (leb at i && ltb i (at + m) && M')) (sym (ap (λ u. min (64 * u) w) next ∙ grown)) )
+
