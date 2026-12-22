@@ -55,17 +55,20 @@ copying values. Sorting, joining and sharing a `let` come first when the columns
   reading still type checks in some places.
 - A notation with several names needs a fixity line, `infixl 95 ◌⟪◌⟫`. `use ◌+◌ as other` loses the fixity.
 
-## Laws over any allegory (`Core/Allegory/Basic`)
-- A structure is a record over the hom family, and a parameter of the block that proves its laws; record and block share
-  a name. It is not an instance argument: AnTT can't read it back from `≤`. The richer ones are records over one `𝒜`:
+## Laws over any allegory (`Core/Allegory`)
+- A structure is a record over the hom family (`Core/Allegory/Structures`), and a parameter of the file that proves its
+  laws, which has the same name (`Core/Allegory/Basic/Allegory`). It is not an instance argument: AnTT can't read it back from `≤`. The richer ones are records over one `𝒜`:
   `DistributiveAllegory 𝒜`, `DivisionAllegory 𝒜`, `PowerObjects 𝒜`, `PowerAllegory 𝒜`.
 
 ```
-pub mod Allegory {ℓo ℓh} {O : Type ℓo} {◌⟶◌ : O → O → Type ℓh} (𝒜 : Allegory ◌⟶◌) where
-  open 𝒜.category use …          -- ≫ 𝟙 assoc id_comp comp_id
-  open 𝒜.ordered use …           -- ≤ le_refl le_trans le_antisymm comp_mono
-  open 𝒜 use …                   -- ⊓ ° and their axioms
-  from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of_eq, ◌=⟨◌⟩◌, ◌■, ◌≤⟨◌⟩◌
+from Rattle.rel.specs.Core.Allegory.Structures use Allegory
+mod Allegory {ℓ κ μ} {O : Type ℓ} {◌⟶◌ : O → O → Type κ} (𝒜 : Allegory {ℓ, κ, μ} ◌⟶◌) where
+
+infixr 30 ◌⟶◌
+open 𝒜.category use …          -- ≫ 𝟙 assoc id_comp comp_id
+open 𝒜.ordered use …           -- ≤ le_refl le_trans le_antisymm comp_mono
+open 𝒜 use …                   -- ⊓ ° and their axioms
+from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of_eq, ◌=⟨◌⟩◌, ◌■, ◌≤⟨◌⟩◌
 ```
 
 - Bazel refuses a named module with a body inside another file ("this module needs a file of its own"), which `antt check`
@@ -88,7 +91,10 @@ pub mod Allegory {ℓo ℓh} {O : Type ℓo} {◌⟶◌ : O → O → Type ℓh}
 - lean's `≫` binds tighter than `⊓` and `⊔`; ours are all `infixl 50`: put the parentheses in.
 - At `Obj`, `P` holds finite sets. `PowerObjects` holds there (`Λ R` simple, unique, `Λ R ≫ ∋ ≡ dom (Λ R) ≫ R`).
   `PowerAllegory` asks also that `Λ R` is entire, which fails for an `R` with an infinite image: state such a law over
-  `PowerObjects` with `𝟙 ≤ Λ R ≫ Λ R °` as a hypothesis. `Core/Allegory/Model` has the full `PowerAllegory` for the
+  `PowerObjects` with `𝟙 ≤ Λ R ≫ Λ R °` as a hypothesis. A law that rel proves from `Tabular` through `P(𝟙) = 𝟙` or
+  `P(R S) = P(R) P(S)` takes these two as its hypotheses: `Core/Power` proves them for the finite sets.
+- An `abbrev` with an `unfolding` line unfolds only where all that the line names does. Give `powerObjects` and the like
+  fields whose types match without one. `Core/Allegory/Model` has the full `PowerAllegory` for the
   relations between all types, given small propositions (`SmallProp`).
 
 ## Implicit arguments
