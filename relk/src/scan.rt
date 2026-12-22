@@ -19,7 +19,7 @@ ghost { from native.Bool use eqb };
 ghost { from native.List use drop, length };
 ghost { from std.Option use none, some };
 ghost { from Rattle.relk.types use Aff };
-ghost { from std.Bool use not, ◌||◌ };
+ghost { from std.Bool use false, not, true, ◌&&◌, ◌||◌ };
 ghost { from std.List use map };
 ghost { from std.Logic use ◌⊎◌ };
 
@@ -1289,6 +1289,45 @@ fn put(k: u64, f: &[u64], out: &mut [u64])
     }
 }
 
+/// Sets bit `k` where `x` is 1.
+#[inline(always)]
+fn mark(g: &mut Seg, k: usize, x: u64)
+    requires row { k < 1024 }
+    requires bit { x < 2 }
+    ensures { (i : ℕ) → i < 1024 → specs.bitOf g.new i ≡ (specs.bitOf g.old i || (eqb i k && eqb x 1)) }
+{
+    g[k >> 6] |= x << (k & 63);
+}
+
+/// The low bits of the `nb` words of `s` from row `lo`, the first of block `b`.
+fn low_bits(s: &Col, b: usize, lo: usize, nb: usize) -> Seg
+    requires written { (n : ℕ) × specs.AsWritten s.now n × (lo + nb ≤ n) }
+    requires reads { specs.Reads s.now (lo + nb) }
+    requires at { lo ≡ b * 1024 }
+    requires block { nb ≤ 1024 }
+    ensures { specs.Flags (λ i. eqb (specs.rawAt s.now (lo + i) % 2) 1) nb result }
+{
+    if let Some(v) = s.konst(b) {
+        return if v & 1 == 1 { [!0; 16] } else { [0; 16] };
+    }
+    let mut g = [0; 16];
+    if let Some(c) = s.coc(b) {
+        if let Some(p) = c.bit_blk(b) {
+            for i in 0..nb.div_ceil(64) {
+                g[i] = crate::bitblk::word(p, i);
+            }
+            return g;
+        }
+    }
+    let mut sv = Scr::<u64>::new();
+    let v = sv.uninit(nb);
+    s.load(lo, v);
+    for k in 0..nb {
+        mark(&mut g, k, v[k] & 1);
+    }
+    g
+}
+
 impl<'a> Scan<'a> {
     /// `Col::load` of a folded column through `chain pre`, a null row then the word `fill`.
     fn col(&self, c: &Col, lo: usize, out: &mut [u64])
@@ -1355,5 +1394,71 @@ impl<'a> Scan<'a> {
                 }
             }
         }
+    }
+
+    /// The `seg` bits of the `nb` rows from `lo` (block `b` of the writer's grid), the first row the fold reaches always a
+    /// segment start (`kscanRow`'s `0 < i`): row 0, or row `n - 1` under `rev`.
+    fn seg_bits(&self, b: usize, lo: usize, nb: usize) -> Seg
+        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires block { (0 < nb) × (nb ≤ 1024) × (lo + nb ≤ self.now.n) }
+        ensures { (i : ℕ) → i < 64 * specs.ceil nb 6 → specs.bitOf result i ≡ (ltb i nb && specs.scanStarts self.now (lo + i)) }
+    {
+        // without a `seg` every row starts a segment
+        let mut g = match &self.seg { Some(s) => low_bits(s, b, lo, nb), None => [!0; 16] };
+        if nb & 63 != 0 {
+            g[nb >> 6] &= !0 >> (64 - (nb & 63));
+        }
+        if self.rev {
+            if lo + nb == self.n {
+                mark(&mut g, nb - 1, 1);
+            }
+        } else if lo == 0 {
+            mark(&mut g, 0, 1);
+        }
+        g
+    }
+
+    /// `classify_seg` of one block.
+    fn class_of(&self, seg: &Col, b: usize, lo: usize, nb: usize) -> (SegCls, bool)
+        requires seg { self.now.seg ≡ Some seg.now }
+        requires written { specs.AsWritten seg.now self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires block { (0 < nb) × (nb ≤ 1024) × (lo + nb ≤ self.now.n) }
+        ensures { specs.Class (specs.scanStarts self.now) self.now.rev lo nb result }
+    {
+        if let Some(v) = seg.konst(b) {
+            if v & 1 == 1 {
+                return (SegCls::All, true);
+            }
+            let scan_first = if self.rev { lo + nb == self.n } else { lo == 0 };
+            return if scan_first { (if nb == 1 { SegCls::All } else { SegCls::Mixed }, true) } else { (SegCls::None, false) };
+        }
+        let g = self.seg_bits(b, lo, nb);
+        // only words that hold rows are read: `seg_bits` says nothing of the others
+        let (mut none, mut all) = (true, true);
+        for k in 0..nb.div_ceil(64) {
+            none &= g[k] == 0;
+            all &= g[k] == crate::bitblk::live(nb, k);
+        }
+        let first = begins(SegCls::Mixed, &g, if self.rev { nb - 1 } else { 0 });
+        (if all { SegCls::All } else if none { SegCls::None } else { SegCls::Mixed }, first)
+    }
+
+    /// Classify every block's effective `seg` bits once (`SegCls` and whether the fold's entry row starts a segment),
+    /// skipping decoding on constant `seg` blocks.
+    fn classify_seg(&mut self)
+        requires written { (c : _) → self.old.seg ≡ Some c → specs.AsWritten c self.old.n }
+        ensures same { specs.SameScan self.old self.new }
+        ensures carry { self.new.carry ≡ self.old.carry }
+        ensures classes { specs.Classed self.old self.new.seg_cls }
+    {
+        let grid = Grid { n: self.n, lg: DEFAULT_LG };
+        let mut cs = Vec::new();
+        for b in 0..grid.nblk() {
+            let (lo, nb) = grid.span(b);
+            cs.push(match &self.seg { Some(seg) => self.class_of(seg, b, lo, nb), None => (SegCls::All, true) });
+        }
+        self.seg_cls = cs;
     }
 }
