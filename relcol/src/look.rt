@@ -1,11 +1,21 @@
 //! The rows of a table that have a key, for many keys at once.
-use relk::old_enc::less;
+use crate::nums::{Nums, Stored};
+use crate::places::{extend, Places};
+use crate::runs::{steps, Runs};
+use core::simd::cmp::SimdPartialEq;
+use core::simd::i64x4;
+use core::slice::copy_chunk_at;
+use relk::blocks::Blocks;
 use relk::gather::dense;
-use relk::sort::{bounds, grade};
-ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
-ghost { from Rattle.relk.specs use Ascending, residual };
+use relk::old_enc::less;
+use relk::pod::{Elt, Scr};
+use relk::old_sort::{bounds, grade};
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.relk.specs use Ascending, ceil, residual };
 ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌-ℤ◌, ◌≤ℤ◌ };
 ghost { from native.List use get_or, length };
+ghost { from std.Bool use true };
 ghost { from std.List use List, ◌++◌ };
 
 /// The first place from `s` on whose key isn't below `v` above `least`.
@@ -55,6 +65,103 @@ fn place(st: &[usize], least: i64, most: i64, x: i64) -> (usize, usize)
     (st[v], st[v + 1])
 }
 
+/// The number that every row of block `b` is, where the block's metadata says so.
+fn level(xs: &Blocks<i64>, b: usize) -> Option<i64>
+    requires { b < ceil xs.now.g.n xs.now.g.lg }
+    ensures { (v : ℤ) → result ≡ Some v → (i : ℕ) → i < xs.now.g.n → i / 2 ^ xs.now.g.lg ≡ b → specs.num (specs.elements xs.now) i ≡ v }
+{
+    let (lo, hi) = xs.reach(b)?;
+    if lo == hi { Some(i64::wrap(lo)) } else { None }
+}
+
+/// The groups of an ascending column: where each starts, then the length, and the value of each. None where a row lies below
+/// the one before it. A block of one value costs one comparison.
+pub fn groups(ks: &Stored) -> Option<(Vec<usize>, Vec<i64>)>
+    ensures { (at : List ℕ × List ℤ) → result ≡ Some at → specs.Groups ks.now at.1 at.0 }
+{
+    let xs = ks.blocks();
+    let mut room = Scr::<i64>::new();
+    let buf = room.uninit(xs.g.blk());
+    let mut at = Vec::new();
+    let mut vals = Vec::new();
+    let mut b = 0;
+    while b < xs.g.nblk() {
+        let lo = xs.g.span(b).0;
+        if let Some(v) = level(&xs, b) {
+            if !next(&mut at, &mut vals, lo, v) {
+                return None;
+            }
+        } else if !each(&mut at, &mut vals, lo, xs.view(b, buf)) {
+            return None;
+        }
+        b += 1;
+    }
+    at.push(ks.len());
+    Some((at, vals))
+}
+
+/// Row `i` with the key `v` after the rows before it. False where `v` lies below them.
+#[inline(always)]
+fn next(at: &mut Vec<usize>, vals: &mut Vec<i64>, i: usize, v: i64) -> bool
+    requires { length at.old ≡ length vals.old }
+    ensures same { length at.new ≡ length vals.new }
+    ensures more {
+        result ≡ true → (ks : List ℤ) (n : ℕ) → i < n → ((p : ℕ) → i ≤ p → p < n → specs.num ks p ≡ v)
+          → specs.Levels ks vals.old at.old i → specs.Levels ks vals.new at.new n
+    }
+{
+    if vals.len() > 0 {
+        let last = vals[vals.len() - 1];
+        if v <= last {
+            return v == last;
+        }
+    }
+    at.push(i);
+    vals.push(v);
+    true
+}
+
+/// The first place from `i` on whose row isn't `v`. The rows of a long group are compared four at a time.
+#[inline(always)]
+fn past(xs: &[i64], v: i64, i: usize) -> usize
+    requires { i ≤ length xs.now }
+    ensures { (i ≤ result) × (result ≤ length xs.now) × ((p : ℕ) → i ≤ p → p < result → specs.num xs.now p ≡ v) }
+{
+    let mut i = i;
+    if i < xs.len() && xs[i] != v {
+        return i;
+    }
+    let vs = i64x4::splat(v);
+    while i + 4 <= xs.len() && i64x4::from_array(copy_chunk_at(xs, i)).simd_eq(vs).all() {
+        i += 4;
+    }
+    while i < xs.len() && xs[i] == v {
+        i += 1;
+    }
+    i
+}
+
+/// The rows `xs`, which start at `lo`, after the rows before them.
+fn each(at: &mut Vec<usize>, vals: &mut Vec<i64>, lo: usize, xs: &[i64]) -> bool
+    requires same { length at.old ≡ length vals.old }
+    requires room { lo + length xs.now < 18446744073709551616 }
+    ensures same { length at.new ≡ length vals.new }
+    ensures more {
+        result ≡ true → (ks : List ℤ) → ((j : ℕ) → j < length xs.now → specs.num ks (lo + j) ≡ specs.num xs.now j)
+          → specs.Levels ks vals.old at.old lo → specs.Levels ks vals.new at.new (lo + length xs.now)
+    }
+{
+    let mut i = 0;
+    while i < xs.len() {
+        let v = xs[i];
+        if !next(at, vals, lo + i, v) {
+            return false;
+        }
+        i = past(xs, v, i + 1);
+    }
+    true
+}
+
 fn copied(out: &mut Vec<usize>, xs: &[usize], lo: usize, hi: usize)
     requires { hi ≤ length xs.now }
     ensures { out.new ≡ out.old ++ specs.range (λ k. get_or xs.now k 0) lo (hi - lo) }
@@ -66,42 +173,117 @@ fn copied(out: &mut Vec<usize>, xs: &[usize], lo: usize, hi: usize)
     }
 }
 
-fn rows(order: &[usize], st: &[usize], least: i64, most: i64, xs: &[i64]) -> (Vec<usize>, Vec<usize>)
-    requires { (ks : List ℤ) × specs.Table ks order.now st.now least most }
+/// Adds the places that `order` has from `lo` to `hi`.
+fn taken(out: &mut Places, order: &Places, lo: usize, hi: usize)
+    requires { (lo ≤ hi) × (hi ≤ length order.now) }
+    ensures { out.new ≡ out.old ++ specs.range (λ k. get_or order.now k 0) lo (hi - lo) }
+{
+    match order {
+        Places::Span(from, _to) => out.add(*from + lo, *from + hi),
+        Places::Each(ix) => match out {
+            Places::Span(a, b) => {
+                let mut all = Vec::new();
+                extend(&mut all, *a, *b);
+                copied(&mut all, ix, lo, hi);
+                *out = Places::Each(all);
+            }
+            Places::Each(all) => copied(all, ix, lo, hi),
+        },
+    }
+}
+
+fn rows(order: &Places, at: &[usize], st: &[usize], least: i64, most: i64, xs: &[i64]) -> (Vec<usize>, Places)
+    requires { (ks : List ℤ) × specs.Table ks order.now at.now st.now least most }
     ensures {
-        (ks : List ℤ) → specs.Table ks order.now st.now least most → specs.Looked ks xs.now result.0 result.1 (length xs.now)
+        (ks : List ℤ) → specs.Table ks order.now at.now st.now least most → specs.Looked ks xs.now result.0 result.1 (length xs.now)
     }
 {
     let mut ends = Vec::with_capacity(xs.len() + 1);
-    let mut out = Vec::new();
+    let mut out = Places::Span(0, 0);
     ends.push(0);
     let mut i = 0;
     while i < xs.len() {
         let (a, b) = place(st, least, most, xs[i]);
-        copied(&mut out, order, a, b);
+        taken(&mut out, order, at[a], at[b]);
         ends.push(out.len());
         i += 1;
     }
     (ends, out)
 }
 
-/// For each key of `xs`, the rows of `ks` that have it, in order. None where the keys of `ks` lie too far apart.
-pub fn look(ks: &[i64], xs: &[i64]) -> Option<(Vec<usize>, Vec<usize>)>
-    ensures { (at : List ℕ × List ℕ) → result ≡ Some at → specs.Looked ks.now xs.now at.0 at.1 (length xs.now) }
+/// The rows in the table of the places below `n`, each of which is its own key.
+fn among(n: usize, xs: &Nums) -> (Runs, Places)
+    requires { (n < 9223372036854775808) × (length xs.now < 9223372036854775808) }
+    ensures { specs.Looked (specs.positions n) xs.now result.0 result.1 (length xs.now) }
 {
-    if ks.len() == 0 {
-        return Some((vec![0; xs.len() + 1], Vec::new()));
+    if let Nums::Stored(Stored::Pos(m)) = xs {
+        if *m <= n {
+            return (steps(*m), Places::Span(0, *m));
+        }
     }
-    let (least, most) = bounds(ks);
+    let xs = xs.whole();
+    let mut ends = Vec::with_capacity(xs.len() + 1);
+    let mut out = Places::Span(0, 0);
+    ends.push(0);
+    let mut i = 0;
+    while i < xs.len() {
+        let v = xs[i];
+        if v >= 0 && (v as usize) < n {
+            out.add(v as usize, v as usize + 1);
+        }
+        ends.push(out.len());
+        i += 1;
+    }
+    (Runs::of(ends), out)
+}
+
+/// The starts are cheaper than a search while they are about as many as the rows.
+fn near(least: i64, most: i64, rows: usize) -> bool
+    ensures { result ≡ true → magnitude (most -ℤ least) ≤ 1099511627776 }
+{
     let span = most.abs_diff(least);
-    // The starts are cheaper than a search while they are about as many as the rows.
-    if span > 1 << 40 || (span > 1024 && span / 4 > ks.len() as u64 + xs.len() as u64) {
+    span <= 1 << 40 && (span <= 1024 || span / 4 <= rows as u64)
+}
+
+/// The order of the rows by key, and the groups of the keys in that order. None where the keys lie too far apart for `rows`.
+fn sorted(ks: &Stored, rows: usize) -> Option<(Places, Vec<usize>, Vec<i64>)>
+    requires { 0 < length ks.now }
+    ensures { (t : List ℕ × List ℕ × List ℤ) → result ≡ Some t → specs.Sorted ks.now t.2 t.0 t.1 }
+{
+    if let Some((at, vals)) = groups(ks) {
+        return Some((Places::Span(0, ks.len()), at, vals));
+    }
+    let ks = ks.whole();
+    let (least, most) = bounds(&ks);
+    if !near(least, most, rows) {
         return None;
     }
     let mut order = vec![0; ks.len()];
-    grade(ks, &mut order);
+    grade(&ks, &mut order);
     let mut keys = vec![0; ks.len()];
-    dense(&order, ks, &mut keys);
-    let st = starts(&keys, least, span as usize);
-    Some(rows(&order, &st, least, most, xs))
+    dense(&order, &ks, &mut keys);
+    let (at, vals) = groups(&Stored::Dense(Arc::new(keys)))?;
+    Some((Places::Each(order), at, vals))
+}
+
+/// For each key of `xs`, the rows of `ks` that have it, in order. None where the keys of `ks` lie too far apart.
+pub fn look(ks: &Nums, xs: &Nums) -> Option<(Runs, Places)>
+    requires { length ks.now + length xs.now < 9223372036854775808 }
+    ensures { (at : List ℕ × List ℕ) → result ≡ Some at → specs.Looked ks.now xs.now at.0 at.1 (length xs.now) }
+{
+    if let Nums::Stored(Stored::Pos(n)) = ks {
+        return Some(among(*n, xs));
+    }
+    if ks.len() == 0 {
+        return Some((Runs::of(vec![0; xs.len() + 1]), Places::Span(0, 0)));
+    }
+    let all = ks.len() + xs.len();
+    let (order, at, vals) = sorted(&ks.stored(), all)?;
+    let (least, most) = (vals[0], vals[vals.len() - 1]);
+    if !near(least, most, all) {
+        return None;
+    }
+    let st = starts(&vals, least, most.abs_diff(least) as usize);
+    let (ends, out) = rows(&order, &at, &st, least, most, &xs.whole());
+    Some((Runs::of(ends), out))
 }

@@ -1,5 +1,22 @@
 -- What `gather` reads: the index rows as words, and the blocks of the source that a block of them lies in.
 
+from Rattle.relk.specs.Cols use Col, span, word
+from Rattle.relk.types use gather-Pack, W2, W4, W5, W8
+from native.List use get_or, length
+from std.List use List
+from std.Option use Option, some
+from Rattle.relk.specs.Cocops use Flat
+from Rattle.relk.specs.Cols use ceil
+from Rattle.relk.types use gather-Frame, coc-Coc
+from RattleGenerated.Prelude use ⊤
+from Rattle.relk.specs.Cols use nulAt
+from Rattle.relk.specs.Cols use nul as nulRow
+from Rattle.relk.specs.Enc use Stored, bitIn, words
+from Rattle.relk.specs.Enc use Kept
+from std.Logic use ◌≢◌
+from std.Bool use cond, ◌&&◌
+from native.Bool use ltb
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.core.specs.Numbers.Int use signed, unsigned
 from Rattle.relk.specs.Blocks use vals, wordIn
@@ -8,11 +25,18 @@ from Rattle.relk.specs.Column use nth
 from Rattle.relk.specs.Of use of
 from Rattle.relk.types use Dense, For, Pos, blocks-Blocks
 from RattleIntegers.Integer use pos, ℤ
-from std.Bool use true
+from std.Bool use false, true, Bool
 from std.Path use ◌≡◌
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from native.List use drop, take
+from Prim.Native.Nat use bit_and
 
 abbrev pub rowWord : blocks-Blocks ℤ → ℕ → ℕ
 rowWord ix k = unsigned 64 (nth (pos 0) (vals (λ v. signed 64 (v % 2 ^ 64)) ix) k)
+
+-- The first m indices are below n.
+abbrev pub RowsBelow : blocks-Blocks ℤ → (n m : ℕ) → Type 0
+RowsBelow ix n m = (j : ℕ) → j < m → rowWord ix j < n
 
 -- Blocks p0 to p1 of the source, of 2 ^ lg, hold every element below n that block b of the index names. It rests on the
 -- writer's `maxv`, so it says so.
@@ -23,3 +47,77 @@ Covers ix n lg b p0 p1 = elim ix.src [
       → (i : ℕ) → i < ix.g.n → i / 2 ^ ix.g.lg ≡ b → wordIn ix.src i < n
       → (p0 * 2 ^ lg ≤ wordIn ix.src i) × (wordIn ix.src i < p1 * 2 ^ lg)
   | Pos ↦ ⊥ ]
+
+-- Element i of a column less `base`, wrapping; 0 past the rows.
+abbrev pub residue : Col → (base i : ℕ) → ℕ
+residue c base i = cond (ltb i c.n) ((word c i + 2 ^ 64 - base) % 2 ^ 64) 0
+
+-- Byte o of a line of a 5-byte pack that holds `xs`.
+abbrev pub lineByte : List ℕ → ℕ → ℕ
+lineByte xs o = cond (ltb o (5 * length xs)) ((get_or xs (o / 5) 0 / 256 ^ (o % 5)) % 256) 0
+
+abbrev pub lineOf : List ℕ → List ℕ
+lineOf xs = span (lineByte xs) 0 64
+
+-- Byte i of a 5-byte pack: a block is 86 lines of 64 bytes, a line 12 fields of 5 bytes and 4 zeros.
+abbrev pub byte5 : Col → (base i : ℕ) → ℕ
+byte5 c base i = cond (ltb (i % 5504 % 64) 60 && ltb (i % 5504 / 64 * 12 + i % 5504 % 64 / 5) 1024)
+    ((residue c base (i / 5504 * 1024 + (i % 5504 / 64 * 12 + i % 5504 % 64 / 5)) / 256 ^ (i % 5504 % 64 % 5)) % 256) 0
+
+-- Every element is within `bits` bits above `base`.
+abbrev pub Near : Col → (base bits : ℕ) → Type 0
+Near c base bits = (i : ℕ) → i < c.n → (word c i + 2 ^ 64 - base) % 2 ^ 64 < 2 ^ bits
+
+-- What a frame's pack holds: each element's residual in its slot.
+abbrev pub FramePacked : Col → (base : ℕ) → gather-Pack → Type 0
+FramePacked c base (W2 v) = v ≡ span (residue c base) 0 (c.nblk * 1024)
+FramePacked c base (W4 v) = v ≡ span (residue c base) 0 (c.nblk * 1024)
+FramePacked c base (W5 v) = (v ≡ span (byte5 c base) 0 (c.nblk * 5504)) × (c.nblk ≤ 780335) × Near c base 40
+FramePacked c base (W8 v) = v ≡ span (residue c base) 0 (c.nblk * 1024)
+
+-- A whole-byte pack read at row i: the residual there over `base`, 0 past the pack.
+abbrev pub stored : (base : ℕ) (d : List ℕ) (i : ℕ) → ℕ
+stored base d i = cond (ltb i (length d)) ((base + get_or d i 0) % 2 ^ 64) 0
+
+-- Where the 5-byte field of row i of a pack begins.
+abbrev pub fieldAt : ℕ → ℕ
+fieldAt i = i / 1024 * 5504 + i % 1024 * 5 + i % 1024 / 12 * 4
+
+-- What `wide` reads at byte offset o: the low 5 of the 8 bytes there, over `base`; no bytes read as 0.
+abbrev pub wideAt : (base : ℕ) (d : List ℕ) (o : ℕ) → ℕ
+wideAt base d o = (base + cond (ltb (o + 7) (length d)) (of_little_endian (take 8 (drop o d))) 0 % 2 ^ 40) % 2 ^ 64
+
+-- A decoded scratch read at offset i under its length's mask.
+abbrev pub localWord : List ℤ → ℕ → ℕ
+localWord d i = unsigned 64 (get_or d (bit_and i (length d - 1)) (pos 0))
+
+-- The source's element at each index row; a row past the source is refused, so its value here is read by nobody.
+abbrev pub takenRows : Col → blocks-Blocks ℤ → List ℤ
+takenRows c ix = span (λ k. signed 64 (word c (rowWord ix k))) 0 ix.g.n
+
+-- What a gather's producer takes from metadata that `attach` doesn't check, and what its frame holds.
+-- A `For` index's blocks have the ends their metadata say.
+abbrev pub IndexEnds : blocks-Blocks ℤ → Type 0
+IndexEnds ix = (b : ℕ) → b < ceil ix.g.n ix.g.lg → elim ix.src [ Dense _ ↦ ⊤ | For c ↦ Ends true (of c) b | Pos ↦ ⊤ ]
+
+-- What a moved block keeps of its metadata (`Moved`); `attach` checks neither.
+abbrev pub KeptBlocks : coc-Coc → Type 0
+KeptBlocks e = (pb : ℕ) → pb < e.meta.nblk → nulAt (of e) pb ≡ false → Kept false (of e) pb
+
+abbrev pub Takes : blocks-Blocks ℤ → coc-Coc → (sw : ℕ) → Option gather-Frame → Type 0
+Takes ix e sw d =
+    IndexEnds ix
+      × (sw ≢ 255 → Flat (of e) sw × (e.meta.n * sw < 2 ^ 64))
+      × ((f : gather-Frame) → d ≡ some f → FramePacked (of e) f.base f.pack × (e.meta.lg ≡ 10))
+      × KeptBlocks e
+
+-- Row k of the index names a null element of e, whose null bits are en.
+abbrev pub nulTaken : (en : List ℕ) (n w : ℕ) → Bool
+nulTaken en n w = ltb w n && bitIn en w
+
+-- The column c is `words`' answer: every index is below e's length, and c stores the elements they name, a null's bit set.
+abbrev pub GatherOf : blocks-Blocks ℤ → Col → Col → Type 0
+GatherOf ix e c =
+    RowsBelow ix e.n ix.g.n
+      × ((nul : List ℕ) × Stored false (2 ^ 63) nul (words (λ x. x) (takenRows e ix)) c
+        × ((k : ℕ) → k < ix.g.n → bitIn nul k ≡ nulRow e (rowWord ix k)))

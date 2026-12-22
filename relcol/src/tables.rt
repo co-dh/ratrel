@@ -1,7 +1,8 @@
 //! The tables of relations as columns: from a value, and from the table of a part.
-use crate::col::{append, copy, gather, size, Col};
+use crate::col::{append, copy, gather, size, take, Col};
 use crate::keys::keys;
-use crate::runs::owners;
+use crate::nums::{Nums, Stored};
+use crate::runs::{is_steps, owners, Runs};
 use crate::sets::sets;
 use rel::{Obj, Rest, Value};
 ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
@@ -21,7 +22,7 @@ pub fn single(v: &Value) -> Option<Col>
 {
     match v {
         Value::One => Some(Col::One(1)),
-        Value::Int(k) => Some(Col::Long(vec![*k])),
+        Value::Int(k) => Some(Col::Long(Nums::of(vec![*k]))),
         Value::Pair(a, b) => {
             let x = single(a)?;
             let y = single(b)?;
@@ -105,10 +106,11 @@ fn every(a: &Obj, c: &Col) -> bool
     requires { specs.Fine c.now }
     ensures { result ≡ true → specs.Has a.now c.now }
 {
+    let whole = settled(c);
     let n = size(c);
     let mut i = 0;
     while i < n {
-        if !rel::has(a, &row(c, i)) {
+        if !rel::has(a, &row(&whole, i)) {
             return false;
         }
         i += 1;
@@ -123,7 +125,10 @@ fn has(a: &Obj, c: &Col) -> bool
 {
     match (a, c) {
         (Obj::One, Col::One(_)) => true,
-        (Obj::Long, Col::Long(_xs)) => true,
+        (Obj::Long, Col::Long(xs)) => {
+            xs.fits();
+            true
+        }
         (Obj::Prod(a, b), Col::Pair(x, y)) => has(a, x) && has(b, y),
         _ => every(a, c),
     }
@@ -139,20 +144,7 @@ fn set(a: &Col) -> Option<Col>
     ends.push(0);
     ends.push(size(a));
     let (_, out) = sets(&ends, &ks)?;
-    Some(gather(a, &out))
-}
-
-fn numbers(n: usize) -> Vec<i64>
-    requires { n < 4611686018427387904 }
-    ensures { (length result ≡ n) × ((i : ℕ) → i < n → (specs.num result i ≡ pos i) × (fits (pos i) ≡ true)) }
-{
-    let mut out = Vec::with_capacity(n);
-    let mut i = 0;
-    while i < n {
-        out.push(i as i64);
-        i += 1;
-    }
-    out
+    Some(take(a, out))
 }
 
 /// The table read from right to left.
@@ -199,7 +191,7 @@ pub fn graded(a: &Obj, table: Col) -> Option<Col>
             let g = set(&x)?;
             let n = size(&g);
             if n < 4611686018427387904 {
-                return Some(Col::Pair(Box::new(Col::Long(numbers(n))), Box::new(g)));
+                return Some(Col::Pair(Box::new(Col::Long(Nums::Stored(Stored::Pos(n)))), Box::new(g)));
             }
         }
     }
@@ -207,29 +199,48 @@ pub fn graded(a: &Obj, table: Col) -> Option<Col>
 }
 
 /// Each left end with the images of its right end, which `ends` and `ys` hold.
-pub fn onward(a: &Col, ends: &[usize], ys: Col) -> Col
+pub fn onward(a: &Col, ends: &Runs, ys: Col) -> Col
     requires { specs.Fine a.now × specs.Shaped (specs.size a.now) ends.now ys }
     ensures {
         (o : Option (List Val)) (f : Val → Option (List Val)) (b : specs.Col) → specs.Tables o (specs.pair a.now b) → specs.Answers f b ends.now ys
           → specs.Tables (follow o (each (raw.onward f))) result
     }
 {
-    let own = owners(ends);
+    if is_steps(ends) {
+        return Col::Pair(Box::new(copy(a)), Box::new(ys));
+    }
+    let own = owners(&ends.whole());
     Col::Pair(Box::new(gather(a, &own)), Box::new(ys))
 }
 
 /// Each left end with its right end and an image of the left end.
-pub fn beside(a: &Col, b: &Col, ends: &[usize], ys: Col) -> Col
+pub fn beside(a: &Col, b: &Col, ends: &Runs, ys: Col) -> Col
     requires { specs.Fine a.now × specs.Fine b.now × (specs.size b.now ≡ specs.size a.now) × specs.Shaped (specs.size a.now) ends.now ys }
     ensures {
         (o : Option (List Val)) (f : Val → Option (List Val)) → specs.Tables o (specs.pair a.now b.now) → specs.Answers f a.now ends.now ys
           → specs.Tables (follow o (each (raw.beside f))) result
     }
 {
-    let own = owners(ends);
+    if is_steps(ends) {
+        return Col::Pair(Box::new(copy(a)), Box::new(Col::Pair(Box::new(copy(b)), Box::new(ys))));
+    }
+    let own = owners(&ends.whole());
     let left = gather(a, &own);
     let right = gather(b, &own);
     Col::Pair(Box::new(left), Box::new(Col::Pair(Box::new(right), Box::new(ys))))
+}
+
+/// The same column with its numbers and ends in memory, so that `row` takes the same time at each row.
+fn settled(c: &Col) -> Col
+    ensures { result ≡ c.now }
+{
+    match c {
+        Col::Long(xs) => Col::Long(Nums::Stored(Stored::Dense(xs.whole()))),
+        Col::Pair(a, b) => Col::Pair(Box::new(settled(a)), Box::new(settled(b))),
+        Col::List(ends, c) => Col::List(Runs::Ends(ends.whole()), Box::new(settled(c))),
+        Col::Mixed(side, ix, a, b) => Col::Mixed(side.to_vec(), ix.to_vec(), Box::new(settled(a)), Box::new(settled(b))),
+        _ => copy(c),
+    }
 }
 
 /// The value of a row.
@@ -239,9 +250,10 @@ fn row(c: &Col, i: usize) -> Value
 {
     match c {
         Col::One(_) => Value::One,
-        Col::Long(xs) => Value::Int(xs[i]),
+        Col::Long(xs) => Value::Int(xs.get(i)),
         Col::Pair(a, b) => rel::pair(row(a, i), row(b, i)),
         Col::List(ends, c) => {
+            let ends = ends.whole();
             let hi = ends[i + 1];
             let lo = ends[i];
             let mut list = Value::Nil;
@@ -265,11 +277,12 @@ pub fn rows(c: &Col) -> Vec<Value>
     requires { specs.Fine c.now }
     ensures { result ≡ specs.range (specs.at c.now) 0 (specs.size c.now) }
 {
+    let whole = settled(c);
     let n = size(c);
     let mut out = Vec::with_capacity(n);
     let mut i = 0;
     while i < n {
-        out.push(row(c, i));
+        out.push(row(&whole, i));
         i += 1;
     }
     out

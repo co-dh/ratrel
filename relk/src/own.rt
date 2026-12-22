@@ -1,0 +1,748 @@
+//! qlean's own column file (own.rs), without the Lean objects: the header and its checks, the temp-file-and-rename
+//! replace, and the reading of the parts.
+//!
+//! The file: bytes 0..8 `qleancol`; byte 8 the format version; byte 9 the q type code of the elements; byte 10 the
+//! constructor kind (2 foR, 5 a side of `1`, its count and no part); byte 11 the part count; bytes 12..16 zero; bytes
+//! 16..24 the u64 element count; then 16 bytes a part (u64 offset, u64 length), each part after zeros up to an offset that
+//! is a multiple of 8 and leaves `OWN_ROOM` zero bytes before it; then `OWN_ROOM` zero bytes. The parts are the foR's
+//! metadata and pack: base, maxv, off and bsum of 8 bytes a block, sumnul, sumn and lg, a width byte a block, the step.
+//!
+//! The crate maps the file; here it is read whole and the parts are copied into typed vectors. So the registry of mapped
+//! columns, `source` and the copy of an unchanged column have no counterpart.
+
+use crate::coc::{Coc, ViewErr, view, NUL_FLAG, WIDTH_MASK};
+use crate::pod::{Elt, zeros};
+use crate::pool::{run_map, Fill, COST_ARITH};
+use crate::sink::Enc;
+use crate::{DEFAULT_LG, MAX_LG, MIN_LG};
+use std::io;
+
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from native.List use length };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from RattleIntegers.Integer use ◌+ℤ◌ };
+ghost { from RattleIntegers.Integer use ◌≤ℤ◌ };
+ghost { from Prim.Native.Nat use ◌^◌ };
+ghost { from native.List use get_or };
+ghost { from native.List use take };
+ghost { from Prim.Native.Nat use ◌/◌ };
+ghost { from std.List use List };
+
+pub const OWN_MAXPARTS: usize = 3;
+pub const OWN_ROOM: u64 = 32;
+pub const OWN_HEAD: usize = 24;
+pub const OWN_VERSION: u8 = 10;
+pub const OWN_OLDEST: u8 = 10;
+/// The constructor index of `u1`, whose values are 0 and 1.
+const QT_U1: u8 = 0;
+/// That of `long`, the one element relcol stores, and its q type code.
+const QT_LONG: u8 = 4;
+const LONG_CODE: u8 = 7;
+
+/// The part count of `kind`, None when `kind` is no kind: the one test the writer and the reader make of it.
+pub fn nparts(kind: u8) -> Option<usize>
+    ensures few { (np : _) → result ≡ Some np → (np ≤ 2) × (kind ≡ 2 → np ≡ 2) }
+{
+    match kind {
+        2 => Some(2),
+        5 => Some(0),
+        _ => None,
+    }
+}
+
+/// Why a column write or read failed: each variant names what is wrong and where.
+#[derive(Debug, Drop)]
+pub enum Fail {
+    /// The operating system refused the file.
+    Os(io::Error),
+    Room { what: &'static str, n: usize },
+    /// A file shorter than the 24-byte header.
+    Short { size: usize },
+    /// Byte 0 is not `qleancol`.
+    Magic,
+    /// Byte 8: a format version this reader does not read.
+    Version { found: u8 },
+    /// Byte 10: no constructor kind with this part count (`2:2` or `5:0`).
+    Kinds { kind: u8, np: usize },
+    /// A part table ending past the file.
+    PartTable { end: usize, size: usize },
+    /// A data offset that is no multiple of 8.
+    Align { part: usize, off: u64 },
+    /// Fewer than 32 reserved bytes before a part.
+    Reserved { part: usize, end: u64, off: u64 },
+    /// A part ending past the file.
+    Outside { part: usize, off: u64, len: u64, size: usize },
+    /// Metadata that is not 33 bytes a block and a 32-byte trailer.
+    Meta { len: usize },
+    Lg { found: u64 },
+    Blocks { n: u64, nblk: usize, lg: u64 },
+    Step { found: u64 },
+    Width { block: usize, width: u8 },
+    /// A block's residuals outside the pack or at an offset that is no multiple of 8.
+    Pack { block: usize, need: u64, off: u64, pack: usize },
+    /// Byte 9: a type of no fixed width, which the format holds no column of.
+    Type { code: u8 },
+    Code { want: u8, found: u8 },
+    Kind { found: u8 },
+    /// Not the writer's layout: a block grid or a pack length other than that of `n` elements.
+    Layout { n: u64, meta: usize, pack: usize },
+    U1Step { found: u64 },
+    U1Block { block: usize, base: i64, width: u8 },
+    /// A block flagged as holding a null, with none below `n`.
+    NoNull { block: usize },
+    /// A block flagged in a column of no null.
+    Flagged { block: usize },
+    Sumn { want: u64, found: u64 },
+    Sumnul { want: i64, found: i64 },
+    /// A block whose rows are not what its `base` and `maxv` say, or wrap (`specs.Ends`, `specs.Unwrapped`).
+    WrongEnds { column: String, block: usize },
+    /// More bytes than an offset holds.
+    Big { len: usize },
+}
+
+/// `qlean_own_write` without the file: the header into `head` and each part's 8-aligned offset after `OWN_ROOM` into
+/// `off`; answers the header length.
+pub fn write_head(code: u8, kind: u8, count: u64, len: &[usize], head: &mut [u8], off: &mut [usize]) -> Result<usize, Fail>
+    requires room { 72 ≤ length head.old }
+    requires slots { length len.now ≤ length off.old }
+    ensures hdr {
+        (hl : ℕ) → result ≡ Ok hl
+          → (hl ≡ 24 + 16 * length len.now) × (length len.now ≤ 2) × (length head.new ≡ length head.old) × (length off.new ≡ length off.old)
+    }
+{
+    let np = len.len();
+    if nparts(kind) != Some(np) {
+        return Err(Fail::Kinds { kind, np });
+    }
+    b'q'.store(head, 0);
+    b'l'.store(head, 1);
+    b'e'.store(head, 2);
+    b'a'.store(head, 3);
+    b'n'.store(head, 4);
+    b'c'.store(head, 5);
+    b'o'.store(head, 6);
+    b'l'.store(head, 7);
+    OWN_VERSION.store(head, 8);
+    code.store(head, 9);
+    kind.store(head, 10);
+    (np as u8).store(head, 11);
+    0u32.store(head, 12);
+    count.store(head, 16);
+    let mut at = OWN_HEAD + 16 * np;
+    for k in 0..np {
+        let l = len[k];
+        if l > usize::MAX / 4 {
+            return Err(Fail::Big { len: l });
+        }
+        let o = (at + OWN_ROOM as usize + 7) / 8 * 8;
+        let t = OWN_HEAD + 16 * k;
+        (o as u64).store(head, t);
+        (l as u64).store(head, t + 8);
+        off[k] = o;
+        at = o + l;
+    }
+    Ok(OWN_HEAD + 16 * np)
+}
+
+/// The header's fields: the count and each part's place.
+#[derive(Clone, Copy)]
+pub struct OwnHead {
+    pub n: u64,
+    pub np: usize,
+    pub off: [usize; 3],
+    pub len: [usize; 3],
+    pub code: u8,
+    pub kind: u8,
+}
+
+/// `m` = the whole file, at least `OWN_HEAD` bytes.
+pub fn head(m: &[u8]) -> Result<OwnHead, Fail>
+    ensures parts {
+        (h : types.own-OwnHead) → result ≡ Ok h
+          → (h.np ≤ 2) × (h.kind ≡ 2 → h.np ≡ 2) × (length h.off ≡ 3) × (length h.len ≡ 3)
+              × ((k : ℕ) → k < h.np → specs.Held (length m.now) (get_or h.off k 0) (get_or h.len k 0))
+    }
+{
+    let size = m.len();
+    if size < OWN_HEAD {
+        return Err(Fail::Short { size });
+    }
+    if m[0] != b'q' || m[1] != b'l' || m[2] != b'e' || m[3] != b'a' || m[4] != b'n' || m[5] != b'c' || m[6] != b'o' || m[7] != b'l' {
+        return Err(Fail::Magic);
+    }
+    if m[8] < OWN_OLDEST || m[8] > OWN_VERSION {
+        return Err(Fail::Version { found: m[8] });
+    }
+    let kind = m[10];
+    let np = m[11] as usize;
+    if nparts(kind) != Some(np) {
+        return Err(Fail::Kinds { kind, np });
+    }
+    let hdr = OWN_HEAD + 16 * np;
+    if hdr > size {
+        return Err(Fail::PartTable { end: hdr, size });
+    }
+    let mut h = OwnHead { n: u64::load(m, 16), np, off: [0; 3], len: [0; 3], code: m[9], kind };
+    let mut end = hdr as u64;
+    for k in 0..np {
+        let at = OWN_HEAD + 16 * k;
+        let off = u64::load(m, at);
+        let l = u64::load(m, at + 8);
+        if off % 8 != 0 {
+            return Err(Fail::Align { part: k, off });
+        }
+        if off < end || off - end < OWN_ROOM {
+            return Err(Fail::Reserved { part: k, end, off });
+        }
+        if off > size as u64 || l > size as u64 - off {
+            return Err(Fail::Outside { part: k, off, len: l, size });
+        }
+        h.off[k] = off as usize;
+        h.len[k] = l as usize;
+        end = off + l;
+    }
+    Ok(h)
+}
+
+/// What a kernel trusts about the parts and the file could have wrong. Residuals and the cached `maxv` and `bsum` cannot
+/// make a read leave its part, so they are not checked.
+pub fn check(kind: u8, n: u64, meta: &[u8], pack: &[u8]) -> Result<(), Fail>
+    ensures sound { (u : Unit) → result ≡ Ok u → kind ≡ 2 → specs.Sound meta.now }
+{
+    if kind == 2 {
+        check_coc(n, meta, pack)?;
+    }
+    Ok(())
+}
+
+/// `check`'s Frame of Reference kind: the metadata part and the pack.
+pub fn check_coc(n: u64, m: &[u8], pk: &[u8]) -> Result<(), Fail>
+    ensures sound { (u : Unit) → result ≡ Ok u → specs.Sound m.now }
+{
+    let nblk = m.len() / 33;
+    if m.len() < 32 || m.len() - 32 != 33 * nblk {
+        return Err(Fail::Meta { len: m.len() });
+    }
+    let lg = u64::load(m, 32 * nblk + 16);
+    if lg < MIN_LG as u64 || lg > MAX_LG as u64 {
+        return Err(Fail::Lg { found: lg });
+    }
+    let blk = 1u64 << lg;
+    if n / blk + (n % blk != 0) as u64 > nblk as u64 {
+        return Err(Fail::Blocks { n, nblk, lg });
+    }
+    let step = u64::load(m, 33 * nblk + 24);
+    if step == 0 || step >= 1 << 63 {
+        return Err(Fail::Step { found: step });
+    }
+    let plen = pk.len() as u64;
+    for b in 0..nblk {
+        let width = m[32 * nblk + 24 + b] & WIDTH_MASK;
+        let off = u64::load(m, 16 * nblk + 8 * b);
+        if width > 64 {
+            return Err(Fail::Width { block: b, width });
+        }
+        let need = blk * width as u64 / 8;
+        if off % 8 != 0 || off > plen || need > plen - off {
+            return Err(Fail::Pack { block: b, need, off, pack: pk.len() });
+        }
+    }
+    Ok(())
+}
+
+/// Bytes an element of the atom type at constructor index `t`, None for a type of no fixed width (scan.rs).
+pub fn qtype_width(t: u8) -> Option<usize> {
+    match t { 0 | 1 | 7 | 8 => Some(1), 2 => Some(2), 3 | 5 | 10 => Some(4), 4 | 6 | 9 | 11 => Some(8), _ => None }
+}
+
+/// The q type code byte 9 of a column file holds, at the atom type's constructor index `t`.
+pub fn qtype_code(t: u8) -> Option<u8> {
+    match t {
+        0 => Some(1),
+        1 => Some(4),
+        2 => Some(5),
+        3 => Some(6),
+        4 => Some(7),
+        5 => Some(8),
+        6 => Some(9),
+        7 => Some(10),
+        8 => Some(3),
+        9 => Some(11),
+        10 => Some(14),
+        11 => Some(12),
+        12 => Some(0),
+        _ => None,
+    }
+}
+
+/// The constructor index whose `qtype_code` is `c`, None for a code of no atom.
+pub fn qtype_of_code(c: u8) -> Option<u8> {
+    for t in 0..13u8 {
+        if qtype_code(t) == Some(c) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// A column read from a file, which owns its parts.
+#[derive(Drop)]
+pub struct Mapped {
+    pub n: usize,
+    pub lg: u32,
+    pub step: u64,
+    pub base: Vec<i64>,
+    pub maxv: Vec<i64>,
+    pub off: Vec<u64>,
+    pub bsum: Vec<i64>,
+    pub width: Vec<u8>,
+    pub pack: Vec<u8>,
+}
+
+impl Mapped {
+    /// The column as every kernel takes it.
+    pub fn coc<'a>(&'a self) -> Result<Coc<'a>, ViewErr>
+        ensures blocks { (v : types.coc-Coc) → result ≡ Ok v → v.meta.mblk ≡ length self.now.base }
+        ensures made {
+            (v : types.coc-Coc) → result ≡ Ok v
+              → let rows = min self.now.n (length self.now.base * 2 ^ self.now.lg) in
+                specs.of v
+                  ≡ specs.col self.now.base self.now.maxv self.now.off self.now.bsum self.now.width self.now.step self.now.lg
+                      rows (specs.ceil rows self.now.lg) (length self.now.base) self.now.pack
+        }
+    {
+        view(
+            self.base.as_slice(), self.maxv.as_slice(), self.off.as_slice(), self.bsum.as_slice(), self.width.as_slice(),
+            self.step, self.lg, self.pack.as_slice(), self.n,
+        )
+    }
+}
+
+/// The `n` numbers of 8 bytes, or 1, from `m[at]` on.
+fn words<T: Elt>(m: &[u8], at: usize, n: usize) -> Result<Vec<T>, Fail>
+    requires held { specs.Held (length m.now) at (T-Elt.W * n) }
+    ensures read { (v : List T) → result ≡ Ok v → v ≡ specs.elements T-Elt.elt T-Elt.W m.now at n }
+{
+    let mut v = match zeros::<T>("own", "a column read from a file", n) {
+        Ok(v) => v,
+        Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
+    };
+    for i in 0..n {
+        v[i] = T::load(m, at + T::W * i);
+    }
+    Ok(v)
+}
+
+/// What the atom type `t` adds to `check`: a type with a width, its code, kind 2, the writer's layout, every value of a
+/// `u1` column below 2, a null row below `n` in each flagged block, no flagged block where `nul` is false, and the
+/// trailer's `sumn` and `sumnul`. `bsum` and `maxv` stay writer-trusted.
+pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], c: &Coc) -> Result<(), Fail>
+    requires trailer { 32 * c.now.meta.mblk + 16 ≤ length meta.now }
+{
+    let code = match qtype_code(t) {
+        Some(code) => code,
+        None => return Err(Fail::Type { code: t }),
+    };
+    let width = match qtype_width(t) {
+        Some(w) => w,
+        None => return Err(Fail::Type { code }),
+    };
+    if h.code != code {
+        return Err(Fail::Code { want: code, found: h.code });
+    }
+    if h.kind != 2 {
+        return Err(Fail::Kind { found: h.kind });
+    }
+    let n = h.n as usize;
+    if c.meta.n != n || !c.std(n) {
+        return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: c.pack.len() });
+    }
+    let m = &c.meta;
+    if t == QT_U1 && m.step != 1 {
+        return Err(Fail::U1Step { found: m.step });
+    }
+    for b in 0..m.mblk {
+        let w = m.w(b);
+        let flagged = m.nul(b);
+        if flagged && !nul {
+            return Err(Fail::Flagged { block: b });
+        }
+        let lo = b << m.lg;
+        let rows = n.saturating_sub(lo).min(m.blk());
+        if t == QT_U1 {
+            let base = m.base[b];
+            // a flagged block of base -1 is the writer's `{0, 1, null}`: residuals 0 (the null), 1 and 2
+            let plain = w <= 1 && base >= 0 && base as u64 + w as u64 <= 1;
+            let nul01 = flagged && base == -1 && (w <= 1 || (w == 2 && at_most_1(c, lo, rows)));
+            if !plain && !nul01 {
+                return Err(Fail::U1Block { block: b, base, width: w });
+            }
+        }
+        if flagged && !has_null(c, lo, rows) {
+            return Err(Fail::NoNull { block: b });
+        }
+    }
+    let nblk = m.mblk;
+    let found = u64::load(meta, 32 * nblk + 8);
+    if found != h.n {
+        return Err(Fail::Sumn { want: h.n, found });
+    }
+    let want = coc_sumnul(width);
+    let got = i64::load(meta, 32 * nblk);
+    if got != want {
+        return Err(Fail::Sumnul { want, found: got });
+    }
+    Ok(())
+}
+
+/// Each of the rows `lo ..` of a flagged `u1` block is at most 1, its null apart.
+fn at_most_1(c: &Coc, lo: usize, rows: usize) -> bool
+    requires within { rows > 0 → lo + rows ≤ c.now.meta.n }
+{
+    for i in lo..lo + rows {
+        if c.get(i) > 1 {
+            return false;
+        }
+    }
+    true
+}
+
+/// One of the rows `lo ..` of a flagged block is a null.
+fn has_null(c: &Coc, lo: usize, rows: usize) -> bool
+    requires within { rows > 0 → lo + rows ≤ c.now.meta.n }
+{
+    for i in lo..lo + rows {
+        if c.is_nul(i) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The data pass over block `b`: whether its rows that are no null are what `base` and `maxv` say (`specs.Ends`), and
+/// `base + step * residual` does not wrap (`specs.Unwrapped`). `u`: the rows are unsigned.
+pub fn ends_blk(c: &Coc, b: usize, u: bool) -> bool
+    requires block { b < c.now.meta.mblk }
+    ensures sound { result ≡ true → specs.Bounded u (specs.of c.now) b }
+{
+    let m = &c.meta;
+    let w = m.w(b);
+    // where even the widest residual cannot wrap, the block is decoded at once
+    if m.blk() <= 1024 && w < 64 && m.base[b] as i128 + m.step as i128 * ((1u64 << w) - 1) as i128 <= i64::MAX as i128 {
+        ends_decoded(c, b, u)
+    } else {
+        ends_rows(c, b, u)
+    }
+}
+
+/// `ends_blk` of a block no residual of which wraps: a row is null where it decodes to the base of a flagged block.
+fn ends_decoded(c: &Coc, b: usize, u: bool) -> bool
+    requires block { b < c.now.meta.mblk }
+    requires small { c.now.meta.lg ≤ 10 }
+    requires narrow { specs.widthAt (specs.of c.now) b < 64 }
+    requires fits {
+        specs.baseAt (specs.of c.now) b +ℤ pos (c.now.meta.step * (2 ^ specs.widthAt (specs.of c.now) b - 1)) ≤ℤ pos (2 ^ 63 - 1)
+    }
+    ensures sound { result ≡ true → specs.Bounded u (specs.of c.now) b }
+{
+    let m = &c.meta;
+    let (base, maxv, flagged) = (m.base[b], m.maxv[b], m.nul(b));
+    let rows = m.n.saturating_sub(b << m.lg).min(m.blk());
+    let mut x = [0i64; 1024];
+    c.decode_blk(b, rows, &mut x);
+    // the unsigned order of `v + bias` is the column's order of `v`
+    let bias = if u { 0 } else { 1u64 << 63 };
+    let (mut least, mut most, mut any) = (u64::MAX, 0u64, false);
+    for j in 0..rows {
+        let v = x[j];
+        if !(flagged && v == base) {
+            let key = v.cast_unsigned().wrapping_add(bias);
+            least = least.min(key);
+            most = most.max(key);
+            any = true;
+        }
+    }
+    let (bottom, top) = (base.cast_unsigned().wrapping_add(bias), maxv.cast_unsigned().wrapping_add(bias));
+    verdict(flagged, u, any, least, most, bottom, top)
+}
+
+/// What the span `least .. most` of a block's rows says of its ends `bottom` and `top`; `any`: there is a row.
+fn verdict(flagged: bool, u: bool, any: bool, least: u64, most: u64, bottom: u64, top: u64) -> bool
+    ensures nulls { result ≡ true → flagged ≡ true → any ≡ true → (most ≤ top) × (u ≡ false → bottom ≤ least) }
+    ensures none { result ≡ true → flagged ≡ false → (any ≡ true) × (least ≡ bottom) × (most ≡ top) }
+{
+    if flagged {
+        !any || (most <= top && (u || bottom <= least))
+    } else {
+        any && least == bottom && most == top
+    }
+}
+
+/// `ends_blk` row by row, from the residuals.
+fn ends_rows(c: &Coc, b: usize, u: bool) -> bool
+    requires block { b < c.now.meta.mblk }
+    ensures sound { result ≡ true → specs.Bounded u (specs.of c.now) b }
+{
+    let m = &c.meta;
+    let (base, maxv, step, flagged) = (m.base[b], m.maxv[b], m.step as i128, m.nul(b));
+    let rows = m.n.saturating_sub(b << m.lg).min(m.blk());
+    let low = if u { base.cast_unsigned() as i128 } else { base as i128 };
+    let high = if u { maxv.cast_unsigned() as i128 } else { maxv as i128 };
+    let (mut at_low, mut at_high) = (false, false);
+    for j in 0..rows {
+        let r = c.res(b, j);
+        if flagged && r == 0 {
+            continue;
+        }
+        let v = base as i128 + step * r as i128;
+        if v > i64::MAX as i128 {
+            return false;
+        }
+        let w = v as i64;
+        let key = if u { w.cast_unsigned() as i128 } else { v };
+        if key > high || ((!flagged || !u) && low > key) {
+            return false;
+        }
+        at_low |= w == base;
+        at_high |= w == maxv;
+    }
+    flagged || (at_low && at_high)
+}
+
+/// The data pass over a column: the first block whose `ends_blk` fails is the error. One thread a slice of blocks.
+pub fn check_ends(threads: u32, c: &Coc, u: bool, column: &str) -> Result<(), Fail>
+    requires blocks { c.now.meta.nblk ≤ c.now.meta.mblk }
+    ensures sound { (v : _) → result ≡ Ok v → (b : ℕ) → b < c.now.meta.nblk → specs.Bounded u (specs.of c.now) b }
+    total_if { 2 < this-call.lock_limit }
+{
+    let nblk = c.meta.nblk;
+    let mut ok = match zeros::<u8>("own", "a flag a block", nblk) {
+        Ok(v) => v,
+        Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
+    };
+    let f = Checking { c, u };
+    run_map(threads, ok.as_mut_slice(), nblk, 1, COST_ARITH, c.meta.blk() * 8, &f);
+    for b in 0..nblk {
+        if ok[b] == 0 {
+            return Err(Fail::WrongEnds { column: String::from(column), block: b });
+        }
+    }
+    Ok(())
+}
+
+/// `check_ends`'s passes: unit `b` is block `b`'s flag.
+#[derive(Drop)]
+struct Checking<'a> {
+    c: &'a Coc<'a>,
+    u: bool,
+}
+
+impl Fill<u8> for Checking<'_> {
+    ghost len = { λ it. it.c.now.meta.nblk };
+    ghost units = { λ it. it.c.now.meta.nblk };
+    ghost start = { λ it k. k };
+    ghost ready = { λ it. it.c.now.meta.nblk ≤ it.c.now.meta.mblk };
+    ghost done = { λ it i x. (x ≡ 0) ⊎ specs.Bounded it.u (specs.of it.c.now) i };
+    fn fill(&self, lo: usize, hi: usize, out: &mut [u8]) {
+        for b in lo..hi {
+            out[b - lo] = if ends_blk(self.c, b, self.u) { 1 } else { 0 };
+        }
+    }
+}
+
+/// The element type's q null word, which the writer's trailer records.
+pub fn coc_sumnul(width: usize) -> i64 {
+    if width == 1 || width == 8 { i64::MIN } else if width == 2 { -32768 } else { -2147483648 }
+}
+
+/// The metadata part of a column of `n` elements of `width` bytes: the crate's columns are stored as it.
+pub fn metadata(c: &Coc, n: usize, width: usize) -> Result<Vec<u8>, Fail>
+    ensures written {
+        (v : List ℕ) → result ≡ Ok v
+          → specs.Metadata v c.now.meta.mblk c.now.meta.base.now c.now.meta.maxv.now c.now.meta.off.now c.now.meta.bsum.now
+              c.now.meta.width.now n c.now.meta.lg c.now.meta.step
+    }
+{
+    let nblk = c.meta.mblk;
+    if nblk > usize::MAX / 64 {
+        return Err(Fail::Big { len: nblk });
+    }
+    let mut m = match zeros::<u8>("own", "a column's metadata", 33 * nblk + 32) {
+        Ok(v) => v,
+        Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
+    };
+    for b in 0..nblk {
+        c.meta.base[b].store(&mut m, 8 * b);
+        c.meta.maxv[b].store(&mut m, 8 * nblk + 8 * b);
+        c.meta.off[b].store(&mut m, 16 * nblk + 8 * b);
+        c.meta.bsum[b].store(&mut m, 24 * nblk + 8 * b);
+        m[32 * nblk + 24 + b] = c.meta.width[b];
+    }
+    coc_sumnul(width).store(&mut m, 32 * nblk);
+    (n as u64).store(&mut m, 32 * nblk + 8);
+    (c.meta.lg as u64).store(&mut m, 32 * nblk + 16);
+    c.meta.step.store(&mut m, 33 * nblk + 24);
+    Ok(m)
+}
+
+/// `segs` as the whole content of `target`: a temporary beside it, then `rename`, so a failed write leaves `target` as it
+/// was.
+#[partial]
+#[unconfined]
+pub fn replace(target: &str, segs: &[u8]) -> Result<(), Fail> {
+    let mut tmp = String::from(target);
+    tmp.push_str(".tmp");
+    if let Err(e) = std::fs::write(tmp.as_str(), segs) {
+        return Err(Fail::Os(e));
+    }
+    if let Err(e) = std::fs::rename(tmp.as_str(), target) {
+        // the rename's error is the one reported; a temporary that also cannot be removed stays behind
+        match std::fs::remove_file(tmp.as_str()) {
+            Ok(()) => {}
+            Err(_) => {}
+        }
+        return Err(Fail::Os(e));
+    }
+    Ok(())
+}
+
+/// The column file of `parts`, in the layout the note above describes. No `ensures`: `std::fs` has no contract.
+#[partial]
+#[unconfined]
+pub fn write(target: &str, code: u8, kind: u8, count: u64, parts: &[&[u8]]) -> Result<(), Fail> {
+    let np = parts.len();
+    if nparts(kind) != Some(np) {
+        return Err(Fail::Kinds { kind, np });
+    }
+    let mut len = [0usize; 3];
+    for k in 0..np {
+        len[k] = parts[k].len();
+    }
+    let mut head = [0u8; 72];
+    let mut off = [0usize; 3];
+    let hl = write_head(code, kind, count, &len[..np], &mut head, &mut off)?;
+    let mut file = Vec::new();
+    file.extend_from_slice(&head[..hl]);
+    for k in 0..np {
+        file.resize(off[k], 0);
+        file.extend_from_slice(parts[k]);
+    }
+    file.resize(file.len() + OWN_ROOM as usize, 0);
+    replace(target, file.as_slice())
+}
+
+/// The whole file at `path`, refused when it is shorter than a header.
+#[partial]
+#[unconfined]
+fn open(path: &str) -> Result<Vec<u8>, Fail> {
+    match std::fs::read(path) {
+        Ok(m) => if m.len() < OWN_HEAD { Err(Fail::Short { size: m.len() }) } else { Ok(m) },
+        Err(e) => Err(Fail::Os(e)),
+    }
+}
+
+/// The column file at `path` at the atom type `t`, checked: `head`, `check`, then `fit`.
+#[partial]
+#[unconfined]
+pub fn map_at(path: &str, t: u8, nul: bool) -> Result<Mapped, Fail> {
+    let m = open(path)?;
+    let h = head(m.as_slice())?;
+    if h.kind != 2 {
+        return Err(Fail::Kind { found: h.kind });
+    }
+    let meta = &m[h.off[0]..h.off[0] + h.len[0]];
+    let pk = &m[h.off[1]..h.off[1] + h.len[1]];
+    check(h.kind, h.n, meta, pk)?;
+    let c = map_with(&h, meta, pk)?;
+    let view = match c.coc() {
+        Ok(v) => v,
+        Err(_) => return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: pk.len() }),
+    };
+    fit(t, nul, &h, meta, &view)?;
+    Ok(c)
+}
+
+/// The parts of a checked file copied into the typed vectors.
+pub fn map_with(h: &OwnHead, m: &[u8], pk: &[u8]) -> Result<Mapped, Fail>
+    requires sound { specs.Sound m.now }
+    ensures blocks { (v : types.own-Mapped) → result ≡ Ok v → length v.base ≡ length m.now / 33 }
+    ensures back {
+        (v : types.own-Mapped) → result ≡ Ok v
+          → (nblk : ℕ) → (base maxv : List ℤ) → (off : List ℕ) → (bsum : List ℤ) → (width : List ℕ) → (lg step : ℕ)
+          → specs.Metadata m.now nblk base maxv off bsum width h.now.n lg step
+          → specs.Numbers nblk base maxv off bsum width lg step
+          → (v.base ≡ base) × (v.maxv ≡ maxv) × (v.off ≡ off) × (v.bsum ≡ bsum) × (v.width ≡ width)
+              × (v.lg ≡ lg) × (v.step ≡ step) × (v.n ≡ h.now.n) × (v.pack ≡ pk.now)
+    }
+{
+    let nblk = m.len() / 33;
+    let lg = u64::load(m, 32 * nblk + 16) as u32;
+    let step = u64::load(m, 33 * nblk + 24);
+    let base = words::<i64>(m, 0, nblk)?;
+    let maxv = words::<i64>(m, 8 * nblk, nblk)?;
+    let off = words::<u64>(m, 16 * nblk, nblk)?;
+    let bsum = words::<i64>(m, 24 * nblk, nblk)?;
+    let width = words::<u8>(m, 32 * nblk + 24, nblk)?;
+    let pack = words::<u8>(pk, 0, pk.len())?;
+    Ok(Mapped { n: h.n as usize, lg, step, base, maxv, off, bsum, width, pack })
+}
+
+/// The side the file holds by its header, `None` a side of `1` (kind 5) and `Some` the constructor index of a column's
+/// atom, with the count. The parts are not checked.
+#[partial]
+#[unconfined]
+pub fn head_at(path: &str) -> Result<(Option<u8>, u64), Fail> {
+    let m = open(path)?;
+    let h = head(m.as_slice())?;
+    if h.kind == 5 {
+        return Ok((None, h.n));
+    }
+    match qtype_of_code(h.code) {
+        Some(t) => Ok((Some(t), h.n)),
+        None => Err(Fail::Type { code: h.code }),
+    }
+}
+
+/// The `long` column file at `path`, with what `map_at` checks. The data is for `check_long`.
+#[partial]
+#[unconfined]
+pub fn read_long(path: &str) -> Result<Mapped, Fail> {
+    map_at(path, QT_LONG, false)
+}
+
+/// `check_ends`, and the column in the form relcol reads: blocks of 1024 rows, none beyond the last row's. `base` and `maxv`
+/// bound each block's rows, so `lt` and `geq` answer by them without another look at the data.
+pub fn check_long(threads: u32, m: Mapped, column: &str) -> Result<Enc, Fail>
+    ensures same {
+        (v : types.sink-Enc) → result ≡ Ok v
+          → specs.ofEnc v ≡ specs.col m.base m.maxv m.off m.bsum m.width m.step 10 m.n (length m.base) (length m.base) m.pack
+    }
+    ensures signed { (v : types.sink-Enc) → result ≡ Ok v → v.u ≡ false }
+    total_if { 2 < this-call.lock_limit }
+{
+    if m.lg != DEFAULT_LG {
+        return Err(Fail::Lg { found: m.lg as u64 });
+    }
+    let (rows, nblk) = (m.n, m.base.len());
+    match m.coc() {
+        Ok(c) => {
+            if c.meta.n != rows || c.meta.nblk != nblk {
+                return Err(Fail::Blocks { n: rows as u64, nblk, lg: DEFAULT_LG as u64 });
+            }
+            check_ends(threads, &c, false, column)?;
+        }
+        Err(_) => return Err(Fail::Layout { n: rows as u64, meta: nblk, pack: m.pack.len() }),
+    }
+    let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
+    Ok(Enc { base, maxv, off, bsum, width, step, n, pack, u: false })
+}
+
+/// `e` as the `long` column file at `path`, which `read_long` reads. No `ensures`: `std::fs` has no contract.
+#[partial]
+#[unconfined]
+pub fn write_long(path: &str, e: &Enc) -> Result<(), Fail> {
+    let c = e.coc();
+    let m = metadata(&c, e.n, 8)?;
+    let parts: [&[u8]; 2] = [m.as_slice(), c.pack];
+    write(path, LONG_CODE, 2, e.n as u64, &parts)
+}
