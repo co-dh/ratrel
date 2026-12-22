@@ -4,6 +4,7 @@
 //! op has them; `op_code` reads a Lean object and has no counterpart.
 use core::num::MaybeNan;
 use core::num::casts::FloatCast;
+use crate::simd::prefix_add;
 use crate::blocks::{Blocks, Grid, Src};
 use crate::coc::Coc;
 use crate::pod::{Elt, Scr};
@@ -1028,4 +1029,149 @@ fn chain(c: &[(u8, u64)], divisors: &[ChainDivisor], v: &mut [u64])
             chain_step(op, k, v)
         }
     }
+}
+
+// The rows of a block in the fold's order.
+macro_rules! rows { ($rev:expr, $n:expr, $i:ident => $body:block) => {
+    if $rev {
+        let mut $i = $n;
+        while $i > 0 {
+            $i -= 1;
+            $body
+        }
+    } else {
+        let mut $i = 0;
+        while $i < $n {
+            $body
+            $i += 1;
+        }
+    }
+} }
+
+/// A bit for each row of a block: whether the row starts a segment.
+type Seg = [u64; 16];
+
+/// Whether row `i` of a block starts a segment.
+#[inline(always)]
+fn begins(cls: SegCls, g: &Seg, i: usize) -> bool
+    requires { i < 1024 }
+    ensures { result ≡ specs.begins cls g.now i }
+{
+    match cls {
+        SegCls::None => false,
+        SegCls::All => true,
+        SegCls::Mixed => g[i >> 6] >> (i & 63) & 1 == 1,
+    }
+}
+
+/// `fold` of no column: a row answers its segment's seed.
+fn fold_none(rev: bool, cls: SegCls, g: &Seg, sd: &[u64], c: u64, out: &mut [u64])
+    requires block { length out.old ≤ 1024 }
+    requires seeds { (cls ≡ types.None) ⊎ (length sd.now ≡ length out.old) }
+    ensures {
+        (op : ℕ)
+          → out.new ≡ specs.kscanIn rev op c (specs.span (specs.rowOf cls g.now sd.now (λ _. [])) 0 (length out.old))
+    }
+{
+    let mut c = c;
+    match cls {
+        SegCls::None => {
+            for o in out.iter_mut() { *o = c; }
+        }
+        SegCls::All => out.copy_from_slice(sd),
+        SegCls::Mixed => rows!(rev, out.len(), i => {
+            if begins(cls, g, i) { c = sd[i]; }
+            out[i] = c;
+        }),
+    }
+}
+
+/// `fold` of one column, whose words are in `out`. `SEG` is false where no row starts a segment.
+#[inline(always)]
+fn fold_run<const OP: u8, const SEG: bool>(op: u8, rev: bool, cls: SegCls, g: &Seg, sd: &[u64], c: u64, out: &mut [u64])
+    requires meant { specs.meant op ≡ true }
+    requires code { (OP ≡ op) ⊎ (OP ≡ specs.CAST) }
+    requires block { length out.old ≤ 1024 }
+    requires none { SEG ≡ false → cls ≡ types.None }
+    requires seeds { (cls ≡ types.None) ⊎ (length sd.now ≡ length out.old) }
+    ensures {
+        out.new
+          ≡ specs.kscanIn rev op c
+              (specs.span (specs.rowOf cls g.now sd.now (λ i. specs.nth 0 out.old i ∷ [])) 0 (length out.old))
+    }
+{
+    let o = if OP == CAST { op } else { OP };
+    let mut c = c;
+    rows!(rev, out.len(), i => {
+        c = op_word(o, if SEG && begins(cls, g, i) { sd[i] } else { c }, out[i]);
+        out[i] = c;
+    })
+}
+
+/// `fold` of one column: the shapes that need no test of a row are loops of their own, so the map shape vectorises.
+#[inline(always)]
+fn fold_one<const OP: u8>(op: u8, rev: bool, cls: SegCls, g: &Seg, sd: &[u64], c: u64, out: &mut [u64])
+    requires meant { specs.meant op ≡ true }
+    requires code { (OP ≡ op) ⊎ (OP ≡ specs.CAST) }
+    requires block { length out.old ≤ 1024 }
+    requires seeds { (cls ≡ types.None) ⊎ (length sd.now ≡ length out.old) }
+    ensures {
+        out.new
+          ≡ specs.kscanIn rev op c
+              (specs.span (specs.rowOf cls g.now sd.now (λ i. specs.nth 0 out.old i ∷ [])) 0 (length out.old))
+    }
+{
+    match cls {
+        SegCls::All => {
+            let o = if OP == CAST { op } else { OP };
+            for i in 0..out.len() { out[i] = op_word(o, sd[i], out[i]); }
+        }
+        SegCls::None => if OP == 0 || OP == 1 { prefix_add(rev, OP == 1, out, c) }
+            else { fold_run::<OP, false>(op, rev, cls, g, sd, c, out) },
+        SegCls::Mixed => fold_run::<OP, true>(op, rev, cls, g, sd, c, out),
+    }
+}
+
+/// Row `i` of the `m` columns of `xr`, `nb` words a column, folded into `a`.
+#[inline(always)]
+fn fold_rest<const OP: u8>(op: u8, xr: &[u64], nb: usize, m: usize, i: usize, a: u64) -> u64
+    requires meant { specs.meant op ≡ true }
+    requires code { (OP ≡ op) ⊎ (OP ≡ specs.CAST) }
+    requires inside { i < nb }
+    requires room { m * nb ≤ length xr.now }
+    ensures { result ≡ specs.foldWords op a (specs.strided xr.now nb m i) }
+{
+    let o = if OP == CAST { op } else { OP };
+    let mut a = a;
+    for k in 0..m { a = op_word(o, a, xr[k * nb + i]); }
+    a
+}
+
+/// `fold` of a column, whose words are in `out`, and the `m` columns of `xr` after it.
+#[inline(always)]
+fn fold_many<const OP: u8>(
+    op: u8, rev: bool, cls: SegCls, g: &Seg, sd: &[u64], xr: &[u64], m: usize, c: u64, out: &mut [u64],
+)
+    requires meant { specs.meant op ≡ true }
+    requires code { (OP ≡ op) ⊎ (OP ≡ specs.CAST) }
+    requires block { length out.old ≤ 1024 }
+    requires seeds { (cls ≡ types.None) ⊎ (length sd.now ≡ length out.old) }
+    requires room { m * length out.old ≤ length xr.now }
+    ensures {
+        out.new
+          ≡ specs.kscanIn rev op c
+              (specs.span
+                (specs.rowOf cls g.now sd.now
+                  (λ i. specs.nth 0 out.old i ∷ specs.strided xr.now (length out.old) m i)) 0
+                (length out.old))
+    }
+{
+    let o = if OP == CAST { op } else { OP };
+    let nb = out.len();
+    let mut c = c;
+    rows!(rev, nb, i => {
+        let a = op_word(o, if begins(cls, g, i) { sd[i] } else { c }, out[i]);
+        c = fold_rest::<OP>(op, xr, nb, m, i, a);
+        out[i] = c;
+    })
 }
