@@ -199,3 +199,6 @@ copying values. Sorting, joining and sharing a `let` come first when the columns
 - Two edits of one shared file: `git merge-file mine base theirs`, with a copy from before both as base.
 - Lemmas live in `rel/specs/Lemmas`, one folder for `antt` and `bazel`: with `lemmas/` beside it, `tools/programs.sh`
   missed them.
+- One text for several boards: a file module `mod Name (c d : ℕ) (table : …) where`. A client re-exports it with arguments
+  (`pub from Name 80 9 units use …`) only in its header, so its tables stand in a child module.
+- `dec-eq` and `dec-in` do not unfold: a side condition that `refl` must settle is a `Bool` function on `ltb_ℤ`.
