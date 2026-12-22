@@ -2,6 +2,8 @@
 
 use crate::blocks::{Blocks, Src};
 use crate::coc;
+use crate::pod::{zeros, Elt, NoRoom, Scr};
+use crate::pool::{run_map, Fill, COST_ARITH};
 use crate::sink::{Enc, Sink, SinkErr};
 use crate::old_coc::Coc;
 ghost { from native.List use get_elem?, get_or };
@@ -12,6 +14,154 @@ ghost { from RattleGenerated.Prelude use Err, Ok };
 /// The most blocks of `e` an index block may span and still read `e` through one decode of them: 4 blocks of 1024 words is
 /// a 32 KiB scratch, where a wider span (a random index) reads the packed residuals instead.
 pub const LOCAL: usize = 4;
+
+/// The bytes of a block of 5-byte residuals: twelve to a line of 64, `1024.div_ceil(12)` lines.
+pub const STRIDE: usize = 86 * 64;
+
+/// Each element's residual, block by block, at the width the variant names.
+#[derive(Drop)]
+pub enum Pack {
+    W2(Vec<u16>),
+    W4(Vec<u32>),
+    W5(Vec<u8>),
+    W8(Vec<u64>),
+}
+
+/// A single frame sized by the full residual ranges, including the step. Twelve 40-bit fields per cache line leave room
+/// for a word load even at offset 55. The narrow cases use aligned loads of the residual itself.
+#[derive(Drop)]
+pub struct Frame {
+    pub base: u64,
+    pub pack: Pack,
+}
+
+/// Residuals of 2, 4 or 8 bytes, a block a unit.
+#[derive(Drop)]
+struct Framing<'a, 'b> {
+    e: &'b coc::Coc<'a>,
+    base: u64,
+}
+
+impl<T: Elt + Send> Fill<T> for Framing<'_, '_> {
+    ghost len = { λ it. it.e.now.meta.nblk * 2 ^ it.e.now.meta.lg };
+    ghost units = { λ it. it.e.now.meta.nblk };
+    ghost start = { λ it k. k * 2 ^ it.e.now.meta.lg };
+    ghost ready = { λ it. it.e.now.meta.nblk ≡ specs.ceil it.e.now.meta.n it.e.now.meta.lg };
+    ghost done = { λ it i x. x ≡ T-Elt.elt (specs.residue (specs.of it.e.now) it.base i) };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [T]) {
+        let (m, blk) = (&self.e.meta, self.e.meta.blk());
+        let mut b = lo;
+        while b < hi {
+            let at = (b - lo) * blk;
+            let p = &mut out[at..at + blk];
+            let n = blk.min(m.n - b * blk);
+            let bias = m.base[b].cast_unsigned().wrapping_sub(self.base);
+            self.e.unpack_blk(b, n, bias, m.step, p);
+            // the crate fills first: `fill` of a generic element says only that it clones
+            let mut i = n;
+            while i < blk {
+                p[i] = T::wrap(0);
+                i += 1;
+            }
+            b += 1;
+        }
+    }
+}
+
+/// Residuals of 5 bytes, a block a unit.
+#[derive(Drop)]
+struct Packing<'a, 'b> {
+    e: &'b coc::Coc<'a>,
+    base: u64,
+}
+
+impl Fill<u8> for Packing<'_, '_> {
+    ghost len = { λ it. it.e.now.meta.nblk * 5504 };
+    ghost units = { λ it. it.e.now.meta.nblk };
+    ghost start = { λ _ k. k * 5504 };
+    ghost ready = { λ it. (it.e.now.meta.lg ≡ 10) × (it.e.now.meta.nblk ≡ specs.ceil it.e.now.meta.n 10) };
+    ghost done = { λ it i x. x ≡ specs.byte5 (specs.of it.e.now) it.base i };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [u8]) {
+        let (m, blk) = (&self.e.meta, self.e.meta.blk());
+        let mut st = Scr::<u64>::new();
+        let mut b = lo;
+        while b < hi {
+            let at = (b - lo) * STRIDE;
+            let p = &mut out[at..at + STRIDE];
+            let n = blk.min(m.n - b * blk);
+            let bias = m.base[b].cast_unsigned().wrapping_sub(self.base);
+            let r = st.uninit(n);
+            self.e.unpack_blk(b, n, bias, m.step, r);
+            let mut j = 0;
+            while j < n / 12 * 12 {
+                line5(&mut p[j / 12 * 64..][..64], &r[j..j + 12]);
+                j += 12;
+            }
+            if j < n {
+                line5(&mut p[j / 12 * 64..][..64], &r[j..n]);
+            }
+            // the lines past the rows
+            let mut i = n.div_ceil(12) * 64;
+            while i < STRIDE {
+                p[i] = 0;
+                i += 1;
+            }
+            b += 1;
+        }
+    }
+}
+
+/// A line of a 5-byte pack: the low 5 bytes of each of `xs`, then zeros.
+fn line5(line: &mut [u8], xs: &[u64])
+    requires line { length line.old ≡ 64 }
+    requires few { length xs.now ≤ 12 }
+    ensures { line.new ≡ specs.lineOf xs.now }
+{
+    let mut j = 0;
+    while j < xs.len() {
+        line[j * 5..][..5].copy_from_slice(&xs[j].to_le_bytes()[..5]);
+        j += 1;
+    }
+    let mut i = xs.len() * 5;
+    while i < 64 {
+        line[i] = 0;
+        i += 1;
+    }
+}
+
+impl Frame {
+    /// `e`'s elements over `base`, in the least width that holds their `bits`.
+    pub fn new<'a>(threads: u32, e: &coc::Coc<'a>, base: u64, bits: u32) -> Result<Frame, NoRoom>
+        requires lg { e.now.meta.lg ≡ 10 }
+        requires grid { e.now.meta.nblk ≡ specs.ceil e.now.meta.n e.now.meta.lg }
+        requires near { specs.Near (specs.of e.now) base bits }
+        ensures made { (f : types.gather-Frame) → result ≡ Ok f → (f.base ≡ base) × specs.Framed (specs.of e.now) base f.pack }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let (m, blk) = (&e.meta, e.meta.blk());
+        let wide = 8 * blk;
+        let pack = if bits <= 16 {
+            let mut v = zeros::<u16>("gather", "byte-aligned residuals", m.nblk * blk)?;
+            run_map(threads, &mut v, m.nblk, blk, COST_ARITH, wide, &Framing { e, base });
+            Pack::W2(v)
+        } else if bits <= 32 {
+            let mut v = zeros::<u32>("gather", "byte-aligned residuals", m.nblk * blk)?;
+            run_map(threads, &mut v, m.nblk, blk, COST_ARITH, wide, &Framing { e, base });
+            Pack::W4(v)
+        } else if bits <= 40 && m.nblk <= u32::MAX as usize / STRIDE {
+            let mut v = zeros::<u8>("gather", "byte-aligned residuals", m.nblk * STRIDE)?;
+            run_map(threads, &mut v, m.nblk, STRIDE, COST_ARITH, wide, &Packing { e, base });
+            Pack::W5(v)
+        } else {
+            let mut v = zeros::<u64>("gather", "byte-aligned residuals", m.nblk * blk)?;
+            run_map(threads, &mut v, m.nblk, blk, COST_ARITH, wide, &Framing { e, base });
+            Pack::W8(v)
+        };
+        Ok(Frame { base, pack })
+    }
+}
 
 /// Row `k` of `ix` as a word.
 pub fn row<'a>(ix: &Blocks<'a, i64>, k: usize) -> u64
