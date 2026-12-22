@@ -357,20 +357,20 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Core.Along
 
-| rel                   | ours                         | stat |
-|-----------------------|------------------------------|------|
-| Rel.pull              | Core.Along.pull              | same |
-| Rel.any               | Core.Along.any               | same |
-| Rel.every             | Core.Along.every             | same |
-| Rel.Cor               | Core.Along.Cor               | same |
-| Rel.Dom               | Core.Along.Dom               | same |
-| Rel.galois_pull_every | Core.Along.galois_pull_every | same |
-| Rel.galois_any_pull   | Core.Along.galois_any_pull   | same |
-| Rel.any_inter_pull    | Core.Along.any_inter_pull    | same |
-| Rel.pull_comp         | Core.Along.pull_comp         | same |
-| Rel.any_comp          | Core.Along.any_comp          | same |
-| Rel.galois_dom_top    | Core.Along.galois_dom_top    | same |
-| Rel.galois_ran_top    | Core.Along.galois_ran_top    | same |
+| rel                   | ours                         | statement |
+|-----------------------|------------------------------|-----------|
+| Rel.pull              | Core.Along.pull              | same      |
+| Rel.any               | Core.Along.any               | same      |
+| Rel.every             | Core.Along.every             | same      |
+| Rel.Cor               | Core.Along.Cor               | same      |
+| Rel.Dom               | Core.Along.Dom               | same      |
+| Rel.galois_pull_every | Core.Along.galois_pull_every | same      |
+| Rel.galois_any_pull   | Core.Along.galois_any_pull   | same      |
+| Rel.any_inter_pull    | Core.Along.any_inter_pull    | same      |
+| Rel.pull_comp         | Core.Along.pull_comp         | same      |
+| Rel.any_comp          | Core.Along.any_comp          | same      |
+| Rel.galois_dom_top    | Core.Along.galois_dom_top    | same      |
+| Rel.galois_ran_top    | Core.Along.galois_ran_top    | same      |
 
 ## Rel.Core.Cat
 
@@ -629,7 +629,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.«term_°»                                                | -                           | a Lean notation: ours is the operator itself                  |
 | Rel.«_aux_Rel_Core_Rel___macroRules_Rel_Core_Rel_term𝟙__1»  | -                           | the expansion of a Lean notation: ours is the operator itself |
 | Rel.«term𝟙_»                                                | -                           | a Lean notation: ours is the operator itself                  |
-| Rel.graph                                                   | Core.Cat.RelOver.graph      | same                                                          |
+| Rel.graph                                                   | Core.Rel.graph              | same                                                          |
 | Rel.corefl                                                  | Core.Rel.corefl             | same                                                          |
 | Rel.rpair                                                   | Core.Rel.rpair              | same                                                          |
 | Rel.π₁                                                      | Core.Rel.π₁                 | same                                                          |
@@ -639,7 +639,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.inl                                                     | Core.Rel.inl                | same                                                          |
 | Rel.inr                                                     | Core.Rel.inr                | same                                                          |
 | Rel.junc                                                    | Core.Rel.junc               | same                                                          |
-| Rel.ext                                                     | Core.Cat.RelOver.ext        | same                                                          |
+| Rel.ext                                                     | Core.Rel.ext                | same                                                          |
 | Rel.comp_apply                                              | -                           | true by computation, so a proof unfolds the operator          |
 | Rel.recip_apply                                             | -                           | true by computation, so a proof unfolds the operator          |
 | Rel.graph_recip_graph                                       | Core.Rel.graph_recip_graph  | same                                                          |
@@ -658,95 +658,95 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Core.Relator
 
-| rel                          | ours                                    | stat |
-|------------------------------|-----------------------------------------|------|
-| Rel.rpair_proj_recip         | Core.Relator.rpair_proj_recip           | same |
-| Rel.rpair_fst_recip          | Core.Relator.rpair_fst_recip            | same |
-| Rel.rpair_snd_recip          | Core.Relator.rpair_snd_recip            | same |
-| Rel.rpair_comp_eq_rprodMap   | Core.Relator.rpair_comp_eq_rprodMap     | same |
-| Rel.rpair_fst_eq_rprodMap    | Core.Relator.rpair_fst_eq_rprodMap      | same |
-| Rel.rpair_snd_eq_rprodMap    | Core.Relator.rpair_snd_eq_rprodMap      | same |
-| Rel.junc_inl_inr_eq_liftRel  | Core.Relator.junc_inl_inr_eq_liftRel    | same |
-| Rel.inl_liftRel              | Core.Relator.inl_liftRel                | same |
-| Rel.inr_liftRel              | Core.Relator.inr_liftRel                | same |
-| Rel.inl_inr_union_eq_liftRel | Core.Relator.inl_inr_union_eq_liftRel   | same |
-| MonoRelator                  | Core.Relator.Basic.MonoRelator          | same |
-| MonoRelator.F                | Core.Relator.Basic.MonoRelator.F        | same |
-| MonoRelator.map              | Core.Relator.Basic.MonoRelator.map      | same |
-| MonoRelator.map_mono         | Core.Relator.Basic.MonoRelator.map_mono | same |
-| Relator                      | Core.Relator.Basic.Relator              | same |
-| Relator.toMonoRelator        | Core.Relator.Basic.toMonoRelator        | same |
-| Relator.map_id               | Core.Relator.Basic.Relator.map_id       | same |
-| Relator.map_comp             | Core.Relator.Basic.Relator.map_comp     | same |
-| Relator.map_recip            | Core.Relator.Basic.Relator.map_recip    | same |
-| Relator.idR                  | Core.Relator.Basic.idR                  | same |
-| Relator.const                | Core.Relator.Basic.const                | same |
-| Relator.comp                 | Core.Relator.Laws.Relator.comp          | same |
-| Relator.NatTrans             | Core.Relator.Basic.NatTrans             | same |
-| Relator.NatTrans.app         | Core.Relator.Basic.NatTrans.app         | same |
-| Relator.NatTrans.naturality  | Core.Relator.Basic.NatTrans.naturality  | same |
-| BiRelator                    | Core.Relator.Basic.BiRelator            | same |
-| BiRelator.F                  | Core.Relator.Basic.BiRelator.F          | same |
-| BiRelator.map                | Core.Relator.Basic.BiRelator.map        | same |
-| BiRelator.map_mono           | Core.Relator.Basic.BiRelator.map_mono   | same |
-| BiRelator.map_id             | Core.Relator.Basic.BiRelator.map_id     | same |
-| BiRelator.map_comp           | Core.Relator.Basic.BiRelator.map_comp   | same |
-| BiRelator.map_recip          | Core.Relator.Basic.BiRelator.map_recip  | same |
-| BiRelator.prod               | Core.Relator.prod                       | same |
-| BiRelator.sum                | Core.Relator.sum                        | same |
-| BiRelator.comp               | Core.Relator.Laws.BiRelator.comp        | same |
-| Rel.rprodMap_id              | Core.Relator.rprodMap_id                | same |
-| listRelator                  | Core.Relator.listRelator                | same |
+| rel                          | ours                                    | statement |
+|------------------------------|-----------------------------------------|-----------|
+| Rel.rpair_proj_recip         | Core.Relator.rpair_proj_recip           | same      |
+| Rel.rpair_fst_recip          | Core.Relator.rpair_fst_recip            | same      |
+| Rel.rpair_snd_recip          | Core.Relator.rpair_snd_recip            | same      |
+| Rel.rpair_comp_eq_rprodMap   | Core.Relator.rpair_comp_eq_rprodMap     | same      |
+| Rel.rpair_fst_eq_rprodMap    | Core.Relator.rpair_fst_eq_rprodMap      | same      |
+| Rel.rpair_snd_eq_rprodMap    | Core.Relator.rpair_snd_eq_rprodMap      | same      |
+| Rel.junc_inl_inr_eq_liftRel  | Core.Relator.junc_inl_inr_eq_liftRel    | same      |
+| Rel.inl_liftRel              | Core.Relator.inl_liftRel                | same      |
+| Rel.inr_liftRel              | Core.Relator.inr_liftRel                | same      |
+| Rel.inl_inr_union_eq_liftRel | Core.Relator.inl_inr_union_eq_liftRel   | same      |
+| MonoRelator                  | Core.Relator.Basic.MonoRelator          | same      |
+| MonoRelator.F                | Core.Relator.Basic.MonoRelator.F        | same      |
+| MonoRelator.map              | Core.Relator.Basic.MonoRelator.map      | same      |
+| MonoRelator.map_mono         | Core.Relator.Basic.MonoRelator.map_mono | same      |
+| Relator                      | Core.Relator.Basic.Relator              | same      |
+| Relator.toMonoRelator        | Core.Relator.Basic.toMonoRelator        | same      |
+| Relator.map_id               | Core.Relator.Basic.Relator.map_id       | same      |
+| Relator.map_comp             | Core.Relator.Basic.Relator.map_comp     | same      |
+| Relator.map_recip            | Core.Relator.Basic.Relator.map_recip    | same      |
+| Relator.idR                  | Core.Relator.Basic.idR                  | same      |
+| Relator.const                | Core.Relator.Basic.const                | same      |
+| Relator.comp                 | Core.Relator.Laws.Relator.comp          | same      |
+| Relator.NatTrans             | Core.Relator.Basic.NatTrans             | same      |
+| Relator.NatTrans.app         | Core.Relator.Basic.NatTrans.app         | same      |
+| Relator.NatTrans.naturality  | Core.Relator.Basic.NatTrans.naturality  | same      |
+| BiRelator                    | Core.Relator.Basic.BiRelator            | same      |
+| BiRelator.F                  | Core.Relator.Basic.BiRelator.F          | same      |
+| BiRelator.map                | Core.Relator.Basic.BiRelator.map        | same      |
+| BiRelator.map_mono           | Core.Relator.Basic.BiRelator.map_mono   | same      |
+| BiRelator.map_id             | Core.Relator.Basic.BiRelator.map_id     | same      |
+| BiRelator.map_comp           | Core.Relator.Basic.BiRelator.map_comp   | same      |
+| BiRelator.map_recip          | Core.Relator.Basic.BiRelator.map_recip  | same      |
+| BiRelator.prod               | Core.Relator.prod                       | same      |
+| BiRelator.sum                | Core.Relator.sum                        | same      |
+| BiRelator.comp               | Core.Relator.Laws.BiRelator.comp        | same      |
+| Rel.rprodMap_id              | Core.Relator.rprodMap_id                | same      |
+| listRelator                  | Core.Relator.listRelator                | same      |
 
 ## Rel.Core.RelatorCat
 
-| rel                           | ours                                        | stat |
-|-------------------------------|---------------------------------------------|------|
-| RelOver                       | Core.Cat.RelOver                            | same |
-| MonoRelator.toPrelax          | Core.RelatorCat.Basic.toPrelax              | same |
-| Relator.toStrict              | Core.RelatorCat.Basic.toStrict              | same |
-| laxNat                        | Core.RelatorCat.Basic.laxNat                | same |
-| laxNat_whisker                | Core.RelatorCat.Basic.laxNat_whisker        | same |
-| Relator.map_entire            | Core.RelatorCat.Basic.map_entire            | same |
-| Relator.map_simple            | Core.RelatorCat.Basic.map_simple            | same |
-| Relator.recip_conj_le_of_pres | Core.RelatorCat.Basic.recip_conj_le_of_pres | same |
-| Relator.recip_of_fixed        | Core.RelatorCat.Basic.recip_of_fixed        | same |
-| Relator.recip_thin_condition  | Core.RelatorCat.Basic.recip_thin_condition  | same |
-| Relator.recip_lax_hom         | Core.RelatorCat.Basic.recip_lax_hom         | same |
-| Relator.pres_of_cost          | Core.RelatorCat.Basic.pres_of_cost          | same |
+| rel                           | ours                                        | statement |
+|-------------------------------|---------------------------------------------|-----------|
+| RelOver                       | Core.Cat.RelOver                            | same      |
+| MonoRelator.toPrelax          | Core.RelatorCat.Basic.toPrelax              | same      |
+| Relator.toStrict              | Core.RelatorCat.Basic.toStrict              | same      |
+| laxNat                        | Core.RelatorCat.Basic.laxNat                | same      |
+| laxNat_whisker                | Core.RelatorCat.Basic.laxNat_whisker        | same      |
+| Relator.map_entire            | Core.RelatorCat.Basic.map_entire            | same      |
+| Relator.map_simple            | Core.RelatorCat.Basic.map_simple            | same      |
+| Relator.recip_conj_le_of_pres | Core.RelatorCat.Basic.recip_conj_le_of_pres | same      |
+| Relator.recip_of_fixed        | Core.RelatorCat.Basic.recip_of_fixed        | same      |
+| Relator.recip_thin_condition  | Core.RelatorCat.Basic.recip_thin_condition  | same      |
+| Relator.recip_lax_hom         | Core.RelatorCat.Basic.recip_lax_hom         | same      |
+| Relator.pres_of_cost          | Core.RelatorCat.Basic.pres_of_cost          | same      |
 
 ## Rel.Core.Step
 
-| rel                                                              | o | statement                                              |
-|------------------------------------------------------------------|---|--------------------------------------------------------|
-| tacticRel_done                                                   | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| tacticRel_fin                                                    | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| tacticRel_leaf_                                                  | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| tacticRel_close_                                                 | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| «_aux_Rel_Core_Step___macroRules_tacticRel_try[_,,]__1»          | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| «tacticRel_try[_,,]_»                                            | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| «tacticRel_unfold_step[_]»                                       | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| «_aux_Rel_Core_Step___macroRules_tacticRel_unfold_step[_]_1»     | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| «tacticRel_unfold_at_step[_]_»                                   | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| «_aux_Rel_Core_Step___macroRules_tacticRel_unfold_at_step[_]__1» | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| «_aux_Rel_Core_Step___elabRules_tacticRel_names[_,,]_1»          | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| «tacticRel_names[_,,]»                                           | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| «_aux_Rel_Core_Step___macroRules_tacticRel_step[_,,]__1»         | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
-| «tacticRel_step[_,,]_»                                           | - | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| rel                                                              | ours | statement                                              |
+|------------------------------------------------------------------|------|--------------------------------------------------------|
+| tacticRel_done                                                   | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| tacticRel_fin                                                    | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| tacticRel_leaf_                                                  | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| tacticRel_close_                                                 | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| «_aux_Rel_Core_Step___macroRules_tacticRel_try[_,,]__1»          | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| «tacticRel_try[_,,]_»                                            | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| «tacticRel_unfold_step[_]»                                       | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| «_aux_Rel_Core_Step___macroRules_tacticRel_unfold_step[_]_1»     | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| «tacticRel_unfold_at_step[_]_»                                   | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| «_aux_Rel_Core_Step___macroRules_tacticRel_unfold_at_step[_]__1» | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| «_aux_Rel_Core_Step___elabRules_tacticRel_names[_,,]_1»          | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| «tacticRel_names[_,,]»                                           | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| «_aux_Rel_Core_Step___macroRules_tacticRel_step[_,,]__1»         | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
+| «tacticRel_step[_,,]_»                                           | -    | a Lean tactic: our proofs use `ext`, `simp` and `calc` |
 
 ## Rel.Core.StepAttr
 
-| rel                        | o | statement                                                                           |
-|----------------------------|---|-------------------------------------------------------------------------------------|
-| Parser.Attr.rel_norm       | - | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
-| Parser.Attr.rel_norm_proc  | - | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
-| Parser.Attr.rel_recip      | - | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
-| Parser.Attr.rel_recip_proc | - | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
-| relator                    | - | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
-| Parser.Attr.relator_recip  | - | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
-| Parser.Attr.relator_fold   | - | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
-| RelatorLaws.laws           | - | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
-| RelatorLaws.add            | - | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
+| rel                        | ours | statement                                                                           |
+|----------------------------|------|-------------------------------------------------------------------------------------|
+| Parser.Attr.rel_norm       | -    | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
+| Parser.Attr.rel_norm_proc  | -    | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
+| Parser.Attr.rel_recip      | -    | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
+| Parser.Attr.rel_recip_proc | -    | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
+| relator                    | -    | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
+| Parser.Attr.relator_recip  | -    | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
+| Parser.Attr.relator_fold   | -    | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
+| RelatorLaws.laws           | -    | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
+| RelatorLaws.add            | -    | a Lean attribute that collects lemmas for a tactic: `simp` takes its lemmas by name |
 
 ## Counts
 
