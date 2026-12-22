@@ -6,9 +6,11 @@ use crate::old_scan::{op_word as old_word, Op};
 use crate::scan::{op_eval, op_word};
 use crate::enc::{is_nul, Producer};
 use crate::pod::{vec_of, zeros, NoRoom, Scr};
+use crate::pool::{cut, worth, COST_ARITH};
 use crate::sink::{Enc, Sink, SinkErr};
 use crate::{BLK, DEFAULT_LG};
 use core::slice::fill_copies;
+use std::thread;
 ghost { from Prim.Native.Nat use min, suc, ℕ };
 ghost { from native.Bool use ltb };
 ghost { from std.Bool use false, true };
@@ -244,15 +246,98 @@ fn count_one(op: u8, fails: bool, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, k
     (bad, up, last)
 }
 
-/// Pass 1 over the chunks of `kc` blocks of `ix`, a row of `pre` each: the first error, else whether `ix` ascends.
-fn count(op: u8, fails: bool, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, kc: usize, pre: &mut [u32], bi: &mut [u64], be: &mut [u64]) -> (Option<usize>, bool)
+/// The index of the row before row `r`, 0 where `r` is the first.
+fn index_before(ix: &Blocks<u64>, r: usize, sb: &mut [u64]) -> u64
+    requires row { r ≤ ix.now.g.n }
+    requires room { 2 ^ ix.now.g.lg ≤ length sb.old }
+    ensures { (q : ℕ) → suc q ≡ r → get_or (specs.wordsOf ix.now) q 0 ≡ result }
+{
+    if r == 0 {
+        return 0;
+    }
+    rows(ix, r - 1, 1, sb)[0]
+}
+
+/// Pass 1 on the chunks `c0 .. c1` of `kc` blocks of `ix`, a row of `pre` each: the first error, else whether `ix` ascends
+/// there, from the row before them on.
+fn count_some(op: u8, fails: bool, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, kc: usize, c0: usize, c1: usize, pre: &mut [u32]) -> (Option<usize>, bool)
     requires meant { specs.meant op ≡ true }
     requires fails { fails ≡ false → (x : ℕ) → specs.fails op 0 x ≡ false }
     requires rows { e.now.g.n ≡ ix.now.g.n }
-    requires room {
-        (2 ^ ix.now.g.lg ≤ length bi.old) × (2 ^ ix.now.g.lg ≤ length be.old) × (2 ^ e.now.g.lg ≤ length be.old)
+    requires chunk { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
+    requires chunks { (c0 ≤ c1) × (c1 ≤ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) }
+    requires table { length pre.old ≡ (c1 - c0) * (div_ceil n 1024 + 1) }
+    requires zero { (i : ℕ) → get_or pre.old i 0 ≡ 0 }
+    ensures { specs.Counting (specs.fails op 0) n (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1) c0 c1 result.0 result.1 pre.new }
+{
+    let (nk, w1) = (ix.g.nblk(), n.div_ceil(BLK) + 1);
+    let sc = ix.g.blk().max(e.g.blk());
+    let (mut bi, mut be) = (Scr::<u64>::new(), Scr::<u64>::new());
+    let mut last = index_before(ix, chunk_row(ix, kc, c0), bi.uninit(sc));
+    let mut up = true;
+    for c in c0..c1 {
+        let (at, k0) = ((c - c0) * w1, c * kc);
+        let (bad, u, l) = count_one(op, fails, ix, e, n, k0, k0 + kc.min(nk - k0), up, last, &mut pre[at..at + w1], bi.uninit(sc), be.uninit(sc));
+        if bad.is_some() {
+            return (bad, u);
+        }
+        up = u;
+        last = l;
     }
-    requires chunk { (0 < kc) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
+    (None, up)
+}
+
+/// Pass 1 on slice `k` of the `nc` chunks, as the pool cuts them, and on those after it; `pre` is their part of the table.
+fn count_from(parts: u32, k: u32, nc: usize, op: u8, fails: bool, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, kc: usize, pre: &mut [u32]) -> (Option<usize>, bool)
+    requires part { k < parts }
+    requires meant { specs.meant op ≡ true }
+    requires fails { fails ≡ false → (x : ℕ) → specs.fails op 0 x ≡ false }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires chunk { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
+    requires chunks { nc ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc }
+    requires table { length pre.old ≡ (nc - specs.sliceStart nc parts k) * (div_ceil n 1024 + 1) }
+    requires zero { (i : ℕ) → get_or pre.old i 0 ≡ 0 }
+    ensures { specs.Counting (specs.fails op 0) n (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1) (specs.sliceStart nc parts k) nc result.0 result.1 pre.new }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (lo, hi) = cut(nc, parts, k);
+    if hi == nc {
+        return count_some(op, fails, ix, e, n, kc, lo, hi, pre);
+    }
+    let (front, back) = pre.split_at_mut((hi - lo) * (n.div_ceil(BLK) + 1));
+    let (a, b) = thread::join(
+        move ||
+            requires {
+                (specs.meant op ≡ true) × (fails ≡ false → (x : ℕ) → specs.fails op 0 x ≡ false) × (e.now.g.n ≡ ix.now.g.n)
+                  × ((0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32))
+                  × ((lo ≤ hi) × (hi ≤ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc))
+                  × (length front.old ≡ (hi - lo) * (div_ceil n 1024 + 1)) × ((i : ℕ) → get_or front.old i 0 ≡ 0)
+            }
+            ensures { specs.Counting (specs.fails op 0) n (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1) lo hi result.0 result.1 front.new }
+        { count_some(op, fails, ix, e, n, kc, lo, hi, front) },
+        move ||
+            requires {
+                (specs.meant op ≡ true) × (fails ≡ false → (x : ℕ) → specs.fails op 0 x ≡ false) × (e.now.g.n ≡ ix.now.g.n)
+                  × ((0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32))
+                  × (k + 1 < parts) × (nc ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc)
+                  × (length back.old ≡ (nc - specs.sliceStart nc parts (k + 1)) * (div_ceil n 1024 + 1)) × ((i : ℕ) → get_or back.old i 0 ≡ 0)
+            }
+            ensures { specs.Counting (specs.fails op 0) n (specs.wordsOf ix.now) (specs.wordsOf e.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1) (specs.sliceStart nc parts (k + 1)) nc result.0 result.1 back.new }
+            total_if { 2 < this-call.lock_limit }
+        { count_from(parts, k + 1, nc, op, fails, ix, e, n, kc, back) },
+    );
+    if a.0.is_some() {
+        return a;
+    }
+    (b.0, a.1 && b.1)
+}
+
+/// Pass 1 over the chunks of `kc` blocks of `ix`, a row of `pre` each: the first error, else whether `ix` ascends.
+fn count(threads: u32, op: u8, fails: bool, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, kc: usize, pre: &mut [u32]) -> (Option<usize>, bool)
+    requires meant { specs.meant op ≡ true }
+    requires fails { fails ≡ false → (x : ℕ) → specs.fails op 0 x ≡ false }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires chunk { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
     requires table { length pre.old ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc * (div_ceil n 1024 + 1) }
     requires zero { (i : ℕ) → get_or pre.old i 0 ≡ 0 }
     ensures bad {
@@ -266,20 +351,12 @@ fn count(op: u8, fails: bool, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, kc: u
           (div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) pre.new
     }
     ensures ascends { result.0 ≡ None → result.1 ≡ true → specs.Sorted (specs.wordsOf ix.now) ix.now.g.n }
+    total_if { 2 < this-call.lock_limit }
 {
-    let nk = ix.g.nblk();
-    let w1 = n.div_ceil(1 << DEFAULT_LG) + 1;
-    let (mut up, mut last) = (true, 0);
-    for c in 0..nk.div_ceil(kc) {
-        let (at, k0) = (c * w1, c * kc);
-        let (bad, u, l) = count_one(op, fails, ix, e, n, k0, k0 + kc.min(nk - k0), up, last, &mut pre[at..at + w1], bi, be);
-        if bad.is_some() {
-            return (bad, u);
-        }
-        up = u;
-        last = l;
-    }
-    (None, up)
+    let nc = ix.g.nblk().div_ceil(kc);
+    // one slice where the pass is not worth a thread
+    let parts = if worth(threads, nc, COST_ARITH, ix.g.n.div_ceil(nc.max(1)).wrapping_mul(8)) { threads } else { 1 };
+    count_from(parts, 0, nc, op, fails, ix, e, n, kc, pre)
 }
 
 /// The chunks' counts summed: `at[b]` the rows in answer blocks before `b`.
@@ -1088,7 +1165,7 @@ fn ordered(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64) -> Op
 /// The column of `n` cells that start as `fill`, each folded under `op` over the rows of `ix` and `e` that name it, in row
 /// order; `nul` the null bits of `e`. Pass 1 reads `ix` a block at a time for the first error, the rows of each answer block
 /// and whether `ix` ascends; pass 2 writes each answer block from its rows alone.
-pub fn blocks(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, nul: Option<&[u8]>) -> Result<Enc, ScatterErr>
+pub fn blocks(threads: u32, op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, nul: Option<&[u8]>) -> Result<Enc, ScatterErr>
     requires meant { specs.meant op ≡ true }
     requires step { (a x : ℕ) → specs.fails op a x ≡ specs.fails op 0 x }
     requires rows { e.now.g.n ≡ ix.now.g.n }
@@ -1116,6 +1193,7 @@ pub fn blocks(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, nu
     ensures refused {
         (result ≢ Err (Write types.Producer)) × ((h : types.sink-HeldRow) → result ≢ Err (Write (types.Row h)))
     }
+    total_if { 2 < this-call.lock_limit }
 {
     // `ordered` writes no null bits, so a column with nulls takes the general path
     if nul.is_none() {
@@ -1146,8 +1224,8 @@ pub fn blocks(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, nu
         Err(e) => return Err(ScatterErr::Write(SinkErr::Room(e))),
     };
     let sc = ix.g.blk().max(e.g.blk());
-    let (mut bi, mut be) = (Scr::<u64>::new(), Scr::<u64>::new());
-    let (bad, asc) = count(op, fails, ix, e, n, kc, &mut pre, bi.uninit(sc), be.uninit(sc));
+    let mut bi = Scr::<u64>::new();
+    let (bad, asc) = count(threads, op, fails, ix, e, n, kc, &mut pre);
     if let Some(r) = bad {
         return Err(first_error(op, ix, e, n, r, bi.uninit(sc)));
     }
