@@ -1,0 +1,155 @@
+//! The column files of the pilot: a table's columns are `DATA/NAME.col`, of which a query reads those it needs.
+
+use relcol::col::Col;
+use relcol::nums::{Nums, Stored};
+use relcol::reads::Need;
+use relk::own;
+use std::sync::Arc;
+use std::time::Instant;
+
+const THREADS: u32 = 8;
+
+/// What reading a query's columns took: the files, and apart from them `check_ends`.
+pub struct Cost {
+    pub read_us: u128,
+    pub check_us: u128,
+    pub read: usize,
+    pub columns: usize,
+}
+
+impl Cost {
+    pub fn new() -> Cost {
+        Cost { read_us: 0, check_us: 0, read: 0, columns: 0 }
+    }
+}
+
+fn path(data: &str, name: &str) -> String {
+    format!("{}/{}.col", data, name)
+}
+
+pub fn column(data: &str, name: &str, cost: &mut Cost) -> Nums {
+    let path = path(data, name);
+    let start = Instant::now();
+    let m = match own::read_long(path.as_str()) {
+        Ok(m) => m,
+        Err(e) => crate::fail(format!("{}: {:?}", path, e)),
+    };
+    cost.read_us += start.elapsed().as_micros();
+    let start = Instant::now();
+    let c = match own::check_long(THREADS, m, path.as_str()) {
+        Ok(c) => c,
+        Err(e) => crate::fail(format!("{}: {:?}", path, e)),
+    };
+    cost.check_us += start.elapsed().as_micros();
+    cost.read += 1;
+    Nums::Stored(Stored::For(Arc::new(c.enc)))
+}
+
+/// The columns under `need` in the order of `names`: None where the query does not ask for the numbers.
+fn wanted(data: &str, names: &[&str], need: &Need, cost: &mut Cost, out: &mut Vec<Option<Nums>>) {
+    if names.len() > 1 {
+        let last = names.len() - 1;
+        match need {
+            Need::Both(p, q) => {
+                wanted(data, &names[..last], p, cost, out);
+                wanted(data, &names[last..], q, cost, out);
+            }
+            _ => {
+                wanted(data, &names[..last], need, cost, out);
+                wanted(data, &names[last..], need, cost, out);
+            }
+        }
+        return;
+    }
+    cost.columns += 1;
+    match need {
+        Need::Whole => out.push(Some(column(data, names[0], cost))),
+        // a column that holds more than one number is asked for whole or by its parts
+        Need::Both(_, _) => out.push(Some(column(data, names[0], cost))),
+        Need::Free | Need::Kind(_, _) => out.push(None),
+    }
+}
+
+/// The rows of the table, from a column that was read, or from the header of its first file.
+fn rows(data: &str, name: &str, columns: &Vec<Option<Nums>>) -> usize {
+    for c in columns {
+        if let Some(xs) = c {
+            return xs.len();
+        }
+    }
+    let path = path(data, name);
+    match own::head_at(path.as_str()) {
+        Ok((_, n)) => n as usize,
+        Err(e) => crate::fail(format!("{}: {:?}", path, e)),
+    }
+}
+
+/// A table as the engine takes it: the row number, then the columns of `names` paired from the left. A column the query
+/// does not read is its row numbers, which no answer depends on (`relcol::reads`).
+pub fn table(data: &str, names: &[&str], need: &Need, cost: &mut Cost) -> Col {
+    let mut columns = Vec::new();
+    match need {
+        Need::Both(_, q) => wanted(data, names, q, cost, &mut columns),
+        _ => wanted(data, names, need, cost, &mut columns),
+    }
+    let n = rows(data, names[0], &columns);
+    let line = |n: usize| Col::Long(Nums::Stored(Stored::Pos(n)));
+    let mut left: Option<Col> = None;
+    for c in columns {
+        let c = match c {
+            Some(xs) => {
+                if xs.len() != n {
+                    crate::fail(format!("{}: the columns of the table differ in length", data));
+                }
+                Col::Long(xs)
+            }
+            None => line(n),
+        };
+        left = Some(match left {
+            Some(l) => Col::Pair(Box::new(l), Box::new(c)),
+            None => c,
+        });
+    }
+    match left {
+        Some(l) => Col::Pair(Box::new(line(n)), Box::new(l)),
+        None => line(n),
+    }
+}
+
+/// `xs` as the column file `DATA/NAME.col`.
+pub fn write(data: &str, name: &str, xs: &Nums) {
+    let path = path(data, name);
+    let written = match xs {
+        Nums::Stored(Stored::For(e)) => own::write_long(path.as_str(), e),
+        _ => own::write_long(path.as_str(), &crate::form::packed(xs)),
+    };
+    if let Err(e) = written {
+        crate::fail(format!("{}: {:?}", path, e));
+    }
+}
+
+/// Each column of the answer as a file: `DATA/answer-0.col`, `DATA/answer-1.col`, ..
+pub fn put(c: &Col, data: &str, at: &mut usize) {
+    match c {
+        Col::One(_) => {}
+        Col::Long(xs) => {
+            write(data, format!("answer-{}", at).as_str(), xs);
+            *at += 1;
+        }
+        Col::Pair(a, b) => {
+            put(a, data, at);
+            put(b, data, at);
+        }
+        Col::List(ends, c) => {
+            let ends = ends.whole();
+            let mut xs = Vec::with_capacity(ends.len());
+            for e in ends.iter() {
+                xs.push(*e as i64);
+            }
+            write(data, format!("answer-{}", at).as_str(), &Nums::of(xs));
+            *at += 1;
+            put(c, data, at);
+        }
+        Col::Mixed(_, _, _, _) => crate::fail(String::from("a mixed answer has no column file here")),
+    }
+}
