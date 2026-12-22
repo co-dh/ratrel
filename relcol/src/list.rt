@@ -1,0 +1,146 @@
+//! Lists made of a head and a tail, for all rows at once.
+use crate::calc::{made, rows};
+use crate::col::{append, copy, size, take, Col};
+use crate::nums::{Nums, Reader, Stored};
+use crate::places::Places;
+use crate::runs::{run_at, steps, Runs};
+use relk::enc::Producer;
+use relk::BLK;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.relk.specs use span };
+ghost { from native.List use get_or, length };
+ghost { from std.List use List, ◌++◌ };
+ghost { from std.Path use ◌≡◌ };
+
+/// Runs of one column, each followed by the run of another, made when a block is read. The two columns are read as one, `x` and
+/// then `y`, of which the first `m` rows are in the first runs.
+#[derive(Clone, Copy)]
+struct Weave<'a> {
+    ends: &'a [usize],
+    inner: &'a [usize],
+    m: usize,
+    x: &'a Stored,
+    y: &'a Stored,
+    ghost woven: { (outer : List ℕ) × (k : ℕ) × specs.Woven ends.now outer inner.now m k × (m + k ≡ length x.now + length y.now) },
+}
+
+/// Where the place `q` of run `r` comes from.
+#[inline(always)]
+fn weave(ends: &[usize], inner: &[usize], m: usize, r: usize, q: usize) -> usize
+    requires woven { (outer : List ℕ) × (k : ℕ) × specs.Woven ends.now outer inner.now m k }
+    requires run { (suc r < length ends.now) × (get_or ends.now r 0 ≤ q) × (q < get_or ends.now (suc r) 0) }
+    ensures { result ≡ specs.weave ends.now inner.now m r q }
+{
+    let (end, tail) = (ends[r + 1], inner[r + 1]);
+    if q < end - (tail - inner[r]) { q - inner[r] } else { m + (q - (end - tail)) }
+}
+
+impl Producer<i64> for Weave<'_> {
+    ghost rows = {
+        λ s. span (λ q. specs.num (s.x.now ++ s.y.now) (specs.origin s.ends.now s.inner.now s.m q)) 0 (length s.x.now + length s.y.now)
+    };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let n = self.x.len();
+        let mut r = run_at(self.ends, lo);
+        // Both columns are read in order from here on.
+        let mut x = Reader::on(self.x, (lo - self.inner[r]).min(n));
+        let mut y = Reader::on(self.y, self.inner[r].min(self.y.len()));
+        let mut j = 0;
+        while j < nb {
+            if self.ends[r + 1] <= lo + j {
+                r += 1;
+            } else {
+                let p = weave(self.ends, self.inner, self.m, r, lo + j);
+                buf[j] = if p < n { x.at(p) } else { y.at(p - n) };
+                j += 1;
+            }
+        }
+        Some(&buf[..nb])
+    }
+}
+
+/// The rows of `x` and then those of `y`, each where its run puts it.
+fn woven(ends: &[usize], inner: &[usize], m: usize, x: &Stored, y: &Stored, threads: u32) -> Stored
+    requires { (outer : List ℕ) × (k : ℕ) × specs.Woven ends.now outer inner.now m k × (m + k ≡ length x.now + length y.now) }
+    requires small { length x.now + length y.now < 9223372036854775808 }
+    ensures {
+        result ≡ span (λ q. specs.num (x.now ++ y.now) (specs.origin ends.now inner.now m q)) 0 (length x.now + length y.now)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    x.fits();
+    y.fits();
+    let by = Weave { ends, inner, m, x, y };
+    let n = x.len() + y.len();
+    match made(&by, n, !x.is_dense() || !y.is_dense(), threads) {
+        Some(zs) => zs,
+        // No block is refused, so only the room for the encoded column was missing.
+        None => Stored::Dense(Arc::new(rows(&by, n, threads).unwrap())),
+    }
+}
+
+/// Run `i` of `a` and then run `i` of `b`, for every `i`: `inner` has the ends of the runs of `b`, `ends` those of the answer.
+fn cat(ends: &[usize], inner: &[usize], a: &Col, b: &Col, threads: u32) -> Col
+    requires woven { (outer : List ℕ) × specs.Woven ends.now outer inner.now (specs.size a.now) (specs.size b.now) }
+    requires fine { specs.Fine a.now × specs.Fine b.now × (specs.size a.now + specs.size b.now < 9223372036854775808) }
+    ensures { specs.Weaves ends.now inner.now a.now b.now result }
+    total_if { 2 < this-call.lock_limit }
+{
+    if size(b) == 0 {
+        return copy(a);
+    }
+    match (a, b) {
+        (Col::One(m), Col::One(n)) => Col::One(*m + *n),
+        (Col::Long(xs), Col::Long(ys)) => {
+            let (xs, ys) = (xs.stored(threads), ys.stored(threads));
+            Col::Long(Nums::Stored(woven(ends, inner, xs.len(), &xs, &ys, threads)))
+        }
+        (Col::Pair(a, c), Col::Pair(b, d)) => {
+            Col::Pair(Box::new(cat(ends, inner, a, b, threads)), Box::new(cat(ends, inner, c, d, threads)))
+        }
+        _ => {
+            let (m, n) = (size(a), size(a) + size(b));
+            let ix = woven(ends, inner, m, &Stored::Pos(n), &Stored::Pos(0), threads);
+            take(&append(a, b, threads), Places::Of(ix), threads)
+        }
+    }
+}
+
+/// The ends of the same runs, each with one place more.
+fn longer(inner: &[usize]) -> Vec<usize>
+    requires { (k : ℕ) × specs.Cuts inner.now k × (k + length inner.now < 9223372036854775808) }
+    ensures {
+        (length result ≡ length inner.now) × ((i : ℕ) → i < length inner.now → get_or result i 0 ≡ i + get_or inner.now i 0)
+    }
+{
+    let mut ends = Vec::with_capacity(inner.len());
+    let mut i = 0;
+    while i < inner.len() {
+        ends.push(i + inner[i]);
+        i += 1;
+    }
+    ends
+}
+
+pub fn cons(xs: &Col, threads: u32) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
+    ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (raw.run raw.cons) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Col::Pair(a, b) = xs {
+        if let Col::List(inner, ys) = &**b {
+            // The places of the answer are counted too.
+            if size(ys) >= 4611686018427387904 {
+                return None;
+            }
+            let inner = inner.whole();
+            let ends = longer(&inner);
+            let ys = cat(&ends, &inner, a, ys, threads);
+            return Some((steps(size(a)), Col::List(Runs::of(ends), Box::new(ys))));
+        }
+    }
+    None
+}
