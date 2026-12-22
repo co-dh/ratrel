@@ -10,7 +10,7 @@ use crate::blocks::{Blocks, Grid, Src};
 use crate::cocops::{EQ, GE, GT, LE, LT, NE};
 use crate::codec::{blk_cmp, mask_blk};
 use crate::coc::{Coc, Meta};
-use crate::enc::{Producer, ScaledBlock, movable, shiftable};
+use crate::enc::{Producer, ScaledBlock, Work, movable, shiftable};
 use crate::pod::{Elt, Scr};
 use crate::pool::{self, Fill};
 use crate::sink::{Enc, Sink, SinkErr};
@@ -1644,8 +1644,8 @@ impl<'a> Scan<'a, '_> {
         requires reads { specs.Reads x.now (i + 1) }
         ensures { result ≡ specs.scanWord self.now x.now i }
     {
-        let mut v = [0u64; 1];
-        self.col(x, i, &mut v);
+        let (mut v, mut nulls) = ([0u64; 1], Scr::<u64, 1>::new());
+        self.col(x, i, &mut v, &mut nulls);
         v[0]
     }
 
@@ -1922,7 +1922,7 @@ impl<'a> Scan<'a, '_> {
 
     /// A block's last row from `c` where no row of it starts a segment and one column is folded at a `MONOID` op: the
     /// column's words through `pre` reduced (commutative, so in either direction), no running answer per row.
-    fn reduce(&self, lo: usize, c: u64, v: &mut [u64]) -> Option<u64>
+    fn reduce(&self, lo: usize, c: u64, v: &mut [u64], nulls: &mut Scr<u64>) -> Option<u64>
         requires reads { specs.All (λ x. specs.Reads x (lo + length v.old)) self.now.xs.now }
         ensures {
             (r : ℕ) → result ≡ Some r
@@ -1932,7 +1932,7 @@ impl<'a> Scan<'a, '_> {
     {
         let x = match self.xs { [x] => x, _ => return None };
         match self.op { 0 | 1 | 2 | 5 | 6 | 15 | 16 => (), _ => return None }
-        self.col(x, lo, v);
+        self.col(x, lo, v, nulls);
         let r = match self.op {
             0 | 1 => gather::<0>(0, v),
             2 => gather::<2>(1, v),
@@ -2151,15 +2151,14 @@ impl<'a> Scan<'a, '_> {
     }
 
     /// `Col::load` of a folded column through `chain pre`, a null row then the word `fill`.
-    fn col(&self, c: &Col, lo: usize, out: &mut [u64])
+    fn col<const N: usize>(&self, c: &Col, lo: usize, out: &mut [u64], nulls: &mut Scr<u64, N>)
         requires reads { specs.Reads c.now (lo + length out.old) }
         ensures { out.new ≡ specs.span (specs.scanWord self.now c.now) lo (length out.old) }
     {
         self.words(c, lo, out);
         if let Some(k) = self.fill {
             if c.has_nul() {
-                let mut st = Scr::<u64>::new();
-                let f = st.uninit(out.len());
+                let f = nulls.uninit(out.len());
                 c.nuls(lo, f);
                 put(k, f, out);
             }
@@ -2167,20 +2166,20 @@ impl<'a> Scan<'a, '_> {
     }
 
     /// `col` of each of `cs`, `nb` words a column.
-    fn others(&self, cs: &[Col], lo: usize, nb: usize, out: &mut [u64])
+    fn others(&self, cs: &[Col], lo: usize, nb: usize, out: &mut [u64], nulls: &mut Scr<u64>)
         requires reads { specs.All (λ c. specs.Reads c (lo + nb)) cs.now }
         requires room { length out.old ≡ length cs.now * nb }
         ensures { out.new ≡ specs.laid (map (specs.scanWord self.now) cs.now) lo nb }
     {
         for k in 0..cs.len() {
-            self.col(&cs[k], lo, &mut out[k * nb..k * nb + nb]);
+            self.col(&cs[k], lo, &mut out[k * nb..k * nb + nb], nulls);
         }
     }
 
     /// `kscanRow` over one block at the op `OP`: the shapes that need no per-row `seg` test (every row a segment, or
     /// none) and one folded column are loops of their own, so the map shape vectorises.
     #[inline(always)]
-    fn fold<const OP: u8>(&self, cls: SegCls, g: &Seg, lo: usize, c: u64, out: &mut [u64])
+    fn fold<const OP: u8>(&self, cls: SegCls, g: &Seg, lo: usize, c: u64, out: &mut [u64], w: &mut Work)
         requires meant { specs.meant self.now.op ≡ true }
         requires code { (OP ≡ self.now.op) ⊎ (OP ≡ specs.CAST) }
         requires block { length out.old ≤ 1024 }
@@ -2192,25 +2191,22 @@ impl<'a> Scan<'a, '_> {
         }
     {
         let nb = out.len();
-        let mut ss = Scr::<u64>::new();
         // the seed is read only at a segment start
         let none = match cls { SegCls::None => true, _ => false };
-        let sd = ss.uninit(if none { 0 } else { nb });
+        let sd = w.seed.uninit(if none { 0 } else { nb });
         // `null`: the seed is its null flags, not the words
         if !none {
-            if self.op == NULL { self.seed.nuls(lo, sd) } else { self.col(&self.seed, lo, sd) }
+            if self.op == NULL { self.seed.nuls(lo, sd) } else { self.col(&self.seed, lo, sd, &mut w.nulls) }
         }
         match self.xs {
             [] => fold_none(self.rev, cls, g, sd, c, out),
             [x0, rest @ ..] => {
-                self.col(x0, lo, out);
+                self.col(x0, lo, out, &mut w.nulls);
                 if rest.is_empty() {
                     fold_one::<OP>(self.op, self.rev, cls, g, sd, c, out)
                 } else {
-                    // inline for one more column: the heap is zeroed by a scalar loop, at every block
-                    let mut sr = Scr::<u64>::new();
-                    let xr = sr.uninit(rest.len() * nb);
-                    self.others(rest, lo, nb, xr);
+                    let xr = w.rest.uninit(rest.len() * nb);
+                    self.others(rest, lo, nb, xr, &mut w.nulls);
                     fold_many::<OP>(self.op, self.rev, cls, g, sd, xr, rest.len(), c, out)
                 }
             }
@@ -2290,7 +2286,7 @@ impl<'a> Scan<'a, '_> {
     }
 
     /// `kscanRow` over the rows of one block from `lo` on, from the carry `c`.
-    fn block(&self, lo: usize, c: u64, out: &mut [u64])
+    fn block(&self, lo: usize, c: u64, out: &mut [u64], w: &mut Work)
         requires ready { specs.Foldable self.now }
         requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
         requires at { lo % 1024 ≡ 0 }
@@ -2302,7 +2298,7 @@ impl<'a> Scan<'a, '_> {
         let b = lo >> DEFAULT_LG;
         let cls = self.seg_cls[b].0;
         let g = match cls { SegCls::Mixed => self.seg_bits(b, lo, out.len()), _ => [0; 16] };
-        by_op!(self.op, OP => self.fold::<OP>(cls, &g, lo, c, out))
+        by_op!(self.op, OP => self.fold::<OP>(cls, &g, lo, c, out, w))
     }
 
     /// The `j`-th block that the fold walks.
@@ -2332,7 +2328,7 @@ impl<'a> Scan<'a, '_> {
     }
 
     /// `block` on the null flags: rows `lo .. lo + out.len()` of them folded by `fo` from `c`.
-    fn nul_blk(&self, fo: u8, lo: usize, c: u64, out: &mut [u64])
+    fn nul_blk(&self, fo: u8, lo: usize, c: u64, out: &mut [u64], w: &mut Work)
         requires meant { specs.meant fo ≡ true }
         requires ready { specs.Foldable self.now }
         requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
@@ -2345,15 +2341,13 @@ impl<'a> Scan<'a, '_> {
         let b = lo >> DEFAULT_LG;
         let cls = self.seg_cls[b].0;
         let g = match cls { SegCls::Mixed => self.seg_bits(b, lo, nb), _ => [0; 16] };
-        let mut ss = Scr::<u64>::new();
-        let sd = ss.uninit(nb);
+        let sd = w.seed.uninit(nb);
         self.seed.nuls(lo, sd);
         match self.xs {
             [] => fold_none(self.rev, cls, &g, sd, c, out),
             [x0, rest @ ..] => {
                 x0.nuls(lo, out);
-                let mut sr = Scr::<u64>::new();
-                let xr = sr.uninit(rest.len() * nb);
+                let xr = w.rest.uninit(rest.len() * nb);
                 nul_cols(rest, lo, nb, xr);
                 fold_nulls(fo, self.rev, cls, &g, sd, xr, rest.len(), c, out)
             }
@@ -2374,11 +2368,12 @@ impl<'a> Scan<'a, '_> {
         let mut bits = vec![0u8; self.n.div_ceil(8)];
         let mut st = Scr::<u64>::new();
         let tmp = st.uninit(self.n.min(BLK));
+        let mut w = Work::new();
         let (mut c, mut seen) = (0, false);
         for j in 0..self.seg_cls.len() {
             let (lo, nb) = Grid { n: self.n, lg: DEFAULT_LG }.span(self.at(j));
             let v = &mut tmp[..nb];
-            self.nul_blk(fo, lo, c, v);
+            self.nul_blk(fo, lo, c, v, &mut w);
             c = v[if self.rev { 0 } else { nb - 1 }];
             seen |= put_bits(lo, v, &mut bits);
         }
@@ -2387,7 +2382,7 @@ impl<'a> Scan<'a, '_> {
 
     /// Block `b`'s last row in the fold's order from `c`, where the next block's row continues it (`None` where `seg`
     /// starts a segment there, the carry then unread).
-    fn moved(&self, b: usize, c: u64, tmp: &mut [u64]) -> Option<u64>
+    fn moved(&self, b: usize, c: u64, tmp: &mut [u64], w: &mut Work) -> Option<u64>
         requires ready { specs.Foldable self.now }
         requires written { specs.ScanWritten self.now }
         requires block { b < specs.ceil self.now.n 10 }
@@ -2406,11 +2401,11 @@ impl<'a> Scan<'a, '_> {
             if let Some(v) = self.summary(b, nb, c) {
                 return Some(v);
             }
-            if let Some(v) = self.reduce(lo, c, tmp) {
+            if let Some(v) = self.reduce(lo, c, tmp, &mut w.nulls) {
                 return Some(v);
             }
         }
-        self.block(lo, c, tmp);
+        self.block(lo, c, tmp, w);
         Some(tmp[if self.rev { 0 } else { nb - 1 }])
     }
 
@@ -2459,10 +2454,11 @@ impl<'a> Scan<'a, '_> {
         let Some((e, m)) = self.monoid() else {
             let mut st = Scr::<u64>::new();
             let tmp = st.uninit(self.n.min(BLK));
+            let mut w = Work::new();
             for j in 0..nblk {
                 let b = self.at(j);
                 cs[b] = c;
-                if let Some(t) = self.moved(b, c, tmp) {
+                if let Some(t) = self.moved(b, c, tmp, &mut w) {
                     c = t;
                 }
             }
@@ -2514,10 +2510,11 @@ impl Fill<u64> for Moving<'_, '_> {
         let s = self.s;
         let mut st = Scr::<u64>::new();
         let tmp = st.uninit(s.n.min(BLK));
+        let mut w = Work::new();
         for j in lo..hi {
             let b = s.at(j);
             let sets = match s.seg_cls[b].0 { SegCls::None => 0, _ => 1 };
-            let (set, t) = match s.moved(b, self.e, tmp) { Some(t) => (sets, t), None => (0, self.e) };
+            let (set, t) = match s.moved(b, self.e, tmp, &mut w) { Some(t) => (sets, t), None => (0, self.e) };
             out[2 * (j - lo)] = set;
             out[2 * (j - lo) + 1] = t;
         }
@@ -2686,7 +2683,7 @@ struct ScanProd<'a, 'b> {
 
 impl ScanProd<'_, '_> {
     /// The answer words of block `b`, the rows from `lo`, into `o`: whether they lie on the step.
-    fn rows(&self, b: usize, lo: usize, o: &mut [u64]) -> bool
+    fn rows(&self, b: usize, lo: usize, o: &mut [u64], w: &mut Work) -> bool
         requires at { lo ≡ b * 1024 }
         requires block { (lo < self.now.r.now.n) × (length o.old ≡ specs.blockRows self.now.r.now.n b) }
         ensures rows { o.new ≡ specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b }
@@ -2697,15 +2694,14 @@ impl ScanProd<'_, '_> {
         let mut w64 = [0u64; BLK / 64];
         // a compare against a constant block: the compare kernel's bits, each a row's word
         let told = if r.op >= 9 && r.op <= 14 {
-            let mut st = Scr::<u8, 8192>::new();
-            r.cmp_blk(b, o.len(), w64.as_mut_slice(), st.uninit((o.len() + 7) / 8 * 64))
+            r.cmp_blk(b, o.len(), w64.as_mut_slice(), w.bytes.uninit((o.len() + 7) / 8 * 64))
         } else {
             false
         };
         if told {
             cmp_words(&w64, o);
         } else {
-            r.block(lo, r.carry[b], o);
+            r.block(lo, r.carry[b], o, w);
         }
         // `post` maps the answer words, never the carry that `r.block` folds from
         chain(self.post, self.post_divisors, o);
@@ -2880,7 +2876,11 @@ impl Producer<u64> for ScanProd<'_, '_> {
     };
 
     fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [u64]) -> Option<&'s [u64]> {
-        if self.rows(b, lo, &mut buf[..nb]) { Some(&buf[..nb]) } else { None }
+        self.block_in(b, lo, nb, buf, &mut Work::new())
+    }
+
+    fn block_in<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [u64], w: &mut Work) -> Option<&'s [u64]> {
+        if self.rows(b, lo, &mut buf[..nb], w) { Some(&buf[..nb]) } else { None }
     }
 
     fn shift<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize, i64)> {
@@ -2916,11 +2916,10 @@ impl Producer<u64> for ScanProd<'_, '_> {
     }
 
     // The crate tests the step on no block that a bitmap answers; here 0 and 1 stand only on step 1.
-    fn bits(&self, b: usize, lo: usize, nb: usize, bits: &mut [u64]) -> bool {
+    fn bits(&self, b: usize, lo: usize, nb: usize, bits: &mut [u64], w: &mut Work) -> bool {
         let r = self.r;
         if self.has_nul || self.step != 1 || !self.post.is_empty() || r.op < 9 || r.op > 14 { return false }
-        let mut st = Scr::<u8, 8192>::new();
-        r.cmp_blk(b, nb, bits, st.uninit((nb + 7) / 8 * 64))
+        r.cmp_blk(b, nb, bits, w.bytes.uninit((nb + 7) / 8 * 64))
     }
 }
 
@@ -3093,6 +3092,7 @@ impl ScanProd<'_, '_> {
         let g = Grid { n: r.n, lg: DEFAULT_LG };
         let (mut words, mut bits) = (Vec::new(), Vec::new());
         let mut st = Scr::<u64>::new();
+        let mut w = Work::new();
         for b in 0..g.nblk() {
             let (lo, nb) = g.span(b);
             let k = r.kept(b, lo, nb);
@@ -3101,7 +3101,7 @@ impl ScanProd<'_, '_> {
             }
             let o = st.uninit(nb);
             // the words are the answers whether or not they lie on the step
-            self.rows(b, lo, o);
+            self.rows(b, lo, o, &mut w);
             self.keep(&k, lo, o, nul, &mut words, &mut bits);
         }
         (words, bits)
@@ -3194,7 +3194,7 @@ impl ScanProd<'_, '_> {
         let mut st = Scr::<u64>::new();
         let o = st.uninit(nb);
         // the words are the answers whether or not they lie on the step
-        self.rows(i >> DEFAULT_LG, lo, o);
+        self.rows(i >> DEFAULT_LG, lo, o, &mut Work::new());
         Some(o[i - lo] & keep)
     }
 }
