@@ -6,7 +6,7 @@ use crate::old_scan::{op_word as old_word, Op};
 use crate::scan::{op_eval, op_word};
 use crate::enc::Producer;
 use crate::pod::Scr;
-use crate::DEFAULT_LG;
+use crate::{BLK, DEFAULT_LG};
 use core::slice::fill_copies;
 ghost { from Prim.Native.Nat use min, suc, ℕ };
 ghost { from std.Bool use false, true };
@@ -14,6 +14,9 @@ ghost { from Rattle.core.specs.Numbers.Unsigned use div_ceil };
 ghost { from native.List use get_elem?, get_or, length, replicate };
 ghost { from std.List use List, map };
 ghost { from std.Option use some };
+
+/// The op of a plain write.
+const LAST: u8 = 19;
 
 /// Elements `lo .. lo + nb` of `bl`: a block of its own grid as `view` has it, any other span cut from the blocks it crosses.
 fn rows<'a, 'b>(bl: &Blocks<'a, u64>, lo: usize, nb: usize, buf: &'b mut [u64]) -> &'b [u64]
@@ -551,6 +554,102 @@ fn to_blocks<S: Side<SHIFT>, const SHIFT: u32>(ix: &Blocks<u64>, e: &Blocks<u64>
         if s0 < s1 {
             split_group::<S, SHIFT>(&pr[b0..b1], &mut v[s0..s1], &mut p[s0..s1], st, sp);
         }
+    }
+}
+
+/// Answer block `b`'s rows of one chunk, folded in order into its cells: `v` and `p` tell each row's cell in the block and value.
+fn fold_part<S: Side<SHIFT>, const SHIFT: u32>(op: u8, v: &[u64], p: &[S], base: u64, o: &mut [u64])
+    requires shift { (10 ≤ SHIFT) × (SHIFT < 64) }
+    requires meant { specs.meant op ≡ true }
+    requires sides { length p.now ≡ length v.now }
+    requires rows {
+        (rows : List (ℕ × ℕ)) × (b : ℕ) × (v.now ≡ map (λ r. S-Side.word r.1 r.0 base) rows) × (p.now ≡ map (λ r. S-Side.side r.1 r.0 base) rows)
+        × specs.InBlock b (length o.old) (λ x. (x < 2 ^ 64) × S-Side.packs x base) rows
+    }
+    ensures {
+        (rows : List (ℕ × ℕ)) (b : ℕ) → v.now ≡ map (λ r. S-Side.word r.1 r.0 base) rows → p.now ≡ map (λ r. S-Side.side r.1 r.0 base) rows
+        → specs.InBlock b (length o.old) (λ x. (x < 2 ^ 64) × S-Side.packs x base) rows
+        → o.new ≡ specs.cells (specs.eval op) rows (b * 1024) o.old
+    }
+{
+    // the plain write reads no cell
+    if op == LAST {
+        for j in 0..v.len() {
+            o[(S::off(v[j], p[j]) & (BLK as u64 - 1)) as usize] = S::val(v[j], p[j], base);
+        }
+    } else {
+        for j in 0..v.len() {
+            let c = (S::off(v[j], p[j]) & (BLK as u64 - 1)) as usize;
+            o[c] = op_word(op, o[c], S::val(v[j], p[j], base));
+        }
+    }
+}
+
+/// The answer where `ix` does not ascend: chunk `c`, of `kc` blocks of `ix`, has its rows by answer block in its own place of
+/// `v` and `p`, block `b`'s from `pre[c * (nbl + 1) + b]` on.
+#[keyed_by(Side)]
+struct Grouped<'a, S: Side<SHIFT>, const SHIFT: u32> {
+    op: u8,
+    ix: Blocks<'a, u64>,
+    e: Blocks<'a, u64>,
+    n: usize,
+    fill: u64,
+    kc: usize,
+    base: u64,
+    pre: &'a [u32],
+    v: &'a [u64],
+    p: &'a [S],
+    ghost shift: { (10 ≤ SHIFT) × (SHIFT < 64) },
+    ghost meant: { specs.meant op ≡ true },
+    ghost rows: { (e.g.n ≡ ix.g.n) × (length v.now ≡ ix.g.n) × (length p.now ≡ ix.g.n) },
+    ghost chunks: { (0 < kc) × (specs.ceil ix.g.n ix.g.lg + kc < 2 ^ 64) },
+    ghost counts: { length pre.now ≡ div_ceil (specs.ceil ix.g.n ix.g.lg) kc * (div_ceil n 1024 + 1) },
+    ghost below: { (r i : ℕ) → get_elem? (specs.wordsOf ix) r ≡ some i → i < n },
+    ghost packs: { (r x : ℕ) → get_elem? (specs.wordsOf e) r ≡ some x → (x < 2 ^ 64) × S-Side.packs x base },
+    ghost placed: {
+        (c : ℕ) → c < div_ceil (specs.ceil ix.g.n ix.g.lg) kc
+          → specs.Placed (λ r. S-Side.word r.1 r.0 base) (λ r. S-Side.side r.1 r.0 base) (specs.wordsOf ix) (specs.wordsOf e) ix.g.n (2 ^ ix.g.lg) kc
+            (div_ceil n 1024) pre.now v.now p.now c
+    },
+}
+
+/// The first row of chunk `c` of `kc` blocks, or the row count past the last.
+fn chunk_row(ix: &Blocks<u64>, kc: usize, c: usize) -> usize
+    requires chunks { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) }
+    requires chunk { c ≤ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc }
+    ensures { result ≡ specs.rowOf ix.now.g.n (2 ^ ix.now.g.lg) (c * kc) }
+{
+    if c * kc < ix.g.nblk() { ix.g.span(c * kc).0 } else { ix.g.n }
+}
+
+impl<'a, S: Side<SHIFT>, const SHIFT: u32> Grouped<'a, S, SHIFT> {
+    fn fill(&self, b: usize, o: &mut [u64])
+        requires block { b * 1024 < self.now.n }
+        requires count { length o.old ≡ min (self.now.n - b * 1024) 1024 }
+        ensures {
+            o.new ≡ specs.cells (specs.eval self.now.op) (specs.pairs (specs.wordsOf self.now.ix) (specs.wordsOf self.now.e)) (b * 1024)
+              (replicate (length o.old) self.now.fill)
+        }
+    {
+        fill_copies(o, self.fill);
+        let w1 = self.n.div_ceil(BLK) + 1;
+        for c in 0..self.ix.g.nblk().div_ceil(self.kc) {
+            let (r0, r1) = (self.pre[c * w1 + b] as usize, self.pre[c * w1 + b + 1] as usize);
+            let s = chunk_row(&self.ix, self.kc, c);
+            fold_part::<S, SHIFT>(self.op, &self.v[s + r0..s + r1], &self.p[s + r0..s + r1], self.base, o);
+        }
+    }
+}
+
+impl<'a, S: Side<SHIFT>, const SHIFT: u32> Producer<u64> for Grouped<'a, S, SHIFT> {
+    ghost rows = {
+        λ s. specs.cells (specs.eval s.op) (specs.pairs (specs.wordsOf s.ix) (specs.wordsOf s.e)) 0 (replicate s.n s.fill)
+    };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [u64]) -> Option<&'s [u64]> {
+        let o = buf.split_at_mut(nb).0;
+        self.fill(b, o);
+        Some(o)
     }
 }
 
