@@ -4,7 +4,7 @@ use crate::res::res_get;
 
 ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
 ghost { from Rattle.core.specs.Numbers.Int use unsigned };
-ghost { from native.List use replicate };
+ghost { from native.List use replicate, take, drop };
 
 /// The 8 bytes of `p` from `at` on, as one number.
 #[inline(always)]
@@ -57,5 +57,78 @@ pub fn res_unpack_add(p: &[u8], w: u8, nb: usize, base: i64, out: &mut [i64])
     while i < nb {
         out[i] = base.wrapping_add_unsigned(res_get(p, w, i));
         i += 1;
+    }
+}
+
+/// Eight `w`-bit residuals of `q` into the eight `L`-byte lanes of `out`.
+#[inline(always)]
+fn group_of<const L: usize>(q: &[u8], w: usize, out: &mut [u8])
+    requires width { w < 64 }
+    requires lane { w ≤ 8 * L }
+    requires word { L ≤ 8 }
+    requires inside { w + 9 ≤ length q.now }
+    requires room { length out.old ≡ 8 * L }
+    ensures packed { of_little_endian out.new ≡ specs.digits (8 * L) (specs.residuals q.now w 8) }
+    ensures length { length out.new ≡ length out.old }
+{
+    for k in 0..8 {
+        let (bit, i) = (k * w, k);
+        let sh = bit & 7;
+        let mut v = u64::from_le_bytes(copy_chunk_at(q, bit >> 3)) >> sh;
+        if sh + w > 64 {
+            v |= (q[(bit >> 3) + 8] as u64) << (64 - sh);
+        }
+        v &= (1u64 << w) - 1;
+        out[i * L..(i + 1) * L].copy_from_slice(&v.to_le_bytes()[..L]);
+    }
+}
+
+/// `w`-bit residuals of the block `p` into `L`-byte lanes of `out`, eight to a group of `w` bytes.
+pub fn lanes_of<const L: usize>(p: &[u8], w: usize, nb: usize, out: &mut [u8])
+    requires width { w < 64 }
+    requires lane { w ≤ 8 * L }
+    requires word { L ≤ 8 }
+    requires rows { nb ≤ 4294967296 }
+    requires inside { (nb + 7) / 8 * w ≤ length p.now + w }
+    requires room { (nb + 7) / 8 * (8 * L) ≤ length out.old }
+    ensures { specs.Lanes L p.now w nb out.old out.new }
+{
+    for g in 0..nb.div_ceil(8) {
+        // the last group can reach past the block's bytes: read a zero-padded copy (the window is 16 bytes over)
+        let mut t = [0u8; 64 + 16];
+        let q: &[u8] = if g * w + w + 16 <= p.len() && g * w + w + 9 <= p.len() {
+            &p[g * w..g * w + w + 16]
+        } else {
+            let e = p.len().min(g * w + w);
+            t[..e - g * w].copy_from_slice(&p[g * w..e]);
+            &t
+        };
+        group_of::<L>(q, w, &mut out[g * 8 * L..(g * 8 + 8) * L]);
+    }
+}
+
+/// `out` holds eight lanes for each group of the block; a width that is a power of two, or 64 and over, is a bug.
+pub fn res_unpack_scalar(p: &[u8], w: u8, nb: usize, out: &mut [u8])
+    requires width { 3 ≤ w }
+    requires narrow { w < 64 }
+    requires four { w ≢ 4 }
+    requires eight { w ≢ 8 }
+    requires sixteen { w ≢ 16 }
+    requires thirtytwo { w ≢ 32 }
+    requires rows { nb ≤ 4294967296 }
+    requires inside { (nb + 7) / 8 * w ≤ length p.now + w }
+    requires room { (nb + 7) / 8 * 64 ≤ length out.old }
+    ensures bytes { w ≤ 8 → specs.Lanes 1 p.now w nb out.old out.new }
+    ensures halves { 8 < w → w ≤ 16 → specs.Lanes 2 p.now w nb out.old out.new }
+    ensures words { 16 < w → w ≤ 32 → specs.Lanes 4 p.now w nb out.old out.new }
+    ensures longs { 32 < w → specs.Lanes 8 p.now w nb out.old out.new }
+{
+    let w = w as usize;
+    match w {
+        3 | 5 | 6 | 7 => lanes_of::<1>(p, w, nb, out),
+        9..=15 => lanes_of::<2>(p, w, nb, out),
+        17..=31 => lanes_of::<4>(p, w, nb, out),
+        33..=63 => lanes_of::<8>(p, w, nb, out),
+        _ => unreachable!(),
     }
 }
