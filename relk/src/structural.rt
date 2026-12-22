@@ -1,0 +1,152 @@
+//! Gathers from a coc column, after `structural.rs`: `flat` reads one scaled address per row, `runs` decodes a block
+//! that a long run of indices stays in. `prefetch` has no counterpart, a hint with no answer.
+
+use core::slice::chunk_at_mut;
+
+use crate::coc::Coc;
+use crate::pod::Scr;
+
+ghost { from Rattle.core.specs.Numbers.Int use unsigned };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from native.List use get_or, length };
+
+/// The low `W` bytes of `v`, zero past 8.
+pub fn word<const W: usize>(v: u64) -> [u8; W]
+    ensures { result ≡ specs.le W v }
+{
+    let b = v.to_le_bytes();
+    let mut r = [0u8; W];
+    let k = W.min(8);
+    r[..k].copy_from_slice(&b[..k]);
+    r
+}
+
+/// Every index, read unsigned, is below `n`.
+pub fn all_below(n: usize, idx: &[i64]) -> bool
+    ensures below { result ≡ true → (k : ℕ) → k < length idx.now → unsigned 64 (get_or idx.now k (pos 0)) < n }
+    ensures past { result ≡ false → (k : ℕ) × (k < length idx.now) × (n ≤ unsigned 64 (get_or idx.now k (pos 0))) }
+{
+    let mut m = 0u64;
+    for k in 0..idx.len() {
+        m = m.max(idx[k].cast_unsigned());
+    }
+    idx.is_empty() || m < n as u64
+}
+
+/// One index: `flat` and `runs` read a single row the same way.
+#[inline(always)]
+fn one<const W: usize>(c: &Coc, i: i64, f: [u8; W]) -> [u8; W]
+    ensures { result ≡ specs.picked (specs.of c.now) W f i }
+{
+    let u = i.cast_unsigned();
+    if u < c.meta.n as u64 { word(c.get(u as usize).cast_unsigned()) } else { f }
+}
+
+/// One width for the whole column makes the pack a flat array of residuals, so the block structure cancels out of the
+/// address: one scaled index plus the block's base.
+#[inline(always)]
+pub fn flat<const W: usize>(c: &Coc, sw: u8, f: [u8; W], ix: &[i64], o: &mut [u8])
+    requires width { sw ≢ 255 }
+    requires flat { specs.Flat (specs.of c.now) sw }
+    requires small { c.now.meta.n * sw < 2 ^ 64 }
+    requires room { length o.old ≡ length ix.now * W }
+    ensures { o.new ≡ specs.gathered (specs.of c.now) W f ix.now }
+{
+    let sn = c.meta.n as u64;
+    for j in 0..ix.len() {
+        let u = ix[j].cast_unsigned();
+        *chunk_at_mut(o, j * W) = if u < sn { word(c.get_w(sw, u as usize).cast_unsigned()) } else { f };
+    }
+}
+
+/// A column whose blocks disagree has no flat form: a run of indices in one block that is an eighth of a block long
+/// decodes the block once into the scratch, a shorter one is read row by row.
+pub fn runs<const W: usize>(c: &Coc, f: [u8; W], ix: &[i64], o: &mut [u8])
+    requires room { length o.old ≡ length ix.now * W }
+    ensures { o.new ≡ specs.gathered (specs.of c.now) W f ix.now }
+{
+    let (sn, lg, k) = (c.meta.n, c.meta.lg, c.meta.blk() / 8);
+    let mut buf = Scr::<u64>::new();
+    let mut j = 0;
+    while j < ix.len() {
+        // a run of `blk/8` rows has its `blk/8`-th row in its block: while that row is elsewhere the run at `j` is shorter,
+        // and the row is read alone, so no branch depends on where a short run ends
+        while j + k - 1 < ix.len() {
+            if (ix[j] ^ ix[j + k - 1]).cast_unsigned() >> lg == 0 {
+                break;
+            }
+            *chunk_at_mut(o, j * W) = one(c, ix[j], f);
+            j += 1;
+        }
+        if j == ix.len() {
+            break;
+        }
+        let u0 = ix[j].cast_unsigned();
+        if u0 >= sn as u64 {
+            *chunk_at_mut(o, j * W) = f;
+            j += 1;
+            continue;
+        }
+        let (b, blo) = (u0 as usize >> lg, u0 as usize >> lg << lg);
+        let mut e = j + 1;
+        while e < ix.len() && ix[e].cast_unsigned() >> lg == b as u64 {
+            e += 1;
+        }
+        if e - j < k {
+            for r in j..e {
+                *chunk_at_mut(o, r * W) = one(c, ix[r], f);
+            }
+        } else {
+            let nb = (sn - blo).min(c.meta.blk());
+            let bb = buf.uninit(c.meta.blk());
+            c.decode_blk(b, nb, bb);
+            for r in j..e {
+                let u = ix[r].cast_unsigned();
+                *chunk_at_mut(o, r * W) = if u < sn as u64 { word(bb[u as usize - blo]) } else { f };
+            }
+        }
+        j = e;
+    }
+}
+
+/// One slice of a gather: `sw` is the source's one width, 255 when its blocks differ, decided by the caller once.
+pub fn enc_w<const W: usize>(c: &Coc, sw: u8, fill: u64, ix: &[i64], o: &mut [u8])
+    requires flat { sw ≢ 255 → specs.Flat (specs.of c.now) sw }
+    requires small { sw ≢ 255 → c.now.meta.n * sw < 2 ^ 64 }
+    requires narrow { sw ≡ 255 → W ≤ 8 }
+    requires room { length o.old ≡ length ix.now * W }
+    ensures { o.new ≡ specs.gathered (specs.of c.now) W (specs.le W fill) ix.now }
+{
+    let f = word::<W>(fill);
+    // a literal width in each arm, so that the inlined read has no dispatch left
+    match sw {
+        0 => flat(c, 0, f, ix, o),
+        1 => flat(c, 1, f, ix, o),
+        2 => flat(c, 2, f, ix, o),
+        4 => flat(c, 4, f, ix, o),
+        8 => flat(c, 8, f, ix, o),
+        16 => flat(c, 16, f, ix, o),
+        32 => flat(c, 32, f, ix, o),
+        64 => flat(c, 64, f, ix, o),
+        255 if W <= 8 => runs(c, f, ix, o),
+        255 => unreachable!("an unequal-blocks gather at width 16 is refused at the entry"),
+        _ => flat(c, sw, f, ix, o),
+    }
+}
+
+/// `enc_w` at `w` bytes an element, any `w` but 1, 2, 4 and 8 being 16.
+pub fn enc(w: usize, c: &Coc, sw: u8, fill: u64, ix: &[i64], o: &mut [u8])
+    requires flat { sw ≢ 255 → specs.Flat (specs.of c.now) sw }
+    requires small { sw ≢ 255 → c.now.meta.n * sw < 2 ^ 64 }
+    requires narrow { sw ≡ 255 → (w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 4) ⊎ (w ≡ 8) }
+    requires room { length o.old ≡ length ix.now * specs.gather-width w }
+    ensures { o.new ≡ specs.gathered (specs.of c.now) (specs.gather-width w) (specs.le (specs.gather-width w) fill) ix.now }
+{
+    match w {
+        1 => enc_w::<1>(c, sw, fill, ix, o),
+        2 => enc_w::<2>(c, sw, fill, ix, o),
+        4 => enc_w::<4>(c, sw, fill, ix, o),
+        8 => enc_w::<8>(c, sw, fill, ix, o),
+        _ => enc_w::<16>(c, sw, fill, ix, o),
+    }
+}

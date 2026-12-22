@@ -1,0 +1,266 @@
+//! codec.rs: the whole column's decode, and the comparison of a column with a value into a mask of bits, by blocks.
+
+use crate::cocops::{EQ, GE, GT, LE, LT, NE};
+use crate::bitblk::mask_cmp;
+use crate::coc::{lanes, Coc};
+use crate::enc;
+use crate::pool::{run_map, Fill, COST_ARITH};
+use crate::pod::Elt;
+use crate::simd::res_vcmp;
+
+ghost { from native.List use get_or };
+ghost { from RattleIntegers.Integer use negsuc, pos, ℤ };
+ghost { from std.List use map };
+
+/// 1 when every pair passes `x op y` for x anywhere in [ba, ma] and y anywhere in [bb, mb], 0 when none does, -1 when
+/// the residuals decide. An atom on the right is `bb = mb = v`, so one rule serves it and `x op y`.
+pub fn blk_cmp(op: i32, ba: i64, ma: i64, bb: i64, mb: i64) -> i32
+    requires code { specs.IsOp op }
+    ensures values { (result ≡ pos 1) ⊎ (result ≡ pos 0) ⊎ (result ≡ negsuc 0) }
+    ensures all { result ≡ pos 1 → specs.Always op ba ma bb mb true }
+    ensures none { result ≡ pos 0 → specs.Always op ba ma bb mb false }
+    ensures open {
+        result ≡ negsuc 0 → ba ≤ℤ ma → bb ≤ℤ mb
+          → (¬ specs.Always op ba ma bb mb true) × (¬ specs.Always op ba ma bb mb false)
+    }
+{
+    match op {
+        LT => if ma < bb { 1 } else if mb <= ba { 0 } else { -1 },
+        LE => if ma <= bb { 1 } else if mb < ba { 0 } else { -1 },
+        GT => if mb < ba { 1 } else if ma <= bb { 0 } else { -1 },
+        GE => if mb <= ba { 1 } else if ma < bb { 0 } else { -1 },
+        EQ => if ma < bb || mb < ba { 0 } else if ba == ma && bb == mb { 1 } else { -1 },
+        _ => if ma < bb || mb < ba { 1 } else if ba == ma && bb == mb { 0 } else { -1 },
+    }
+}
+
+/// The first `nb` bits of `w` set. Only the last block can be partial, and its last word is written masked so no bit
+/// past the column is set.
+pub fn mask_fill(w: &mut [u64], nb: usize)
+    requires room { specs.ceil nb 6 ≤ length w.old }
+    ensures { specs.Masked (λ _. true) nb w.old w.new }
+{
+    let full = nb >> 6;
+    for i in 0..full {
+        w[i] = !0;
+    }
+    if nb & 63 != 0 {
+        w[full] = !0 >> (64 - (nb & 63));
+    }
+}
+
+/// `out[j]` becomes residual `j` of the `W`-bit block `p`, for every residual of the bytes that hold its first `nb`.
+fn expand<const W: u32>(p: &[u8], nb: usize, out: &mut [u8])
+    requires width { specs.IsSub W }
+    requires rows { nb ≤ 65536 }
+    requires inside { (nb * W + 7) / 8 ≤ length p.now }
+    requires room { (nb * W + 7) / 8 * (8 / W) ≤ length out.old }
+    ensures { specs.Expanded p.now W ((nb * W + 7) / 8 * (8 / W)) out.old out.new }
+{
+    for g in 0..(nb * W as usize).div_ceil(8) {
+        let b = p[g];
+        for t in 0..8 / W {
+            out[g * (8 / W) as usize + t as usize] = (b >> (t * W)) & ((1u8 << W) - 1);
+        }
+    }
+}
+
+/// ORs into `out` bit `i` = whether element `i` of `p` is in [lo, hi], flipped when `inv`.
+fn words<T: Elt>(p: &[u8], nb: usize, lo: u64, hi: u64, inv: bool, out: &mut [u64])
+    requires size { 1 ≤ T-Elt.W }
+    requires word { T-Elt.W ≤ 8 }
+    requires low { lo < 2 ^ (8 * T-Elt.W) }
+    requires high { hi < 2 ^ (8 * T-Elt.W) }
+    requires rows { nb ≤ 65536 }
+    requires inside { nb * T-Elt.W ≤ length p.now }
+    requires room { specs.ceil nb 6 ≤ length out.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or out.old k 0 ≡ 0 }
+    ensures { specs.Masked (specs.inRange p.now (8 * T-Elt.W) lo hi inv) nb out.old out.new }
+{
+    let (lo, hi) = (T::wrap(lo).bits(), T::wrap(hi).bits());
+    for k in 0..nb.div_ceil(64) {
+        let mut word = 0u64;
+        for j in 0..(nb - 64 * k).min(64) {
+            let r = T::load(p, (64 * k + j) * T::W).bits();
+            word |= (((lo <= r && r <= hi) ^ inv) as u64) << j;
+        }
+        out[k] |= word;
+    }
+}
+
+/// `words` over the residuals of a block of a power-of-two width.
+fn mask_at<const W: u32>(p: &[u8], nb: usize, lo: u64, hi: u64, inv: bool, out: &mut [u64], scratch: &mut [u8])
+    requires width { specs.IsWidth W }
+    requires low { lo < 2 ^ W }
+    requires high { hi < 2 ^ W }
+    requires rows { nb ≤ 65536 }
+    requires inside { nb * W ≤ 8 * length p.now }
+    requires room { specs.ceil nb 6 ≤ length out.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or out.old k 0 ≡ 0 }
+    requires spare { specs.IsSub W → (nb + 7) / 8 * 8 ≤ length scratch.old }
+    ensures { specs.Masked (specs.inRange p.now W lo hi inv) nb out.old out.new }
+{
+    match W {
+        0 => {
+            if !inv {
+                mask_fill(out, nb);
+            }
+        }
+        1 | 2 | 4 => {
+            expand::<W>(p, nb, scratch);
+            words::<u8>(scratch, nb, lo, hi, inv, out);
+        }
+        8 => words::<u8>(p, nb, lo, hi, inv, out),
+        16 => words::<u16>(p, nb, lo, hi, inv, out),
+        32 => words::<u32>(p, nb, lo, hi, inv, out),
+        _ => words::<u64>(p, nb, lo, hi, inv, out),
+    }
+}
+
+/// Block residuals `p` at width `w` tested against an unsigned range, into the zeroed `out`. `scratch` is the
+/// caller's, so a kilobyte is not declared inside the loop over blocks.
+pub fn res_mask_cmp(p: &[u8], nb: usize, w: u8, lo: u64, hi: u64, inv: bool, out: &mut [u64], scratch: &mut [u8])
+    requires width { w ≤ 64 }
+    requires rows { nb ≤ 65536 }
+    requires inside { (nb + 7) / 8 * w ≤ length p.now }
+    requires room { specs.ceil nb 6 ≤ length out.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or out.old k 0 ≡ 0 }
+    requires spare { (nb + 7) / 8 * 64 ≤ length scratch.old }
+    ensures { specs.Masked (specs.inRange p.now w lo hi inv) nb out.old out.new }
+{
+    let max = ((1u128 << w) - 1) as u64;
+    let hi = hi.min(max);
+    if lo > hi || (lo == 0 && hi == max) {
+        if (lo <= hi) ^ inv {
+            mask_fill(out, nb);
+        }
+        return;
+    }
+    if res_vcmp(p, w, nb, lo, hi - lo, inv, out) {
+        return;
+    }
+    if w & w.wrapping_sub(1) == 0 {
+        return mask_by_width(p, nb, w, lo, hi, inv, out, scratch);
+    }
+    // an odd width unpacked to its lane (8 bits or more) in `scratch`
+    let mut w = w;
+    let p = lanes(p, &mut w, nb, scratch);
+    mask_by_width(p, nb, w, lo, hi, inv, out, &mut [])
+}
+
+/// `mask_at` at the lane width `w`, switched once a block.
+fn mask_by_width(p: &[u8], nb: usize, w: u8, lo: u64, hi: u64, inv: bool, out: &mut [u64], scratch: &mut [u8])
+    requires width { specs.IsWidth w }
+    requires low { lo < 2 ^ w }
+    requires high { hi < 2 ^ w }
+    requires rows { nb ≤ 65536 }
+    requires inside { nb * w ≤ 8 * length p.now }
+    requires room { specs.ceil nb 6 ≤ length out.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or out.old k 0 ≡ 0 }
+    requires spare { specs.IsSub w → (nb + 7) / 8 * 8 ≤ length scratch.old }
+    ensures { specs.Masked (specs.inRange p.now w lo hi inv) nb out.old out.new }
+{
+    match w {
+        0 => mask_at::<0>(p, nb, lo, hi, inv, out, scratch),
+        1 => mask_at::<1>(p, nb, lo, hi, inv, out, scratch),
+        2 => mask_at::<2>(p, nb, lo, hi, inv, out, scratch),
+        4 => mask_at::<4>(p, nb, lo, hi, inv, out, scratch),
+        8 => mask_at::<8>(p, nb, lo, hi, inv, out, scratch),
+        16 => mask_at::<16>(p, nb, lo, hi, inv, out, scratch),
+        32 => mask_at::<32>(p, nb, lo, hi, inv, out, scratch),
+        _ => mask_at::<64>(p, nb, lo, hi, inv, out, scratch),
+    }
+}
+
+/// coc.rs `coc_mask_cmp_blk`: block `b`'s first `nb` elements of `x op v` into its zeroed words `w64`. A block whose range
+/// the threshold `v` leaves is a window on the residuals: `r - lo <= hi - lo`, inverted for `<>`, never empty there.
+pub fn mask_blk(c: &Coc, b: usize, nb: usize, op: i32, v: i64, w64: &mut [u64], scratch: &mut [u8])
+    requires code { specs.IsOp op }
+    requires block { b < c.now.meta.mblk }
+    requires rows { nb ≤ 2 ^ c.now.meta.lg }
+    requires ends { specs.Ends false (specs.of c.now) b }
+    requires exact { specs.Unwrapped (specs.of c.now) b }
+    requires room { specs.ceil nb 6 ≤ length w64.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or w64.old k 0 ≡ 0 }
+    requires spare { (nb + 7) / 8 * 64 ≤ length scratch.old }
+    ensures {
+        specs.Among (specs.Filed (specs.of c.now) b) (specs.wordRow (specs.of c.now) b op v) nb w64.old w64.new
+    }
+{
+    let m = &c.meta;
+    match blk_cmp(op, m.base[b], m.maxv[b], v, v) {
+        1 => mask_fill(w64, nb),
+        0 => {}
+        _ => {
+            if let Some(p) = c.bit_blk(b) {
+                return mask_cmp(p, nb, op, v, w64);
+            }
+            let f = m.base[b];
+            let (t, s) = (v.cast_unsigned().wrapping_sub(f.cast_unsigned()), m.step);
+            let (q, rem) = if s == 1 { (t, 0) } else { (t / s, t % s) };
+            let (lo, hi, inv) = match op {
+                LT | GE => match q.checked_sub((rem == 0) as u64) {
+                    Some(hi) => (0, hi, op == GE),
+                    None => {
+                        if op == GE {
+                            mask_fill(w64, nb);
+                        }
+                        return;
+                    }
+                },
+                LE | GT => (0, q, op == GT),
+                _ => {
+                    if rem != 0 {
+                        if op == NE {
+                            mask_fill(w64, nb);
+                        }
+                        return;
+                    }
+                    (q, q, op == NE)
+                }
+            };
+            let (at, w) = (m.off[b] as usize, m.w(b));
+            res_mask_cmp(&c.pack[at..at + m.blk() * w as usize / 8], nb, w, lo, hi, inv, w64, scratch);
+        }
+    }
+}
+
+/// The column's rows, a block a unit.
+#[derive(Drop)]
+struct Decoding<'a, 'b> {
+    c: &'b Coc<'a>,
+}
+
+impl<T: Elt + Send> Fill<T> for Decoding<'_, '_> {
+    ghost len = { λ it. it.c.now.meta.n };
+    ghost units = { λ it. it.c.now.meta.nblk };
+    ghost start = { λ it k. k * 2 ^ it.c.now.meta.lg };
+    ghost ready = { λ _. Unit };
+    ghost done = { λ it i x. x ≡ T-Elt.elt (specs.word (specs.of it.c.now) i) };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [T]) {
+        enc::decode(&self.c.blocks(lo, hi), out)
+    }
+}
+
+/// coc.rs `qlean_coc_decode_{i16,i32,i64}` past the unboxing: the whole column into `out`, by blocks.
+pub fn decode<T: Elt + Send>(threads: u32, c: &Coc, out: &mut [T])
+    requires { length out.old ≡ c.now.meta.n }
+    ensures { out.new ≡ map T-Elt.elt (specs.raw (specs.of c.now)) }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+    }
+{
+    let f = Decoding { c };
+    let unit = c.meta.blk();
+    run_map(threads, out, c.meta.nblk, unit, COST_ARITH, unit.wrapping_mul(T::W), &f);
+}
