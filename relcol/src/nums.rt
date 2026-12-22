@@ -1,21 +1,23 @@
 //! A column of numbers: in one of the forms that relk reads, or a verb's answers that are made when they are read. Its value is the
 //! list of its rows, so no clause of a caller speaks of the form.
 use crate::calc::{made, rows, word, Calc};
-use crate::picks::{packed, Picks};
+use crate::picks::{constant, kept, Picks};
 use core::marker::Model;
 use rel::Verb;
 use relk::blocks::Blocks;
+use relk::enc::Producer;
 use relk::pool::dense;
 use relk::pod::Elt;
 use relk::sink::Enc;
 use relk::BLK;
 use std::sync::Arc;
-ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌ };
 ghost { from Rattle.rel.specs.Values use fits };
 ghost { from RattleIntegers.Integer use ℤ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
 ghost { from std.List use List, [], map, ◌++◌, ◌∷◌ };
+ghost { from std.Logic use ◌⊎◌ };
 ghost { from std.Path use ◌≡◌ };
 
 #[derive(Drop)]
@@ -86,6 +88,10 @@ impl Stored {
         matches!(self, Stored::Dense(_))
     }
 
+    pub fn is_packed(&self) -> bool {
+        matches!(self, Stored::For(_))
+    }
+
     pub fn get(&self, i: usize) -> i64
         requires { i < length self.now }
         ensures { result ≡ specs.num self.now i }
@@ -117,17 +123,15 @@ impl Stored {
         }
     }
 
-    /// The rows in memory of their own, for a reader that takes them one by one.
-    pub fn whole(&self) -> Arc<Vec<i64>>
+    /// The rows in memory of their own, for a reader that takes them in no order: all others read a block at a time.
+    pub fn whole(&self, threads: u32) -> Arc<Vec<i64>>
         ensures { result ≡ self.now }
+        total_if { (threads ≤ 1) ⊎ (2 < this-call.lock_limit) }
     {
         if let Stored::Dense(xs) = self {
             return xs.clone();
         }
-        let n = self.len();
-        let mut out = vec![0; n];
-        self.blocks().fill(0, n, &mut out);
-        Arc::new(out)
+        Arc::new(rows(&self.blocks(), self.len(), threads).unwrap())
     }
 }
 
@@ -185,7 +189,7 @@ impl Nums {
     pub fn push(&mut self, k: i64)
         ensures { self.new ≡ self.old ++ [ k ] }
     {
-        let mut xs = self.whole();
+        let mut xs = self.whole(1);
         *self = Nums::Stored(Stored::Pos(0));
         Arc::make_mut(&mut xs).push(k);
         *self = Nums::Stored(Stored::Dense(xs));
@@ -212,13 +216,17 @@ impl Nums {
         }
     }
 
+    pub fn is_dense(&self) -> bool {
+        matches!(self, Nums::Stored(Stored::Dense(_)))
+    }
+
     pub fn get(&self, i: usize) -> i64
         requires { i < length self.now }
         ensures { result ≡ specs.num self.now i }
     {
         match self {
             Nums::Stored(xs) => xs.get(i),
-            Nums::At { .. } => self.whole()[i],
+            Nums::At { xs, p } => xs.get(p.place(i)),
             Nums::Due(s) => {
                 let s: &Due = s;
                 word(s.k, s.a.get(i), s.b.get(i)).unwrap()
@@ -226,7 +234,8 @@ impl Nums {
         }
     }
 
-    /// The rows at these places into `out`. A few of an encoded column are read alone, where many are cheaper unpacked.
+    /// The rows at these places into `out`. A few of an encoded column are read alone. Many places without order would unpack a block
+    /// for each row, so they read the column whole.
     pub fn pick(&self, ix: &[usize], out: &mut [i64], threads: u32)
         requires rows { length out.old ≡ length ix.now }
         requires inside { (p : ℕ) → p < length ix.now → get_or ix.now p 0 < length self.now }
@@ -235,7 +244,7 @@ impl Nums {
         total_if { 2 < this-call.lock_limit }
     {
         if matches!(self, Nums::Stored(Stored::Dense(_)) | Nums::At { .. }) || ix.len() > self.len() / 8 {
-            return dense(ix, &self.whole(), out, threads);
+            return dense(ix, &self.whole(threads), out, threads);
         }
         let mut p = 0;
         while p < ix.len() {
@@ -261,24 +270,54 @@ impl Nums {
         ensures { result ≡ self.now }
         total_if { 2 < this-call.lock_limit }
     {
-        match self {
-            Nums::Stored(xs) => xs.share(),
-            Nums::At { .. } => Stored::Dense(self.whole()),
-            Nums::Due(s) => match made(&s.calc(), s.a.len(), !s.a.is_dense() && !s.b.is_dense(), threads) {
-                Some(xs) => xs,
-                None => Stored::Dense(self.whole()),
-            },
+        // Encoded where all that it is made of is: a number for every row is, also beside a plain column.
+        let coc = match self {
+            Nums::Stored(xs) => return xs.share(),
+            Nums::At { xs, .. } => xs.is_packed(),
+            Nums::Due(s) => s.a.is_packed() && s.b.is_packed(),
+        };
+        self.fits();
+        match made(self, self.len(), coc, threads) {
+            Some(xs) => xs,
+            None => Stored::Dense(self.whole(threads)),
         }
     }
 
-    /// The rows in memory of their own, for a reader that takes them one by one.
-    pub fn whole(&self) -> Arc<Vec<i64>>
-        ensures { result ≡ self.now }
+    /// The number that every row is, as the blocks' numbers say. No row is read.
+    pub fn constant(&self) -> Option<i64>
+        ensures { (v : ℤ) → result ≡ Some v → (i : ℕ) → i < length self.now → specs.num self.now i ≡ v }
     {
         match self {
-            Nums::Stored(xs) => xs.whole(),
-            Nums::At { xs, p } => Arc::new(packed(&xs.blocks(), p)),
-            Nums::Due(s) => Arc::new(rows(&s.calc(), s.a.len(), 1).unwrap()),
+            Nums::Stored(xs) => constant(xs),
+            _ => None,
         }
+    }
+
+    /// The rows in memory of their own, for a reader that takes them in no order: all others read a block at a time.
+    pub fn whole(&self, threads: u32) -> Arc<Vec<i64>>
+        ensures { result ≡ self.now }
+        total_if { (threads ≤ 1) ⊎ (2 < this-call.lock_limit) }
+    {
+        match self {
+            Nums::Stored(xs) => xs.whole(threads),
+            _ => Arc::new(rows(self, self.len(), threads).unwrap()),
+        }
+    }
+}
+
+/// A reader takes the rows a block at a time, whatever the form, so none has to decode the column.
+impl Producer<i64> for Nums {
+    ghost rows = { λ s. s };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        match self {
+            Nums::Stored(xs) => return Some(xs.blocks().range(lo, nb, buf)),
+            Nums::At { xs, p } => kept(xs, p, b, nb, buf),
+            Nums::Due(s) => {
+                let mut room = [0i64; BLK];
+                buf[..nb].copy_from_slice(s.calc().block(b, lo, nb, room.as_mut_slice())?);
+            }
+        }
+        Some(&buf[..nb])
     }
 }
