@@ -9,6 +9,7 @@ use crate::blocks::{Blocks, Grid, Src};
 use crate::cocops::{EQ, GE, GT, LE, LT, NE};
 use crate::codec::{blk_cmp, mask_blk};
 use crate::coc::Coc;
+use crate::enc::Producer;
 use crate::pod::{Elt, Scr};
 use crate::pool::{self, Fill};
 use crate::DEFAULT_LG;
@@ -2296,7 +2297,8 @@ fn step_cand(r: &Scan, post: &[(u8, u64)], t: u8, stream: bool) -> Option<(usize
 /// Whether every word lies a multiple of `step` from the first, as `i64`s.
 fn on_step(o: &[u64], step: u64) -> bool
     requires { 0 < step }
-    ensures { result ≡ true → (lo : ℕ) → specs.OnStep false step [] lo (specs.words (signed 64) o.now) }
+    ensures on { result ≡ true → (lo : ℕ) → specs.OnStep false step [] lo (specs.words (signed 64) o.now) }
+    ensures off { result ≡ false → ¬ (step ≡ 1) }
 {
     if step == 1 || o.is_empty() {
         return true;
@@ -2341,6 +2343,7 @@ impl ScanProd<'_, '_> {
         requires block { (lo < self.now.r.now.n) × (length o.old ≡ specs.blockRows self.now.r.now.n b) }
         ensures rows { o.new ≡ specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b }
         ensures step { result ≡ true → specs.OnStep false self.now.step [] lo (specs.words (signed 64) o.new) }
+        ensures off { result ≡ false → ¬ (self.now.step ≡ 1) }
     {
         let r = self.r;
         let mut w64 = [0u64; BLK / 64];
@@ -2360,5 +2363,61 @@ impl ScanProd<'_, '_> {
         chain(self.post, self.post_divisors, o);
         cut(self.low, o);
         on_step(o, self.step)
+    }
+
+    /// The one number of block `b` where the ends of operand `i` meet through the whole map.
+    fn point(&self, i: usize, b: usize) -> Option<u64>
+        requires { b * 1024 < self.now.r.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.Pointed self.now.r.now b self.now.post.now v }
+    {
+        let Some((_, s)) = self.r.block_span(i, b, self.post) else { return None };
+        if s.lo == s.hi { Some(s.lo.cast_unsigned()) } else { None }
+    }
+
+    /// Block `b`'s one answer word where metadata prove that every row holds it.
+    fn word(&self, b: usize) -> Option<u64>
+        requires { b * 1024 < self.now.r.now.n }
+        ensures {
+            (v : _) → result ≡ Some v
+              → specs.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b
+                ≡ specs.span (λ _. v) 0 (specs.blockRows self.now.r.now.n b)
+        }
+    {
+        if self.has_nul || (b < self.varies.len() && self.varies[b]) { return None }
+        if let Some(w) = self.r.konst_blk(b) {
+            let mut o = [w];
+            chain(self.post, self.post_divisors, o.as_mut_slice());
+            return Some(o[0] & self.low);
+        }
+        if let Some(v) = self.point(0, b) { return Some(v & self.low) }
+        match self.point(1, b) {
+            Some(v) => Some(v & self.low),
+            None => None,
+        }
+    }
+}
+
+impl Producer<u64> for ScanProd<'_, '_> {
+    ghost rows = { λ p. specs.answers p.r.now p.post.now p.low };
+    ghost refused = { λ p. ¬ (p.step ≡ 1) };
+    ghost held = {
+        λ p b. specs.OnStep false p.step [] (b * 1024)
+          (specs.words (signed 64) (specs.blockOf (specs.answers p.r.now p.post.now p.low) b))
+    };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [u64]) -> Option<&'s [u64]> {
+        if self.rows(b, lo, &mut buf[..nb]) { Some(&buf[..nb]) } else { None }
+    }
+
+    fn konst(&self, b: usize) -> Option<u64> {
+        self.word(b)
+    }
+
+    // The crate tests the step on no block that a bitmap answers; here 0 and 1 stand only on step 1.
+    fn bits(&self, b: usize, lo: usize, nb: usize, bits: &mut [u64]) -> bool {
+        let r = self.r;
+        if self.has_nul || self.step != 1 || !self.post.is_empty() || r.op < 9 || r.op > 14 { return false }
+        let mut st = Scr::<u8, 8192>::new();
+        r.cmp_blk(b, nb, bits, st.uninit((nb + 7) / 8 * 64))
     }
 }
