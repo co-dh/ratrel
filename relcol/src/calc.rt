@@ -1,0 +1,130 @@
+//! A verb on two columns, made a block at a time, and the two ways to keep the rows of a `Producer`.
+use crate::nums::Nums;
+use relk::blocks::Blocks;
+use relk::enc::Producer;
+use relk::sink::Sink;
+use relk::BLK;
+use rel::{answer, Verb};
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌/◌, ◌<◌ };
+ghost { use Rattle.rel.specs.Words as words };
+ghost { from Rattle.rel.specs.Values use fits };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.List use length, replicate };
+ghost { from std.Bool use true };
+ghost { from std.List use List };
+ghost { from std.Option use some };
+
+/// The verb's answer, if there is one and an `i64` holds it.
+fn word(k: Verb, m: i64, n: i64) -> Option<i64>
+    ensures { (c : ℤ) → result ≡ Some c → (words.answer k m n ≡ some c) × (fits c ≡ true) }
+{
+    match k {
+        Verb::Add => m.checked_add(n),
+        Verb::Sub => m.checked_sub(n),
+        Verb::Mul => m.checked_mul(n),
+        _ => {
+            let c = answer(k, m, n)?;
+            if c < i64::MIN as i128 || c > i64::MAX as i128 { None } else { Some(c as i64) }
+        }
+    }
+}
+
+/// The verb's answers on the rows of `a` and `b`. A row without one refuses its block.
+#[derive(Clone, Copy)]
+pub struct Calc<'a> {
+    pub k: Verb,
+    pub a: Blocks<'a, i64>,
+    pub b: Blocks<'a, i64>,
+    ghost same: { b.g.n ≡ a.g.n },
+}
+
+impl<'a> Producer<i64> for Calc<'a> {
+    ghost rows = { λ s. specs.worked s.k (specs.elements s.a) (specs.elements s.b) s.a.g.n };
+    ghost refused = { λ _. ⊤ };
+    ghost held = { λ s b. (i : ℕ) → i < s.a.g.n → i / 1024 ≡ b → specs.Works s.k (specs.elements s.a) (specs.elements s.b) i };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let (mut l, mut r) = ([0i64; BLK], [0i64; BLK]);
+        let x = self.a.block(b, lo, nb, l.as_mut_slice())?;
+        let y = self.b.block(b, lo, nb, r.as_mut_slice())?;
+        let mut i = 0;
+        while i < nb {
+            buf[i] = word(self.k, x[i], y[i])?;
+            i += 1;
+        }
+        Some(&buf[..nb])
+    }
+}
+
+/// One number in every row.
+#[derive(Clone, Copy)]
+pub struct Repeat {
+    pub v: i64,
+    pub n: usize,
+}
+
+impl Producer<i64> for Repeat {
+    ghost rows = { λ s. replicate s.n s.v };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        buf[..nb].fill(self.v);
+        Some(&buf[..nb])
+    }
+
+    fn konst(&self, b: usize) -> Option<i64> {
+        Some(self.v)
+    }
+}
+
+/// The rows of `p` in memory of their own. None where it refuses a block.
+fn whole<P: Producer<i64>>(p: &P, n: usize) -> Option<Vec<i64>>
+    requires { length (P-Producer.rows p.now) ≡ n }
+    ensures { (c : List ℤ) → result ≡ Some c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
+{
+    let mut out = Vec::with_capacity(n);
+    let mut buf = [0i64; BLK];
+    let mut b = 0;
+    while out.len() < n {
+        let lo = out.len();
+        out.extend_from_slice(p.block(b, lo, (n - lo).min(BLK), buf.as_mut_slice())?);
+        b += 1;
+    }
+    Some(out)
+}
+
+/// The rows of `p` as a column, encoded or not. None where it refuses a block, or there is no room.
+pub fn made<P: Producer<i64>>(p: &P, n: usize, coc: bool) -> Option<Nums>
+    requires rows { length (P-Producer.rows p.now) ≡ n }
+    requires fits {
+        ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) → (i : ℕ) → i < n → fits (specs.num (P-Producer.rows p.now) i) ≡ true
+    }
+    ensures { (c : List ℤ) → result ≡ Some c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
+{
+    if !coc {
+        return Some(Nums::of(whole(p, n)?));
+    }
+    match Sink::new(n) {
+        Ok(s) => match s.answer::<i64, P>(p) {
+            Ok(c) => Some(Nums::For(Arc::new(c))),
+            Err(_) => None,
+        },
+        Err(_) => None,
+    }
+}
+
+/// The verb on each row, encoded where neither column is dense. None where a row has no answer that an `i64` holds.
+pub fn calc(k: Verb, a: &Nums, b: &Nums) -> Option<Nums>
+    requires { length b.now ≡ length a.now }
+    ensures { (c : List ℤ) → result ≡ Some c → specs.Worked k a.now b.now c }
+{
+    let n = a.len();
+    made(&Calc { k, a: a.blocks(), b: b.blocks() }, n, !a.is_dense() && !b.is_dense())
+}
+
+/// `n` rows of one number.
+pub fn repeated(v: i64, n: usize) -> Option<Nums>
+    ensures { (c : List ℤ) → result ≡ Some c → c ≡ replicate n v }
+{
+    made(&Repeat { v, n }, n, true)
+}
