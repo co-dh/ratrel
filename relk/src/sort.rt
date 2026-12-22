@@ -728,6 +728,126 @@ fn table<C: Elt>(len: usize) -> Result<Vec<C>, NoRoom>
     pod::vec_of("asc", "a counting sort's buckets", len, C::wrap(0))
 }
 
+/// The words of `a` in order, each written at the slot of its digit, whose counters `h` hold each digit's first slot.
+#[inline(always)]
+fn pass_buf<T: Elt, U: Drop, M: Make<U>>(a: &[u64], sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U])
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { length h.old ≡ 2 ^ d }
+    requires same { length dst.old ≡ length a.now }
+    requires fits { length a.now < 2 ^ (8 * T-Elt.W) }
+    requires ready { (i : ℕ) → i < length a.now → M-Make.ready m.now i (get_or a.now i 0) }
+    requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.digit-of a.now sh d) (length a.now) (2 ^ d) 0 }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures dealt {
+        (o : U) → specs.Dealt o (specs.digit-of a.now sh d) (length a.now) (λ i. M-Make.made m.now i (get_or a.now i 0)) dst.new (length a.now)
+    }
+{
+    deal::<T, U, M, false>(a, 0, 0, sh, d, h, m, dst);
+}
+
+/// `pass_buf` over the keys of `s`, by the distance from `base`.
+#[inline(always)]
+fn pass_src<T: Elt, U: Drop, M: Make<U>, const DESC: bool>(s: &Ksrc, base: u64, sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U])
+    requires readable { specs.HasKeys s.now }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { length h.old ≡ 2 ^ d }
+    requires same { length dst.old ≡ s.now.n }
+    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.src-dig DESC base sh d s.now) s.now.n (2 ^ d) 0 }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures dealt {
+        (o : U) → specs.Dealt o (specs.src-dig DESC base sh d s.now) s.now.n (λ i. M-Make.made m.now i (specs.key-at s.now i)) dst.new s.now.n
+    }
+{
+    deal_src::<T, U, M, DESC>(s, 0, s.grid().nblk(), base, sh, d, h, m, dst);
+}
+
+/// The word itself.
+#[derive(Drop)]
+struct Word {}
+
+impl Make<u64> for Word {
+    ghost ready = { λ _ _ _. ⊤ };
+    ghost made = { λ _ _ x. x };
+
+    fn make(&self, _i: usize, x: u64) -> u64 {
+        x
+    }
+}
+
+/// The row in the low bits of a record.
+#[derive(Drop)]
+struct Low {
+    x: u32,
+}
+
+impl Make<i64> for Low {
+    ghost ready = { λ m _ _. m.x < 64 };
+    ghost made = { λ m _ w. pos (w % 2 ^ m.x) };
+
+    fn make(&self, _i: usize, w: u64) -> i64 {
+        (w & ((1 << self.x) - 1)) as i64
+    }
+}
+
+/// The row that the index buffer holds beside a key.
+#[derive(Drop)]
+struct RowAt<'a, T> {
+    ix: &'a [T],
+}
+
+impl<'a, T: Elt> Make<i64> for RowAt<'a, T> {
+    ghost ready = { λ m i _. (i < length m.ix.now) × (get_or (map T-Elt.bits_of m.ix.now) i 0 < 2 ^ 63) };
+    ghost made = { λ m i _. pos (get_or (map T-Elt.bits_of m.ix.now) i 0) };
+
+    fn make(&self, i: usize, _x: u64) -> i64 {
+        self.ix[i].bits() as i64
+    }
+}
+
+/// A key's distance past its `p` low bits beside its row, in the `x` low bits.
+#[derive(Drop)]
+struct Pack<const DESC: bool> {
+    base: u64,
+    p: u32,
+    x: u32,
+}
+
+impl<const DESC: bool> Make<u64> for Pack<DESC> {
+    ghost ready = {
+        λ m i k. (m.p < 64) × (m.x < 64) × (i < 2 ^ m.x) × (specs.dist DESC m.base k / 2 ^ m.p * 2 ^ m.x < 2 ^ 64)
+    };
+    ghost made = { λ m i k. specs.dist DESC m.base k / 2 ^ m.p * 2 ^ m.x + i };
+
+    fn make(&self, i: usize, k: u64) -> u64 {
+        dist::<DESC>(k, self.base) >> self.p << self.x | i as u64
+    }
+}
+
+/// `Pack` of a distance and the row that the index buffer holds beside it.
+#[derive(Drop)]
+struct PackAt<'a, T> {
+    ix: &'a [T],
+    p: u32,
+    x: u32,
+}
+
+impl<'a, T: Elt> Make<u64> for PackAt<'a, T> {
+    ghost ready = {
+        λ m i v.
+          (i < length m.ix.now) × (m.p < 64) × (m.x < 64) × (get_or (map T-Elt.bits_of m.ix.now) i 0 < 2 ^ m.x)
+            × (v / 2 ^ m.p * 2 ^ m.x < 2 ^ 64)
+    };
+    ghost made = { λ m i v. v / 2 ^ m.p * 2 ^ m.x + get_or (map T-Elt.bits_of m.ix.now) i 0 };
+
+    fn make(&self, i: usize, v: u64) -> u64 {
+        v >> self.p << self.x | self.ix[i].bits()
+    }
+}
+
 /// The first `nb` counters, as words.
 fn ends_of<C: Elt>(c: &[C], nb: usize) -> Result<Vec<u64>, NoRoom>
     requires room { nb ≤ length c.now }
