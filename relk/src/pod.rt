@@ -1,0 +1,190 @@
+//! The numbers that a column, a lane or a counter holds, and room for them.
+//!
+//! Rust reads bytes as a slice of numbers by a checked cast of the pointer. Here a number is read from its bytes and written
+//! to them one at a time (`load`, `store`), so `Pod`, `cast`, `cast_mut`, `bytes` and `bytes_mut` have no counterpart. Nor has
+//! memory that isn't initialised, so `uninit` and `try_uninit` are `vec_of`. `collect_of` is a loop that pushes: an iterator's
+//! contract doesn't say how many items it yields.
+use core::num::casts::FloatCast;
+use core::slice::{chunk_at_mut, copy_chunk_at};
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian };
+ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
+ghost { from RattleIntegers.Integer use pos, ℤ };
+ghost { from RattleIeee.Bits use of_bits, to_bits };
+ghost { from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed };
+ghost { from native.List use replicate };
+
+/// The one element trait: every number a column, a lane or a counter holds, so a kernel is generic over `T: Elt` and
+/// `by_width!` picks `T` once per column.
+pub trait Elt: Copy + Drop {
+    /// The element whose bits are the low `8 * W` of a number.
+    ghost elt: { ℕ → Self };
+    ghost bits_of: { Self → ℕ };
+    ghost int_of: { Self → ℤ };
+
+    /// bytes an element
+    const W: usize;
+
+    /// the element whose bits are the low `8·W` of `v`: `base + residual` truncated, wrapping
+    fn wrap(v: u64) -> Self
+        ensures is { result ≡ elt v }
+        ensures low { bits_of result ≡ v % 2 ^ (8 * W) };
+
+    /// the bits, zero-extended
+    fn bits(self) -> u64
+        ensures is { result ≡ bits_of self }
+        ensures back { elt result ≡ self };
+
+    /// the element as q reads it, C's `(int64_t)` cast: zero-extended at an unsigned type, sign-extended at a signed one
+    fn i(self) -> i64
+        ensures { result ≡ int_of self };
+
+    /// The element whose bytes begin at `d[at]`.
+    fn load(d: &[u8], at: usize) -> Self
+        requires { at + W ≤ length d.now }
+        ensures is { result ≡ elt (of_little_endian (take W (drop at d.now))) }
+        ensures low { bits_of result ≡ of_little_endian (take W (drop at d.now)) };
+
+    /// The element into the bytes from `d[at]` on.
+    fn store(self, d: &mut [u8], at: usize)
+        requires { at + W ≤ length d.old }
+        ensures { d.new ≡ take at d.old ++ little_endian W (bits_of self) ++ drop (at + W) d.old };
+}
+
+macro_rules! elt_unsigned { ($($t:ident $bits:literal $bytes:literal;)*) => {$(
+    impl Elt for $t {
+        ghost elt = { λ v. v % 2 ^ $bits };
+        ghost bits_of = { λ x. x };
+        ghost int_of = { λ x. signed 64 x };
+
+        const W: usize = $bytes;
+
+        #[inline(always)]
+        fn wrap(v: u64) -> $t { (v & $t::MAX as u64) as $t }
+        #[inline(always)]
+        fn bits(self) -> u64 { self as u64 }
+        #[inline(always)]
+        fn i(self) -> i64 { (self as u64).cast_signed() }
+        #[inline(always)]
+        fn load(d: &[u8], at: usize) -> $t { $t::from_le_bytes(copy_chunk_at(d, at)) }
+        #[inline(always)]
+        fn store(self, d: &mut [u8], at: usize) { *chunk_at_mut(d, at) = self.to_le_bytes() }
+    }
+)*} }
+elt_unsigned! { u8 8 1; u16 16 2; u32 32 4; u64 64 8; usize 64 8; }
+
+macro_rules! elt_signed { ($($t:ident $u:ident $bits:literal $bytes:literal;)*) => {$(
+    impl Elt for $t {
+        ghost elt = { λ v. signed $bits (v % 2 ^ $bits) };
+        ghost bits_of = { λ x. unsigned $bits x };
+        ghost int_of = { λ x. x };
+
+        const W: usize = $bytes;
+
+        #[inline(always)]
+        fn wrap(v: u64) -> $t { ((v & $u::MAX as u64) as $u).cast_signed() }
+        #[inline(always)]
+        fn bits(self) -> u64 { self.cast_unsigned() as u64 }
+        #[inline(always)]
+        fn i(self) -> i64 { self as i64 }
+        #[inline(always)]
+        fn load(d: &[u8], at: usize) -> $t { $t::from_le_bytes(copy_chunk_at(d, at)) }
+        #[inline(always)]
+        fn store(self, d: &mut [u8], at: usize) { *chunk_at_mut(d, at) = self.to_le_bytes() }
+    }
+)*} }
+elt_signed! { i16 u16 16 2; i32 u32 32 4; i64 u64 64 8; }
+
+macro_rules! elt_float { ($($t:ident $u:ident $format:path, $bits:literal $bytes:literal;)*) => {$(
+    impl Elt for $t {
+        ghost elt = { λ v. of_bits $format (v % 2 ^ $bits) };
+        ghost bits_of = { λ x. to_bits $format x };
+        ghost int_of = { λ x. float_as_signed 64 x };
+
+        const W: usize = $bytes;
+
+        #[inline(always)]
+        fn wrap(v: u64) -> $t { $t::from_bits((v & $u::MAX as u64) as $u) }
+        #[inline(always)]
+        fn bits(self) -> u64 { self.to_bits() as u64 }
+        #[inline(always)]
+        fn i(self) -> i64 { self.cast() }
+        #[inline(always)]
+        fn load(d: &[u8], at: usize) -> $t { $t::from_bits($u::from_le_bytes(copy_chunk_at(d, at))) }
+        #[inline(always)]
+        fn store(self, d: &mut [u8], at: usize) { *chunk_at_mut(d, at) = self.to_bits().to_le_bytes() }
+    }
+)*} }
+elt_float! { f32 u32 specs::Word::single, 32 4; f64 u64 specs::Word::double, 64 8; }
+
+/// The allocator had no room for `n` elements for kernel `k`'s `what`.
+#[derive(Clone, Copy)]
+pub struct NoRoom {
+    pub k: &'static str,
+    pub what: &'static str,
+    pub n: usize,
+}
+
+/// `n` copies of `x` for kernel `k`'s `what`, or the error naming the three: the one way a kernel makes a vector whose size its
+/// input decides, so an allocation that fails is an answer, not an abort.
+pub fn vec_of<T: Copy + Drop>(k: &'static str, what: &'static str, n: usize, x: T) -> Result<Vec<T>, NoRoom>
+    ensures made { (v : List T) → result ≡ Ok v → v ≡ replicate n x }
+    ensures refused { (e : types.pod-NoRoom) → result ≡ Err e → (e.k ≡ k) × (e.what ≡ what) × (e.n ≡ n) }
+{
+    match room(k, what, n) {
+        Ok(mut v) => {
+            v.resize_with_copies(n, x);
+            Ok(v)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `vec_of` at 0.
+pub fn zeros<T: Elt>(k: &'static str, what: &'static str, n: usize) -> Result<Vec<T>, NoRoom>
+    ensures made { (v : List T) → result ≡ Ok v → v ≡ replicate n (T-Elt.elt 0) }
+    ensures refused { (e : types.pod-NoRoom) → result ≡ Err e → (e.k ≡ k) × (e.what ≡ what) × (e.n ≡ n) }
+{
+    vec_of(k, what, n, T::wrap(0))
+}
+
+/// An empty vector with room for `n`, by the fallible reserve.
+fn room<T: Drop>(k: &'static str, what: &'static str, n: usize) -> Result<Vec<T>, NoRoom>
+    ensures made { (v : List T) → result ≡ Ok v → v ≡ [] }
+    ensures refused { (e : types.pod-NoRoom) → result ≡ Err e → (e.k ≡ k) × (e.what ≡ what) × (e.n ≡ n) }
+{
+    let mut v = Vec::new();
+    match v.try_reserve(n) {
+        Ok(_) => Ok(v),
+        Err(_) => Err(NoRoom { k, what, n }),
+    }
+}
+
+/// Scratch storage, inline up to `N` (the default block) and on the heap above it.
+#[derive(Drop)]
+pub struct Scr<T, const N: usize = 1024> {
+    inl: [T; N],
+    heap: Vec<T>,
+}
+
+impl<T: Elt, const N: usize> Scr<T, N> {
+    #[inline]
+    pub fn new() -> Self {
+        Scr { inl: [T::wrap(0); N], heap: Vec::new() }
+    }
+
+    /// `len` elements of arbitrary value; a heap block is kept for the next call
+    #[inline]
+    pub fn uninit<'a>(&'a mut self, len: usize) -> &'a mut [T]
+        ensures { length result.old ≡ len }
+    {
+        if len <= N {
+            self.inl.as_mut_slice().split_at_mut(len).0
+        } else {
+            if self.heap.len() < len {
+                self.heap.resize_with_copies(len, T::wrap(0));
+            }
+            self.heap.as_mut_slice().split_at_mut(len).0
+        }
+    }
+}

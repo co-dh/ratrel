@@ -1,0 +1,118 @@
+//! ids.rs: the one reader of a lane at each width, and the whole-byte loads.
+
+use core::slice::copy_chunk_at;
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
+ghost { from native.List use drop };
+
+/// The one width dispatch, switched once per column and never per element: `by_width!(w, f::<A>(args))` is `f::<A, W>(args)`
+/// at the lane width `w` bits. The crate's arms `int` and `uint`, by an element's bytes, have no user here.
+#[macro_export]
+macro_rules! by_width {
+    ($w:expr, $f:ident $(::<$($t:ty),+>)? ($($a:expr),*)) => {
+        match $w {
+            0 => $f::<$($($t,)+)? 0>($($a),*),
+            1 => $f::<$($($t,)+)? 1>($($a),*),
+            2 => $f::<$($($t,)+)? 2>($($a),*),
+            4 => $f::<$($($t,)+)? 4>($($a),*),
+            8 => $f::<$($($t,)+)? 8>($($a),*),
+            16 => $f::<$($($t,)+)? 16>($($a),*),
+            32 => $f::<$($($t,)+)? 32>($($a),*),
+            _ => $f::<$($($t,)+)? 64>($($a),*),
+        }
+    };
+}
+
+/// Element `i` of `p` at the lane width `W` bits (0, 1, 2, 4, 8, 16, 32, 64).
+#[inline(always)]
+pub fn lane<const W: u32>(p: &[u8], i: usize) -> u64
+    requires width { specs.IsWidth W }
+    requires inside { i * W + W ≤ 8 * length p.now }
+    requires small { i * W < 2 ^ 64 }
+    ensures { result ≡ specs.lane-of p.now W i }
+{
+    match W {
+        0 => 0,
+        1 | 2 | 4 => (p[i * W as usize >> 3] >> (i * W as usize & 7) & ((1u16 << W) - 1) as u8) as u64,
+        8 => p[i] as u64,
+        16 => u16::from_le_bytes(le(p, i)) as u64,
+        32 => u32::from_le_bytes(le(p, i)) as u64,
+        _ => u64::from_le_bytes(le(p, i)),
+    }
+}
+/// `IDS_UNPACK`: `f(i, &mut out[i], id)` for each element of `out` and the id of the same index at the constant width
+/// `W`. Below a byte one word holds `64 / W` ids at constant shifts, a whole-byte lane is a chunked load.
+#[inline(always)]
+pub fn unpack<const W: u32, T, F>(p: &[u8], out: &mut [T], mut f: F)
+where
+    F: FnMut(usize, &mut T, usize) + Unconditional + Drop,
+    requires width { specs.IsWidth W }
+    requires inside { length out.old * W ≤ 8 * length p.now }
+    requires small { length out.old * W < 2 ^ 64 }
+    ensures each { (last : F) × specs.Visited F-FnMut.post p.now W 0 f out.old out.new last }
+{
+    let mut i = 0;
+    match W {
+        0 => {
+            while i < out.len() {
+                f(i, &mut out[i], 0);
+                i += 1;
+            }
+        }
+        1 | 2 | 4 => {
+            let (per, m) = (64 / W as usize, (1u64 << W) - 1);
+            let mut c = 0;
+            while per <= out.len() - i && c < p.len() / 8 {
+                let x = u64::from_le_bytes(copy_chunk_at(p, 8 * c));
+                let mut t = 0;
+                while t < per {
+                    f(i + t, &mut out[i + t], (x >> (t as u32 * W) & m) as usize);
+                    t += 1;
+                }
+                i += per;
+                c += 1;
+            }
+            while i < out.len() {
+                let v = lane::<W>(p, i) as usize;
+                f(i, &mut out[i], v);
+                i += 1;
+            }
+        }
+        _ => {
+            let b = whole_bytes(W);
+            while i < out.len() && i < p.len() / b {
+                let v = word::<W>(p.split_at(i * b).1.split_at(b).0);
+                f(i, &mut out[i], v);
+                i += 1;
+            }
+        }
+    }
+}
+/// Element `i` of `p` at `W` bytes.
+#[inline(always)]
+pub fn le<const W: usize>(p: &[u8], i: usize) -> [u8; W]
+    requires inside { (i + 1) * W ≤ length p.now }
+    ensures { result ≡ take W (drop (i * W) p.now) }
+{
+    copy_chunk_at(p, i * W)
+}
+
+/// Bytes of one id at a whole-byte width `w` (1 below a byte, where no caller reads whole ids).
+pub const fn whole_bytes(w: u32) -> usize
+    ensures { result ≡ specs.whole-bytes w }
+{
+    if w >= 8 { w as usize / 8 } else { 1 }
+}
+/// The id `c` holds at the whole-byte width `W`, `c` exactly `whole_bytes(W)` long: a load of that width.
+#[inline(always)]
+pub fn word<const W: u32>(c: &[u8]) -> usize
+    requires width { (W ≡ 8) ⊎ (W ≡ 16) ⊎ (W ≡ 32) ⊎ (W ≡ 64) }
+    requires long { length c.now ≡ W / 8 }
+    ensures { result ≡ of_little_endian c.now }
+{
+    match W {
+        8 => c[0] as usize,
+        16 => u16::from_le_bytes([c[0], c[1]]) as usize,
+        32 => u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as usize,
+        _ => u64::from_le_bytes(copy_chunk_at(c, 0)) as usize,
+    }
+}

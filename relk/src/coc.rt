@@ -1,55 +1,362 @@
-//! A column and its blocks.
+//! The read views of a column: its metadata and the whole column. A clause speaks of `specs.of c`, a column as lists and
+//! numbers, and of its words: `specs.word`, `specs.raw`, `specs.rows`.
+//!
+//! Rust checks where a block's bytes end when it reads them. Here `attach` checks every block once, so that a `Coc` can always
+//! be read. The stored form is typed slices, not one buffer of bytes, so `Meta::parts` and `Meta::sum_info` have no counterpart.
 
-use crate::unpack::res_unpack_add;
-ghost { from native.List use get_elem? };
-ghost { from std.Option use some };
+use crate::bits::lane_width;
+use crate::ids::{lane, unpack};
+use crate::pod::{Elt, Scr};
+use crate::simd::res_unpack;
+use crate::{MAX_LG, MIN_LG};
 
-/// What is known of each block.
-#[derive(Drop)]
-pub struct Meta {
-    pub base: Vec<i64>,
-    pub maxv: Vec<i64>,
-    /// Where the block's residuals begin in `pack`, in bytes.
-    pub off: Vec<u64>,
-    pub bsum: Vec<i64>,
-    pub width: Vec<u8>,
+ghost { from Prim.Native.Nat use min };
+ghost { from Rattle.core.specs.Numbers.Int use unsigned };
+ghost { from native.Bool use eqb };
+ghost { from native.List use drop, length };
+ghost { from std.List use map };
+
+/// Bit 7 of a block's width byte: the block holds nulls in band. Free because a width is at most 64.
+pub const NUL_FLAG: u8 = 0x80;
+/// The width byte's residual width.
+pub const WIDTH_MASK: u8 = 0x7f;
+
+/// What is known of each block, and of all of them.
+#[derive(Clone, Copy)]
+pub struct Meta<'a> {
+    pub base: &'a [i64],
+    pub maxv: &'a [i64],
+    pub off: &'a [u64],
+    pub bsum: &'a [i64],
+    pub width: &'a [u8],
+    /// row `i` is `base + step * residual`, `1 <= step < 2^63`
+    pub step: u64,
+    /// the block size is `1 << lg`, `MIN_LG <= lg <= MAX_LG`
     pub lg: u32,
+    /// slices are mblk long; nblk <= mblk is what n reaches
     pub n: usize,
+    pub nblk: usize,
+    pub mblk: usize,
+    ghost shape: {
+        specs.Shape (specs.col base.now maxv.now off.now bsum.now width.now step lg n nblk mblk [])
+    },
 }
 
-/// Row `i` is its block's `base` plus its residual, wrapping.
-#[derive(Drop)]
-pub struct Coc {
-    pub meta: Meta,
-    /// The residuals, and 8 bytes more, so that any of them can be read by whole words.
-    pub pack: Vec<u8>,
+/// Why metadata and a pack are no column.
+#[derive(Clone, Copy)]
+pub enum ViewErr {
+    /// Not four slices and the widths of one length, with `6 <= lg <= 16` and `1 <= step < 2^63`.
+    Meta,
+    /// A pack of `pack` bytes, where the residuals of `mblk` blocks end at `end`, or one of them ends past it.
+    Pack { pack: usize, end: usize, mblk: usize },
 }
 
-impl Coc {
-    /// Block `b`'s first `nb` elements into `out`.
-    pub fn decode_blk(&self, b: usize, nb: usize, out: &mut [i64])
-        requires block { specs.Readable self.now.meta.base self.now.meta.off self.now.meta.width self.now.pack b }
-        requires rows { nb ≤ 1024 }
-        requires room { nb ≤ length out.old }
-        ensures length { length out.new ≡ length out.old }
-        ensures rows {
-            (j : ℕ) → j < nb
-              → get_elem? out.new j ≡ some (specs.row self.now.meta.base self.now.meta.off self.now.meta.width self.now.pack b j)
+#[derive(Clone, Copy)]
+pub struct Coc<'a> {
+    pub meta: Meta<'a>,
+    pub pack: &'a [u8],
+    ghost inside: {
+        specs.AllInside
+          (specs.col meta.base.now meta.maxv.now meta.off.now meta.bsum.now meta.width.now meta.step meta.lg meta.n meta.nblk
+            meta.mblk pack.now)
+    },
+}
+
+impl<'a> Meta<'a> {
+    /// The metadata of at most `n` rows, cut to what the blocks hold.
+    pub fn new(
+        base: &'a [i64],
+        maxv: &'a [i64],
+        off: &'a [u64],
+        bsum: &'a [i64],
+        width: &'a [u8],
+        step: u64,
+        lg: u32,
+        n: usize,
+    ) -> Result<Meta<'a>, ViewErr>
+        ensures made {
+            (m : types.coc-Meta) → result ≡ Ok m
+              → let rows = min n (length base.now * 2 ^ lg) in
+                specs.ofMeta m []
+                  ≡ specs.col base.now maxv.now off.now bsum.now width.now step lg rows (specs.ceil rows lg) (length base.now) []
+        }
+        ensures refused {
+            (e : types.coc-ViewErr) → result ≡ Err e → ¬ specs.Sized base.now maxv.now off.now bsum.now width.now step lg
         }
     {
-        self.unpack_blk(b, nb, self.meta.base[b], out)
+        let nb = base.len();
+        if maxv.len() != nb || off.len() != nb || bsum.len() != nb || width.len() != nb {
+            return Err(ViewErr::Meta);
+        }
+        if lg < MIN_LG || lg > MAX_LG || step == 0 || step >= 1 << 63 || nb > usize::MAX >> lg {
+            return Err(ViewErr::Meta);
+        }
+        let n = n.min(nb << lg);
+        Ok(Meta { base, maxv, off, bsum, width, step, lg, n, nblk: n.div_ceil(1 << lg), mblk: nb })
     }
 
-    pub fn unpack_blk(&self, b: usize, nb: usize, base: i64, out: &mut [i64])
-        requires block { specs.Readable self.now.meta.base self.now.meta.off self.now.meta.width self.now.pack b }
-        requires rows { nb ≤ 1024 }
-        requires room { nb ≤ length out.old }
-        ensures {
-            specs.Unpacked (drop (specs.nth 0 self.now.meta.off b) self.now.pack) (specs.nth 0 self.now.meta.width b) base nb out.old
-              out.new
+    /// The byte where the last block's residuals end.
+    pub fn res_end(&self) -> usize
+        ensures { result ≡ min (specs.resEnd (specs.ofMeta self.now [])) (2 ^ 64 - 1) }
+    {
+        if self.mblk == 0 {
+            0
+        } else {
+            (self.off[self.mblk - 1] as usize).saturating_add(self.blk() * self.w(self.mblk - 1) as usize / 8)
+        }
+    }
+
+    /// The blocks are those of `n` rows.
+    pub fn grid(&self, n: usize) -> bool
+        ensures { result ≡ eqb self.now.mblk (specs.ceil n self.now.lg) }
+    {
+        self.mblk == n.div_ceil(self.blk())
+    }
+
+    /// the block size
+    #[inline(always)]
+    pub fn blk(&self) -> usize
+        ensures is { result ≡ 2 ^ self.now.lg }
+        ensures small { result ≤ 65536 }
+        ensures some { 0 < result }
+    {
+        1 << self.lg
+    }
+
+    /// Block `b`'s residual width, the low seven bits of its width byte; every reader takes it here.
+    #[inline(always)]
+    pub fn w(&self, b: usize) -> u8
+        requires { b < self.now.mblk }
+        ensures { result ≡ specs.widthAt (specs.ofMeta self.now []) b }
+    {
+        self.width[b] & WIDTH_MASK
+    }
+
+    /// Block `b` holds nulls in band, residual 0 the null.
+    #[inline(always)]
+    pub fn nul(&self, b: usize) -> bool
+        requires { b < self.now.mblk }
+        ensures { result ≡ specs.nulAt (specs.ofMeta self.now []) b }
+    {
+        self.width[b] & NUL_FLAG != 0
+    }
+}
+
+impl<'a> Coc<'a> {
+    /// None unless the pack ends where the residuals do and holds each block's.
+    pub fn attach(meta: Meta<'a>, pack: &'a [u8]) -> Option<Coc<'a>>
+        ensures made { (c : types.coc-Coc) → result ≡ Some c → specs.of c ≡ specs.ofMeta meta pack.now }
+        ensures refused {
+            result ≡ None
+              → ¬ ((length pack.now ≡ specs.resEnd (specs.ofMeta meta pack.now)) × specs.AllInside (specs.ofMeta meta pack.now))
         }
     {
-        let p = self.pack.as_slice().split_at(self.meta.off[b] as usize).1;
-        res_unpack_add(p, self.meta.width[b], nb, base, out)
+        if pack.len() != meta.res_end() {
+            return None;
+        }
+        for b in 0..meta.mblk {
+            let (w, off) = (meta.w(b), meta.off[b]);
+            if w > 64 || off > pack.len() as u64 || meta.blk() * w as usize / 8 > pack.len() - off as usize {
+                return None;
+            }
+        }
+        Some(Coc { meta, pack })
+    }
+
+    /// The column is one of `n` rows with nothing left over; no width is above 64 in any `Coc`.
+    pub fn std(&self, n: usize) -> bool
+        ensures {
+            result
+              ≡ (eqb self.now.meta.mblk (specs.ceil n self.now.meta.lg)
+                && eqb (length self.now.pack.now) (specs.resEnd (specs.of self.now)))
+        }
+    {
+        self.meta.grid(n) && self.pack.len() == self.meta.res_end()
+    }
+
+    /// Blocks `b0` to `b1`; `off` stays absolute into the pack.
+    pub fn blocks(&self, b0: usize, b1: usize) -> Coc<'a>
+        requires order { b0 ≤ b1 }
+        requires inside { b1 ≤ self.now.meta.mblk }
+        ensures { specs.of result ≡ specs.blocks (specs.of self.now) b0 b1 }
+    {
+        let (m, k) = (self.meta, b1 - b0);
+        let n = m.n.saturating_sub(b0 << m.lg).min(k << m.lg);
+        let meta = Meta {
+            base: &m.base[b0..b1],
+            maxv: &m.maxv[b0..b1],
+            off: &m.off[b0..b1],
+            bsum: &m.bsum[b0..b1],
+            width: &m.width[b0..b1],
+            step: m.step,
+            lg: m.lg,
+            n,
+            nblk: k,
+            mblk: k,
+        };
+        Coc { meta, pack: self.pack }
+    }
+
+    /// Block `b`'s first `nb` elements into `out`.
+    pub fn decode_blk<T: Elt>(&self, b: usize, nb: usize, out: &mut [T])
+        requires block { b < self.now.meta.mblk }
+        requires rows { nb ≤ 2 ^ self.now.meta.lg }
+        requires room { nb ≤ length out.old }
+        ensures { out.new ≡ map T-Elt.elt (specs.span (specs.wordAt (specs.of self.now) b) 0 nb) ++ drop nb out.old }
+    {
+        self.unpack_blk(b, nb, self.meta.base[b].cast_unsigned(), self.meta.step, out)
+    }
+
+    /// Apply a base and step to the packed residuals, with wrapping arithmetic.
+    pub fn unpack_blk<T: Elt>(&self, b: usize, nb: usize, base: u64, step: u64, out: &mut [T])
+        requires block { b < self.now.meta.mblk }
+        requires rows { nb ≤ 2 ^ self.now.meta.lg }
+        requires room { nb ≤ length out.old }
+        ensures {
+            out.new
+              ≡ map T-Elt.elt (specs.span (λ j. specs.foRBits base step (specs.resOf (specs.of self.now) b j)) 0 nb)
+                ++ drop nb out.old
+        }
+    {
+        let mut w = self.meta.w(b);
+        let at = self.meta.off[b] as usize;
+        let p = self.pack.split_at(at).1.split_at(self.meta.blk() * w as usize / 8).0;
+        let out = out.split_at_mut(nb).0;
+        // the crate's `res_unpack_add` pass for step 1 is AVX-512 only: here it writes nothing
+        let mut lb = Scr::<u8, 8192>::new();
+        let p = lanes(p, &mut w, nb, lb.uninit(self.meta.blk() * 8));
+        crate::by_width!(w, load_lanes::<T>(p, base, step, out))
+    }
+}
+
+/// `COC_LOAD_SUB`: residuals of `W` < 8 bits, `8 / W` to a byte, the shift a literal per byte so the loop vectorises.
+#[inline(always)]
+pub fn load_sub<T: Elt, const W: u32>(p: &[u8], base: u64, step: u64, out: &mut [T])
+    requires width { (W ≡ 1) ⊎ (W ≡ 2) ⊎ (W ≡ 4) }
+    requires inside { length out.old * W ≤ 8 * length p.now }
+    requires small { length out.old * W < 2 ^ 64 }
+    ensures { out.new ≡ map T-Elt.elt (specs.loaded p.now W base step (length out.old)) }
+{
+    let per = 8 / W as usize;
+    let g = out.len() / per;
+    for c in 0..g {
+        for s in 0..per {
+            out[c * per + s] = T::wrap(base.wrapping_add(step.wrapping_mul(lane::<W>(p, c * per + s))));
+        }
+    }
+    for i in g * per..out.len() {
+        out[i] = T::wrap(base.wrapping_add(step.wrapping_mul(lane::<W>(p, i))));
+    }
+}
+
+/// `base + step * residual` (wrapping) of each residual of a block at the lane width `W`: a sub-byte lane by
+/// `load_sub`, a whole one through `ids::unpack`'s chunked load. The crate passes the sum as a closure.
+#[inline(always)]
+fn load_at<T: Elt, const W: u32>(p: &[u8], base: u64, step: u64, out: &mut [T])
+    requires width { specs.IsWidth W }
+    requires inside { length out.old * W ≤ 8 * length p.now }
+    requires small { length out.old * W < 2 ^ 64 }
+    ensures { out.new ≡ map T-Elt.elt (specs.loaded p.now W base step (length out.old)) }
+{
+    match W {
+        1 | 2 | 4 => load_sub::<T, W>(p, base, step, out),
+        _ => unpack::<W, T, _>(p, out, |_: usize, o: &mut T, r: usize| -> ()
+            ensures { o.new ≡ T-Elt.elt (specs.foRBits base.now step.now r) }
+        { *o = T::wrap(base.wrapping_add(step.wrapping_mul(r as u64))) }),
+    }
+}
+
+/// `load_at` with step 1 apart, so a column of step 1 pays no multiply once inlined.
+#[inline(always)]
+pub fn load_lanes<T: Elt, const W: u32>(p: &[u8], base: u64, step: u64, out: &mut [T])
+    requires width { specs.IsWidth W }
+    requires inside { length out.old * W ≤ 8 * length p.now }
+    requires small { length out.old * W < 2 ^ 64 }
+    ensures { out.new ≡ map T-Elt.elt (specs.loaded p.now W base step (length out.old)) }
+{
+    if step == 1 { load_at::<T, W>(p, base, 1, out) } else { load_at::<T, W>(p, base, step, out) }
+}
+
+/// The residuals of a block at a power-of-two width in place, else unpacked into `buf` (`blk * 8` bytes) with `*w`
+/// raised to the lane it now has.
+pub fn lanes<'b>(p: &'b [u8], w: &mut u8, nb: usize, buf: &'b mut [u8]) -> &'b [u8]
+    requires width { w.old ≤ 64 }
+    requires rows { nb ≤ 65536 }
+    requires inside { (nb + 7) / 8 * w.old ≤ length p.now }
+    requires room { (nb + 7) / 8 * 64 ≤ length buf.old }
+    ensures lane { specs.IsWidth w.new }
+    ensures wider { w.old ≤ w.new }
+    ensures bytes { (w.new ≡ w.old) ⊎ (8 ≤ w.new) }
+    ensures holds { nb * w.new ≤ 8 * length result.now }
+    ensures same { (k : ℕ) → k < nb → specs.lane-of result.now w.new k ≡ specs.lane-of p.now w.old k }
+{
+    if *w & w.wrapping_sub(1) == 0 {
+        return p;
+    }
+    res_unpack(p, *w, nb, buf);
+    *w = if *w < 8 { 8 } else { lane_width(*w) };
+    buf
+}
+
+/// Rel's knoMin: whether each row of a column of `n` rows that is no null is seen, from the metadata alone, not to be the
+/// word `2^63`. `false` is "unknown".
+pub fn no_min(m: Meta, n: usize) -> bool
+    ensures all {
+        result ≡ true → (m.n ≡ n) × ((b : ℕ) → b < m.nblk → specs.Strict (specs.ofMeta m []) b)
+    }
+    ensures unknown {
+        result ≡ false → ¬ ((m.n ≡ n) × ((b : ℕ) → b < m.nblk → specs.Strict (specs.ofMeta m []) b))
+    }
+    ensures sound {
+        result ≡ true
+          → (pack : List ℕ) (i : ℕ) → i < n → specs.nul (specs.ofMeta m pack) i ≡ false
+          → specs.word (specs.ofMeta m pack) i ≢ 2 ^ 63
+    }
+{
+    if m.n != n {
+        return false;
+    }
+    for b in 0..m.nblk {
+        let w = m.w(b);
+        if w >= 64 {
+            return false;
+        }
+        let (bs, s) = (m.base[b] as i128, m.step as i128);
+        let low = if m.nul(b) { s } else { 0 };
+        if bs + low <= i64::MIN as i128 || bs + s * ((1u64 << w) - 1) as i128 > i64::MAX as i128 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Metadata and a pack as a column of at most `n` elements, cut to what the blocks hold.
+pub fn view<'a>(
+    base: &'a [i64],
+    maxv: &'a [i64],
+    off: &'a [u64],
+    bsum: &'a [i64],
+    width: &'a [u8],
+    step: u64,
+    lg: u32,
+    pack: &'a [u8],
+    n: usize,
+) -> Result<Coc<'a>, ViewErr>
+    ensures made {
+        (c : types.coc-Coc) → result ≡ Ok c
+          → let rows = min n (length base.now * 2 ^ lg) in
+            specs.of c
+              ≡ specs.col base.now maxv.now off.now bsum.now width.now step lg rows (specs.ceil rows lg) (length base.now) pack.now
+    }
+    ensures refused {
+        (e : types.coc-ViewErr) → result ≡ Err e
+          → let c = specs.col base.now maxv.now off.now bsum.now width.now step lg n 0 (length base.now) pack.now in
+            ¬ (specs.Sized base.now maxv.now off.now bsum.now width.now step lg × (length pack.now ≡ specs.resEnd c) × specs.AllInside c)
+    }
+{
+    let m = Meta::new(base, maxv, off, bsum, width, step, lg, n)?;
+    match Coc::attach(m, pack) {
+        Some(c) => Ok(c),
+        None => Err(ViewErr::Pack { pack: pack.len(), end: m.res_end(), mblk: m.mblk }),
     }
 }
