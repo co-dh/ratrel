@@ -1,10 +1,13 @@
 //! Times the column engine on tables whose columns are plain or compressed.
 //! coc_pilot DATA FORM QUERY REPS, where DATA holds tick.csv's and ref.csv's columns as little-endian i64 (coc_pilot DATA load CSVDIR 1
-//! writes them) and FORM is plain or coc. Prints the microseconds to encode, to run and to put out plain numbers, and a hash of the answer.
+//! writes them, and each as a column file NAME.col) and FORM is plain, coc or file. Prints the microseconds to encode, to run and to
+//! put out plain numbers, and a hash of the answer. `file` reads the column files the query needs (read_us, and check_us for
+//! check_ends) and writes the answer as column files (write_us).
 //! The programs hold a table of one row, and the engine gets the real one as columns in its place.
 
 #![dialect(Rust)]
 
+mod files;
 mod form;
 mod next;
 
@@ -106,6 +109,8 @@ fn both(a: Col, b: Col) -> Col {
 struct Source {
     at: Arc<Value>,
     columns: Vec<Vec<i64>>,
+    /// The names of the columns after the row number, for the `file` form.
+    names: &'static [&'static str],
 }
 
 /// The table's columns in the form of the run.
@@ -122,10 +127,38 @@ fn known(s: &Source, coc: bool) -> Col {
     both(form::line(cs.remove(0)), left)
 }
 
-fn timed<A: Object, B: Object>(name: &str, p: &Program<A, B>, sources: &Vec<Source>, coc: bool, reps: usize) {
+/// Where the `file` form has its columns.
+type Files<'a> = Option<&'a str>;
+
+/// Each table of `p` from its column files, as far as `p` reads it.
+fn read<A: Object, B: Object>(
+    name: &str, p: &Program<A, B>, sources: &Vec<Source>, data: &str, tables: &mut Vec<(Arc<Value>, Col)>,
+) {
+    let mut cost = files::Cost::new();
+    // the other tables `reads` names are the program's own constants, which `leaves` adds
+    for (at, need) in &relcol::reads::reads(p.term()) {
+        for s in sources {
+            if Arc::ptr_eq(&s.at, at) {
+                tables.push((s.at.clone(), files::table(data, s.names, need, &mut cost)));
+            }
+        }
+    }
+    if tables.len() != sources.len() {
+        fail(format!("{}: {} of {} tables are read from files", name, tables.len(), sources.len()));
+    }
+    println!("{} read_us={} check_us={} columns={}/{}", name, cost.read_us, cost.check_us, cost.read, cost.columns);
+}
+
+fn timed<A: Object, B: Object>(
+    name: &str, p: &Program<A, B>, sources: &Vec<Source>, coc: bool, reps: usize, data: Files,
+) {
+    let form = if data.is_some() { "file" } else if coc { "coc" } else { "plain" };
     // The tables are made once: a run reads them and leaves them as they are.
     let mut tables: Vec<(Arc<Value>, Col)> = Vec::new();
-    {
+    if let Some(data) = data {
+        read(name, p, sources, data, &mut tables);
+        relcol::leaves::leaves(p.term(), &mut tables);
+    } else {
         let mut plain = Vec::new();
         for s in sources {
             // The copy of the numbers is made before the clock starts.
@@ -161,6 +194,11 @@ fn timed<A: Object, B: Object>(name: &str, p: &Program<A, B>, sources: &Vec<Sour
             }
         }
         let put = start.elapsed().as_micros();
+        if let (Some(data), Some(c)) = (data, &answer) {
+            let start = Instant::now();
+            files::put(c, data, &mut 0);
+            println!("{} write_us={}", name, start.elapsed().as_micros());
+        }
         form::numbers(answer.unwrap(), &mut out);
         let mut h: u64 = 0;
         for xs in &out {
@@ -171,7 +209,7 @@ fn timed<A: Object, B: Object>(name: &str, p: &Program<A, B>, sources: &Vec<Sour
         println!(
             "{} {} rep={} run_us={} out_us={} rows={} hash={}",
             name,
-            if coc { "coc" } else { "plain" },
+            form,
             rep,
             ran,
             put,
@@ -181,15 +219,23 @@ fn timed<A: Object, B: Object>(name: &str, p: &Program<A, B>, sources: &Vec<Sour
     }
 }
 
-fn tick(data: &str, t: &Tick) -> Source {
+const TICK: &[&str] = &["time", "sym", "price", "size"];
+const QUOTES: &[&str] = &["sym", "price"];
+const REF: &[&str] = &["rsym", "sector"];
+
+/// The table at `at` of the columns `names`: in the `file` form they are read when the query is, else here.
+fn source(data: &str, at: Arc<Value>, names: &'static [&'static str], file: bool) -> Source {
     let mut columns = Vec::new();
-    let time = load(data, "time");
-    columns.push(ids(time.len()));
-    columns.push(time);
-    columns.push(load(data, "sym"));
-    columns.push(load(data, "price"));
-    columns.push(load(data, "size"));
-    Source { at: t.value().clone(), columns }
+    if !file {
+        for n in names {
+            let xs = load(data, n);
+            if columns.is_empty() {
+                columns.push(ids(xs.len()));
+            }
+            columns.push(xs);
+        }
+    }
+    Source { at, columns, names }
 }
 
 fn main() {
@@ -210,14 +256,28 @@ fn main() {
         store(format!("{}/size", data).as_str(), &t[3]);
         store(format!("{}/rsym", data).as_str(), &r[0]);
         store(format!("{}/sector", data).as_str(), &r[1]);
+        for (name, xs) in TICK.iter().zip(t) {
+            files::write(data, name, &relcol::nums::Nums::of(xs));
+        }
+        for (name, xs) in REF.iter().zip(r) {
+            files::write(data, name, &relcol::nums::Nums::of(xs));
+        }
         return;
     }
-    let coc = args[2] == "coc";
+    let file = args[2] == "file";
+    let coc = file || args[2] == "coc";
     let reps: usize = args[4].parse().ok().unwrap();
     let q = args[3].as_str();
     if q == "next" {
-        let price = form::nums(load(data, "price"), coc);
-        let size = form::nums(load(data, "size"), coc);
+        let (price, size) = if file {
+            let mut cost = files::Cost::new();
+            let price = files::column(data, "price", &mut cost);
+            let size = files::column(data, "size", &mut cost);
+            println!("next read_us={} check_us={} columns={}/{}", cost.read_us, cost.check_us, cost.read, cost.read);
+            (price, size)
+        } else {
+            (form::nums(load(data, "price"), coc), form::nums(load(data, "size"), coc))
+        };
         return next::run(price, size, reps, args[2].as_str(), format!("{}/answer", data).as_str());
     }
     let l = |n: i64| Element::long(n);
@@ -226,47 +286,46 @@ fn main() {
     let mut s = Vec::new();
     match q {
         "fo" | "gr" | "di" | "ag" | "vc" | "cd" | "lo" | "co" | "sb" | "sd" | "tk" | "mo" => {
-            let sym = load(data, "sym");
-            s.push(Source { at: r.value().clone(), columns: vec![ids(sym.len()), sym, load(data, "price")] });
+            s.push(source(data, r.value().clone(), QUOTES, file));
         }
         _ => {
-            s.push(tick(data, &t));
+            s.push(source(data, t.value().clone(), TICK, file));
             if q == "join" || q == "semi" || q == "cjoin" {
-                let sym = load(data, "rsym");
-                s.push(Source { at: r.value().clone(), columns: vec![ids(sym.len()), sym, load(data, "sector")] });
+                s.push(source(data, r.value().clone(), REF, file));
             }
         }
     }
+    let from = if file { Some(data) } else { None };
     match q {
-        "proj" => timed(q, &proj(&t), &s, coc, reps),
-        "where" => timed(q, &wh(&t), &s, coc, reps),
-        "notional" => timed(q, &notional(&t), &s, coc, reps),
-        "last" => timed(q, &lastPx(&t), &s, coc, reps),
-        "bysym" => timed(q, &bySym(&t), &s, coc, reps),
-        "distinct" => timed(q, &dist(&t), &s, coc, reps),
-        "join" => timed(q, &joined(&t, &r), &s, coc, reps),
-        "take5" => timed(q, &take5(&t), &s, coc, reps),
-        "rtake5" => timed(q, &rtake5(&t), &s, coc, reps),
-        "iasc" => timed(q, &gradePx(&t), &s, coc, reps),
-        "ascsym" => timed(q, &ascSym(&t), &s, coc, reps),
-        "rank" => timed(q, &rankPx(&t), &s, coc, reps),
-        "semi" => timed(q, &semi(&t, &r), &s, coc, reps),
-        "cproj" => timed(q, &cProj(&t), &s, coc, reps),
-        "cwhere" => timed(q, &cWhere(&t), &s, coc, reps),
-        "cnotional" => timed(q, &cNotional(&t), &s, coc, reps),
-        "cjoin" => timed(q, &cJoin(&t, &r), &s, coc, reps),
-        "fo" => timed(q, &fo(&r), &s, coc, reps),
-        "gr" => timed(q, &gr(&r), &s, coc, reps),
-        "di" => timed(q, &di(&r), &s, coc, reps),
-        "ag" => timed(q, &ag(&r), &s, coc, reps),
-        "vc" => timed(q, &vc(&r), &s, coc, reps),
-        "cd" => timed(q, &cd(&r), &s, coc, reps),
-        "lo" => timed(q, &lo(&r), &s, coc, reps),
-        "co" => timed(q, &co(&r), &s, coc, reps),
-        "sb" => timed(q, &sb(&r), &s, coc, reps),
-        "sd" => timed(q, &sd(&r), &s, coc, reps),
-        "tk" => timed(q, &tk(&r), &s, coc, reps),
-        "mo" => timed(q, &mo(&r), &s, coc, reps),
+        "proj" => timed(q, &proj(&t), &s, coc, reps, from),
+        "where" => timed(q, &wh(&t), &s, coc, reps, from),
+        "notional" => timed(q, &notional(&t), &s, coc, reps, from),
+        "last" => timed(q, &lastPx(&t), &s, coc, reps, from),
+        "bysym" => timed(q, &bySym(&t), &s, coc, reps, from),
+        "distinct" => timed(q, &dist(&t), &s, coc, reps, from),
+        "join" => timed(q, &joined(&t, &r), &s, coc, reps, from),
+        "take5" => timed(q, &take5(&t), &s, coc, reps, from),
+        "rtake5" => timed(q, &rtake5(&t), &s, coc, reps, from),
+        "iasc" => timed(q, &gradePx(&t), &s, coc, reps, from),
+        "ascsym" => timed(q, &ascSym(&t), &s, coc, reps, from),
+        "rank" => timed(q, &rankPx(&t), &s, coc, reps, from),
+        "semi" => timed(q, &semi(&t, &r), &s, coc, reps, from),
+        "cproj" => timed(q, &cProj(&t), &s, coc, reps, from),
+        "cwhere" => timed(q, &cWhere(&t), &s, coc, reps, from),
+        "cnotional" => timed(q, &cNotional(&t), &s, coc, reps, from),
+        "cjoin" => timed(q, &cJoin(&t, &r), &s, coc, reps, from),
+        "fo" => timed(q, &fo(&r), &s, coc, reps, from),
+        "gr" => timed(q, &gr(&r), &s, coc, reps, from),
+        "di" => timed(q, &di(&r), &s, coc, reps, from),
+        "ag" => timed(q, &ag(&r), &s, coc, reps, from),
+        "vc" => timed(q, &vc(&r), &s, coc, reps, from),
+        "cd" => timed(q, &cd(&r), &s, coc, reps, from),
+        "lo" => timed(q, &lo(&r), &s, coc, reps, from),
+        "co" => timed(q, &co(&r), &s, coc, reps, from),
+        "sb" => timed(q, &sb(&r), &s, coc, reps, from),
+        "sd" => timed(q, &sd(&r), &s, coc, reps, from),
+        "tk" => timed(q, &tk(&r), &s, coc, reps, from),
+        "mo" => timed(q, &mo(&r), &s, coc, reps, from),
         _ => fail(format!("{}: no such query", q)),
     }
 }
