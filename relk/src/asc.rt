@@ -1,4 +1,5 @@
 //! `asc`, the stable sort: its key columns and their order codes.
+use crate::blocks::{Blocks, Src};
 use crate::coc::Coc;
 use crate::key::{SK_I64, SK_U64};
 use crate::kwin;
@@ -77,6 +78,62 @@ pub enum Col<'a> {
     Nul(Key<'a>, Vec<u8>),
 }
 
+/// Rows `at ..` of `c`'s words.
+fn words(c: &Coc, at: usize, out: &mut [u64], buf: &mut [u64])
+    requires inside { at + length out.old ≤ (specs.of c.now).n }
+    requires room { length out.old ≤ length buf.old }
+    ensures { out.new ≡ specs.span (λ i. specs.word (specs.of c.now) (at + i)) 0 (length out.old) }
+{
+    let src: Blocks<u64> = Blocks::new(Src::For(*c), c.meta.n);
+    out.copy_from_slice(src.range(at, out.len(), buf));
+}
+
+/// Every row of `c`, a block at a time.
+fn dense(c: &Coc, m: usize) -> Vec<u64>
+    requires rows { m ≡ (specs.of c.now).n }
+    ensures { result ≡ specs.span (specs.word (specs.of c.now)) 0 m }
+{
+    let src: Blocks<u64> = Blocks::new(Src::For(*c), c.meta.n);
+    let g = src.g;
+    let (mut o, mut buf) = (vec![0u64; m], vec![0u64; 2 * g.blk()]);
+    for b in 0..g.nblk() {
+        let (at, cnt) = g.span(b);
+        words(c, at, &mut o[at..at + cnt], &mut buf);
+    }
+    o
+}
+
+impl<'a> Ix<'a> {
+    pub fn of(c: Option<Coc<'a>>) -> Self
+        ensures { specs.ix-of c result }
+    {
+        match c {
+            None => Ix::Pos,
+            Some(c) => Ix::For(c, c.one_width()),
+        }
+    }
+
+    pub fn get(&self, i: usize) -> i64
+        requires { specs.ix-reads self.now i }
+        ensures { result ≡ specs.ix-at self.now i }
+    {
+        match *self {
+            Ix::Pos => (i as u64).cast_signed(),
+            Ix::For(c, uw) => c.get_w(uw, i),
+        }
+    }
+
+    pub fn nul(&self, i: usize) -> bool
+        requires { specs.ix-holds self.now i }
+        ensures { result ≡ specs.ix-nul self.now i }
+    {
+        match *self {
+            Ix::Pos => false,
+            Ix::For(c, _) => c.is_nul(i),
+        }
+    }
+}
+
 impl<'a> Key<'a> {
     /// An unsigned 8-byte word is its own code, so its column is sorted at `SK_U64`, every other at `SK_I64`.
     pub fn new(c: Coc<'a>, o: (usize, bool, bool)) -> Self
@@ -106,5 +163,84 @@ impl<'a> Key<'a> {
         ensures { result ≡ specs.ord-code self.now.w self.now.float self.now.signed v }
     {
         ord_key(self.w, self.float, self.signed, v)
+    }
+
+    /// Whether the codes ascend with the sort keys over the column's words.
+    fn linear(&self) -> bool
+        requires { (1 ≤ self.now.w) × (self.now.w ≤ 8) }
+        ensures in_order { result ≡ true → specs.linear self.now.kind self.now.w self.now.float self.now.signed self.now.lo self.now.hi }
+        ensures not_in_order {
+            result ≡ false → ¬ (specs.linear self.now.kind self.now.w self.now.float self.now.signed self.now.lo self.now.hi)
+        }
+    {
+        if self.kind == SK_U64 {
+            return true;
+        }
+        let top = 1i128 << (8 * self.w - 1);
+        let (a, b) = if self.float {
+            (0, top - 1)
+        } else if self.signed {
+            (-top, top - 1)
+        } else {
+            (0, 2 * top - 1)
+        };
+        a <= self.lo as i128 && self.hi as i128 <= b
+    }
+
+    /// The least and greatest code the column can hold.
+    pub fn span(&self) -> (u64, u64)
+        requires { (1 ≤ self.now.w) × (self.now.w ≤ 8) }
+        ensures ends {
+            specs.linear self.now.kind self.now.w self.now.float self.now.signed self.now.lo self.now.hi
+              → (result.0 ≡ specs.word-code self.now.w self.now.float self.now.signed self.now.lo)
+                × (result.1 ≡ specs.word-code self.now.w self.now.float self.now.signed self.now.hi)
+        }
+        ensures whole {
+            ¬ (specs.linear self.now.kind self.now.w self.now.float self.now.signed self.now.lo self.now.hi)
+              → (result.0 ≡ 0) × (result.1 ≡ 2 ^ (8 * self.now.w) - 1)
+        }
+    {
+        if self.linear() {
+            (self.code(self.lo.cast_unsigned()), self.code(self.hi.cast_unsigned()))
+        } else {
+            (0, if self.w == 8 { u64::MAX } else { (1u64 << (8 * self.w)) - 1 })
+        }
+    }
+
+    /// The one code of rows `at .. at + nb` where the metadata shows it: they lie in one block of width 0 with no null.
+    pub fn konst(&self, at: usize, nb: usize) -> Option<u64>
+        requires { (1 ≤ self.now.w) × (self.now.w ≤ 8) }
+        requires rows { (0 < nb) × (at + nb < 2 ^ 64) }
+        ensures same {
+            (v : ℕ) → result ≡ Some v → (i : ℕ) → i < nb
+              → v ≡ specs.ord-code self.now.w self.now.float self.now.signed (specs.word (specs.of self.now.c) (at + i))
+        }
+        ensures when {
+            result ≡ None → ¬ (specs.one-block (specs.of self.now.c) at nb)
+        }
+    {
+        let m = &self.c.meta;
+        let b = at >> m.lg;
+        if at + nb <= m.n && (at + nb - 1) >> m.lg == b && m.width[b] == 0 {
+            Some(self.code(m.base[b].cast_unsigned()))
+        } else {
+            None
+        }
+    }
+
+    pub fn codes(&self, at: usize, out: &mut [u64], buf: &mut [u64])
+        requires { (1 ≤ self.now.w) × (self.now.w ≤ 8) }
+        requires inside { at + length out.old ≤ (specs.of self.now.c).n }
+        requires room { length out.old ≤ length buf.old }
+        ensures {
+            out.new
+              ≡ specs.span (λ i. specs.ord-code self.now.w self.now.float self.now.signed (specs.word (specs.of self.now.c) (at + i)))
+                0 (length out.old)
+        }
+    {
+        words(&self.c, at, out, buf);
+        for i in 0..out.len() {
+            out[i] = self.code(out[i]);
+        }
     }
 }
