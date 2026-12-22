@@ -5,7 +5,7 @@ use crate::blocks::Blocks;
 use crate::old_scan::{op_word as old_word, Op};
 use crate::scan::{op_eval, op_word};
 use crate::enc::{is_nul, Producer};
-use crate::pod::{vec_of, zeros, Scr};
+use crate::pod::{vec_of, zeros, NoRoom, Scr};
 use crate::sink::{Enc, Sink, SinkErr};
 use crate::{BLK, DEFAULT_LG};
 use core::slice::fill_copies;
@@ -13,9 +13,10 @@ ghost { from Prim.Native.Nat use min, suc, ℕ };
 ghost { from std.Bool use false, true };
 ghost { from Rattle.core.specs.Numbers.Unsigned use div_ceil };
 ghost { from native.List use get_elem?, get_or, length, replicate };
-ghost { from std.List use List, map };
+ghost { from std.List use List, [], map };
 ghost { from std.Option use some };
 ghost { from std.Logic use ◌≢◌ };
+ghost { from Rattle.relk.types use Fails, Index, Write };
 
 /// The op of a plain write.
 const LAST: u8 = 19;
@@ -330,6 +331,27 @@ fn flags(ix: &Blocks<u64>, en: &[u8], on: &mut [u8], bi: &mut [u64])
         let (lo, nb) = ix.g.span(b);
         flag_rows(rows(ix, lo, nb, bi), lo, en, on);
     }
+}
+
+/// The answer's null bits, one a cell of the `n`; none where `e` has no null.
+fn null_bits(ix: &Blocks<u64>, nul: Option<&[u8]>, n: usize, bi: &mut [u64]) -> Result<Vec<u8>, NoRoom>
+    requires room { 2 ^ ix.now.g.lg ≤ length bi.old }
+    requires below { (r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i < n }
+    ensures {
+        (on : List ℕ) → result ≡ Ok on
+          → elim nul [
+            | None ↦ on ≡ []
+            | Some en ↦ (j : ℕ) → specs.bitIn on j ≡ specs.lastNul en.now (specs.wordsOf ix.now) 0 ix.now.g.n j false
+          ]
+    }
+{
+    let Some(en) = nul else { return Ok(Vec::new()) };
+    let mut on = match vec_of("scatter", "the answer's null bits", n.div_ceil(8), 0u8) {
+        Ok(on) => on,
+        Err(e) => return Err(e),
+    };
+    flags(ix, en, &mut on, bi);
+    Ok(on)
 }
 
 /// The answer where `ix` ascends: block `b` takes the rows `at[b] .. at[b + 1]`, cut on `ix`'s own grid.
@@ -782,6 +804,166 @@ fn grouped<S: Side<SHIFT>, const SHIFT: u32>(op: u8, ix: &Blocks<u64>, e: &Block
     match Sink::new(n) {
         Ok(s) => s.answer_nul(&g, on),
         Err(e) => Err(e),
+    }
+}
+
+/// The answer where `ix` ascends, written block by block from its own rows; `pre` and `on` as `grouped` has them.
+fn rising(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, pre: &[u32], kc: usize, on: &[u8]) -> Result<Enc, SinkErr>
+    requires meant { specs.meant op ≡ true }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires chunk { 0 < kc }
+    requires counts { length pre.now ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc * (div_ceil n 1024 + 1) }
+    requires below { (r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i < n }
+    requires sorted { specs.Sorted (specs.wordsOf ix.now) ix.now.g.n }
+    requires table {
+        specs.SummedAll (specs.wordsOf ix.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1)
+          (div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) pre.now
+    }
+    ensures answer {
+        (c : types.sink-Enc) → result ≡ Ok c
+          → specs.Answered on.now (specs.cells (specs.eval op) (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 (replicate n fill)) (specs.ofEnc c)
+    }
+    ensures refused { (result ≢ Err types.Producer) × ((h : types.sink-HeldRow) → result ≢ Err (types.Row h)) }
+{
+    // `at[b] .. at[b + 1]`: the rows answer block `b` takes, the chunks' counts summed
+    let mut at = match zeros::<usize>("scatter", "the answer blocks' row starts", n.div_ceil(BLK) + 1) {
+        Ok(at) => at,
+        Err(e) => return Err(SinkErr::Room(e)),
+    };
+    row_starts(ix, kc, pre, &mut at);
+    let s = match Sink::new(n) {
+        Ok(s) => s,
+        Err(e) => return Err(e),
+    };
+    s.answer_nul(&Rising { op, ix: *ix, e: *e, n, fill, at: &at }, on)
+}
+
+/// The answer where `ix` does not ascend: a value and its offset in one word where the value's distance from `base` leaves
+/// the offset its bits, else beside each other.
+fn dealt(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, pre: &[u32], kc: usize, on: &[u8]) -> Result<Enc, SinkErr>
+    requires meant { specs.meant op ≡ true }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires chunks { (0 < kc) × (specs.ceil ix.now.g.n ix.now.g.lg + kc < 2 ^ 64) × (kc * 2 ^ ix.now.g.lg < 2 ^ 32) }
+    requires counts { length pre.now ≡ div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc * (div_ceil n 1024 + 1) }
+    requires below { (r i : ℕ) → get_elem? (specs.wordsOf ix.now) r ≡ some i → i < n }
+    requires table {
+        specs.SummedAll (specs.wordsOf ix.now) ix.now.g.n (kc * 2 ^ ix.now.g.lg) (div_ceil n 1024 + 1)
+          (div_ceil (specs.ceil ix.now.g.n ix.now.g.lg) kc) pre.now
+    }
+    ensures answer {
+        (c : types.sink-Enc) → result ≡ Ok c
+          → specs.Answered on.now (specs.cells (specs.eval op) (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 (replicate n fill)) (specs.ofEnc c)
+    }
+    ensures refused { (result ≢ Err types.Producer) × ((h : types.sink-HeldRow) → result ≢ Err (types.Row h)) }
+{
+    match e.word_span() {
+        Some((base, bits)) if bits <= u64::BITS - LARGE => grouped::<(), LARGE>(op, ix, e, n, fill, pre, kc, base, on),
+        Some((base, bits)) if bits <= u64::BITS - OFF => grouped::<(), OFF>(op, ix, e, n, fill, pre, kc, base, on),
+        _ => grouped::<u16, OFF>(op, ix, e, n, fill, pre, kc, 0, on),
+    }
+}
+
+/// Why a scatter has no answer, a row the first at fault.
+#[derive(Clone, Copy)]
+pub enum ScatterErr {
+    /// This index, at this row, is not below the `n` cells.
+    Index(u64, usize),
+    /// What the op's step says, at this row.
+    Fails(&'static str, usize),
+    /// Why the answer has no column.
+    Write(SinkErr),
+}
+
+/// The error of row `r`, the first that pass 1 stopped at.
+fn first_error(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, r: usize, sb: &mut [u64]) -> ScatterErr
+    requires meant { specs.meant op ≡ true }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires room { (2 ^ ix.now.g.lg ≤ length sb.old) × (2 ^ e.now.g.lg ≤ length sb.old) }
+    requires first { specs.FirstIn (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 r }
+    ensures {
+        elim result [
+          | Index i q ↦ (q ≡ r) × (get_elem? (specs.wordsOf ix.now) r ≡ some i) × (n ≤ i)
+          | Fails m q ↦ (q ≡ r) × (m.now ≡ specs.stepError op) × ((x : ℕ) × (get_elem? (specs.wordsOf e.now) r ≡ some x) × (specs.fails op 0 x ≡ true))
+          | Write _ ↦ ⊥
+        ]
+    }
+{
+    let i = rows(ix, r, 1, sb)[0];
+    if i >= n as u64 {
+        return ScatterErr::Index(i, r);
+    }
+    let x = rows(e, r, 1, sb)[0];
+    match op_eval(op, 0, x) {
+        Err(m) => ScatterErr::Fails(m, r),
+        Ok(_) => unreachable!(),
+    }
+}
+
+/// The column of `n` cells that start as `fill`, each folded under `op` over the rows of `ix` and `e` that name it, in row
+/// order; `nul` the null bits of `e`. Pass 1 reads `ix` a block at a time for the first error, the rows of each answer block
+/// and whether `ix` ascends; pass 2 writes each answer block from its rows alone.
+pub fn blocks(op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, nul: Option<&[u8]>) -> Result<Enc, ScatterErr>
+    requires meant { specs.meant op ≡ true }
+    requires step { (a x : ℕ) → specs.fails op a x ≡ specs.fails op 0 x }
+    requires rows { e.now.g.n ≡ ix.now.g.n }
+    ensures good {
+        (c : types.sink-Enc) → result ≡ Ok c
+          → specs.GoodIn (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 ix.now.g.n
+    }
+    ensures answer {
+        (c : types.sink-Enc) → result ≡ Ok c
+          → (on : List ℕ) × elim nul [
+              | None ↦ on ≡ []
+              | Some en ↦ (j : ℕ) → specs.bitIn on j ≡ specs.lastNul en.now (specs.wordsOf ix.now) 0 ix.now.g.n j false
+            ] × specs.Answered on (specs.cells (specs.eval op) (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 (replicate n fill)) (specs.ofEnc c)
+    }
+    ensures index {
+        (i r : ℕ) → result ≡ Err (Index i r)
+          → specs.FirstIn (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 r
+            × (get_elem? (specs.wordsOf ix.now) r ≡ some i) × (n ≤ i)
+    }
+    ensures fails {
+        (m : _) (r : ℕ) → result ≡ Err (Fails m r)
+          → specs.FirstIn (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 r
+            × (m.now ≡ specs.stepError op) × ((x : ℕ) × (get_elem? (specs.wordsOf e.now) r ≡ some x) × (specs.fails op 0 x ≡ true))
+    }
+    ensures refused {
+        (result ≢ Err (Write types.Producer)) × ((h : types.sink-HeldRow) → result ≢ Err (Write (types.Row h)))
+    }
+{
+    // room for the last chunk's end, which may pass the last block
+    if ix.g.n > usize::MAX - (1 << 32) {
+        return Err(ScatterErr::Write(SinkErr::Rows(ix.g.n)));
+    }
+    let (nk, lg) = (ix.g.nblk(), ix.g.lg);
+    // `Op.eval` fails on the element alone (`div`/`mod` by 0), never on the cell, so pass 1 finds the first failing row from
+    // `e` without the cells
+    let fails = op_eval(op, 0, 0).is_err();
+    // 32 chunks, but of 2^16 rows or more, which keeps their counts below the rows' bytes, and of 2^31 or fewer, which a
+    // count holds
+    let kc = nk.div_ceil(32).max((1usize << 16) >> lg).max(1).min((1usize << 31) >> lg);
+    let (nc, w1) = (nk.div_ceil(kc), n.div_ceil(BLK) + 1);
+    let Some(size) = nc.checked_mul(w1) else {
+        return Err(ScatterErr::Write(SinkErr::Room(NoRoom { k: "scatter", what: "the chunks' answer block counts", n: usize::MAX })));
+    };
+    let mut pre = match zeros::<u32>("scatter", "the chunks' answer block counts", size) {
+        Ok(pre) => pre,
+        Err(e) => return Err(ScatterErr::Write(SinkErr::Room(e))),
+    };
+    let sc = ix.g.blk().max(e.g.blk());
+    let (mut bi, mut be) = (Scr::<u64>::new(), Scr::<u64>::new());
+    let (bad, asc) = count(op, fails, ix, e, n, kc, &mut pre, bi.uninit(sc), be.uninit(sc));
+    if let Some(r) = bad {
+        return Err(first_error(op, ix, e, n, r, bi.uninit(sc)));
+    }
+    let on = match null_bits(ix, nul, n, bi.uninit(sc)) {
+        Ok(on) => on,
+        Err(e) => return Err(ScatterErr::Write(SinkErr::Room(e))),
+    };
+    let answer = if asc { rising(op, ix, e, n, fill, &pre, kc, &on) } else { dealt(op, ix, e, n, fill, &pre, kc, &on) };
+    match answer {
+        Ok(c) => Ok(c),
+        Err(e) => Err(ScatterErr::Write(e)),
     }
 }
 
