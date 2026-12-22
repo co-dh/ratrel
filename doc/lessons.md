@@ -234,6 +234,9 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 ## Tools and working together
 - Develop in a private copy and publish once it builds. Delete the old binary before `unproved.sh`: an old one ran and
   printed success.
+- Bazel builds for AVX-512 (`tools/processor.bzl`), and a proved program then stops with SIGILL on a machine without vbmi2,
+  vnni and vpopcntdq: build it there with `--define=processor=x86-64-v3`. Only a program with its verdict runs the code of
+  an `asm fn`: `unproved.sh`, its demos and every `proved = False` binary run the Rattle bodies on any machine.
 - `antt check DIR` checks a whole library: 1112 declarations without the cache in 1.3 s.
 - With `CAP_JOB=X`, `cap` writes to `/data/tmp/job/X.log` itself, and the redirected file may stay empty.
 - Several bazel commands at once: `flock -o LOCK bazel build …`. Two servers on one output base break each other's
