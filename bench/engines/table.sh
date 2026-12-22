@@ -222,7 +222,7 @@ report() {
     echo
     echo "- old: the engine of commit $(cat "$work/bin/old.commit"). plain and coc: commit $(cat "$work/bin/new.commit"), from plain columns and from rel's compressed files. Lean: rel at $(git -C "$rel" rev-parse --short=7 HEAD)."
     echo "- The programs that call our engines have no verdict of their own; the engines below them, relcol and relk, are built with their proofs."
-    echo "- check: check_long of relk, the pass over a query's compressed columns that finds a wrong bound in a file. It is in no other cell: a coc run on files needs coc and check."
+    echo "- check: stored of relk, the pass over a query's compressed columns that finds a wrong bound in a file. It is in no other cell: a coc run on files needs coc and check."
     echo "- Our engines evaluate on 1 thread and take no thread count, so only their check has a cell for 8 threads. CPU $one for 1 thread, $eight for 8."
     ((rows != 10000000)) || echo "- The reported times of rel are one number each; whether they include the files' reading and writing isn't recorded."
     echo "- Every file is in the page cache. Lean maps its tables, so it reads their pages in the query; ours are in memory by then."
