@@ -42,7 +42,7 @@ helpers, trait implementations and tests are not listed. A function that a macro
 | kwin.rs        | 7      | 0        | 0          | 0       | 7   |
 | lean.rs        | 0      | 0        | 244        | 0       | 244 |
 | os.rs          | 0      | 47       | 0          | 0       | 47  |
-| own.rs         | 13     | 5        | 0          | 1       | 19  |
+| own.rs         | 14     | 5        | 0          | 0       | 19  |
 | pod.rs         | 8      | 6        | 0          | 0       | 14  |
 | pool.rs        | 4      | 16       | 0          | 0       | 20  |
 | reduce.rs      | 5      | 0        | 0          | 0       | 5   |
@@ -56,7 +56,7 @@ helpers, trait implementations and tests are not listed. A function that a macro
 | structural.rs  | 6      | 0        | 0          | 0       | 6   |
 | unpack.rs      | 2      | 0        | 0          | 0       | 2   |
 | why.rs         | 0      | 2        | 0          | 0       | 2   |
-| total          | 263    | 121      | 300        | 35      | 719 |
+| total          | 264    | 121      | 300        | 34      | 719 |
 
 ## Items
 
@@ -601,7 +601,7 @@ helpers, trait implementations and tests are not listed. A function that a macro
 | own.rs         | write_head                          | ported     | own.rt:write_head, proved              |
 | own.rs         | text                                | replaced   | own.rt:Fail                            |
 | own.rs         | write_segs                          | replaced   | own.rt:replace, one buffer             |
-| own.rs         | mkdirs                              | missing    | own.rt:replace makes no directory      |
+| own.rs         | mkdirs                              | ported     | own.rt:mkdirs, no contract (std::fs)   |
 | own.rs         | replace                             | ported     | own.rt:replace, no contract (std::fs)  |
 | own.rs         | replace_by                          | replaced   | own.rt:replace, one buffer             |
 | own.rs         | write                               | ported     | own.rt:write, no contract (std::fs)    |
