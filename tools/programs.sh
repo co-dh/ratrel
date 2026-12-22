@@ -43,7 +43,7 @@ project listing "$work/listed" ""
     # antt nf prints a name that is imported here without its module, as program! reads it. A name with arguments may keep
     # its module, as the `pair` and `cons` of values do; one without arguments may not, so it is imported from one module.
     printf 'from Rattle.rel.specs.Untyped use\n    Tm, app, asc, at, comp, cons, conv, diff, div, dom, est, foldl, foldr, geq, id, join, lam, last, lit, lt, meet, mem, minus, nu, outl, outr, pair, plus, range, splitAt, tab\nfrom Rattle.rel.specs.Values use Val, int, nil, one\n'
-    printf 'from Rattle.rel.specs.Untyped use loop, loopʳ, op\nfrom Rattle.rel.specs.Words use Op\nfrom Rattle.rel.specs.Kernel.Op use add, divide, greater, idiv, imod, lesser, mul, sub\nfrom Rattle.rel.specs.Typed use erase\nfrom RattleIntegers.Integer use negsuc, pos\nuse Rattle.%s.specs as specs\n' "$crate"
+    printf 'from Rattle.rel.specs.Untyped use loop, loopʳ, op\nfrom Rattle.rel.specs.Words use Op\nfrom Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos, fexp, ffloor, flog, fneg, fround, fsin, fsqrt, ftan, greater, idiv, imod, lesser, mul, sub\nfrom Rattle.rel.specs.Typed use erase\nfrom RattleIntegers.Integer use negsuc, pos\nuse Rattle.%s.specs as specs\n' "$crate"
     cat << 'END'
 
 from Rattle.rel.specs.Typed use Obj, f64, has, long, ◌⊕◌, ◌⊗◌, ◌⟶◌
