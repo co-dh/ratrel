@@ -1,0 +1,352 @@
+//! Some of the rows of a column, a bit for each, and the comparisons that choose them.
+use crate::nums::Nums;
+use relk::bitblk::live;
+use relk::blocks::Blocks;
+use relk::codec::{blk_cmp, mask_blk, mask_fill};
+use relk::cocops::{GE, GT, LE, LT};
+use relk::BLK;
+use std::sync::Arc;
+
+/// Words a block.
+const PER: usize = 16;
+
+/// The rows of `n` whose bit is set: bit `i % 64` of word `i / 64`. Where all are picked, `words` may be empty.
+#[derive(Drop)]
+pub struct Picks {
+    pub n: usize,
+    pub words: Vec<u64>,
+    pub count: usize,
+}
+
+impl Picks {
+    pub fn all(n: usize) -> Picks {
+        Picks { n, words: Vec::new(), count: n }
+    }
+
+    pub fn full(&self) -> bool {
+        self.count == self.n
+    }
+
+    /// Word `j`, which exists where a row does.
+    #[inline(always)]
+    fn word(&self, j: usize) -> u64 {
+        if self.full() { live(self.n, j) } else { self.words[j] }
+    }
+
+    pub fn same(&self, b: &Picks) -> bool {
+        self.n == b.n && self.count == b.count && (self.full() || self.words.as_slice() == b.words.as_slice())
+    }
+}
+
+/// The two ends that a block's metadata gives.
+fn ends(xs: &Nums, b: usize, nb: usize) -> Option<(i64, i64)> {
+    match xs {
+        Nums::For(c) => Some((c.base[b], c.maxv[b])),
+        Nums::Pos(_) => Some(((b * BLK) as i64, (b * BLK + nb - 1) as i64)),
+        _ => None,
+    }
+}
+
+/// The one number that every row is, where the metadata says so.
+pub fn constant(xs: &Nums) -> Option<i64> {
+    if let Nums::For(c) = xs {
+        if c.base.len() == 0 {
+            return None;
+        }
+        let v = c.base[0];
+        for b in 0..c.base.len() {
+            if c.base[b] != v || c.maxv[b] != v {
+                return None;
+            }
+        }
+        return Some(v);
+    }
+    None
+}
+
+/// Bit `j` is `xs[j] < v`, turned by `inv`.
+fn below(xs: &[i64], v: i64, inv: u64, out: &mut [u64]) {
+    let mut k = 0;
+    while k * 64 < xs.len() {
+        let m = (xs.len() - k * 64).min(64);
+        let part = &xs[k * 64..k * 64 + m];
+        let mut w = 0u64;
+        for j in 0..m {
+            w |= ((part[j] < v) as u64) << j;
+        }
+        out[k] = w ^ inv;
+        k += 1;
+    }
+}
+
+fn pairs(xs: &[i64], ys: &[i64], inv: u64, out: &mut [u64]) {
+    let mut k = 0;
+    while k * 64 < xs.len() {
+        let m = (xs.len() - k * 64).min(64);
+        let (p, q) = (&xs[k * 64..k * 64 + m], &ys[k * 64..k * 64 + m]);
+        let mut w = 0u64;
+        for j in 0..m {
+            w |= ((p[j] < q[j]) as u64) << j;
+        }
+        out[k] = w ^ inv;
+        k += 1;
+    }
+}
+
+/// The rows of `among` where `a < b`, or without `less` where it isn't. `b` is a number or a column.
+pub fn compared(less: bool, a: &Nums, v: Option<i64>, b: &Nums, among: &Picks) -> Picks {
+    let n = among.n;
+    let op = if less { LT } else { GE };
+    let inv = if less { 0 } else { !0u64 };
+    let mut words = vec![0u64; n.div_ceil(64)];
+    let mut scratch = [0u8; 8192];
+    let (mut l, mut r) = ([0i64; BLK], [0i64; BLK]);
+    let mut count = 0;
+    let mut room = Vec::new();
+    let mut room2 = Vec::new();
+    let x: Blocks<i64> = a.blocks(&mut room);
+    let y: Blocks<i64> = b.blocks(&mut room2);
+    for k in 0..n.div_ceil(BLK) {
+        let nb = (n - k * BLK).min(BLK);
+        let at = k * PER;
+        if !among.full() {
+            let mut any = 0;
+            for w in &among.words[at..at + nb.div_ceil(64)] {
+                any |= *w;
+            }
+            if any == 0 {
+                continue;
+            }
+        }
+        let out = &mut words[at..at + nb.div_ceil(64)];
+        let ea = ends(a, k, nb);
+        let eb = match v {
+            Some(v) => Some((v, v)),
+            None => ends(b, k, nb),
+        };
+        let by = match (ea, eb) {
+            (Some((al, ah)), Some((bl, bh))) => blk_cmp(op, al, ah, bl, bh),
+            _ => -1,
+        };
+        if by == 0 {
+            continue;
+        }
+        if by == 1 {
+            mask_fill(out, nb);
+        } else {
+            match (a, v) {
+                (Nums::For(c), Some(v)) => mask_blk(&c.coc(), k, nb, op, v, out, scratch.as_mut_slice()),
+                (_, Some(v)) => below(x.view(k, l.as_mut_slice()), v, inv, out),
+                _ => pairs(x.view(k, l.as_mut_slice()), y.view(k, r.as_mut_slice()), inv, out),
+            }
+        }
+        if by == 1 && among.full() {
+            count += nb;
+            continue;
+        }
+        if !among.full() {
+            let old = &among.words[at..at + nb.div_ceil(64)];
+            for j in 0..old.len() {
+                out[j] &= old[j];
+            }
+        }
+        for w in out.iter() {
+            count += w.count_ones() as usize;
+        }
+    }
+    Picks { n, words, count }
+}
+
+/// `compared` with the number on the left.
+pub fn above(less: bool, v: i64, b: &Nums, among: &Picks) -> Picks {
+    // v < x is x >= v + 1, and v >= x is x < v + 1.
+    if v == i64::MAX {
+        return if less { Picks { n: among.n, words: vec![0; among.n.div_ceil(64)], count: 0 } } else { Picks { n: among.n, words: among.words.to_vec(), count: among.count } };
+    }
+    compared(!less, b, Some(v + 1), b, among)
+}
+
+/// The rows of `xs` that are picked.
+pub fn packed(xs: &Blocks<i64>, p: &Picks) -> Vec<i64> {
+    if p.full() {
+        let mut out = vec![0; p.n];
+        return xs.range(0, p.n, &mut out).to_vec();
+    }
+    let mut out: Vec<i64> = Vec::with_capacity(p.count);
+    let mut buf = [0i64; BLK];
+    for k in 0..p.n.div_ceil(BLK) {
+        let nb = (p.n - k * BLK).min(BLK);
+        let at = k * PER;
+        let ws = &p.words[at..at + nb.div_ceil(64)];
+        let mut any = 0;
+        let mut all = !0u64;
+        for w in ws {
+            any |= *w;
+            all &= *w;
+        }
+        if any == 0 {
+            continue;
+        }
+        let x = xs.view(k, buf.as_mut_slice());
+        if all == !0 {
+            out.extend_from_slice(x);
+            continue;
+        }
+        for j in 0..ws.len() {
+            let mut w = ws[j];
+            while w != 0 {
+                out.push(x[j * 64 + w.trailing_zeros() as usize]);
+                w &= w - 1;
+            }
+        }
+    }
+    out
+}
+
+/// The end of each row of `from`'s run, which has a place where `to` picks the row.
+pub fn ends_of(from: &Picks, to: &Picks) -> Vec<usize> {
+    let mut out = Vec::with_capacity(from.count + 1);
+    out.push(0);
+    let mut at = 0;
+    for j in 0..from.n.div_ceil(64) {
+        let (mut w, t) = (from.word(j), to.word(j));
+        while w != 0 {
+            at += (t >> w.trailing_zeros() & 1) as usize;
+            out.push(at);
+            w &= w - 1;
+        }
+    }
+    out
+}
+
+/// The rows of `r`, which are numbered as `p` picks them, by their numbers under `p`.
+pub fn widened(p: &Picks, r: &Picks) -> Picks {
+    if p.full() {
+        return Picks { n: r.n, words: r.words.to_vec(), count: r.count };
+    }
+    if r.full() {
+        return Picks { n: p.n, words: p.words.to_vec(), count: p.count };
+    }
+    let mut words = vec![0u64; p.words.len()];
+    let mut at = 0;
+    for j in 0..p.words.len() {
+        let mut w = p.words[j];
+        let mut out = 0u64;
+        while w != 0 {
+            out |= (r.words[at / 64] >> (at % 64) & 1) << w.trailing_zeros();
+            at += 1;
+            w &= w - 1;
+        }
+        words[j] = out;
+    }
+    Picks { n: p.n, words, count: r.count }
+}
+
+/// The rows of `r`, which are some of `p`'s, numbered as `p` picks them.
+pub fn narrowed(p: &Picks, r: &Picks) -> Picks {
+    if p.full() {
+        return Picks { n: r.n, words: r.words.to_vec(), count: r.count };
+    }
+    let mut words = vec![0u64; p.count.div_ceil(64)];
+    let mut at = 0;
+    for j in 0..p.words.len() {
+        let (mut w, t) = (p.words[j], r.word(j));
+        while w != 0 {
+            words[at / 64] |= (t >> w.trailing_zeros() & 1) << (at % 64);
+            at += 1;
+            w &= w - 1;
+        }
+    }
+    Picks { n: p.count, words, count: r.count }
+}
+
+/// The numbers of the rows that are picked.
+pub fn places_of(p: &Picks) -> Vec<usize> {
+    let mut out = Vec::with_capacity(p.count);
+    for j in 0..p.n.div_ceil(64) {
+        let mut w = p.word(j);
+        while w != 0 {
+            out.push(j * 64 + w.trailing_zeros() as usize);
+            w &= w - 1;
+        }
+    }
+    out
+}
+
+/// The rows with a true.
+pub fn marked(mask: &[bool]) -> Picks {
+    let mut words = vec![0u64; mask.len().div_ceil(64)];
+    let mut count = 0;
+    for i in 0..mask.len() {
+        words[i / 64] |= (mask[i] as u64) << (i % 64);
+        count += mask[i] as usize;
+    }
+    Picks { n: mask.len(), words, count }
+}
+
+/// Whether the rows that are picked hold one number.
+pub fn level(c: &Nums, p: &Picks) -> bool {
+    if p.count < 2 {
+        return true;
+    }
+    if constant(c).is_some() {
+        return true;
+    }
+    let mut room = Vec::new();
+    let xs = c.blocks(&mut room);
+    let mut buf = [0i64; BLK];
+    let mut first = None;
+    for k in 0..p.n.div_ceil(BLK) {
+        let at = k * PER;
+        let m = (p.n - k * BLK).min(BLK).div_ceil(64);
+        let mut any = 0;
+        for j in 0..m {
+            any |= p.word(at + j);
+        }
+        if any == 0 {
+            continue;
+        }
+        let x = xs.view(k, buf.as_mut_slice());
+        for j in 0..m {
+            let mut w = p.word(at + j);
+            while w != 0 {
+                let v = x[j * 64 + w.trailing_zeros() as usize];
+                if *first.get_or_insert(v) != v {
+                    return false;
+                }
+                w &= w - 1;
+            }
+        }
+    }
+    true
+}
+
+/// `r` of the rows that `p` picks, for a column with a row for each of `p`'s.
+pub fn taken(xs: &Nums, p: &Picks, r: &Arc<Picks>) -> Nums {
+    match xs {
+        Nums::At(c, q) if q.same(p) => Nums::At(c.clone(), r.clone()),
+        Nums::At(c, q) => Nums::At(c.clone(), Arc::new(widened(q, &narrowed(p, r)))),
+        _ if p.full() => Nums::At(Arc::new(xs.share()), r.clone()),
+        _ => Nums::At(Arc::new(xs.share()), Arc::new(narrowed(p, r))),
+    }
+}
+
+/// The rows where `a < b`, or without `less` where it isn't: those there were, and those that stay.
+pub fn chosen(less: bool, a: &Nums, b: &Nums) -> (Arc<Picks>, Arc<Picks>) {
+    if let (Nums::At(c, p), Nums::At(d, q)) = (a, b) {
+        if p.same(q) {
+            return (p.clone(), Arc::new(decided(less, c, d, p)));
+        }
+    }
+    let all = Picks::all(a.len());
+    let r = decided(less, a, b, &all);
+    (Arc::new(all), Arc::new(r))
+}
+
+fn decided(less: bool, a: &Nums, b: &Nums, among: &Picks) -> Picks {
+    match (constant(a), constant(b)) {
+        (_, Some(v)) => compared(less, a, Some(v), b, among),
+        (Some(v), None) => above(less, v, b, among),
+        _ => compared(less, a, None, b, among),
+    }
+}
