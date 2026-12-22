@@ -53,22 +53,25 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 
 ## Represented differently
 
-| names                                                 | rel                                | ours                                                     |
-|-------------------------------------------------------|------------------------------------|----------------------------------------------------------|
-| Obj                                                   | atoms by bit width, with nulls     | long and f64, no null                                    |
-| Bag, bagify, bcons                                    | Mathlib's multiset                 | a sorted list, compared by how often each element occurs |
-| Lang.nat, zer, suc, foldN                             | ℕ                                  | the least fixed point of natF                            |
-| Lang.PF                                               | indexed                            | not indexed                                              |
-| Lang.listPlus, listParam                              | through the parameter functor      | direct                                                   |
-| Lang foldStep, foldrStep, foldDen_*, fold1Den*        | folds over Lean lists              | FoldsL, Folds, Folds1 by recursion, with their iff laws  |
-| Lang leqDen, ltDen, ordRelDen, inU and their iff laws | one denotation each                | leq, <, below                                            |
-| Lang.powerRel, pDen                                   | the power relator                  | mapP at elements                                         |
-| RemoveDup.Lt                                          | List.Lex on keys that end in a top | recursion, a proper prefix after                         |
-| RemoveDup before_*, cand_*, least_*                   | theorems with their hypotheses     | module parameters                                        |
-| Lang.ins_pw                                           | one theorem                        | split into ins, ins_pw, ins-in, ins-out                  |
-| Prelude.maxIff                                        | m = max and m ≠ null               | m = max                                                  |
-| Prog.lplusTypeFunctor, lamLplusDom                    | lplusRelator.map R                 | toList ≫ mapL R ≫ toNonEmpty                             |
-| Lang.bagify_perm, ListFix.transDen, Detab.hCorefl     | an equation or iff of relations    | the same at elements, or as ≤ 𝟙                          |
+| names                                                 | rel                                                       | ours                                                                  |
+|-------------------------------------------------------|-----------------------------------------------------------|-----------------------------------------------------------------------|
+| Obj, QAtomicType                                      | atoms by bit width, with nulls; general, nat              | atom t over a table of bounds, no null; neither general nor nat       |
+| Bag, bagify, bcons                                    | Mathlib's multiset                                        | a sorted list, compared by how often each element occurs              |
+| Lang.nat, zer, suc, foldN                             | ℕ                                                         | the least fixed point of natF                                         |
+| Lang.PF                                               | indexed                                                   | not indexed                                                           |
+| Lang.listPlus, listParam                              | through the parameter functor                             | direct                                                                |
+| Lang foldStep, foldrStep, foldDen_*, fold1Den*        | folds over Lean lists                                     | FoldsL, Folds, Folds1 by recursion, with their iff laws               |
+| Lang leqDen, ltDen, ordRelDen, inU and their iff laws | one denotation each                                       | leq, <, below                                                         |
+| Lang.powerRel, pDen                                   | the power relator                                         | mapP at elements                                                      |
+| RemoveDup.Lt                                          | List.Lex on keys that end in a top                        | recursion, a proper prefix after                                      |
+| RemoveDup before_*, cand_*, least_*                   | theorems with their hypotheses                            | module parameters                                                     |
+| Lang.ins_pw                                           | one theorem                                               | split into ins, ins_pw, ins-in, ins-out                               |
+| Prelude.maxIff                                        | m = max and m ≠ null                                      | m = max                                                               |
+| Prog.lplusTypeFunctor, lamLplusDom                    | lplusRelator.map R                                        | toList ≫ mapL R ≫ toNonEmpty                                          |
+| Lang.bagify_perm, ListFix.transDen, Detab.hCorefl     | an equation or iff of relations                           | the same at elements, or as ≤ 𝟙                                       |
+| SymId                                                 | a UInt64, ordered as Int64                                | an i64: the ids are below 2^63                                        |
+| Lang.castDen                                          | at f64 ⟶ f64 no image of an infinity                      | the identity; f32 follows rel. At u8, i8, i16, i32 none               |
+| `<`, `≤`, `asc` at sym                                | the front end asks for `dictionary D` and puts in rank(D) | geqAt, ltAt have no instance; a program names rank D; asc numbers ids |
 
 ## Our counterpart states less: the general law is absent, its use is proved directly
 
