@@ -7,7 +7,7 @@ use core::slice::copy_chunk_at;
 use crate::pool::{run_map, Fill, COST_ARITH};
 use crate::sink::{Enc, Sink, SinkErr};
 use crate::old_coc::Coc;
-use crate::enc::{decode, movable, Producer};
+use crate::enc::{decode, is_nul, movable, Producer};
 use crate::structural::{all_below, enc as structural_enc};
 use crate::DEFAULT_LG;
 ghost { from native.List use get_elem?, get_or };
@@ -350,6 +350,7 @@ fn near<'a, 'c>(e: &coc::Coc<'a>, c: &coc::Coc<'c>, p0: usize, p1: usize, b: usi
 }
 
 /// The producer of a gather's answer, a block of `ix` at a time.
+#[derive(Drop)]
 pub struct Take<'a> {
     pub ix: Blocks<'a, i64>,
     pub e: coc::Coc<'a>,
@@ -582,6 +583,69 @@ pub enum GatherErr {
     Write(SinkErr),
 }
 
+/// The first index not below `n`, with its row.
+fn first_past<'a>(ix: &Blocks<'a, i64>, n: usize) -> Option<(u64, usize)>
+    ensures none { result ≡ None → specs.RowsBelow ix.now n ix.now.g.n }
+    ensures some {
+        (w k : ℕ) → result ≡ Some (w, k)
+          → (k < ix.now.g.n) × (w ≡ specs.rowWord ix.now k) × (n ≤ w) × specs.RowsBelow ix.now n k
+    }
+{
+    let (nblk, mut buf) = (ix.g.nblk(), vec![0i64; ix.g.blk()]);
+    let mut b = 0;
+    while b < nblk {
+        let lo = ix.g.span(b).0;
+        let x = ix.view(b, &mut buf);
+        let mut k = 0;
+        while k < x.len() {
+            let w = x[k].cast_unsigned();
+            if w >= n as u64 {
+                return Some((w, lo + k));
+            }
+            k += 1;
+        }
+        b += 1;
+    }
+    None
+}
+
+/// `e`'s null bits `en` gathered by the index: bit `k` is set where row `k` names a null of `e`.
+fn nul_bits<'a>(ix: &Blocks<'a, i64>, en: &[u8], n: usize, o: &mut [u8])
+    requires room { length o.old ≡ specs.ceil ix.now.g.n 3 }
+    requires zero { (j : ℕ) → specs.bitIn o.old j ≡ false }
+    ensures bits { (k : ℕ) → k < ix.now.g.n → specs.bitIn o.new k ≡ specs.nulTaken en.now n (specs.rowWord ix.now k) }
+{
+    let (nblk, mut buf) = (ix.g.nblk(), vec![0i64; ix.g.blk()]);
+    let mut b = 0;
+    while b < nblk {
+        let lo = ix.g.span(b).0;
+        let x = ix.view(b, &mut buf);
+        let mut k = 0;
+        while k < x.len() {
+            let u = x[k].cast_unsigned();
+            if u < n as u64 && is_nul(en, u as usize) {
+                let p = lo + k;
+                o[p >> 3] |= 1u8 << (p & 7);
+            }
+            k += 1;
+        }
+        b += 1;
+    }
+}
+
+/// Whether some index block reads `e` outside a few blocks of its own.
+fn scattered<'a>(ix: &Blocks<'a, i64>, e: &coc::Coc<'a>) -> bool {
+    let nblk = ix.g.nblk();
+    let mut b = 0;
+    while b < nblk {
+        if local(ix, e, b).is_none() {
+            return true;
+        }
+        b += 1;
+    }
+    false
+}
+
 /// `enc` where the source is the positions `0 .. n`: `e[ix[i]] = ix[i]`, so the answer is `ix` written again once every
 /// index is found below `n`.
 pub fn of_pos<'a>(ix: &Blocks<'a, i64>, n: usize) -> Result<Enc, GatherErr>
@@ -595,20 +659,8 @@ pub fn of_pos<'a>(ix: &Blocks<'a, i64>, n: usize) -> Result<Enc, GatherErr>
     }
     ensures write { (e : types.sink-SinkErr) → result ≡ Err (types.Write e) → specs.RowsBelow ix.now n ix.now.g.n }
 {
-    let (nblk, mut buf) = (ix.g.nblk(), vec![0i64; ix.g.blk()]);
-    let mut b = 0;
-    while b < nblk {
-        let lo = ix.g.span(b).0;
-        let x = ix.view(b, &mut buf);
-        let mut k = 0;
-        while k < x.len() {
-            let w = x[k].cast_unsigned();
-            if w >= n as u64 {
-                return Err(GatherErr::Past(w, lo + k));
-            }
-            k += 1;
-        }
-        b += 1;
+    if let Some((w, k)) = first_past(ix, n) {
+        return Err(GatherErr::Past(w, k));
     }
     match Sink::new(ix.g.n) {
         Err(e) => Err(GatherErr::Write(e)),
@@ -616,6 +668,66 @@ pub fn of_pos<'a>(ix: &Blocks<'a, i64>, n: usize) -> Result<Enc, GatherErr>
             Ok(c) => Ok(c),
             Err(e) => Err(GatherErr::Write(e)),
         },
+    }
+}
+
+/// `out[k] = e[ix[k]]`, encoded; a null of `e` keeps its bit. The first index not below `e`'s length is the error.
+pub fn enc_coc<'a>(threads: u32, ix: &Blocks<'a, i64>, e: &coc::Coc<'a>) -> Result<Enc, GatherErr>
+    // `attach` checks no block's ends or sum: a moved or bounded block is only as right as these
+    requires ends { specs.IndexEnds ix.now }
+    requires kept { specs.KeptBlocks e.now }
+    // one width is not yet one lane: `structural::enc` also reads block `b` at `b * 2^lg * sw` bits
+    requires flat {
+        (sw : ℕ) → sw ≢ 255 → ((b : ℕ) → b < e.now.meta.nblk → specs.widthAt (specs.of e.now) b ≡ sw)
+          → specs.Flat (specs.of e.now) sw × (e.now.meta.n * sw < 2 ^ 64)
+    }
+    // a column's shape says only `n ≤ nblk * 2 ^ lg`
+    requires grid { e.now.meta.nblk ≡ specs.ceil e.now.meta.n e.now.meta.lg }
+    ensures answer { (c : types.sink-Enc) → result ≡ Ok c → specs.GatherOf ix.now (specs.of e.now) (specs.ofEnc c) }
+    ensures past {
+        (w k : ℕ) → result ≡ Err (types.Past w k)
+          → (k < ix.now.g.n) × (w ≡ specs.rowWord ix.now k) × (e.now.meta.n ≤ w) × specs.RowsBelow ix.now e.now.meta.n k
+    }
+    ensures write { (x : types.sink-SinkErr) → result ≡ Err (types.Write x) → x ≢ types.Producer }
+    total_if { 2 < this-call.lock_limit }
+{
+    let sw = e.one_width();
+    let m = &e.meta;
+    let mut d = None;
+    if m.lg == DEFAULT_LG && ix.g.lg == DEFAULT_LG && ix.g.n >= m.n && sw == 255 {
+        if let Src::For(_) = ix.src {
+            if scattered(ix, e) {
+                let all: Blocks<'a, i64> = Blocks::from(*e);
+                if let Some((base, bits)) = all.word_span() {
+                    match Frame::new(threads, e, base, bits) {
+                        Ok(f) => d = Some(f),
+                        Err(x) => return Err(GatherErr::Write(SinkErr::Room(x))),
+                    }
+                }
+            }
+        }
+    }
+    let mut nul = Vec::new();
+    if let Some(en) = e.nuls() {
+        match zeros::<u8>("gather", "the answer's null bits", ix.g.n.div_ceil(8)) {
+            Ok(o) => nul = o,
+            Err(x) => return Err(GatherErr::Write(SinkErr::Room(x))),
+        }
+        nul_bits(ix, &en, m.n, &mut nul);
+    }
+    let s = match Sink::new(ix.g.n) {
+        Ok(s) => s,
+        Err(x) => return Err(GatherErr::Write(x)),
+    };
+    let t = Take { ix: *ix, e: *e, sw, d };
+    match s.answer_nul(&t, &nul) {
+        Ok(c) => Ok(c),
+        // the producer only says that it refused: the row is found by a second pass, on this path alone
+        Err(SinkErr::Producer) => match first_past(ix, m.n) {
+            Some((w, k)) => Err(GatherErr::Past(w, k)),
+            None => Err(GatherErr::Write(SinkErr::Producer)),
+        },
+        Err(x) => Err(GatherErr::Write(x)),
     }
 }
 
