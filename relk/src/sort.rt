@@ -3,6 +3,7 @@ use crate::bits::width_for;
 use crate::blocks::Grid;
 use crate::coc::Coc;
 use crate::key::{self, Keys, Pass};
+use crate::ids::lane;
 use crate::kwin::{self, keys_blk};
 use crate::pod::{self, Elt, NoRoom, Scr};
 use crate::DEFAULT_LG;
@@ -1654,4 +1655,116 @@ pub fn grade_keys(threads: u32, k: &[u64], desc: bool, mn: u64, mx: u64, out: &m
     }
     let n = k.len();
     grade_src(threads, &Ksrc { kind: key::SK_KEY, src: Held::Made(k), n }, desc, false, mn, mx, &mut out[..n])
+}
+
+/// A block's first and last word and whether it is ordered inside.
+#[derive(Clone, Copy)]
+pub struct Ends {
+    pub fst: i64,
+    pub lst: i64,
+    pub ok: bool,
+}
+
+/// Whether the key `a` just before the key `b` breaks the order asked for.
+#[inline(always)]
+fn bad_pair(desc: bool, strict: bool, a: u64, b: u64) -> bool
+    ensures { result ≡ specs.bad-pair desc strict a b }
+{
+    match (desc, strict) {
+        (true, true) => a <= b,
+        (true, false) => a < b,
+        (false, true) => b <= a,
+        (false, false) => b < a,
+    }
+}
+
+/// Residual `j` at the lane width `W`, or the word that it stands for where `WORDS`.
+#[inline(always)]
+fn seen<const WORDS: bool, const W: u32>(p: &[u8], j: usize, base: u64, step: u64) -> u64
+    requires width { specs.IsWidth W }
+    requires inside { j * W + W ≤ 8 * length p.now }
+    requires small { j * W < 2 ^ 64 }
+    ensures { result ≡ specs.seen WORDS base step (specs.lane-of p.now W j) }
+{
+    let r = lane::<W>(p, j);
+    if WORDS { base.wrapping_add(step.wrapping_mul(r)) } else { r }
+}
+
+/// Whether `cnt` residuals, or their words, are in order. Every pair is looked at, so that the loop vectorises.
+#[inline(always)]
+fn walk<const WORDS: bool, const W: u32>(p: &[u8], cnt: usize, desc: bool, strict: bool, base: u64, step: u64) -> bool
+    requires width { specs.IsWidth W }
+    requires inside { cnt * W ≤ 8 * length p.now }
+    requires small { cnt * W < 2 ^ 64 }
+    ensures ordered { result ≡ true → specs.Chain desc strict (λ j. specs.seen WORDS base step (specs.lane-of p.now W j)) cnt }
+    ensures broken { result ≡ false → specs.Break desc strict (λ j. specs.seen WORDS base step (specs.lane-of p.now W j)) cnt }
+{
+    let mut bad = false;
+    let mut j = 1;
+    while j < cnt {
+        bad = bad | bad_pair(desc, strict, seen::<WORDS, W>(p, j - 1, base, step), seen::<WORDS, W>(p, j, base, step));
+        j += 1;
+    }
+    !bad
+}
+
+/// The first and the last word of `cnt` residuals at the lane width `W` if they are in order, or their words where `words`.
+fn ends_at<const W: u32>(p: &[u8], cnt: usize, desc: bool, strict: bool, words: bool, base: u64, step: u64) -> Option<(u64, u64)>
+    requires width { specs.IsWidth W }
+    requires some { 0 < cnt }
+    requires inside { cnt * W ≤ 8 * length p.now }
+    requires small { cnt * W < 2 ^ 64 }
+    ensures ordered {
+        (r : ℕ × ℕ) → result ≡ Some r
+          → (r.0 ≡ specs.foRBits base step (specs.lane-of p.now W 0)) × (r.1 ≡ specs.foRBits base step (specs.lane-of p.now W (cnt - 1)))
+            × specs.Chain desc strict (λ j. specs.seen words base step (specs.lane-of p.now W j)) cnt
+    }
+    ensures broken { result ≡ None → specs.Break desc strict (λ j. specs.seen words base step (specs.lane-of p.now W j)) cnt }
+{
+    let ok = if words { walk::<true, W>(p, cnt, desc, strict, base, step) } else { walk::<false, W>(p, cnt, desc, strict, base, step) };
+    if ok { Some((seen::<true, W>(p, 0, base, step), seen::<true, W>(p, cnt - 1, base, step))) } else { None }
+}
+
+/// `ends_at` at the lane width `w`, switched once a block.
+fn ends_in(w: u8, p: &[u8], cnt: usize, desc: bool, strict: bool, words: bool, base: u64, step: u64) -> Option<(u64, u64)>
+    requires width { specs.IsWidth w }
+    requires some { 0 < cnt }
+    requires inside { cnt * w ≤ 8 * length p.now }
+    requires small { cnt * w < 2 ^ 64 }
+    ensures ordered {
+        (r : ℕ × ℕ) → result ≡ Some r
+          → (r.0 ≡ specs.foRBits base step (specs.lane-of p.now w 0)) × (r.1 ≡ specs.foRBits base step (specs.lane-of p.now w (cnt - 1)))
+            × specs.Chain desc strict (λ j. specs.seen words base step (specs.lane-of p.now w j)) cnt
+    }
+    ensures broken { result ≡ None → specs.Break desc strict (λ j. specs.seen words base step (specs.lane-of p.now w j)) cnt }
+{
+    crate::by_width!(w, ends_at(p, cnt, desc, strict, words, base, step))
+}
+
+/// Block `b`'s own order at `kind` and its ends, read off the residuals without decoding. A block's base is the same for all
+/// of it and is its least word in signed order, so the residuals ascend exactly when the signed words do; an `SK_U64` block
+/// holding words on both sides of `2^63` (`kwin::key_ends` None) is walked over its decoded words instead.
+pub fn asc_blk(kind: u8, c: &Coc, b: usize, desc: bool, strict: bool) -> Ends
+    requires exact { specs.Exact kind (specs.of c.now) }
+    requires block { b < specs.ceil c.now.meta.n c.now.meta.lg }
+    ensures ordered {
+        result.ok ≡ true
+          → (specs.word-key kind result.fst ≡ specs.block-key kind (specs.of c.now) b 0)
+            × (specs.word-key kind result.lst ≡ specs.block-key kind (specs.of c.now) b (specs.countAt (specs.of c.now) b - 1))
+            × specs.Chain desc strict (specs.block-key kind (specs.of c.now) b) (specs.countAt (specs.of c.now) b)
+    }
+    ensures broken { result.ok ≡ false → specs.Break desc strict (specs.block-key kind (specs.of c.now) b) (specs.countAt (specs.of c.now) b) }
+{
+    let cnt = (Grid { n: c.meta.n, lg: c.meta.lg }).span(b).1;
+    let mut lb = Scr::<u8, 8192>::new();
+    let (p, w) = c.blk_lanes(b, cnt, &mut lb);
+    let (base, step) = (c.meta.base[b].cast_unsigned(), c.meta.step);
+    // the walk reads words only where the residual order is not the key order
+    let words = kwin::key_ends(kind, c, b).is_none();
+    // a zero-width block is its base repeated, which is not a strict order past one element
+    let r = if w == 0 && strict && cnt > 1 { None } else { ends_in(w, p, cnt, desc, strict, words, base, step) };
+    match r {
+        Some((f, l)) => Ends { fst: f.cast_signed(), lst: l.cast_signed(), ok: true },
+        None => Ends { fst: 0, lst: 0, ok: false },
+    }
 }
