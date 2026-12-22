@@ -1392,11 +1392,12 @@ fn pass_two_src<T: Elt + Send + Sync, const DESC: bool>(threads: u32, ch: usize,
     Ok(())
 }
 
-/// Every digit's histogram in one read of the keys: digit `p`'s counters are `c[p << d ..][.. 1 << d]`. One loop per digit over
+/// Every digit's histogram in one read of the keys of blocks `lo .. hi`: digit `p`'s counters are `c[p << d ..][.. 1 << d]`. One loop per digit over
 /// a block that is in L1, not `np` updates an element.
 #[inline(always)]
-fn digits<T: Elt, const DESC: bool>(s: &Ksrc, base: u64, d: u32, np: usize, c: &mut [T])
+fn digits<T: Elt, const DESC: bool>(s: &Ksrc, lo: usize, hi: usize, base: u64, d: u32, np: usize, c: &mut [T])
     requires readable { specs.HasKeys s.now }
+    requires blocks { (lo ≤ hi) × (hi ≤ specs.blocks-in s.now) }
     requires small { (0 < d) × (d ≤ 16) × ((p : ℕ) → p < np → p * d < 64) }
     requires table { length c.old ≡ np * 2 ^ d }
     requires clear { (i : ℕ) → get_or (map T-Elt.bits_of c.old) i 0 ≡ 0 }
@@ -1404,18 +1405,100 @@ fn digits<T: Elt, const DESC: bool>(s: &Ksrc, base: u64, d: u32, np: usize, c: &
     ensures same { length c.new ≡ length c.old }
     ensures counts {
         (p v : ℕ) → p < np → v < 2 ^ d
-          → specs.tally-at (map T-Elt.bits_of c.new) (2 ^ d) p v ≡ specs.cnt (specs.src-dig DESC base (p * d) d s.now) v s.now.n
+          → specs.tally-at (map T-Elt.bits_of c.new) (2 ^ d) p v
+            ≡ specs.cnt (λ i. specs.src-dig DESC base (p * d) d s.now (specs.start-row s.now lo + i)) v
+              (specs.start-row s.now hi - specs.start-row s.now lo)
     }
 {
     let nb = 1usize << d;
     let mut st = Scr::<u64>::new();
     let kb = st.uninit(s.grid().blk());
-    for b in 0..s.grid().nblk() {
+    for b in lo..hi {
         let (_, ks) = ksrc_part(s, b, kb);
         for p in 0..np {
             tally::<T, DESC>(ks, base, p as u32 * d, d, &mut c[p * nb..p * nb + nb]);
         }
     }
+}
+
+/// Every digit's counters of each chunk, `np << d` a chunk.
+#[derive(Drop)]
+struct Digits<'a, 'b, const DESC: bool> {
+    s: &'b Ksrc<'a>,
+    ch: usize,
+    base: u64,
+    d: u32,
+    np: usize,
+}
+
+impl<const DESC: bool> Fill<usize> for Digits<'_, '_, DESC> {
+    ghost len = { λ it. it.ch * (it.np * 2 ^ it.d) };
+    ghost units = { λ it. it.ch };
+    ghost start = { λ it k. k * (it.np * 2 ^ it.d) };
+    ghost ready = {
+        λ it.
+          specs.HasKeys it.s.now × (it.ch < 2 ^ 32) × (0 < it.d) × (it.d ≤ 16) × ((p : ℕ) → p < it.np → p * it.d < 64) × (it.np ≤ 64)
+            × (it.s.now.n < 2 ^ 63)
+    };
+    ghost done = {
+        λ it i x. x ≡ specs.digit-cell DESC it.base it.d it.s.now it.ch (i / (it.np * 2 ^ it.d)) (i % (it.np * 2 ^ it.d))
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [usize]) {
+        let len = self.np * (1 << self.d);
+        for k in lo..hi {
+            let at = (k - lo) * len;
+            let c = &mut out[at..at + len];
+            c.fill(0);
+            let (a, b) = part(self.s, self.ch, k);
+            digits::<usize, DESC>(self.s, a, b, self.base, self.d, self.np, c);
+        }
+    }
+}
+
+/// Every digit's histogram, the keys read by `ch` chunks across the pool.
+fn digit_counts<T: Elt, const DESC: bool>(threads: u32, s: &Ksrc, ch: usize, base: u64, d: u32, np: usize) -> Result<Vec<T>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires small { (0 < d) × (d ≤ 16) × ((p : ℕ) → p < np → p * d < 64) × (np ≤ 64) }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
+    ensures {
+        (c : List T) → result ≡ Ok c
+          → (length c ≡ np * 2 ^ d)
+            × ((p v : ℕ) → p < np → v < 2 ^ d
+              → specs.tally-at (map T-Elt.bits_of c) (2 ^ d) p v ≡ specs.cnt (specs.src-dig DESC base (p * d) d s.now) v s.now.n)
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
+    }
+{
+    let len = np * (1 << d);
+    let mut cnt = table::<T>(len)?;
+    if ch == 1 {
+        digits::<T, DESC>(s, 0, s.grid().nblk(), base, d, np, &mut cnt);
+        return Ok(cnt);
+    }
+    let mut all = pod::zeros::<usize>("asc", "a radix sort's digit counts", ch * len)?;
+    run_map(threads, &mut all, ch, len, COST_ARITH, (s.n / ch).wrapping_mul(8), &Digits::<DESC> { s, ch, base, d, np });
+    for i in 0..len {
+        let mut t = 0;
+        for k in 0..ch {
+            t += all[k * len + i];
+        }
+        cnt[i] = T::wrap(t as u64);
+    }
+    Ok(cnt)
 }
 
 /// The first row's distance.
@@ -1872,8 +1955,8 @@ pub fn radix<T: Elt + Send + Sync, const D: u32, const DESC: bool, const CARRY: 
     let nb = 1usize << dig;
     let np = bits.div_ceil(dig) as usize;
     let ixb = index_bits(n);
-    let mut cnt = table::<T>(np * nb)?;
-    digits::<T, DESC>(s, base, dig, np, &mut cnt);
+    let ch = chunks(threads, n, s.grid().blk(), nb);
+    let cnt = digit_counts::<T, DESC>(threads, s, ch, base, dig, np)?;
     let v0 = first::<DESC>(s, base);
     let (act, na) = active(&cnt, np, dig, n, v0);
     if na == 0 {
@@ -1884,7 +1967,7 @@ pub fn radix<T: Elt + Send + Sync, const D: u32, const DESC: bool, const CARRY: 
         return Ok(Vec::new());
     }
     let jp = pack_at(&act, na, bits, dig, ixb);
-    passes::<T, DESC, CARRY>(threads, chunks(threads, n, s.grid().blk(), nb), s, base, bits, dig, ixb, &cnt, &act, na, jp, out)
+    passes::<T, DESC, CARRY>(threads, ch, s, base, bits, dig, ixb, &cnt, &act, na, jp, out)
 }
 
 /// The first `nb` counters, as words.
