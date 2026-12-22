@@ -12,11 +12,13 @@ use crate::pod::{Elt, NoRoom, Scr};
 use crate::pool::{cut, run_map, worth, Fill, COST_ARITH, SPLIT};
 use crate::{BLK, DEFAULT_LG};
 use core::marker::PhantomData;
+use std::thread;
 
 ghost { use Rattle.relk.specs.Enc as enc };
 ghost { from Rattle.core.specs.Numbers.Int use unsigned };
-ghost { from native.List use length };
-ghost { from std.List use map };
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from native.List use length, take };
+ghost { from std.List use List, map, ◌++◌ };
 
 /// A stored column that owns its parts.
 #[derive(Drop)]
@@ -206,15 +208,22 @@ impl Sink {
         }
     {
         let nblk = self.n.div_ceil(BLK);
+        let floors = bounded(p, nblk);
         if worth(self.threads, nblk, COST_ARITH, 8 * BLK) && computed(p, nblk) {
-            self.joined(p, shrinks, nul)
+            if floors {
+                if let Some(c) = self.direct(p, shrinks, nul, nblk) {
+                    return Ok(Some(c));
+                }
+            }
+            self.joined(p, shrinks, nul, floors)
         } else {
-            self.some(p, shrinks, nul, 0, nblk)
+            self.some(p, shrinks, nul, floors, 0, nblk)
         }
     }
 
     /// The blocks `b0` to `b1` of `write_nul`'s column, as a column of their own. The size test is of the whole column.
-    fn some<T: Elt, P: Producer<T>>(self, p: &P, shrinks: bool, nul: &[u8], b0: usize, b1: usize) -> Result<Option<Enc>, SinkErr>
+    fn some<T: Elt, P: Producer<T>>(self, p: &P, shrinks: bool, nul: &[u8], floors: bool, b0: usize, b1: usize)
+        -> Result<Option<Enc>, SinkErr>
         requires rows { length (P-Producer.rows p.now) ≡ self.n }
         requires step {
             (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b
@@ -239,7 +248,6 @@ impl Sink {
         if fixed >= below {
             return Ok(None);
         }
-        let floors = bounded(p, nblk);
         let (mut base, mut maxv, mut off) = (Vec::<i64>::new(), Vec::<i64>::new(), Vec::<u64>::new());
         let (mut bsum, mut width, mut pack) = (Vec::<i64>::new(), Vec::<u8>::new(), Vec::<u8>::new());
         if base.try_reserve(b1 - b0).is_err()
@@ -283,8 +291,52 @@ impl Sink {
         Ok(Some(Enc { base, maxv, off, bsum, width, step: self.step, n, pack, u: self.ord.u }))
     }
 
+    /// Every block at the width of its bounds, each thread's in its own slice of the one pack, so that no residual is written
+    /// to memory twice. None where there is no room, or a block isn't as wide as foreseen: `joined` then answers.
+    fn direct<T: Elt, P: Producer<T>>(self, p: &P, shrinks: bool, nul: &[u8], nblk: usize) -> Option<Enc>
+        requires rows { length (P-Producer.rows p.now) ≡ self.n }
+        requires step {
+            (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b
+              → specs.OnStep self.ord.u self.step nul.now (b * 1024)
+                (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows p.now) b))
+        }
+        requires blocks { nblk ≡ specs.ceil self.n 10 }
+        requires threads { 1 < self.threads }
+        ensures wrote {
+            (c : types.sink-Enc) → result ≡ Some c
+              → specs.Wrote self nul.now (specs.words T-Elt.int_of (P-Producer.rows p.now)) (P-Producer.held p.now)
+                (P-Producer.refused p.now) shrinks 0 (specs.ceil self.n 10) (Ok (Some c))
+        }
+        ensures small {
+            (c : types.sink-Enc) → result ≡ Some c → shrinks ≡ true
+              → 33 * specs.ceil self.n 10 + length c.pack < self.n * T-Elt.W
+        }
+        spec {
+            λ run. total_if (λ call _ _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
+                (λ _ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+        }
+    {
+        let mut offs = Vec::<usize>::new();
+        if offs.try_reserve(nblk).is_err() {
+            return None;
+        }
+        let mut size = 0usize;
+        for b in 0..nblk {
+            offs.push(size);
+            size = size.saturating_add(floor_of(p, b, self.step) as usize * 128);
+        }
+        if shrinks && META as u128 * nblk as u128 + size as u128 >= self.n as u128 * T::W as u128 {
+            return None;
+        }
+        let mut pack = Vec::<u8>::zeroed(size);
+        let f = Slices { s: self, p, nul, of: PhantomData };
+        let Metas { base, maxv, off, bsum, width } = lay_from(self.threads, 0, nblk, &offs, &mut pack, &f)?;
+        Some(Enc { base, maxv, off, bsum, width, step: self.step, n: self.n, pack, u: self.ord.u })
+    }
+
     /// `some` of all the blocks, each thread writing a part of them, and the parts then joined.
-    fn joined<T: Elt, P: Producer<T>>(self, p: &P, shrinks: bool, nul: &[u8]) -> Result<Option<Enc>, SinkErr>
+    fn joined<T: Elt, P: Producer<T>>(self, p: &P, shrinks: bool, nul: &[u8], floors: bool)
+        -> Result<Option<Enc>, SinkErr>
         requires rows { length (P-Producer.rows p.now) ≡ self.n }
         requires step {
             (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b
@@ -301,8 +353,8 @@ impl Sink {
               → 33 * specs.ceil self.n 10 + length c.pack < self.n * T-Elt.W
         }
         spec {
-            λ run. total_if (λ call _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
-                (λ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+            λ run. total_if (λ call _ _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
+                (λ _ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
         }
     {
         let (nblk, t) = (self.n.div_ceil(BLK), self.threads as usize);
@@ -313,7 +365,7 @@ impl Sink {
         while parts.len() < t {
             parts.push(Ok(None));
         }
-        let f = Parts { s: self, p, nul, shrinks, nblk, of: PhantomData };
+        let f = Parts { s: self, p, nul, shrinks, floors, nblk, of: PhantomData };
         run_map(self.threads, &mut parts, t, 1, COST_ARITH, SPLIT, &f);
         let below = if shrinks { self.n as u128 * T::W as u128 } else { u128::MAX };
         let fixed = META as u128 * nblk as u128;
@@ -437,6 +489,7 @@ struct Parts<'a, T, P> {
     p: &'a P,
     nul: &'a [u8],
     shrinks: bool,
+    floors: bool,
     nblk: usize,
     of: PhantomData<T>,
 }
@@ -463,8 +516,166 @@ impl<'a, T: Elt, P: Producer<T>> Fill<Result<Option<Enc>, SinkErr>> for Parts<'a
     fn fill(&self, lo: usize, hi: usize, out: &mut [Result<Option<Enc>, SinkErr>]) {
         for k in lo..hi {
             let (b0, b1) = cut(self.nblk, self.s.threads, k as u32);
-            out[k - lo] = self.s.some(self.p, self.shrinks, self.nul, b0, b1);
+            out[k - lo] = self.s.some(self.p, self.shrinks, self.nul, self.floors, b0, b1);
         }
+    }
+}
+
+/// The metadata of some blocks whose residuals another holds.
+#[derive(Drop)]
+struct Metas {
+    base: Vec<i64>,
+    maxv: Vec<i64>,
+    off: Vec<u64>,
+    bsum: Vec<i64>,
+    width: Vec<u8>,
+}
+
+impl Metas {
+    /// `more` after these blocks, whose residuals take `at` bytes.
+    fn grow(&mut self, more: &Metas, at: usize)
+        requires { (k : ℕ) → k < length more.now.off → at + specs.nth 0 more.now.off k < 2 ^ 64 }
+        ensures { specs.Extended self.old more.now at self.new }
+    {
+        self.base.extend_from_copies(&more.base);
+        self.maxv.extend_from_copies(&more.maxv);
+        shifted(&mut self.off, &more.off, at as u64);
+        self.bsum.extend_from_copies(&more.bsum);
+        self.width.extend_from_copies(&more.width);
+    }
+}
+
+/// `p` into `out` at `at`.
+fn put(out: &mut [u8], at: usize, p: &[u8])
+    requires { at + length p.now ≤ length out.old }
+    ensures length { length out.new ≡ length out.old }
+    ensures upto { take (at + length p.now) out.new ≡ take at out.old ++ p.now }
+{
+    let (_, rest) = out.split_at_mut(at);
+    let (here, _) = rest.split_at_mut(p.len());
+    here.copy_from_slice(p);
+}
+
+/// What `lay_from` does on each slice of the blocks: it fills the slice's part of the pack and answers its metadata.
+trait Lay: Sync {
+    ghost sink: { Self → types.sink-Sink };
+    ghost nul: { Self → List ℕ };
+    ghost words: { Self → List ℕ };
+    ghost held: { Self → ℕ → Type 0 };
+    ghost ready: { Self → Type 0 };
+
+    /// The blocks `b0..b1` into `out`, which they fill. None where they don't fit, or one has no answer.
+    fn lay(&self, b0: usize, b1: usize, out: &mut [u8]) -> Option<Metas>
+        requires ready { ready self.now }
+        requires part { (b0 ≤ b1) × (b1 ≤ specs.ceil (length (words self.now)) 10) }
+        ensures length { length out.new ≡ length out.old }
+        ensures laid {
+            (m : _) → result ≡ Some m
+              → specs.Sliced (sink self.now) (nul self.now) (words self.now) (held self.now) b0 b1 m out.new
+        };
+}
+
+/// The blocks of the slices from `k` on into `out`, which they fill, and their metadata.
+fn lay_from<F: Lay>(parts: u32, k: u32, nblk: usize, offs: &[usize], out: &mut [u8], f: &F) -> Option<Metas>
+    requires part { k < parts }
+    requires ready { F-Lay.ready f.now }
+    requires blocks { nblk ≡ specs.ceil (length (F-Lay.words f.now)) 10 }
+    requires offs { length offs.now ≡ nblk }
+    requires begun { (specs.sliceStart nblk parts k < nblk) ⊎ (k ≡ 0) }
+    ensures length { length out.new ≡ length out.old }
+    ensures laid {
+        (m : _) → result ≡ Some m
+          → specs.Sliced (F-Lay.sink f.now) (F-Lay.nul f.now) (F-Lay.words f.now) (F-Lay.held f.now)
+              (specs.sliceStart nblk parts k) nblk m out.new
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (g : _) (lo hi : ℕ) (out : _) → F-Lay.lay-total_if call g lo hi out)
+    }
+    panics_only_if { (call : _) × (g : _) × (lo : _) × (hi : _) × (o : _) × F-Lay.lay-allows call g lo hi o panic }
+{
+    let (lo, hi) = cut(nblk, parts, k);
+    if hi == nblk {
+        return f.lay(lo, nblk, out);
+    }
+    // where the slice is cut decides no answer: `lay` tests that its blocks fill it
+    let mid = offs[hi].saturating_sub(offs[lo]).min(out.len());
+    let (front, back) = out.split_at_mut(mid);
+    let (a, c) = thread::join(
+        move ||
+            requires { F-Lay.ready f.now × (lo ≤ hi) × (hi ≤ specs.ceil (length (F-Lay.words f.now)) 10) }
+            ensures {
+                (length front.new ≡ length front.old)
+                  × ((m : _) → result ≡ Some m
+                    → specs.Sliced (F-Lay.sink f.now) (F-Lay.nul f.now) (F-Lay.words f.now) (F-Lay.held f.now)
+                        lo hi m front.new)
+            }
+            panics_only_if { (call : _) × (g : _) × (lo : _) × (hi : _) × (o : _) × F-Lay.lay-allows call g lo hi o panic }
+        { f.lay(lo, hi, front) },
+        move ||
+            requires {
+                F-Lay.ready f.now × (k + 1 < parts) × (nblk ≡ specs.ceil (length (F-Lay.words f.now)) 10)
+                  × (length offs.now ≡ nblk) × ((specs.sliceStart nblk parts (k + 1) < nblk) ⊎ (k + 1 ≡ 0))
+            }
+            ensures {
+                (length back.new ≡ length back.old)
+                  × ((m : _) → result ≡ Some m
+                    → specs.Sliced (F-Lay.sink f.now) (F-Lay.nul f.now) (F-Lay.words f.now) (F-Lay.held f.now)
+                        (specs.sliceStart nblk parts (k + 1)) nblk m back.new)
+            }
+            total_if {
+                (2 < this-call.lock_limit) × ((call : _) (g : _) (lo hi : ℕ) (out : _) → F-Lay.lay-total_if call g lo hi out)
+            }
+            panics_only_if { (call : _) × (g : _) × (lo : _) × (hi : _) × (o : _) × F-Lay.lay-allows call g lo hi o panic }
+        { lay_from(parts, k + 1, nblk, offs, back, f) },
+    );
+    let (mut a, c) = (a?, c?);
+    a.grow(&c, mid);
+    Some(a)
+}
+
+/// `Sink::direct`'s slices.
+struct Slices<'a, T, P> {
+    s: Sink,
+    p: &'a P,
+    nul: &'a [u8],
+    of: PhantomData<T>,
+}
+
+impl<'a, T, P> Drop for Slices<'a, T, P> {
+    fn drop(&mut self);
+}
+
+/// The blocks that `Slices` packs at a time: at most 128 KiB, which the L2 cache holds.
+const CHUNK: usize = 16;
+
+impl<'a, T: Elt, P: Producer<T>> Lay for Slices<'a, T, P> {
+    ghost sink = { λ it. it.s };
+    ghost nul = { λ it. it.nul.now };
+    ghost words = { λ it. specs.words T-Elt.int_of (P-Producer.rows it.p.now) };
+    ghost held = { λ it. P-Producer.held it.p.now };
+    ghost ready = {
+        λ it. (length (P-Producer.rows it.p.now) ≡ it.s.n)
+          × ((b : ℕ) → b * 1024 < it.s.n → P-Producer.held it.p.now b
+            → specs.OnStep it.s.ord.u it.s.step it.nul.now (b * 1024)
+              (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows it.p.now) b)))
+    };
+
+    fn lay(&self, b0: usize, b1: usize, out: &mut [u8]) -> Option<Metas> {
+        let mut m = Metas { base: Vec::new(), maxv: Vec::new(), off: Vec::new(), bsum: Vec::new(), width: Vec::new() };
+        let (mut b, mut at) = (b0, 0usize);
+        while b < b1 {
+            let e = b + (b1 - b).min(CHUNK);
+            let Ok(Some(c)) = self.s.some(self.p, false, self.nul, true, b, e) else { return None };
+            let Enc { base, maxv, off, bsum, width, pack, .. } = c;
+            if pack.len() > out.len() - at {
+                return None;
+            }
+            put(out, at, &pack);
+            m.grow(&Metas { base, maxv, off, bsum, width }, at);
+            at += pack.len();
+            b = e;
+        }
+        if at == out.len() { Some(m) } else { None }
     }
 }
 
