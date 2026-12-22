@@ -4,10 +4,10 @@ use crate::blocks::Grid;
 use crate::coc::Coc;
 use crate::key::{self, Keys, Pass};
 use crate::kwin::{self, keys_blk};
-use crate::pod::{Elt, Scr};
+use crate::pod::{self, Elt, NoRoom, Scr};
 use crate::DEFAULT_LG;
 use crate::old_enc::less;
-ghost { from Prim.Native.Nat use ◌/◌, ◌%◌ };
+ghost { from Prim.Native.Nat use suc, ◌/◌, ◌%◌ };
 ghost { from native.List use drop, get_or, length };
 ghost { from RattleIntegers.Integer use pos };
 ghost { from std.Logic use ◌⊎◌ };
@@ -555,9 +555,9 @@ fn rank<T: Elt, const DESC: bool>(ks: &[u64], o: usize, base: u64, s: u32, d: u3
     requires rows { o + length ks.now ≤ length dst.old }
     requires table { length c.old ≡ 2 ^ d }
     requires fits {
-        (v : ℕ) → v < 2 ^ d
-          → let all =
-              get_or (map T-Elt.bits_of c.old) v 0 + specs.cnt (specs.dig DESC base s d (λ j. get_or ks.now j 0)) v (length ks.now) in
+        let dv = specs.dig DESC base s d (λ j. get_or ks.now j 0) in
+        (j : ℕ) → j < length ks.now
+          → let all = get_or (map T-Elt.bits_of c.old) (dv j) 0 + specs.cnt dv (dv j) (length ks.now) in
             (all < 2 ^ (8 * T-Elt.W)) × (all < 2 ^ 63)
     }
     ensures same { length dst.new ≡ length dst.old }
@@ -630,11 +630,10 @@ fn rank_src<T: Elt, const DESC: bool>(
     requires small { d ≤ 16 }
     requires table { length c.old ≡ 2 ^ d }
     requires fits {
-        (v : ℕ) → v < 2 ^ d
-          → let all =
-              get_or (map T-Elt.bits_of c.old) v 0
-                + specs.cnt (λ i. specs.src-dig DESC base sh d s.now (specs.row-of s.now lo + i)) v
-                  (specs.row-of s.now hi - specs.row-of s.now lo) in
+        let dv = λ (i : ℕ). specs.src-dig DESC base sh d s.now (specs.row-of s.now lo + i) in
+        let rows = specs.row-of s.now hi - specs.row-of s.now lo in
+        (j : ℕ) → j < rows
+          → let all = get_or (map T-Elt.bits_of c.old) (dv j) 0 + specs.cnt dv (dv j) rows in
             (all < 2 ^ (8 * T-Elt.W)) × (all < 2 ^ 63)
     }
     ensures same { length dst.new ≡ length dst.old }
@@ -705,6 +704,84 @@ fn deal_src<T: Elt, U: Drop, M: Make<U>, const DESC: bool>(
         let (at, ks) = ksrc_part(s, b, kb);
         deal::<T, U, M, DESC>(ks, at, base, sh, d, c, m, dst);
     }
+}
+
+/// A grade's answer: at each place, its row.
+#[derive(Drop)]
+struct Row {}
+
+impl Make<i64> for Row {
+    ghost ready = { λ _ i _. i < 2 ^ 63 };
+    ghost made = { λ _ i _. pos i };
+
+    fn make(&self, i: usize, _x: u64) -> i64 {
+        i as i64
+    }
+}
+
+/// `len` counters at zero.
+fn table<C: Elt>(len: usize) -> Result<Vec<C>, NoRoom>
+    ensures {
+        (t : List C) → result ≡ Ok t → (length t ≡ len) × ((v : ℕ) → get_or (map C-Elt.bits_of t) v 0 ≡ 0)
+    }
+{
+    pod::vec_of("asc", "a counting sort's buckets", len, C::wrap(0))
+}
+
+/// The first `nb` counters, as words.
+fn ends_of<C: Elt>(c: &[C], nb: usize) -> Result<Vec<u64>, NoRoom>
+    requires room { nb ≤ length c.now }
+    ensures ends {
+        (e : List ℕ) → result ≡ Ok e
+          → (length e ≡ nb) × ((v : ℕ) → v < nb → get_or e v 0 ≡ get_or (map C-Elt.bits_of c.now) v 0)
+    }
+{
+    let mut ends = pod::zeros::<u64>("asc", "a counting sort's bucket ends", nb)?;
+    let e = ends.as_mut_slice();
+    for v in 0..nb {
+        e[v] = c[v].bits();
+    }
+    Ok(ends)
+}
+
+/// One bucket per distance from `base`: a single stable pass, no comparisons. The table is `1 << D` long, a literal that
+/// `grade_count` picks, so masking the distance changes nothing and shows that the index is in range. Answers each
+/// bucket's end.
+pub fn count<C: Elt, const D: u32, const DESC: bool>(
+    s: &Ksrc,
+    nb: usize,
+    rank: bool,
+    base: u64,
+    out: &mut [i64],
+) -> Result<Vec<u64>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires small { D ≤ 16 }
+    requires table { nb ≤ 2 ^ D }
+    requires inside { (i : ℕ) → i < s.now.n → specs.dist DESC base (specs.key-at s.now i) < nb }
+    requires fits { (s.now.n < 2 ^ (8 * C-Elt.W)) × (s.now.n < 2 ^ 63) }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures ends {
+        (e : List ℕ) → result ≡ Ok e
+          → (length e ≡ nb)
+            × ((v : ℕ) → v < nb → get_or e v 0 ≡ specs.start (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n (suc v))
+    }
+    ensures counted {
+        (e : List ℕ) → result ≡ Ok e → specs.Counted (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n rank out.new
+    }
+{
+    let len = 1 << D;
+    let mut cnt = table::<C>(len)?;
+    let c = cnt.as_mut_slice();
+    let nblk = s.grid().nblk();
+    tally_src::<C, DESC>(s, 0, nblk, base, 0, D, c);
+    starts(c, len, nb);
+    if rank {
+        rank_src::<C, DESC>(s, 0, nblk, 0, base, 0, D, c, out);
+    } else {
+        deal_src::<C, i64, Row, DESC>(s, 0, nblk, base, 0, D, c, &Row {}, out);
+    }
+    ends_of(c, nb)
 }
 
 /// Whether each key is in the asked-for order with the one before it.
