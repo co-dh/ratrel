@@ -3,11 +3,13 @@
 use crate::blocks::{Blocks, Src};
 use crate::coc;
 use crate::pod::{zeros, Elt, NoRoom, Scr};
+use core::slice::copy_chunk_at;
 use crate::pool::{run_map, Fill, COST_ARITH};
 use crate::sink::{Enc, Sink, SinkErr};
 use crate::old_coc::Coc;
 ghost { from native.List use get_elem?, get_or };
 ghost { from RattleIntegers.Integer use pos };
+ghost { from Rattle.core.specs.Numbers.Int use signed };
 ghost { from std.List use map };
 ghost { from std.Option use some };
 ghost { from RattleGenerated.Prelude use Err, Ok };
@@ -131,10 +133,50 @@ fn line5(line: &mut [u8], xs: &[u64])
     }
 }
 
+/// What a row of a gather's answer reads: the word for its index.
+pub trait Rd<X: Copy> {
+    ghost at: { Self → X → ℕ };
+
+    fn rd(&self, x: X) -> u64
+        ensures { result ≡ at self.now x };
+}
+
+/// `o[j] = rd(x[j])`, the low 8 bytes. The crate passes `j` to `rd` for a prefetch, which has no counterpart.
+pub fn put<X: Copy, R: Rd<X>>(o: &mut [i64], x: &[X], rd: &R)
+    requires room { length o.old ≡ length x.now }
+    ensures same { length o.new ≡ length o.old }
+    ensures each {
+        (k : ℕ) (i : X) → get_elem? x.now k ≡ some i → get_elem? o.new k ≡ some (signed 64 (R-Rd.at rd.now i))
+    }
+{
+    let mut j = 0;
+    while j < x.len() {
+        o[j] = rd.rd(x[j]).cast_signed();
+        j += 1;
+    }
+}
+
+/// A pack of whole-byte residuals read at a row: its residual over `base`, 0 past the pack.
+#[derive(Drop)]
+struct Stored<'a, T> {
+    d: &'a [T],
+    base: u64,
+}
+
+impl<'a, T: Elt> Rd<u32> for Stored<'a, T> {
+    ghost at = { λ s i. specs.stored s.base (map T-Elt.bits_of s.d.now) i };
+
+    fn rd(&self, x: u32) -> u64 {
+        let i = x as usize;
+        if i < self.d.len() { self.base.wrapping_add(self.d[i].bits()) } else { 0 }
+    }
+}
+
 impl Frame {
     /// `e`'s elements over `base`, in the least width that holds their `bits`.
     pub fn new<'a>(threads: u32, e: &coc::Coc<'a>, base: u64, bits: u32) -> Result<Frame, NoRoom>
         requires lg { e.now.meta.lg ≡ 10 }
+        // a column's shape says only `n ≤ nblk * 2 ^ lg`: a unit past `ceil n lg` would have no rows to read
         requires grid { e.now.meta.nblk ≡ specs.ceil e.now.meta.n e.now.meta.lg }
         requires near { specs.Near (specs.of e.now) base bits }
         ensures made { (f : types.gather-Frame) → result ≡ Ok f → (f.base ≡ base) × specs.Framed (specs.of e.now) base f.pack }
@@ -160,6 +202,45 @@ impl Frame {
             Pack::W8(v)
         };
         Ok(Frame { base, pack })
+    }
+
+    /// `o[j]` = the element at row `x[j]`, from a pack `d` of whole-byte residuals.
+    pub fn read<'a, T: Elt>(&'a self, d: &'a [T], o: &mut [i64], x: &[u32])
+        requires room { length o.old ≡ length x.now }
+        ensures same { length o.new ≡ length o.old }
+        ensures row {
+            (c : specs.Col) → map T-Elt.bits_of d.now ≡ specs.span (specs.residue c self.now.base) 0 (c.nblk * 1024)
+              → c.n ≤ c.nblk * 1024
+              → (k i : ℕ) → get_elem? x.now k ≡ some i → i < c.n → get_elem? o.new k ≡ some (signed 64 (specs.word c i))
+        }
+    {
+        put(o, x, &Stored { d, base: self.base });
+    }
+
+    /// `read` for the 5-byte pack: each row in `x` becomes its field's byte offset, then 8 bytes are loaded there.
+    pub fn wide(&self, d: &[u8], o: &mut [i64], x: &mut [u32])
+        requires room { length o.old ≡ length x.old }
+        requires inside { (k i : ℕ) → get_elem? x.old k ≡ some i → i < 780335 * 1024 }
+        ensures same { length o.new ≡ length o.old }
+        ensures row {
+            (c : specs.Col) → d.now ≡ specs.span (specs.byte5 c self.now.base) 0 (c.nblk * 5504)
+              → specs.Near c self.now.base 40 → c.n ≤ c.nblk * 1024
+              → (k i : ℕ) → get_elem? x.old k ≡ some i → i < c.n → get_elem? o.new k ≡ some (signed 64 (specs.word c i))
+        }
+    {
+        let mut k = 0;
+        while k < x.len() {
+            let j = x[k] & 1023;
+            x[k] = (x[k] >> 10) * STRIDE as u32 + j * 5 + (j / 12) * 4;
+            k += 1;
+        }
+        let mut k = 0;
+        while k < x.len() {
+            let i = x[k] as usize;
+            let v = if d.len() >= 8 && i <= d.len() - 8 { u64::from_le_bytes(copy_chunk_at(d, i)) } else { 0 };
+            o[k] = self.base.wrapping_add(v & ((1 << 40) - 1)).cast_signed();
+            k += 1;
+        }
     }
 }
 
