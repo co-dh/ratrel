@@ -19,7 +19,7 @@ ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
 ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
 ghost { from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌ };
 ghost { from native.Bool use eqb };
-ghost { from native.List use drop, get_elem?, length };
+ghost { from native.List use drop, get_elem?, length, get_or };
 ghost { from std.Option use none, some };
 ghost { from Rattle.relk.types use Aff, All };
 ghost { from std.Bool use false, not, true, ◌&&◌, ◌||◌ };
@@ -1189,7 +1189,7 @@ fn fold_none(rev: bool, cls: SegCls, g: &Seg, sd: &[u64], c: u64, out: &mut [u64
     requires seeds { (cls ≡ types.None) ⊎ (length sd.now ≡ length out.old) }
     ensures {
         (op : ℕ)
-          → out.new ≡ specs.kscanIn rev op c (specs.span (specs.rowOf cls g.now sd.now (λ _. [])) 0 (length out.old))
+          → out.new ≡ specs.kscanIn rev op c (specs.span (specs.segRow cls g.now sd.now (λ _. [])) 0 (length out.old))
     }
 {
     let mut c = c;
@@ -1216,7 +1216,7 @@ fn fold_run<const OP: u8, const SEG: bool>(op: u8, rev: bool, cls: SegCls, g: &S
     ensures {
         out.new
           ≡ specs.kscanIn rev op c
-              (specs.span (specs.rowOf cls g.now sd.now (λ i. specs.nth 0 out.old i ∷ [])) 0 (length out.old))
+              (specs.span (specs.segRow cls g.now sd.now (λ i. specs.nth 0 out.old i ∷ [])) 0 (length out.old))
     }
 {
     let o = if OP == CAST { op } else { OP };
@@ -1237,7 +1237,7 @@ fn fold_one<const OP: u8>(op: u8, rev: bool, cls: SegCls, g: &Seg, sd: &[u64], c
     ensures {
         out.new
           ≡ specs.kscanIn rev op c
-              (specs.span (specs.rowOf cls g.now sd.now (λ i. specs.nth 0 out.old i ∷ [])) 0 (length out.old))
+              (specs.span (specs.segRow cls g.now sd.now (λ i. specs.nth 0 out.old i ∷ [])) 0 (length out.old))
     }
 {
     match cls {
@@ -1280,7 +1280,7 @@ fn fold_many<const OP: u8>(
         out.new
           ≡ specs.kscanIn rev op c
               (specs.span
-                (specs.rowOf cls g.now sd.now
+                (specs.segRow cls g.now sd.now
                   (λ i. specs.nth 0 out.old i ∷ specs.strided xr.now (length out.old) m i)) 0
                 (length out.old))
     }
@@ -1899,6 +1899,46 @@ impl<'a> Scan<'a> {
         false
     }
 
+    /// The comparison that block `b`'s answer is, where the step is one and one of its two columns is constant there: the
+    /// other column, the code and the constant.
+    fn cmp_pair(&self, b: usize) -> Option<(Coc<'a>, i32, i64)>
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        ensures { (c : _) (op v : _) → result ≡ Some (c, op, v) → specs.Compares self.now b c op v }
+    {
+        if !self.pre.is_empty() { return None }
+        let [x] = self.xs else { return None };
+        let Some(on_seed) = compare_code(self.op) else { return None };
+        if let Some(c) = x.coc(b) {
+            if let Some(v) = self.seed.konst(b) {
+                return match compare_of(&[(self.op, v)]) { Some((op, v)) => Some((c, op, v)), None => None };
+            }
+        }
+        let Some(c) = self.seed.coc(b) else { return None };
+        let Some(v) = x.konst(b) else { return None };
+        Some((c, on_seed, v.cast_signed()))
+    }
+
+    /// Block `b` of a boolean answer straight from the compare kernel where it is a map of one column against a block the
+    /// metadata make constant: `mask_blk` settles the block from `[base, maxv]` when it can and tests the residuals in
+    /// place when not. `false` where the block is not of that shape.
+    fn cmp_blk(&self, b: usize, nb: usize, w64: &mut [u64], scratch: &mut [u8]) -> bool
+        requires classed { specs.Classed self.now self.now.seg_cls }
+        requires written { specs.ScanWritten self.now }
+        requires block { b * 1024 < self.now.n }
+        requires rows { nb ≡ specs.blockRows self.now.n b }
+        requires room { specs.ceil nb 6 ≤ length w64.old }
+        requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or w64.old k 0 ≡ 0 }
+        requires spare { (nb + 7) / 8 * 64 ≤ length scratch.old }
+        ensures told { result ≡ true → specs.Tells self.now b nb w64.old w64.new }
+        ensures kept { result ≡ false → w64.new ≡ w64.old }
+    {
+        let SegCls::All = self.seg_cls[b].0 else { return false };
+        let Some((c, op, v)) = self.cmp_pair(b) else { return false };
+        mask_blk(&c, b, nb, op, v, w64, scratch);
+        true
+    }
+
     /// Whether some row of a folded column reads 0: `div` and `mod` then fail, and every row folds every column.
     fn zero(&self) -> bool
         requires written { specs.All (λ c. specs.AsWritten c self.now.n) self.now.xs.now }
@@ -2214,7 +2254,7 @@ impl<'a> Scan<'a> {
     /// starts a segment there, the carry then unread).
     fn moved(&self, b: usize, c: u64, tmp: &mut [u64]) -> Option<u64>
         requires ready { specs.Foldable self.now }
-        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires written { specs.ScanWritten self.now }
         requires block { b < specs.ceil self.now.n 10 }
         requires room { specs.blockRows self.now.n b ≤ length tmp.old }
         ensures some { (v : _) → result ≡ Some v → v ≡ specs.blockCarry self.now b c }
@@ -2228,6 +2268,9 @@ impl<'a> Scan<'a> {
         let (lo, nb) = Grid { n: self.n, lg: DEFAULT_LG }.span(b);
         let tmp = &mut tmp[..nb];
         if let SegCls::None = self.seg_cls[b].0 {
+            if let Some(v) = self.summary(b, nb, c) {
+                return Some(v);
+            }
             if let Some(v) = self.reduce(lo, c, tmp) {
                 return Some(v);
             }
@@ -2262,7 +2305,7 @@ impl<'a> Scan<'a> {
     /// order, one word a block; otherwise each block is moved from the carry before it, one after the other.
     fn carried(&self, threads: u32) -> Vec<u64>
         requires ready { specs.Foldable self.now }
-        requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
+        requires written { specs.ScanWritten self.now }
         requires small { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) self.now.xs.now }
         ensures { specs.Carries self.now result }
         total_if { 2 < this-call.lock_limit }
@@ -2304,7 +2347,7 @@ impl<'a> Scan<'a> {
 
     fn carries(&mut self, threads: u32)
         requires op { (specs.meant self.old.op ≡ true) × (length self.old.xs.now * 1024 < 2 ^ 63) }
-        requires written { (c : _) → self.old.seg ≡ Some c → specs.AsWritten c self.old.n }
+        requires written { specs.ScanWritten self.old }
         requires small { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) self.old.xs.now }
         ensures same { specs.SameScan self.old self.new }
         ensures classes { specs.Classed self.new self.new.seg_cls }
@@ -2328,7 +2371,7 @@ impl Fill<u64> for Moving<'_, '_> {
     ghost units = { λ it. specs.ceil it.s.now.n 10 };
     ghost start = { λ it j. j * 2 };
     ghost ready = {
-        λ it. specs.Foldable it.s.now × ((c : types.scan-Col) → it.s.now.seg ≡ some c → specs.AsWritten c it.s.now.n)
+        λ it. specs.Foldable it.s.now × specs.ScanWritten it.s.now
     };
     ghost done = { λ it i x. specs.Move it.s.now it.e i x };
 
@@ -2358,4 +2401,64 @@ fn factor(op: u8, acc: bool, k: u64) -> Option<i128>
         (2, _) => Some(k.cast_signed() as i128),
         _ => None,
     }
+}
+
+/// The `c` of a chain whose every step is `x ↦ c·x + d`. An overflow past `i128` is a factor past `2^63`, which no step
+/// admits.
+fn chain_factor(steps: &[(u8, u64)]) -> Option<i128>
+    ensures { (c : ℤ) → result ≡ Some c → specs.Linear (specs.chainAll steps.now) c }
+{
+    let mut a = 1i128;
+    for &(o, k) in steps {
+        let Some(f) = factor(o, false, k) else { return None };
+        let Some(p) = a.checked_mul(f) else { return None };
+        a = p;
+    }
+    Some(a)
+}
+
+/// The step of the blocks behind a column, 1 where it has none.
+fn step_of(c: &Col) -> u64
+    ensures { result ≡ specs.stepOf c.now }
+{
+    let Col::One(Raw::Blk(bl, _, _)) = *c else { return 1 };
+    let Src::For(c) = bl.src else { return 1 };
+    c.meta.step
+}
+
+/// The operand of a map whose words the answers follow, the other one the same word on every row: its number, the factor
+/// of the main step and the step of its blocks.
+fn step_src(r: &Scan) -> Option<(usize, i128, u64)>
+    requires written { specs.All (λ c. specs.AsWritten c r.now.n) (r.now.seed ∷ r.now.xs.now) }
+    ensures { (i : ℕ) (f : ℤ) (k : ℕ) → result ≡ Some (i, f, k) → specs.Turned r.now i f k }
+{
+    match r.xs {
+        [] => Some((0, 1, step_of(&r.seed))),
+        [x] => match r.one(x) {
+            Some(k) => match factor(r.op, true, k) { Some(f) => Some((0, f, step_of(&r.seed))), None => None },
+            None => {
+                let Some(k) = r.one(&r.seed) else { return None };
+                match factor(r.op, false, k) { Some(f) => Some((1, f, step_of(x))), None => None }
+            }
+        },
+        _ => None,
+    }
+}
+
+/// `Kernel.kscanStep` up to its divisibility test, which the writer makes: the source operand and the step `c·s` a map
+/// `x ↦ c·x + d` of it answers at; `None` where the step is 1.
+fn step_cand(r: &Scan, post: &[(u8, u64)], t: u8, stream: bool) -> Option<(usize, u64)>
+    requires written { specs.All (λ c. specs.AsWritten c r.now.n) (r.now.seed ∷ r.now.xs.now) }
+    ensures { (i k : ℕ) → result ≡ Some (i, k) → specs.StepsBy r.now post.now i k }
+{
+    if r.seg.is_some() || stream || r.fill.is_some() || t == QT_BOOLEAN {
+        return None;
+    }
+    let Some((i, f, s)) = step_src(r) else { return None };
+    let Some(a) = chain_factor(r.pre) else { return None };
+    let Some(b) = chain_factor(post) else { return None };
+    let Some(af) = a.checked_mul(f) else { return None };
+    let Some(c) = af.checked_mul(b) else { return None };
+    let Some(k) = c.checked_mul(s as i128) else { return None };
+    if c >= 1 && k >= 2 && k < 1i128 << 63 { Some((i, k as u64)) } else { None }
 }
