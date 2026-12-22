@@ -13,8 +13,6 @@ case $mode in cold | once) reps=1 ;; hot) reps=3 ;; *) echo "mode $mode: cold, h
 mkdir -p "$work/out"
 ln -sf "$data/tick.csv" "$data/ref.csv" "$work/"
 cd "$work"
-# The evaluators walk a list by recursion.
-ulimit -s 4000000
 exec 9> /data/tmp/bench.lock
 flock -x 9
 log=$work/$query-$mode.log

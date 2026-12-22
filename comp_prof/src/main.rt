@@ -1,0 +1,227 @@
+//! rel's `Bench/CompProf.lean`: `≫` at n rows a side (P : a → b, Q : b → c, b over n/2 values) and its stages on columns,
+//! timed cold (first run) and hot (best of the rest). FC_OP is the stage, FC_N is n, FC_REPS the runs.
+//! rel cuts a large `≫` into blocks of FC_BOUND rows. `relcol` expands at once, so a bound is refused, and so is `blk`.
+
+#![dialect(Rust)]
+
+use rel::{Element, Long, Op, Program, Tm, Value};
+use relcol::col::{append, gather, size, Col};
+use relcol::evaluate::table;
+use relcol::keys::keys;
+use relcol::leaves::leaves;
+use relcol::matching::matching;
+use relcol::sets::sets;
+use relk::gather::dense;
+use relk::seen::seen;
+use relk::sort::grade;
+use std::hint::black_box;
+use std::sync::Arc;
+use std::time::Instant;
+
+type Tab = (Vec<i64>, Vec<i64>);
+
+/// Ends the run with the reason.
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+fn setting(name: &str) -> Option<String> {
+    match std::env::var(name) {
+        Ok(text) => Some(text),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(e) => fail(format!("{}: {}", name, e)),
+    }
+}
+
+fn num(name: &str, default: usize) -> usize {
+    match setting(name) {
+        None => default,
+        Some(s) => match s.parse() {
+            Ok(k) => k,
+            Err(_) => fail(format!("{}={} is not a natural number", name, s)),
+        },
+    }
+}
+
+fn some<T>(x: Option<T>, what: &str) -> T {
+    match x {
+        Some(x) => x,
+        None => fail(format!("columns decline {}", what)),
+    }
+}
+
+/// `mix` at `i + off`, cut to `d` values. d is a power of two.
+fn generate(n: usize, d: usize, off: usize) -> Vec<i64> {
+    let mix: Program<Long, Long> = Program::new(Tm::Op(Op::Mix));
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        match mix.run(&Element::long((i + off) as i64)) {
+            Ok(images) => out.push(images[0].number() & (d as i64 - 1)),
+            Err(_) => fail(String::from("mix has no answer")),
+        }
+    }
+    out
+}
+
+fn tab_of(n: usize, dk: usize, dv: usize, off: usize) -> Tab {
+    (generate(n, dk, off), generate(n, dv, off + 1))
+}
+
+/// The rows in the order they were made.
+fn listed(t: &Tab) -> Arc<Value> {
+    let mut list = Element::nil();
+    for i in (0..t.0.len()).rev() {
+        list = Element::cons(Element::pair(Element::long(t.0[i]), Element::long(t.1[i])), list);
+    }
+    list.share().value().clone()
+}
+
+/// The same rows as a set.
+fn set(t: &Tab) -> Arc<Value> {
+    let mut rows = Vec::new();
+    for i in 0..t.0.len() {
+        rows.push(Element::pair(Element::long(t.0[i]), Element::long(t.1[i])));
+    }
+    Element::set(rows).share().value().clone()
+}
+
+fn comp(p: Arc<Value>, q: Arc<Value>) -> Tm {
+    Tm::Comp(Box::new(Tm::Tab(p)), Box::new(Tm::Tab(q)))
+}
+
+/// The distinct rows in order: rel's `canon`.
+fn canon(x: &Col) -> Col {
+    let ks = some(keys(x), "the keys of the answer");
+    let (_, out) = some(sets(&[0, size(x)], &ks), "the set of the answer");
+    gather(x, &out)
+}
+
+/// The bytes of a column's words.
+fn bytes(c: &Col) -> usize {
+    match c {
+        Col::One(_) => 0,
+        Col::Long(xs) => 8 * xs.len(),
+        Col::Pair(a, b) => bytes(a) + bytes(b),
+        Col::List(ends, a) => 8 * ends.len() + bytes(a),
+    }
+}
+
+fn order(xs: &[i64]) -> Vec<usize> {
+    let mut out = vec![0; xs.len()];
+    grade(xs, &mut out);
+    out
+}
+
+/// Nanoseconds of the first run and the least of the others, and what the last one gave.
+fn time_n(reps: usize, mut act: impl FnMut() -> usize) -> (u128, u128, usize) {
+    let mut cold = 0;
+    let mut hot = 1000000000000;
+    let mut out = 0;
+    for i in 0..reps {
+        let start = Instant::now();
+        out = black_box(act());
+        let t = start.elapsed().as_nanos();
+        if i == 0 {
+            cold = t;
+        } else {
+            hot = hot.min(t);
+        }
+    }
+    (cold, hot, out)
+}
+
+fn words(c: &Col) -> &[i64] {
+    match c {
+        Col::Long(xs) => xs,
+        _ => fail(String::from("a column holds no numbers")),
+    }
+}
+
+/// `≫` on columns against `≫` on lists, whose time is quadratic in n.
+fn chk(p: &Tab, q: &Tab) {
+    let t = comp(set(p), set(q));
+    let mut known = Vec::new();
+    leaves(&t, &mut known);
+    let ours = canon(&some(table(&t, &known), "≫"));
+    let (a, b) = match &ours {
+        Col::Pair(a, b) => (words(a), words(b)),
+        _ => fail(String::from("the answer holds no pairs")),
+    };
+    let program: Program<Long, Long> = Program::new(t);
+    let mut theirs = Vec::new();
+    match program.table() {
+        Ok(rows) => {
+            for row in &rows {
+                let (x, y) = row.split();
+                theirs.push((x.number(), y.number()));
+            }
+        }
+        Err(_) => fail(String::from("the evaluator can't list the answer")),
+    }
+    theirs.sort();
+    theirs.dedup();
+    let same = a.len() == theirs.len();
+    let key = same && (0..a.len()).all(|i| a[i] == theirs[i].0);
+    let val = same && (0..b.len()).all(|i| b[i] == theirs[i].1);
+    println!("CHK rows {} {} key {} val {}", a.len(), theirs.len(), key, val);
+    if !(key && val) {
+        fail(String::from("columns and lists differ"));
+    }
+}
+
+fn main() {
+    let op = setting("FC_OP").unwrap_or(String::from("comp"));
+    let n = num("FC_N", 1048576);
+    let reps = num("FC_REPS", 4);
+    if let Some(bound) = setting("FC_BOUND") {
+        fail(format!("FC_BOUND={}: ≫ on columns expands at once and has no blocks", bound));
+    }
+    let p = tab_of(n, n.next_power_of_two(), (n / 2).next_power_of_two(), 7);
+    let q = tab_of(n, (n / 2).next_power_of_two(), n.next_power_of_two(), 300);
+    let t = comp(listed(&p), listed(&q));
+    let mut known = Vec::new();
+    leaves(&t, &mut known);
+    let pairs = || some(table(&t, &known), "≫");
+    let cat = || some(append(&Col::Long(p.1.to_vec()), &Col::Long(q.0.to_vec())), "the middle columns");
+    let (cold, hot, out) = match op.as_str() {
+        // rel's `one` is `≫` in one block, which is what `comp` is here.
+        "comp" | "one" => time_n(reps, || bytes(&canon(&pairs()))),
+        "chk" => {
+            chk(&p, &q);
+            (0, 0, 0)
+        }
+        // For each row of P its rows of Q, where rel numbers the groups of equal middle values.
+        "groups" => {
+            let (x, b) = (Col::Long(p.1.to_vec()), Col::Long(q.0.to_vec()));
+            time_n(reps, || some(matching(&b, &x), "the middle columns").1.len())
+        }
+        "pairs" => time_n(reps, || bytes(&pairs())),
+        "pcanon" => {
+            let x = pairs();
+            time_n(reps, || bytes(&canon(&x)))
+        }
+        "pasc2" => {
+            let x = pairs();
+            time_n(reps, || 8 * order(&some(keys(&x), "the keys of the answer")).len())
+        }
+        "catasc" => time_n(reps, || 8 * order(words(&cat())).len()),
+        "catseen" => time_n(reps, || {
+            let c = cat();
+            let xs = words(&c);
+            let ix = order(xs);
+            let mut ks = vec![0; xs.len()];
+            dense(&ix, xs, &mut ks);
+            let mut g = vec![0; xs.len()];
+            let mut first = vec![0; xs.len()];
+            match seen(&ks, &mut g, &mut first) {
+                Ok(k) => k,
+                Err(i) => fail(format!("row {} sorts before row {}", i + 1, i)),
+            }
+        }),
+        "sort2" => time_n(reps, || 8 * (order(&p.1).len() + order(&q.0).len())),
+        "blk" => fail(String::from("FC_OP=blk: ≫ on columns expands at once and has no blocks")),
+        _ => fail(format!("unknown op {}", op)),
+    };
+    println!("RESULT op={} n={} bound=none cold_us={} hot_us={} out={}", op, n, cold / 1000, hot / 1000, out);
+}
