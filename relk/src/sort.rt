@@ -795,6 +795,91 @@ fn tally_chunks<const DESC: bool>(threads: u32, s: &Ksrc, ch: usize, base: u64, 
     Ok(cnt)
 }
 
+/// Units that start where a table says.
+#[derive(Drop)]
+struct Offsets<'a> {
+    at: &'a [usize],
+}
+
+impl Starts for Offsets<'_> {
+    ghost start = { λ it k. get_or it.at.now k 0 };
+
+    fn at(&self, k: usize) -> usize {
+        if k < self.at.len() { self.at[k] } else { 0 }
+    }
+}
+
+/// The place of each row in the order by digit, a chunk a unit: chunk `k`'s slots are at `k << d`.
+#[derive(Drop)]
+struct Ranks<'a, 'b, const DESC: bool> {
+    s: &'b Ksrc<'a>,
+    first: &'b [usize],
+    slots: &'b [usize],
+    ch: usize,
+    nb: usize,
+    base: u64,
+    d: u32,
+}
+
+impl<const DESC: bool> Fill<i64> for Ranks<'_, '_, DESC> {
+    ghost len = { λ it. it.s.now.n };
+    ghost units = { λ it. it.ch };
+    ghost start = { λ it k. get_or it.first.now k 0 };
+    ghost ready = {
+        λ it.
+          let dv = specs.src-dig DESC it.base 0 it.d it.s.now in
+          specs.HasKeys it.s.now × (it.ch < 2 ^ 32) × (it.d ≤ 16) × (it.s.now.n < 2 ^ 63) × (it.nb ≤ 2 ^ it.d)
+            × (length it.first.now ≡ it.ch + 1) × ((k : ℕ) → k ≤ it.ch → get_or it.first.now k 0 ≡ specs.chunk-row it.s.now it.ch k)
+            × ((i : ℕ) → i < it.s.now.n → dv i < it.nb)
+            × specs.SlotTable dv (specs.chunk-row it.s.now it.ch) it.s.now.n it.ch (2 ^ it.d) it.nb it.slots.now
+    };
+    ghost done = { λ it i x. x ≡ pos (specs.place (specs.src-dig DESC it.base 0 it.d it.s.now) it.s.now.n i) };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [i64]) {
+        let len = 1 << self.d;
+        let mut st = Scr::<usize>::new();
+        let h = st.uninit(len);
+        for k in lo..hi {
+            h.copy_from_slice(&self.slots[k * len..k * len + len]);
+            let (a, b) = part(self.s, self.ch, k);
+            let (o, at, to) = (self.first[lo], self.first[k], self.first[k + 1]);
+            rank_src::<usize, DESC>(self.s, a, b, at, self.base, 0, self.d, h, &mut out[at - o..to - o]);
+        }
+    }
+}
+
+/// Each row's place in the order by digit, the chunks across the pool.
+fn rank_chunks<const DESC: bool>(
+    threads: u32,
+    s: &Ksrc,
+    ch: usize,
+    nb: usize,
+    base: u64,
+    d: u32,
+    slots: &[usize],
+    out: &mut [i64],
+) -> Result<(), NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires small { d ≤ 16 }
+    requires fits { s.now.n < 2 ^ 63 }
+    requires table { nb ≤ 2 ^ d }
+    requires inside { (i : ℕ) → i < s.now.n → specs.src-dig DESC base 0 d s.now i < nb }
+    requires slots { specs.SlotTable (specs.src-dig DESC base 0 d s.now) (specs.chunk-row s.now ch) s.now.n ch (2 ^ d) nb slots.now }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures ranked {
+        (e : _) → result ≡ Ok e
+          → (j : ℕ) → j < s.now.n → get_or out.new j (pos 0) ≡ pos (specs.place (specs.src-dig DESC base 0 d s.now) s.now.n j)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let first = firsts(s, ch)?;
+    let each = Ranks::<DESC> { s, first: &first, slots, ch, nb, base, d };
+    map_at(threads, out, ch, &Offsets { at: &first }, COST_ARITH, (s.n / ch).wrapping_mul(8), &each);
+    Ok(())
+}
+
 /// A grade's answer: at each place, its row.
 #[derive(Drop)]
 struct Row {}
