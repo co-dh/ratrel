@@ -1,8 +1,8 @@
 """The `processor` of each crate with code for AVX-512, and of the proved programs above it."""
 
-# The default is portable: an unproved build runs the Rattle bodies whatever this says, and a proved one with AVX-512
-# stops with SIGILL on a machine without it.
+# A proved program built by default stops with SIGILL on a machine without AVX-512 (vbmi2, vnni and vpopcntdq): build it with
+# `--define=processor=x86-64-v3` there. An unproved build runs the Rattle bodies whatever this says.
 PROCESSOR = select({
-    "//tools:avx512": "x86-64-v4+vbmi2+vnni+vpopcntdq",
-    "//conditions:default": "",
+    "//tools:x86-64-v3": "",
+    "//conditions:default": "x86-64-v4+vbmi2+vnni+vpopcntdq",
 })

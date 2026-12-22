@@ -15,8 +15,10 @@ use crate::pod::{Elt, zeros};
 use crate::pool::{run_map, Fill, COST_ARITH};
 use crate::sink::Enc;
 use crate::{DEFAULT_LG, MAX_LG, MIN_LG};
-use std::io::{self, ErrorKind};
-use std::path::RefPath;
+use std::fmt;
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Write};
+use std::path::PathBuf;
 
 ghost { from Prim.Native.Nat use ℕ };
 ghost { from native.List use length };
@@ -27,7 +29,7 @@ ghost { from Prim.Native.Nat use ◌^◌ };
 ghost { from native.List use get_or };
 ghost { from native.List use take };
 ghost { from Prim.Native.Nat use ◌/◌ };
-ghost { from std.List use List };
+ghost { from std.List use List, map };
 
 pub const OWN_MAXPARTS: usize = 3;
 pub const OWN_ROOM: u64 = 32;
@@ -36,9 +38,10 @@ pub const OWN_VERSION: u8 = 10;
 pub const OWN_OLDEST: u8 = 10;
 /// The constructor index of `u1`, whose values are 0 and 1.
 const QT_U1: u8 = 0;
-/// That of `long`, the one element relcol stores, and its q type code.
-const QT_LONG: u8 = 4;
-const LONG_CODE: u8 = 7;
+/// The constructor index of the type of `long` columns.
+pub const QT_I64: u8 = 4;
+/// The zeros before a part, at most `OWN_ROOM` and 7 for its alignment, and after the last.
+static ZEROS: [u8; 40] = [0; 40];
 
 /// The part count of `kind`, None when `kind` is no kind: the one test the writer and the reader make of it.
 pub fn nparts(kind: u8) -> Option<usize>
@@ -63,8 +66,10 @@ pub enum Fail {
     Magic,
     /// Byte 8: a format version this reader does not read.
     Version { found: u8 },
-    /// Byte 10: no constructor kind with this part count (`2:2` or `5:0`).
+    /// Byte 10: no constructor kind with this part count (`2:2` or `5:0`), in a file.
     Kinds { kind: u8, np: usize },
+    /// The same of what a writer was given.
+    Given { kind: u8, np: usize },
     /// A part table ending past the file.
     PartTable { end: usize, size: usize },
     /// A data offset that is no multiple of 8.
@@ -83,6 +88,8 @@ pub enum Fail {
     Pack { block: usize, need: u64, off: u64, pack: usize },
     /// Byte 9: a type of no fixed width, which the format holds no column of.
     Type { code: u8 },
+    /// Byte 9: a code of no atom type.
+    Atom { code: u8 },
     Code { want: u8, found: u8 },
     Kind { found: u8 },
     /// Not the writer's layout: a block grid or a pack length other than that of `n` elements.
@@ -90,45 +97,135 @@ pub enum Fail {
     U1Step { found: u64 },
     U1Block { block: usize, base: i64, width: u8 },
     /// A block flagged as holding a null, with none below `n`.
-    NoNull { block: usize },
+    NulNone { block: usize, n: usize },
     /// A block flagged in a column of no null.
-    Flagged { block: usize },
+    Flagged { code: u8 },
     Sumn { want: u64, found: u64 },
-    Sumnul { want: i64, found: i64 },
+    Sumnul { want: i64, width: usize, found: i64 },
+    /// A column in unsigned order, which a file's `base` and `maxv` are not in.
+    Unsigned,
     /// A block whose rows are not what its `base` and `maxv` say, or wrap (`specs.Ends`, `specs.Unwrapped`).
     WrongEnds { column: String, block: usize },
     /// More bytes than an offset holds.
     Big { len: usize },
+    /// Sound blocks of another size than the 1024 rows that a stored column has.
+    Grid { lg: u32 },
 }
 
-/// `qlean_own_write` without the file: the header into `head` and each part's 8-aligned offset after `OWN_ROOM` into
-/// `off`; answers the header length.
-pub fn write_head(code: u8, kind: u8, count: u64, len: &[usize], head: &mut [u8], off: &mut [usize]) -> Result<usize, Fail>
-    requires room { 72 ≤ length head.old }
+impl From<io::Error> for Fail {
+    fn from(e: io::Error) -> Fail {
+        Fail::Os(e)
+    }
+}
+
+/// The refusals of own.rs word for word; the last five are of what the crate has no test of.
+impl fmt::Display for Fail {
+    #[partial]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Fail::Os(e) => write!(f, "{}", e),
+            Fail::Short { size } => write!(f, "a {}-byte own-format header, the file is {} bytes", OWN_HEAD, *size),
+            Fail::Magic => write!(f, "byte 0: the magic `qleancol`"),
+            Fail::Version { found } => write!(
+                f,
+                "byte 8: format version {}, found {}; a file before version {} is rewritten by `set` from the data it was made from: version 10 added the column step, 9 removed the patch list, 8 made null residual 0, 7 removed the attribute byte and the domain name, and 5 removed the dense `bytes` (kind 0) and `alp` (kind 3) forms",
+                OWN_VERSION, *found, OWN_VERSION
+            ),
+            Fail::Kinds { kind, np } => {
+                write!(f, "byte 10: a constructor kind and part count 2:2 or 5:0, found kind {} with {} parts", *kind, *np)
+            }
+            Fail::Given { kind, np } => {
+                write!(f, "a column of kind and part count 2:2 or 5:0, given kind {} with {} parts", *kind, *np)
+            }
+            Fail::PartTable { end, size } => {
+                write!(f, "byte {}: a part table ending at byte {}, the file is {} bytes", OWN_HEAD, *end, *size)
+            }
+            Fail::Align { part, off } => {
+                write!(f, "part {} at byte {}: a data offset that is a multiple of 8, found {}", *part, entry(*part), *off)
+            }
+            Fail::Reserved { part, end, off } => write!(
+                f, "part {} at byte {}: {} reserved bytes after byte {} before its data, found offset {}",
+                *part, entry(*part), OWN_ROOM, *end, *off
+            ),
+            Fail::Outside { part, off, len, size } => write!(
+                f, "part {} at byte {}: {} bytes from byte {}, the file is {} bytes", *part, entry(*part), *len, *off, *size
+            ),
+            Fail::Meta { len } => write!(
+                f, "part 0: Frame of Reference metadata of 33 bytes a block and a 32-byte trailer, found {} bytes", *len
+            ),
+            Fail::Lg { found } => write!(f, "part 0: a block size lg in {}..={}, found {}", MIN_LG, MAX_LG, *found),
+            Fail::Blocks { n, nblk, lg } => {
+                write!(f, "part 0: blocks for {} elements, found {} blocks of {}", *n, *nblk, 1u64.wrapping_shl((*lg % 64) as u32))
+            }
+            Fail::Step { found } => write!(f, "part 0: a step in 1..2^63, found {}", *found),
+            Fail::Width { block, width } => {
+                write!(f, "part 0 block {}: a residual width of 0..64 bits, found {}", *block, *width)
+            }
+            Fail::Pack { block, need, off, pack } => write!(
+                f, "part 1 block {}: {} residual bytes at a pack offset that is a multiple of 8, found offset {} in a pack of {} bytes",
+                *block, *need, *off, *pack
+            ),
+            Fail::Type { code } => {
+                write!(f, "type code {}: a type of no fixed width, which the own format holds no column of", *code)
+            }
+            Fail::Atom { code } => write!(f, "byte 9: an atom type code, found {}", *code),
+            Fail::Code { want, found } => write!(f, "byte 9: atom type code {}, found {}", *want, *found),
+            Fail::Kind { found } => write!(f, "byte 10: a column of kind 2, found kind {}", *found),
+            Fail::Layout { n, meta, pack } => write!(
+                f, "a Frame of Reference column of {} elements in the writer's layout (`Coc.foRStd`), found {} metadata bytes and a {}-byte pack",
+                *n, *meta, *pack
+            ),
+            Fail::U1Step { found } => write!(f, "part 0: a u1 column of step 1, found step {}", *found),
+            Fail::U1Block { block, base, width } => write!(
+                f, "part 0 block {}: a u1 block of values 0 and 1, found base {} and residual width {}",
+                *block, base.cast_unsigned(), *width
+            ),
+            Fail::NulNone { block, n } => write!(
+                f, "part 0 block {}: flagged as holding a null, and none of its rows below {} is one", *block, *n
+            ),
+            Fail::Flagged { code } => write!(
+                f, "part 0: a block flagged as holding a null, in a column of type code {} read as holding none", *code
+            ),
+            Fail::Sumn { want, found } => {
+                write!(f, "part 0 trailer: sumn {}, the count the block sums were taken at, found {}", *want, *found)
+            }
+            Fail::Sumnul { want, width, found } => {
+                write!(f, "part 0 trailer: sumnul {}, the null of a {}-byte element, found {}", *want, *width, *found)
+            }
+            Fail::Unsigned => write!(f, "a column in unsigned order, which the own format holds none of"),
+            Fail::WrongEnds { column, block } => {
+                write!(f, "{}: part 0 block {}: a base and maxv that are not the ends of its rows", column, *block)
+            }
+            Fail::Big { len } => write!(f, "a part of {} bytes, more than an offset holds", *len),
+            Fail::Room { what, n } => write!(f, "no memory for {} of {}", *what, *n),
+            Fail::Grid { lg } => write!(f, "part 0: blocks of {} rows, found a block size lg of {}", 1024, *lg),
+        }
+    }
+}
+
+/// Where the header holds the place of part `k`.
+fn entry(k: usize) -> usize {
+    16usize.wrapping_mul(k).wrapping_add(OWN_HEAD)
+}
+
+/// `qlean_own_write` without the file: the header, which is the answer, and each part's 8-aligned offset after `OWN_ROOM`
+/// into `off`.
+pub fn write_head(code: u8, kind: u8, count: u64, len: &[usize], off: &mut [usize]) -> Result<Vec<u8>, Fail>
     requires slots { length len.now ≤ length off.old }
-    ensures hdr {
-        (hl : ℕ) → result ≡ Ok hl
-          → (hl ≡ 24 + 16 * length len.now) × (length len.now ≤ 2) × (length head.new ≡ length head.old) × (length off.new ≡ length off.old)
+    ensures made {
+        (h : List ℕ) → result ≡ Ok h
+          → (h ≡ specs.ownHeader code kind count len.now) × (length off.new ≡ length off.old)
+              × ((k : ℕ) → k < length len.now → get_or off.new k 0 ≡ specs.ownOff (specs.ownEnd (take k len.now) (24 + 16 * length len.now)))
+              × (specs.ownEnd len.now (24 + 16 * length len.now) < 2 ^ 64)
     }
 {
     let np = len.len();
     if nparts(kind) != Some(np) {
-        return Err(Fail::Kinds { kind, np });
+        return Err(Fail::Given { kind, np });
     }
-    b'q'.store(head, 0);
-    b'l'.store(head, 1);
-    b'e'.store(head, 2);
-    b'a'.store(head, 3);
-    b'n'.store(head, 4);
-    b'c'.store(head, 5);
-    b'o'.store(head, 6);
-    b'l'.store(head, 7);
-    OWN_VERSION.store(head, 8);
-    code.store(head, 9);
-    kind.store(head, 10);
-    (np as u8).store(head, 11);
-    0u32.store(head, 12);
-    count.store(head, 16);
+    let mut head = Vec::new();
+    head.extend_from_slice(&[b'q', b'l', b'e', b'a', b'n', b'c', b'o', b'l', OWN_VERSION, code, kind, np as u8, 0, 0, 0, 0]);
+    head.extend_from_slice(&count.to_le_bytes());
     let mut at = OWN_HEAD + 16 * np;
     for k in 0..np {
         let l = len[k];
@@ -136,13 +233,41 @@ pub fn write_head(code: u8, kind: u8, count: u64, len: &[usize], head: &mut [u8]
             return Err(Fail::Big { len: l });
         }
         let o = (at + OWN_ROOM as usize + 7) / 8 * 8;
-        let t = OWN_HEAD + 16 * k;
-        (o as u64).store(head, t);
-        (l as u64).store(head, t + 8);
+        head.extend_from_slice(&(o as u64).to_le_bytes());
+        head.extend_from_slice(&(l as u64).to_le_bytes());
         off[k] = o;
         at = o + l;
     }
-    Ok(OWN_HEAD + 16 * np)
+    Ok(head)
+}
+
+/// The file of `parts` as the segments that lie in it one after another, its header in `head`.
+pub fn segments<'a>(
+    code: u8, kind: u8, count: u64, parts: &[&'a [u8]], head: &'a mut Vec<u8>,
+) -> Result<Vec<&'a [u8]>, Fail>
+    ensures made { (v : List _) → result ≡ Ok v → specs.ownJoined (map (λ s. s.now) v) ≡ specs.ownImage code kind count (map (λ p. p.now) parts.now) }
+{
+    let np = parts.len();
+    if nparts(kind) != Some(np) {
+        return Err(Fail::Given { kind, np });
+    }
+    let mut len = Vec::new();
+    for k in 0..np {
+        len.push(parts[k].len());
+    }
+    let mut off = [0usize; OWN_MAXPARTS];
+    *head = write_head(code, kind, count, len.as_slice(), &mut off)?;
+    let head: &'a [u8] = head.as_slice();
+    let mut at = head.len();
+    let mut segs: Vec<&'a [u8]> = Vec::new();
+    segs.push(head);
+    for k in 0..np {
+        segs.push(&ZEROS[..off[k] - at]);
+        segs.push(parts[k]);
+        at = off[k] + parts[k].len();
+    }
+    segs.push(&ZEROS[..OWN_ROOM as usize]);
+    Ok(segs)
 }
 
 /// The header's fields: the count and each part's place.
@@ -162,6 +287,12 @@ pub fn head(m: &[u8]) -> Result<OwnHead, Fail>
         (h : types.own-OwnHead) → result ≡ Ok h
           → (h.np ≤ 2) × (h.kind ≡ 2 → h.np ≡ 2) × (length h.off ≡ 3) × (length h.len ≡ 3)
               × ((k : ℕ) → k < h.np → specs.Held (length m.now) (get_or h.off k 0) (get_or h.len k 0))
+    }
+    ensures back {
+        (h : types.own-OwnHead) → result ≡ Ok h
+          → (code kind n : ℕ) → (ps : List (List ℕ)) → m.now ≡ specs.ownImage code kind n ps → n < 2 ^ 64
+          → (h.code ≡ code) × (h.kind ≡ kind) × (h.n ≡ n) × (h.np ≡ length ps)
+              × ((k : ℕ) → k < length ps → specs.OwnPlace h.off h.len (map length ps) (24 + 16 * length ps) k)
     }
 {
     let size = m.len();
@@ -334,15 +465,22 @@ fn words<T: Elt>(m: &[u8], at: usize, n: usize) -> Result<Vec<T>, Fail>
     Ok(v)
 }
 
-/// What the atom type `t` adds to `check`: a type with a width, its code, kind 2, the writer's layout, every value of a
-/// `u1` column below 2, a null row below `n` in each flagged block, no flagged block where `nul` is false, and the
-/// trailer's `sumn` and `sumnul`. `bsum` and `maxv` stay writer-trusted.
-pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], c: &Coc) -> Result<(), Fail>
-    requires trailer { 32 * c.now.meta.mblk + 16 ≤ length meta.now }
+/// What the atom type `t` adds to `check`, in own.rs's order: a type with a width, its code, kind 2, the writer's layout,
+/// every value of a `u1` column below 2, a null row below `n` in each flagged block, no flagged block where `nul` is false,
+/// and the trailer's `sumn` and `sumnul`. `bsum` and `maxv` stay writer-trusted. The crate's view lies on the file's bytes;
+/// here it lies on the copy of them, which is the answer.
+pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: &[u8]) -> Result<Mapped, Fail>
+    requires sound { specs.Sound meta.now }
+    ensures back {
+        (v : types.own-Mapped) → result ≡ Ok v → (c : specs.Col)
+          → specs.Metadata meta.now c.mblk c.base c.maxv c.off c.bsum c.width h.now.n c.lg c.step
+          → specs.Numbers c.mblk c.base c.maxv c.off c.bsum c.width c.lg c.step → specs.OwnRead v c h.now.n pk.now
+    }
+    ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → specs.nulAt (specs.ownCol v) b ≡ false }
 {
     let code = match qtype_code(t) {
         Some(code) => code,
-        None => return Err(Fail::Type { code: t }),
+        None => 0,
     };
     let width = match qtype_width(t) {
         Some(w) => w,
@@ -354,66 +492,76 @@ pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], c: &Coc) -> Result<(), Fa
     if h.kind != 2 {
         return Err(Fail::Kind { found: h.kind });
     }
-    let n = h.n as usize;
-    if c.meta.n != n || !c.std(n) {
-        return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: c.pack.len() });
+    let v = map_with(h, meta, pk)?;
+    match v.coc() {
+        Ok(c) if c.meta.n == v.n && c.std(v.n) => fit_rows(t, nul, code, &c)?,
+        _ => return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: pk.len() }),
     }
-    let m = &c.meta;
-    if t == QT_U1 && m.step != 1 {
-        return Err(Fail::U1Step { found: m.step });
-    }
-    for b in 0..m.mblk {
-        let w = m.w(b);
-        let flagged = m.nul(b);
-        if flagged && !nul {
-            return Err(Fail::Flagged { block: b });
-        }
-        let lo = b << m.lg;
-        let rows = n.saturating_sub(lo).min(m.blk());
-        if t == QT_U1 {
-            let base = m.base[b];
-            // a flagged block of base -1 is the writer's `{0, 1, null}`: residuals 0 (the null), 1 and 2
-            let plain = w <= 1 && base >= 0 && base as u64 + w as u64 <= 1;
-            let nul01 = flagged && base == -1 && (w <= 1 || (w == 2 && at_most_1(c, lo, rows)));
-            if !plain && !nul01 {
-                return Err(Fail::U1Block { block: b, base, width: w });
-            }
-        }
-        if flagged && !has_null(c, lo, rows) {
-            return Err(Fail::NoNull { block: b });
-        }
-    }
-    let nblk = m.mblk;
+    let nblk = v.base.len();
     let found = u64::load(meta, 32 * nblk + 8);
     if found != h.n {
         return Err(Fail::Sumn { want: h.n, found });
     }
-    let want = coc_sumnul(width);
-    let got = i64::load(meta, 32 * nblk);
-    if got != want {
-        return Err(Fail::Sumnul { want, found: got });
+    let (want, found) = (coc_sumnul(width), i64::load(meta, 32 * nblk));
+    if found != want {
+        return Err(Fail::Sumnul { want, width, found });
+    }
+    Ok(v)
+}
+
+/// `fit`'s tests of the blocks: the values of a `u1` column, then the null of each flagged block, then no flagged block
+/// where `nul` is false.
+fn fit_rows(t: u8, nul: bool, code: u8, c: &Coc) -> Result<(), Fail>
+    ensures clean { (u : Unit) → result ≡ Ok u → nul ≡ false → (b : ℕ) → b < c.now.meta.mblk → specs.nulAt (specs.of c.now) b ≡ false }
+{
+    let m = &c.meta;
+    if t == QT_U1 {
+        if m.step != 1 {
+            return Err(Fail::U1Step { found: m.step });
+        }
+        for b in 0..m.mblk {
+            let (base, w) = (m.base[b], m.w(b));
+            let plain = w <= 1 && base >= 0 && base.cast_unsigned() <= 1 - w as u64;
+            // a flagged block of base -1 is the writer's `{0, 1, null}`: residuals 0 (the null), 1 and 2
+            if !plain && !(m.nul(b) && base == -1 && (w <= 1 || at_most_2(c, b))) {
+                return Err(Fail::U1Block { block: b, base, width: w });
+            }
+        }
+    }
+    for b in 0..m.mblk {
+        if m.nul(b) && !has_null(c, b) {
+            return Err(Fail::NulNone { block: b, n: m.n });
+        }
+    }
+    if !nul {
+        for b in 0..m.mblk {
+            if m.nul(b) {
+                return Err(Fail::Flagged { code });
+            }
+        }
     }
     Ok(())
 }
 
-/// Each of the rows `lo ..` of a flagged `u1` block is at most 1, its null apart.
-fn at_most_1(c: &Coc, lo: usize, rows: usize) -> bool
-    requires within { rows > 0 → lo + rows ≤ c.now.meta.n }
+/// Each residual of block `b` is at most 2, also past the column's last row.
+fn at_most_2(c: &Coc, b: usize) -> bool
+    requires block { b < c.now.meta.mblk }
 {
-    for i in lo..lo + rows {
-        if c.get(i) > 1 {
+    for j in 0..c.meta.blk() {
+        if c.res(b, j) > 2 {
             return false;
         }
     }
     true
 }
 
-/// One of the rows `lo ..` of a flagged block is a null.
-fn has_null(c: &Coc, lo: usize, rows: usize) -> bool
-    requires within { rows > 0 → lo + rows ≤ c.now.meta.n }
+/// One of the rows of the flagged block `b` is a null.
+fn has_null(c: &Coc, b: usize) -> bool
+    requires block { b < c.now.meta.mblk }
 {
-    for i in lo..lo + rows {
-        if c.is_nul(i) {
+    let m = &c.meta;
+    for j in 0..m.n.saturating_sub(b << m.lg).min(m.blk()) {
+        if c.res(b, j) == 0 {
             return true;
         }
     }
@@ -617,101 +765,174 @@ pub fn metadata(c: &Coc, n: usize, width: usize) -> Result<Vec<u8>, Fail>
     Ok(m)
 }
 
-/// Every missing ancestor directory of `target`, outermost first. No `ensures`: `std::fs` has no contract.
+/// Every segment whole.
+#[partial]
+#[unconfined]
+pub fn write_segs(f: &File, segs: &[&[u8]]) -> Result<(), Fail> {
+    let mut f = f;
+    for s in segs {
+        f.write_all(s)?;
+    }
+    Ok(())
+}
+
+/// Every missing ancestor directory of `target`.
 #[partial]
 #[unconfined]
 pub fn mkdirs(target: &str) -> Result<(), Fail> {
-    if let Some(dir) = RefPath::new(target).parent() {
-        if let Err(e) = std::fs::create_dir_all(dir) {
-            return Err(Fail::Os(e));
-        }
+    match target.rfind('/') {
+        Some(i) if i > 0 => std::fs::create_dir_all(&target[..i])?,
+        _ => {}
     }
     Ok(())
 }
 
-/// `segs` as the whole content of `target`: a temporary beside it, then `rename`, so a failed write leaves `target` as it
-/// was.
+/// The segments as the whole content of `target`: a temporary in the same directory, then `rename`, so a failed write leaves
+/// `target` as it was. A link is written through as `open` would, and a device, fifo or socket is written in place: the name
+/// is the thing itself and cannot be renamed over.
 #[partial]
 #[unconfined]
-pub fn replace(target: &str, segs: &[u8]) -> Result<(), Fail> {
-    let mut tmp = String::from(target);
-    tmp.push_str(".tmp");
-    let mut wrote = std::fs::write(tmp.as_str(), segs);
-    // ancestors are made only after the write found none, so the common case pays nothing
-    if let Err(e) = &wrote {
-        if e.kind() == ErrorKind::NotFound {
-            mkdirs(target)?;
-            wrote = std::fs::write(tmp.as_str(), segs);
+pub fn replace(target: &str, segs: &[&[u8]]) -> Result<(), Fail> {
+    let st = match std::fs::metadata(target) {
+        Ok(s) => Some(s),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(Fail::Os(e)),
+    };
+    let real = if st.is_some() { std::fs::canonicalize(target)? } else { PathBuf::from(target) };
+    if let Some(s) = &st {
+        if !s.is_file() {
+            let f = OpenOptions::new().write(true).open(&real)?;
+            let w = write_segs(&f, segs);
+            let c = f.close();
+            w?;
+            c?;
+            return Ok(());
         }
     }
-    if let Err(e) = wrote {
-        return Err(Fail::Os(e));
-    }
-    if let Err(e) = std::fs::rename(tmp.as_str(), target) {
-        // the rename's error is the one reported; a temporary that also cannot be removed stays behind
-        match std::fs::remove_file(tmp.as_str()) {
-            Ok(()) => {}
-            Err(_) => {}
+    let (mut serial, mut made) = (0u64, false);
+    let (tmp, f) = loop {
+        let mut tmp = real.clone().into_os_string();
+        tmp.push(format!(".{}.{}.tmp", std::process::id(), serial).as_str());
+        let tmp = PathBuf::from(tmp);
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(f) => break (tmp, f),
+            // another write of this process holds the name; the crate counts its writes instead
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => serial = serial.wrapping_add(1),
+            // a missing target may have missing ancestors: made only after the open said so
+            Err(e) if e.kind() == ErrorKind::NotFound && st.is_none() && !made => {
+                mkdirs(target)?;
+                made = true;
+            }
+            Err(e) => return Err(Fail::Os(e)),
         }
-        return Err(Fail::Os(e));
+    };
+    let r = filled(f, segs, &st).and_then(|()| Ok(std::fs::rename(&tmp, &real)?));
+    if r.is_err() {
+        // the write's error is the one reported; a temporary that also cannot be removed stays behind
+        let _ = std::fs::remove_file(&tmp);
     }
+    r
+}
+
+/// `segs` written into the new file `f` with the mode of the file `st` that it replaces. It is closed whatever the write
+/// says, whose error is the one reported when both fail.
+#[partial]
+#[unconfined]
+fn filled(f: File, segs: &[&[u8]], st: &Option<std::fs::Metadata>) -> Result<(), Fail> {
+    let mut w = write_segs(&f, segs);
+    if let (Ok(()), Some(s)) = (&w, st) {
+        w = f.set_permissions(s.permissions()).map_err(Fail::Os);
+    }
+    let c = f.close();
+    w?;
+    c?;
     Ok(())
 }
 
-/// The column file of `parts`, in the layout the note above describes. No `ensures`: `std::fs` has no contract.
+/// The column file of `parts`, in the layout the note above describes. No `ensures`: `std::fs` has no contract; the bytes
+/// are `segments`'.
 #[partial]
 #[unconfined]
 pub fn write(target: &str, code: u8, kind: u8, count: u64, parts: &[&[u8]]) -> Result<(), Fail> {
-    let np = parts.len();
-    if nparts(kind) != Some(np) {
-        return Err(Fail::Kinds { kind, np });
+    let mut head = Vec::new();
+    replace(target, segments(code, kind, count, parts, &mut head)?.as_slice())
+}
+
+/// The file of the column `e` of the atom type `t`, as the segments that lie in it one after another; `meta` and `head` hold
+/// what of them is made here. `mapped` reads it back.
+pub fn image<'a>(t: u8, e: &'a Enc, meta: &'a mut Vec<u8>, head: &'a mut Vec<u8>) -> Result<Vec<&'a [u8]>, Fail>
+    ensures made { (v : List _) → result ≡ Ok v → (code : ℕ) × specs.OwnFile (specs.ownJoined (map (λ s. s.now) v)) code (specs.ofEnc e.now) }
+{
+    if e.u {
+        return Err(Fail::Unsigned);
     }
-    let mut len = [0usize; 3];
-    for k in 0..np {
-        len[k] = parts[k].len();
-    }
-    let mut head = [0u8; 72];
-    let mut off = [0usize; 3];
-    let hl = write_head(code, kind, count, &len[..np], &mut head, &mut off)?;
-    let mut file = Vec::new();
-    file.extend_from_slice(&head[..hl]);
-    for k in 0..np {
-        file.resize(off[k], 0);
-        file.extend_from_slice(parts[k]);
-    }
-    file.resize(file.len() + OWN_ROOM as usize, 0);
-    replace(target, file.as_slice())
+    let code = match qtype_code(t) {
+        Some(code) => code,
+        None => 0,
+    };
+    let width = match qtype_width(t) {
+        Some(w) => w,
+        None => return Err(Fail::Type { code }),
+    };
+    let c = e.coc();
+    *meta = metadata(&c, e.n, width)?;
+    let parts: [&'a [u8]; 2] = [meta.as_slice(), e.pack.as_slice()];
+    segments(code, 2, e.n as u64, &parts, head)
+}
+
+/// Own.lean's `ownWrite`: the column `e` of the atom type `t` as the file at `path`, which `map_at` reads.
+#[partial]
+#[unconfined]
+pub fn own_write(path: &str, t: u8, e: &Enc) -> Result<(), Fail> {
+    let (mut meta, mut head) = (Vec::new(), Vec::new());
+    replace(path, image(t, e, &mut meta, &mut head)?.as_slice())
+}
+
+/// Own.lean's `ownWriteOne`: a side of `1` of `n` rows, which `head_at` reads.
+#[partial]
+#[unconfined]
+pub fn own_write_one(path: &str, n: u64) -> Result<(), Fail> {
+    write(path, 0, 5, n, &[])
 }
 
 /// The whole file at `path`, refused when it is shorter than a header.
 #[partial]
 #[unconfined]
 fn open(path: &str) -> Result<Vec<u8>, Fail> {
-    match std::fs::read(path) {
-        Ok(m) => if m.len() < OWN_HEAD { Err(Fail::Short { size: m.len() }) } else { Ok(m) },
-        Err(e) => Err(Fail::Os(e)),
-    }
+    let m = std::fs::read(path)?;
+    if m.len() < OWN_HEAD { Err(Fail::Short { size: m.len() }) } else { Ok(m) }
 }
 
-/// The column file at `path` at the atom type `t`, checked: `head`, `check`, then `fit`.
-#[partial]
-#[unconfined]
-pub fn map_at(path: &str, t: u8, nul: bool) -> Result<Mapped, Fail> {
-    let m = open(path)?;
-    let h = head(m.as_slice())?;
+/// The column file `m` at the atom type `t`, checked: `head`, `check`, then `fit`. What `image` wrote is read as it was.
+pub fn mapped(m: &[u8], t: u8, nul: bool) -> Result<Mapped, Fail>
+    ensures back {
+        (v : types.own-Mapped) → result ≡ Ok v → (code : ℕ) → (c : specs.Col) → specs.OwnFile m.now code c
+          → specs.OwnRead v c c.n c.pack
+    }
+    ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → specs.nulAt (specs.ownCol v) b ≡ false }
+{
+    let h = head(m)?;
     if h.kind != 2 {
-        return Err(Fail::Kind { found: h.kind });
+        // a side of `1` has no part to check; `fit` names its code first, then its kind
+        return Err(match qtype_code(t) {
+            Some(code) if qtype_width(t).is_some() => {
+                if h.code != code { Fail::Code { want: code, found: h.code } } else { Fail::Kind { found: h.kind } }
+            }
+            Some(code) => Fail::Type { code },
+            None => Fail::Type { code: 0 },
+        });
     }
     let meta = &m[h.off[0]..h.off[0] + h.len[0]];
     let pk = &m[h.off[1]..h.off[1] + h.len[1]];
     check(h.kind, h.n, meta, pk)?;
-    let c = map_with(&h, meta, pk)?;
-    let view = match c.coc() {
-        Ok(v) => v,
-        Err(_) => return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: pk.len() }),
-    };
-    fit(t, nul, &h, meta, &view)?;
-    Ok(c)
+    fit(t, nul, &h, meta, pk)
+}
+
+/// The column file at `path` at the atom type `t`.
+#[partial]
+#[unconfined]
+pub fn map_at(path: &str, t: u8, nul: bool) -> Result<Mapped, Fail> {
+    mapped(open(path)?.as_slice(), t, nul)
 }
 
 /// The parts of a checked file copied into the typed vectors.
@@ -751,20 +972,13 @@ pub fn head_at(path: &str) -> Result<(Option<u8>, u64), Fail> {
     }
     match qtype_of_code(h.code) {
         Some(t) => Ok((Some(t), h.n)),
-        None => Err(Fail::Type { code: h.code }),
+        None => Err(Fail::Atom { code: h.code }),
     }
 }
 
-/// The `long` column file at `path`, with what `map_at` checks. The data is for `check_long`.
-#[partial]
-#[unconfined]
-pub fn read_long(path: &str) -> Result<Mapped, Fail> {
-    map_at(path, QT_LONG, false)
-}
-
-/// `check_ends`, and the column in the form relcol reads: blocks of 1024 rows, none beyond the last row's. `base` and `maxv`
+/// `check_ends`, and the column of any type in the form relcol reads: blocks of 1024 rows, none beyond the last row's. `base` and `maxv`
 /// bound each block's rows, so `lt` and `geq` answer by them without another look at the data.
-pub fn check_long(threads: u32, m: Mapped, column: &str) -> Result<Enc, Fail>
+pub fn stored(threads: u32, m: Mapped, column: &str) -> Result<Enc, Fail>
     ensures same {
         (v : types.sink-Enc) → result ≡ Ok v
           → specs.ofEnc v ≡ specs.col m.base m.maxv m.off m.bsum m.width m.step 10 m.n (length m.base) (length m.base) m.pack
@@ -773,7 +987,7 @@ pub fn check_long(threads: u32, m: Mapped, column: &str) -> Result<Enc, Fail>
     total_if { 2 < this-call.lock_limit }
 {
     if m.lg != DEFAULT_LG {
-        return Err(Fail::Lg { found: m.lg as u64 });
+        return Err(Fail::Grid { lg: m.lg });
     }
     let (rows, nblk) = (m.n, m.base.len());
     match m.coc() {
@@ -787,14 +1001,4 @@ pub fn check_long(threads: u32, m: Mapped, column: &str) -> Result<Enc, Fail>
     }
     let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
     Ok(Enc { base, maxv, off, bsum, width, step, n, pack, u: false })
-}
-
-/// `e` as the `long` column file at `path`, which `read_long` reads. No `ensures`: `std::fs` has no contract.
-#[partial]
-#[unconfined]
-pub fn write_long(path: &str, e: &Enc) -> Result<(), Fail> {
-    let c = e.coc();
-    let m = metadata(&c, e.n, 8)?;
-    let parts: [&[u8]; 2] = [m.as_slice(), c.pack];
-    write(path, LONG_CODE, 2, e.n as u64, &parts)
 }

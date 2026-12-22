@@ -1,6 +1,6 @@
 //! The words on floats. A value holds a float as its rank, which `specs/Kernel/Op.antt` defines.
 
-use crate::atom::{self, Format};
+use crate::atom::{self, Format, QAtomicType, Stored};
 use crate::one;
 use crate::value::Value;
 use crate::words::{Unary, Verb};
@@ -8,7 +8,8 @@ use core::num::casts::FloatCast;
 use core::num::MaybeNan;
 
 ghost { from RattleIeee.Convert use of_int, to_signed };
-ghost { from RattleIeee.Float use binary32, binary64, canonicalize, is_nan };
+ghost { from RattleIeee.Float use Format, binary32, binary64, canonicalize, is_nan };
+ghost { from RattleIntegers.Integer use ℤ };
 ghost { from std.Bool use false, true };
 ghost { use Rattle.rel.specs.Words as words };
 ghost { use Rattle.rel.specs.Kernel.Op as verbs };
@@ -96,11 +97,12 @@ fn rank_at(f: Format, x: MaybeNan<f64>) -> Option<i64>
     }
 }
 
-fn listed(f: Format, r: Option<i64>) -> Vec<Value>
-    ensures { result ≡ words.ranks f r }
+/// The result, if there is one and the atom holds it.
+fn kept(t: QAtomicType, r: Option<i64>) -> Vec<Value>
+    ensures { result ≡ words.kept t r }
 {
     if let Some(r) = r {
-        if atom::fits(atom::floating(f), r) {
+        if atom::fits(t, r) {
             return one(Value::Int(r));
         }
     }
@@ -129,7 +131,7 @@ pub fn real(f: Format, k: Verb, v: &Value) -> Vec<Value>
     if let Value::Pair(a, b) = v {
         if let (Value::Int(m), Value::Int(n)) = (&**a, &**b) {
             if atom::fits(t, *m) && atom::fits(t, *n) {
-                return listed(f, rank_at(f, answer(k, float(f, *m), float(f, *n))));
+                return kept(atom::floating(f), rank_at(f, answer(k, float(f, *m), float(f, *n))));
             }
         }
     }
@@ -181,23 +183,10 @@ pub fn unary(f: Format, k: Unary, v: &Value) -> Vec<Value>
 {
     if let Value::Int(r) = v {
         if atom::fits(atom::floating(f), *r) {
-            return listed(f, match f {
+            return kept(atom::floating(f), match f {
                 Format::Binary32 => rank_of32(k, plain32(*r)),
                 Format::Binary64 => rank_at(f, image(k, plain(*r))),
             });
-        }
-    }
-    Vec::new()
-}
-
-/// An `f32` as the `f64` that is the same number. An infinity is none.
-pub fn wide(v: &Value) -> Vec<Value>
-    ensures { result ≡ words.on-float binary32 binary64 verbs.finite v.now }
-{
-    if let Value::Int(r) = v {
-        // The ranks of the infinities bound the others.
-        if -0x7f800000 < *r && *r < 0x7f800000 {
-            return listed(Format::Binary64, rank(number(Format::Binary32, *r)));
         }
     }
     Vec::new()
@@ -221,7 +210,7 @@ pub fn power(f: Format, v: &Value) -> Vec<Value>
     if let Value::Pair(a, b) = v {
         if let (Value::Int(m), Value::Int(n)) = (&**a, &**b) {
             if atom::fits(t, *m) && atom::fits(t, *n) {
-                return listed(f, power_rank(f, *m, *n));
+                return kept(atom::floating(f), power_rank(f, *m, *n));
             }
         }
     }
@@ -255,28 +244,76 @@ fn same_number(n: i64, r: i64) -> bool
     }
 }
 
-pub fn widen(v: &Value) -> Vec<Value>
-    ensures { words.apply words.Op.widen v.now ≡ Some result }
+/// The rank at `f64` of the same number. An infinity is none.
+fn raise(f: Format, r: i64) -> Option<i64>
+    requires { atoms.fitsAt (atoms.floating f) r ≡ true }
+    ensures is { result ≡ words.raise f r }
+    ensures ranked { (b : ℤ) → result ≡ Some b → specs.ranked b ≡ true }
 {
-    if let Value::Int(n) = v {
-        if let Some(r) = nearest(*n) {
-            if same_number(*n, r) {
-                return one(Value::Int(r));
+    let x = number(f, r);
+    if x.is_infinite() {
+        return None;
+    }
+    rank(x)
+}
+
+/// The way back, where the format holds the number.
+fn lower(f: Format, b: i64) -> Option<i64>
+    requires { specs.ranked b ≡ true }
+    ensures { words.ranks f result ≡ words.ranks f (words.lower f b) }
+{
+    if let Some(a) = rank_at(f, MaybeNan::new(plain(b))) {
+        // Every rank fits. A test costs less than the proof.
+        if atom::fits(atom::floating(f), a) {
+            if let Some(c) = raise(f, a) {
+                if c == b {
+                    return Some(a);
+                }
             }
         }
     }
-    Vec::new()
+    None
 }
 
-pub fn narrow(v: &Value) -> Vec<Value>
-    ensures { words.apply words.Op.narrow v.now ≡ Some result }
+/// The number `n`, held the first way, as the second holds it. An integer and a float meet at `f64`.
+fn convert(s: Stored, t: Stored, n: i64) -> Option<i64>
+    requires { (f : Format) → s ≡ atoms.real f → atoms.fitsAt (atoms.floating f) n ≡ true }
+    ensures whole { t ≡ atoms.whole → result ≡ words.convert (Some s) (Some t) n }
+    ensures real { (f : Format) → t ≡ atoms.real f → words.ranks f result ≡ words.ranks f (words.convert (Some s) (Some t) n) }
 {
-    if let Value::Int(r) = v {
-        // `same-number` holds of ranks only, so another number has no image.
-        if is_rank(*r) {
-            let n = whole(*r);
-            if same_number(n, *r) {
-                return one(Value::Int(n));
+    match (s, t) {
+        (Stored::Whole, Stored::Whole) => return Some(n),
+        (Stored::Whole, Stored::Real(g)) => {
+            if let Some(b) = nearest(n) {
+                if same_number(n, b) {
+                    return lower(g, b);
+                }
+            }
+        }
+        (Stored::Real(f), Stored::Whole) => {
+            if let Some(b) = raise(f, n) {
+                let m = whole(b);
+                if same_number(m, b) {
+                    return Some(m);
+                }
+            }
+        }
+        (Stored::Real(f), Stored::Real(g)) => {
+            if let Some(b) = raise(f, n) {
+                return lower(g, b);
+            }
+        }
+    }
+    None
+}
+
+pub fn cast(s: QAtomicType, t: QAtomicType, v: &Value) -> Vec<Value>
+    ensures { words.apply (words.Op.cast s t) v.now ≡ Some result }
+{
+    if let Value::Int(n) = v {
+        if atom::fits(s, *n) {
+            if let (Some(from), Some(to)) = (atom::stored(s), atom::stored(t)) {
+                return kept(t, convert(from, to, *n));
             }
         }
     }
