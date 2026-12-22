@@ -1,0 +1,190 @@
+//! crate/src/simd.rs: the forms without AVX-512 of its kernels, and `reduce` and `scan` with more than one row in a step.
+use core::simd::prelude::*;
+use crate::res::res_pack_scalar;
+use crate::scan::{op_word, reduce as reduce1, scan as scan1, Op};
+use crate::unpack::res_unpack_scalar;
+
+ghost { from native.List use take };
+
+/// `out`'s running sum from `c` in place, `c - Σ` under `sub`, in the fold's order (backwards under `rev`).
+pub fn prefix_add(rev: bool, sub: bool, out: &mut [u64], c: u64)
+    ensures { out.new ≡ specs.prefixed rev sub c out.old }
+{
+    prefix_add_scalar(rev, sub, out, c)
+}
+
+fn prefix_add_scalar(rev: bool, sub: bool, out: &mut [u64], c: u64)
+    ensures { out.new ≡ specs.prefixed rev sub c out.old }
+{
+    let mut c = c;
+    let n = out.len();
+    if rev {
+        let mut i = n;
+        while i > 0 {
+            i -= 1;
+            c = if sub { c.wrapping_sub(out[i]) } else { c.wrapping_add(out[i]) };
+            out[i] = c;
+        }
+    } else {
+        let mut i = 0;
+        while i < n {
+            c = if sub { c.wrapping_sub(out[i]) } else { c.wrapping_add(out[i]) };
+            out[i] = c;
+            i += 1;
+        }
+    }
+}
+
+pub fn res_unpack(p: &[u8], w: u8, nb: usize, out: &mut [u8])
+    requires width { 3 ≤ w }
+    requires narrow { w < 64 }
+    requires four { w ≢ 4 }
+    requires eight { w ≢ 8 }
+    requires sixteen { w ≢ 16 }
+    requires thirtytwo { w ≢ 32 }
+    requires rows { nb ≤ 4294967296 }
+    requires inside { (nb + 7) / 8 * w ≤ length p.now + w }
+    requires room { (nb + 7) / 8 * 64 ≤ length out.old }
+    ensures bytes { w ≤ 8 → specs.Lanes 1 p.now w nb out.old out.new }
+    ensures halves { 8 < w → w ≤ 16 → specs.Lanes 2 p.now w nb out.old out.new }
+    ensures words { 16 < w → w ≤ 32 → specs.Lanes 4 p.now w nb out.old out.new }
+    ensures longs { 32 < w → specs.Lanes 8 p.now w nb out.old out.new }
+{
+    res_unpack_scalar(p, w, nb, out)
+}
+
+/// Block residuals widened to `tw`-byte elements with `base` added. False, with nothing written: only the AVX-512
+/// form of the crate writes them.
+pub fn res_unpack_add(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [u8], tw: u32) -> bool
+    ensures refused { result ≡ false }
+    ensures kept { out.new ≡ out.old }
+{
+    false
+}
+
+/// `r - lo <= span` of the residuals, ORed into the bitmap `out`. False, with nothing written, as `res_unpack_add`.
+pub fn res_vcmp(p: &[u8], w: u8, nb: usize, lo: u64, span: u64, inv: bool, out: &mut [u64]) -> bool
+    ensures refused { result ≡ false }
+    ensures kept { out.new ≡ out.old }
+{
+    false
+}
+
+/// Writes the first ⌈nb*w/8⌉ bytes of `dst`, no more.
+pub fn res_pack(v: &[u64], w: u8, nb: usize, dst: &mut [u8])
+    requires width { 3 ≤ w }
+    requires narrow { w < 64 }
+    requires four { w ≢ 4 }
+    requires eight { w ≢ 8 }
+    requires sixteen { w ≢ 16 }
+    requires thirtytwo { w ≢ 32 }
+    requires rows { nb ≤ length v.now }
+    requires small { nb ≤ 4294967296 }
+    requires room { (nb * w + 7) / 8 ≤ length dst.old }
+    ensures { specs.Holds (nb * w) (specs.digits w (specs.low w (specs.less 0 (take nb v.now)))) dst.old dst.new }
+{
+    res_pack_less(v, 0, w, nb, dst)
+}
+
+/// `res_pack` of `v` less `base` (wrapping).
+pub fn res_pack_less(v: &[u64], base: u64, w: u8, nb: usize, dst: &mut [u8])
+    requires width { 3 ≤ w }
+    requires narrow { w < 64 }
+    requires four { w ≢ 4 }
+    requires eight { w ≢ 8 }
+    requires sixteen { w ≢ 16 }
+    requires thirtytwo { w ≢ 32 }
+    requires rows { nb ≤ length v.now }
+    requires small { nb ≤ 4294967296 }
+    requires room { (nb * w + 7) / 8 ≤ length dst.old }
+    ensures { specs.Holds (nb * w) (specs.digits w (specs.low w (specs.less base (take nb v.now)))) dst.old dst.new }
+{
+    if base == 0 {
+        return res_pack_scalar(v, w, nb, dst);
+    }
+    let mut r = Vec::with_capacity(nb);
+    for i in 0..nb {
+        r.push(v[i].wrapping_sub(base));
+    }
+    res_pack_scalar(&r, w, nb, dst)
+}
+
+/// `op_word` in each lane.
+#[inline(always)]
+fn op_lanes(op: Op, a: i64x16, x: i64x16) -> i64x16
+    ensures { result ≡ specs.simd.zip_with (specs.op_word op) a x }
+{
+    match op {
+        Op::Last => x,
+        Op::Add => a + x,
+        Op::Min => a.simd_min(x),
+        Op::Max => a.simd_max(x),
+    }
+}
+
+/// `unit` is where each lane starts, so it changes no row.
+#[inline(always)]
+fn fold(op: Op, unit: i64, init: i64, xs: &[i64]) -> i64
+    requires { specs.Swaps op unit }
+    ensures { result ≡ specs.reduce op init xs.now }
+{
+    let mut a = i64x16::splat(unit);
+    let mut i = 0;
+    while xs.len() - i >= 16 {
+        a = op_lanes(op, a, i64x16::from_slice(&xs[i..]));
+        i += 16;
+    }
+    reduce1(op, reduce1(op, init, &a.to_array()), &xs[i..])
+}
+
+/// The fold of every row onto `init`.
+pub fn reduce(op: Op, init: i64, xs: &[i64]) -> i64
+    ensures { result ≡ specs.reduce op init xs.now }
+{
+    match op {
+        Op::Last => reduce1(op, init, xs),
+        Op::Add => fold(Op::Add, 0, init, xs),
+        Op::Min => fold(Op::Min, i64::MAX, init, xs),
+        Op::Max => fold(Op::Max, i64::MIN, init, xs),
+    }
+}
+
+/// Rows in fours: only one step in four waits for the one before it.
+#[inline(always)]
+fn running(op: Op, init: i64, xs: &[i64], out: &mut [i64])
+    requires { length out.old ≡ length xs.now }
+    ensures { out.new ≡ specs.scan op init xs.now }
+{
+    let mut a = init;
+    let mut i = 0;
+    while xs.len() - i >= 4 {
+        let x = xs[i];
+        let y = op_word(op, x, xs[i + 1]);
+        let z = op_word(op, y, xs[i + 2]);
+        let w = op_word(op, z, xs[i + 3]);
+        out[i] = op_word(op, a, x);
+        out[i + 1] = op_word(op, a, y);
+        out[i + 2] = op_word(op, a, z);
+        a = op_word(op, a, w);
+        out[i + 3] = a;
+        i += 4;
+    }
+    while i < xs.len() {
+        a = op_word(op, a, xs[i]);
+        out[i] = a;
+        i += 1;
+    }
+}
+
+/// `out[i]` is the fold of rows `0 ..= i` onto `init`.
+pub fn scan(op: Op, init: i64, xs: &[i64], out: &mut [i64])
+    requires { length out.old ≡ length xs.now }
+    ensures { out.new ≡ specs.scan op init xs.now }
+{
+    match op {
+        Op::Last => scan1(op, init, xs, out),
+        Op::Add => running(Op::Add, init, xs, out),
+        Op::Min => running(Op::Min, init, xs, out),
+        Op::Max => running(Op::Max, init, xs, out),
+    }
+}
