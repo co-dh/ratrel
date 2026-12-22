@@ -11,7 +11,7 @@ mod value;
 mod words;
 
 pub use typed::{list, Element, Float, List, Long, NonEmpty, Object, Pair, Program, Set, Shared, Sum, Unit};
-pub use value::{cons, copy, pair, Value};
+pub use value::{cons, copy, members, pair, Rest, Value};
 pub use words::{answer, Op, Verb};
 use core::cmp::Ordering;
 use core::marker::Model;
@@ -21,7 +21,7 @@ ghost { from std.Bool use cond, not };
 ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌, ◌-ℤ◌ };
 ghost { from Rattle.rel.specs.Run.Core use ◌⊕◌ };
 
-use value::{collect, compare, contains, is_list, listed, members, starts};
+use value::{collect, compare, contains, found, is_list, look, packed, sorted, starts};
 
 /// A relation program. `run` gives a value's images.
 #[derive(Drop)]
@@ -174,16 +174,15 @@ fn long_as(size: u64, v: &Value) -> bool
     ensures { result ≡ specs.typed.long-as size v.now }
 {
     let mut left = size;
-    let mut rest = v;
+    let mut rest = Rest::of(v);
     while left > 0 {
-        if let Value::Cons(_, more) = rest {
-            rest = more;
+        if let Some(_) = rest.next() {
             left -= 1;
         } else {
             return false;
         }
     }
-    if let Value::Nil = rest { true } else { false }
+    rest.is_nil()
 }
 
 /// Whether `v` is a value of `a` under the tag 0, or one of `b` under the tag 1.
@@ -203,7 +202,7 @@ fn tagged(a: &Obj, b: &Obj, v: &Value) -> bool
     false
 }
 
-fn has(a: &Obj, v: &Value) -> bool
+pub fn has(a: &Obj, v: &Value) -> bool
     ensures { result ≡ specs.typed.has a.now v.now }
 {
     match a {
@@ -213,7 +212,7 @@ fn has(a: &Obj, v: &Value) -> bool
         Obj::List(b) => return all_have(b, v),
         Obj::Set(b) => return all_have(b, v) && ascends(v),
         Obj::Sum(b, c) => return tagged(b, c, v),
-        Obj::NonEmpty(b) => return all_have(b, v) && if let Value::Cons(_, _) = v { true } else { false },
+        Obj::NonEmpty(b) => return all_have(b, v) && Rest::of(v).next().is_some(),
         Obj::Vector(n, b) => return all_have(b, v) && long_as(*n, v),
         Obj::Float => return is_float(v),
     }
@@ -222,35 +221,31 @@ fn has(a: &Obj, v: &Value) -> bool
 fn all_have(a: &Obj, v: &Value) -> bool
     ensures { result ≡ specs.typed.all (specs.typed.has a.now) v.now }
 {
-    let mut rest = v;
-    while let Value::Cons(first, more) = rest {
+    let mut rest = Rest::of(v);
+    while let Some(first) = rest.next() {
         if !has(a, first) {
             return false;
         }
-        rest = more;
     }
-    if let Value::Nil = rest { true } else { false }
+    rest.is_nil()
 }
 
 /// The order is transitive, so it is enough that neighbours ascend.
 fn ascends(v: &Value) -> bool
     ensures { result ≡ specs.typed.ascends v.now }
 {
-    let mut rest = v;
-    while let Value::Cons(first, more) = rest {
-        match &**more {
-            Value::Nil => {}
-            Value::Cons(second, _) => {
-                if let Ordering::Less = compare(first, second) {
-                } else {
-                    return false;
-                }
+    let mut rest = Rest::of(v);
+    let mut last = None;
+    while let Some(x) = rest.next() {
+        if let Some(before) = last {
+            if let Ordering::Less = compare(before, x) {
+            } else {
+                return false;
             }
-            _ => return false,
         }
-        rest = more;
+        last = Some(x);
     }
-    true
+    last.is_none() || rest.is_nil()
 }
 
 /// Why an evaluation has no answer.
@@ -276,11 +271,11 @@ fn one(v: Value) -> Vec<Value>
     out
 }
 
-fn append(out: &mut Vec<Value>, more: &[Value])
-    ensures { out.new ≡ out.old ++ more.now }
+fn append(out: &mut Vec<Value>, more: Vec<Value>)
+    ensures { out.new ≡ out.old ++ more }
 {
     for v in more {
-        out.push(copy(v));
+        out.push(v);
     }
 }
 
@@ -344,8 +339,7 @@ fn each(t: &Tm, xs: &[Value]) -> Result<Vec<Value>, Failed>
 {
     let mut out = Vec::new();
     for x in xs {
-        let more = eval(t, x)?;
-        append(&mut out, &more);
+        append(&mut out, eval(t, x)?);
     }
     Ok(out)
 }
@@ -399,9 +393,12 @@ fn fold(step: &Tm, items: Vec<Value>, starts: Vec<Value>) -> Result<Vec<Value>, 
 fn keep(xs: Vec<Value>, image: &[Value], wanted: bool) -> Vec<Value>
     ensures { result ≡ specs.keep (λ y. cond wanted (specs.contains image.now y) (not (specs.contains image.now y))) xs }
 {
+    // For a few looks a sort costs more than it saves.
+    let few = xs.len() < 8 || image.len() < 8;
+    let sorted = if few { Vec::new() } else { sorted(image) };
     let mut out = Vec::new();
     for x in xs {
-        if contains(image, &x) == wanted {
+        if (if few { contains(image, &x) } else { found(&sorted, &x) }) == wanted {
             out.push(x);
         }
     }
@@ -445,7 +442,7 @@ fn rounds(t: &Tm, start: Vec<Value>) -> Result<Vec<Value>, Failed>
     let mut fuel = out.len();
     while fuel > 0 {
         fuel -= 1;
-        let image = eval(t, &listed(&out))?;
+        let image = eval(t, &packed(&out))?;
         let before = out.len();
         out = keep(out, &image, true);
         if out.len() == before {
@@ -519,8 +516,8 @@ fn cut(x: &Value) -> Vec<Value>
     Vec::new()
 }
 
-/// What the pairs of a finite relation give at `x`.
-fn look(x: &Value, table: &[Value]) -> Vec<Value>
+/// What these pairs give at `x`.
+fn look_among(x: &Value, table: &[Value]) -> Vec<Value>
     ensures { result ≡ specs.spread (specs.look x.now) table.now }
 {
     let mut out = Vec::new();
@@ -530,23 +527,6 @@ fn look(x: &Value, table: &[Value]) -> Vec<Value>
                 out.push(copy(b));
             }
         }
-    }
-    out
-}
-
-/// The same for the list of the pairs as a value, which a search needs no copy of.
-fn look_in(x: &Value, table: &Value) -> Vec<Value>
-    ensures { result ≡ specs.spread (specs.look x.now) (specs.members table.now) }
-{
-    let mut out = Vec::new();
-    let mut rest = table;
-    while let Value::Cons(p, more) = rest {
-        if let Value::Pair(a, b) = &**p {
-            if let Ordering::Equal = compare(a, x) {
-                out.push(copy(b));
-            }
-        }
-        rest = more;
     }
     out
 }
@@ -597,7 +577,7 @@ fn sources(a: &Obj, table: &[Value]) -> Vec<Value>
 fn graded(a: &Obj, table: &[Value]) -> Vec<Value>
     ensures { result ≡ specs.graded a.now table.now }
 {
-    let all = members(&collect(&sources(a, table)));
+    let all = sorted(&sources(a, table));
     let mut out = Vec::new();
     let mut i: u64 = 0;
     for x in &all {
@@ -613,7 +593,7 @@ fn graded(a: &Obj, table: &[Value]) -> Vec<Value>
 fn twins(table: &[Value]) -> Vec<Value>
     ensures { result ≡ specs.spread specs.twin (specs.members (specs.gather (specs.spread specs.left table.now) specs.nil)) }
 {
-    let all = members(&collect(&lefts(table)));
+    let all = sorted(&lefts(table));
     let mut out = Vec::new();
     for x in &all {
         out.push(pair(copy(x), copy(x)));
@@ -631,8 +611,7 @@ fn onward(t: &Tm, ps: &[Value]) -> Result<Vec<Value>, Failed>
         if let Value::Pair(a, b) = p {
             let images = eval(t, b)?;
             let heads = one(copy(a));
-            let more = pairs(&heads, &images);
-            append(&mut out, &more);
+            append(&mut out, pairs(&heads, &images));
         }
     }
     Ok(out)
@@ -650,8 +629,7 @@ fn beside(t: &Tm, ps: &[Value]) -> Result<Vec<Value>, Failed>
             let rights = one(copy(b));
             let ends = pairs(&rights, &images);
             let heads = one(copy(a));
-            let more = pairs(&heads, &ends);
-            append(&mut out, &more);
+            append(&mut out, pairs(&heads, &ends));
         }
     }
     Ok(out)
@@ -682,8 +660,7 @@ fn table(t: &Tm) -> Result<Vec<Value>, Failed>
         }
         Tm::Join(r, s) => {
             let mut out = table(r)?;
-            let more = table(s)?;
-            append(&mut out, &more);
+            append(&mut out, table(s)?);
             Ok(out)
         }
         Tm::Pair(r, s) => {
@@ -729,8 +706,7 @@ pub fn eval(t: &Tm, x: &Value) -> Result<Vec<Value>, Failed>
         }
         Tm::Join(r, s) => {
             let mut out = eval(r, x)?;
-            let more = eval(s, x)?;
-            append(&mut out, &more);
+            append(&mut out, eval(s, x)?);
             return Ok(out);
         }
         Tm::Pair(r, s) => {
@@ -773,7 +749,7 @@ pub fn eval(t: &Tm, x: &Value) -> Result<Vec<Value>, Failed>
         Tm::App => {
             if let Value::Pair(set, a) = x {
                 if is_list(set) {
-                    return Ok(look_in(a, set));
+                    return Ok(look(a, set));
                 }
             }
         }
@@ -782,10 +758,10 @@ pub fn eval(t: &Tm, x: &Value) -> Result<Vec<Value>, Failed>
                 return rounds(body, members(x));
             }
         }
-        Tm::Tab(v) => return Ok(look_in(x, v)),
+        Tm::Tab(v) => return Ok(look(x, v)),
         Tm::Conv(a, r) => {
             let ps = table(r)?;
-            return Ok(look(x, &swapped(a, &ps)));
+            return Ok(look_among(x, &swapped(a, &ps)));
         }
         Tm::Dom(r) => {
             let images = eval(r, x)?;
@@ -819,7 +795,7 @@ pub fn eval(t: &Tm, x: &Value) -> Result<Vec<Value>, Failed>
         }
         Tm::Asc(a, r) => {
             let ps = table(r)?;
-            return Ok(look(x, &graded(a, &ps)));
+            return Ok(look_among(x, &graded(a, &ps)));
         }
         Tm::Op(o) => return words::apply(o, x),
         Tm::Loop(step) => {
