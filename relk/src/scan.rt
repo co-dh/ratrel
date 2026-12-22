@@ -8,10 +8,12 @@ use core::num::casts::FloatCast;
 ghost { from Prim.Native.Nat use ℕ };
 ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
 ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
-ghost { from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, neg_ℤ, pos };
+ghost { from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌ };
 ghost { from native.Bool use eqb };
 ghost { from std.Option use none, some };
-ghost { from std.Bool use ◌||◌ };
+ghost { from Rattle.relk.types use Aff };
+ghost { from std.Bool use not, ◌||◌ };
+ghost { from std.Logic use ◌⊎◌ };
 
 /// `QAtomicType`'s constructor index of a boolean.
 pub const QT_BOOLEAN: u8 = 0;
@@ -354,4 +356,261 @@ pub fn cast_word(code: u8, x: u64) -> u64
         6 => to_f64(v),
         _ => NONE,
     }
+}
+
+/// How `min` (5) and `max` (6) order null: the op folding the null flags (`or` 16, `and` 15) and the identity word a
+/// null row is read as; `None` where the op refuses a null row.
+fn nul_fold(op: u8) -> Option<(u8, u64)>
+    ensures { result ≡ specs.nulFold op }
+{
+    match op { 5 => Some((16, i64::MAX.cast_unsigned())), 6 => Some((15, i64::MIN.cast_unsigned())), _ => None }
+}
+
+/// What a step (or a chain) does on the words `[lo, hi]` read as `i64`: `Aff(c, d)` is `c·x + d`, `Up`/`Down` are
+/// monotone (both: `lo`, `hi` of the image are values it takes), `Env` only bounds the image.
+#[derive(Clone, Copy)]
+enum Shape {
+    Aff(i64, i64),
+    Up,
+    Down,
+    Env,
+}
+
+/// The image's bounds and the shape from the words the first step read.
+#[derive(Clone, Copy)]
+struct Span {
+    lo: i64,
+    hi: i64,
+    shape: Shape,
+}
+
+fn down(s: Shape) -> bool
+    ensures { result ≡ specs.downOf s }
+{
+    match s { Shape::Aff(c, _) => c < 0, Shape::Down => true, _ => false }
+}
+
+impl Span {
+    fn of(lo: i64, hi: i64) -> Span
+        ensures lo { result.lo ≡ lo }
+        ensures hi { result.hi ≡ hi }
+        ensures shape { result.shape ≡ Aff (pos 1) (pos 0) }
+    {
+        Span { lo, hi, shape: Shape::Aff(1, 0) }
+    }
+
+    /// `self` then the step `span(op, acc, k, ..)`.
+    #[inline(always)]
+    fn then(self, op: u8, acc: bool, k: u64) -> Option<Span>
+        requires { self.lo ≤ℤ self.hi }
+        ensures ordered { specs.MayOrder result }
+        ensures image {
+            (lo hi : ℤ) (g : ℤ → ℤ) → lo ≤ℤ hi → specs.Imaged self lo hi g
+                → specs.MayImage result lo hi (λ x. specs.stepAt op acc k (g x))
+        }
+    {
+        let t = match span(op, acc, k, self.lo, self.hi) { Some(t) => t, None => return None };
+        let mono = if down(self.shape) != down(t.shape) { Shape::Down } else { Shape::Up };
+        let shape = match (self.shape, t.shape) {
+            (Shape::Env, _) => Shape::Env,
+            (_, Shape::Env) => Shape::Env,
+            (Shape::Aff(c, d), Shape::Aff(e, g)) => both(c, d, e, g, mono),
+            _ => mono,
+        };
+        Some(Span { lo: t.lo, hi: t.hi, shape })
+    }
+}
+
+/// The line `e·(c·x + d) + g` where an `i64` holds both its numbers, and `mono` where not.
+#[inline(always)]
+fn both(c: i64, d: i64, e: i64, g: i64, mono: Shape) -> Shape
+    ensures { (result ≡ Aff (e *ℤ c) (e *ℤ d +ℤ g)) ⊎ (result ≡ mono) }
+{
+    let Some(m) = e.checked_mul(c) else { return mono };
+    let Some(n) = e.checked_mul(d) else { return mono };
+    let Some(n) = n.checked_add(g) else { return mono };
+    Shape::Aff(m, n)
+}
+
+/// One step on a word read as `i64`.
+#[inline(always)]
+fn step(op: u8, acc: bool, k: u64, x: i64) -> i64
+    requires { specs.meant op ≡ true }
+    ensures { result ≡ specs.stepAt op acc k x }
+{
+    (if acc { op_word(op, x.cast_unsigned(), k) } else { op_word(op, k, x.cast_unsigned()) }).cast_signed()
+}
+
+/// An end past `i64`, or at `i64::MIN`, gives no shape.
+#[inline(always)]
+fn end(v: i128) -> Option<i64>
+    ensures { specs.Ending result v }
+{
+    if -9223372036854775808 < v && v <= 9223372036854775807 { Some(v as i64) } else { None }
+}
+
+/// The words of `c·x + d` on `[lo, hi]`.
+#[inline(always)]
+fn aff(c: i64, d: i128, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires small { (neg_ℤ (pos (2 ^ 65)) ≤ℤ d) × (d ≤ℤ pos (2 ^ 65)) }
+    ensures {
+        (g : ℤ → ℤ) → ((x : ℤ) → specs.In lo hi x → g x ≡ signed 64 (unsigned 64 (c *ℤ x +ℤ d)))
+            → specs.MayImage result lo hi g
+    }
+{
+    if c == 1 && d == 0 { return Some(Span::of(lo, hi)) }
+    let Some(a) = end(c as i128 * lo as i128 + d) else { return None };
+    let Some(b) = end(c as i128 * hi as i128 + d) else { return None };
+    let shape = if i64::MIN as i128 <= d && d <= i64::MAX as i128 { Shape::Aff(c, d as i64) }
+        else if c < 0 { Shape::Down }
+        else { Shape::Up };
+    Some(if c < 0 { Span { lo: b, hi: a, shape } } else { Span { lo: a, hi: b, shape } })
+}
+
+/// A step that is monotone on `[lo, hi]`, by its words at the ends.
+#[inline(always)]
+fn mono(op: u8, acc: bool, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires meant { specs.meant op ≡ true }
+    requires ordered { lo ≤ℤ hi }
+    ensures {
+        (¬ (specs.stepAt op acc k lo ≡ specs.least) → ¬ (specs.stepAt op acc k hi ≡ specs.least)
+            → specs.Ways lo hi (specs.stepAt op acc k)) → specs.MayImage result lo hi (specs.stepAt op acc k)
+    }
+{
+    let (a, b) = (step(op, acc, k, lo), step(op, acc, k, hi));
+    if a == i64::MIN || b == i64::MIN { return None }
+    Some(if a < b { Span { lo: a, hi: b, shape: Shape::Up } }
+        else if a > b { Span { lo: b, hi: a, shape: Shape::Down } }
+        else { Span { lo: a, hi: a, shape: Shape::Aff(0, a) } })
+}
+
+/// The step `x mod k`: a line where the whole interval has one quotient.
+#[inline(always)]
+fn rem_span(k: i64, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires least { neg_ℤ (pos (2 ^ 63)) <ℤ lo }
+    requires nonzero { ¬ (k ≡ pos 0) }
+    ensures { specs.MayImage result lo hi (λ x. signed 64 (unsigned 64 (specs.fmod x k))) }
+{
+    let q = fdivmod(lo, k).0;
+    if q == fdivmod(hi, k).0 { aff(1, -(k as i128 * q.cast_signed() as i128), lo, hi) }
+    else if k > 0 { Some(Span { lo: 0, hi: k - 1, shape: Shape::Env }) }
+    else { None }
+}
+
+/// Whether the atom's words are whole numbers.
+fn whole(t: u8) -> bool
+    ensures { result ≡ not (eqb t 5 || eqb t 6) }
+{
+    !(t == 5 || t == 6)
+}
+
+/// The step `x ↦ o.eval k x` (`acc = false`, a chain's step) or `a ↦ o.eval a k` (`acc = true`) on `[lo, hi]`, `None`
+/// where nothing is known.
+#[inline(always)]
+fn span(op: u8, acc: bool, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires { lo ≤ℤ hi }
+    ensures { specs.MayImage result lo hi (specs.stepAt op acc k) }
+{
+    let z = k.cast_signed();
+    let bit = 0 <= lo && hi <= 1;
+    match op {
+        0 => aff(1, z as i128, lo, hi),
+        1 => if acc { aff(1, -(z as i128), lo, hi) } else { aff(-1, z as i128, lo, hi) },
+        2 => aff(z, 0, lo, hi),
+        3 => if acc { div_span(3, true, k, lo, hi) } else { rdiv_span(3, false, k, lo, hi) },
+        47 => if acc { rdiv_span(47, true, k, lo, hi) } else { div_span(47, false, k, lo, hi) },
+        4 => if acc && z != 0 && lo != i64::MIN { rem_span(z, lo, hi) } else { None },
+        48 => if !acc && z != 0 && lo != i64::MIN { rem_span(z, lo, hi) } else { None },
+        5 => if lo >= z { aff(0, z as i128, lo, hi) } else if hi <= z { Some(Span::of(lo, hi)) } else { mono(5, acc, k, lo, hi) },
+        6 => if hi <= z { aff(0, z as i128, lo, hi) } else if lo >= z { Some(Span::of(lo, hi)) } else { mono(6, acc, k, lo, hi) },
+        7 => if acc { None } else { aff(-1, 0, lo, hi) },
+        8 => if acc { None } else if lo >= 0 { Some(Span::of(lo, hi)) } else if hi <= 0 { aff(-1, 0, lo, hi) } else { abs_span(lo, hi) },
+        9 => eq_span(9, acc, k, lo, hi),
+        10 => eq_span(10, acc, k, lo, hi),
+        11 => mono(11, acc, k, lo, hi),
+        12 => mono(12, acc, k, lo, hi),
+        13 => mono(13, acc, k, lo, hi),
+        14 => mono(14, acc, k, lo, hi),
+        // `and -1` and `or 0` keep every word; the other constants are decided on 0/1 words only
+        15 => if z == -1 || (bit && z == 1) { Some(Span::of(lo, hi)) } else if bit && z == 0 { aff(0, 0, lo, hi) } else { None },
+        16 => if z == 0 { Some(Span::of(lo, hi)) } else if bit && z == 1 { aff(0, 1, lo, hi) } else { None },
+        17 => if bit && !acc { aff(-1, 1, lo, hi) } else { None },
+        18 => if acc { Some(Span::of(lo, hi)) } else { aff(0, z as i128, lo, hi) },
+        19 => if acc { aff(0, z as i128, lo, hi) } else { Some(Span::of(lo, hi)) },
+        // between integer atoms the words a cast keeps are an interval, so its ends decide (not so a float's, 5 and 6)
+        _ => if CAST <= op && op < FTO && !acc { cast_span(op, k, lo, hi) } else { None },
+    }
+}
+
+/// The varying word is the dividend.
+#[inline(always)]
+fn div_span(op: u8, acc: bool, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires op { ((op ≡ 3) × (acc ≡ true)) ⊎ ((op ≡ 47) × (acc ≡ false)) }
+    ensures { specs.MayImage result lo hi (specs.stepAt op acc k) }
+{
+    let z = k.cast_signed();
+    if z == 0 { None } else if z == 1 { Some(Span::of(lo, hi)) } else { mono(op, acc, k, lo, hi) }
+}
+
+/// The varying word is the divisor.
+#[inline(always)]
+fn rdiv_span(op: u8, acc: bool, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires op { ((op ≡ 3) × (acc ≡ false)) ⊎ ((op ≡ 47) × (acc ≡ true)) }
+    ensures { specs.MayImage result lo hi (specs.stepAt op acc k) }
+{
+    if lo > 0 || hi < 0 { mono(op, acc, k, lo, hi) } else { None }
+}
+
+/// `abs` on an interval with 0 inside.
+#[inline(always)]
+fn abs_span(lo: i64, hi: i64) -> Option<Span>
+    requires { (lo <ℤ pos 0) × (pos 0 <ℤ hi) }
+    ensures { (k : ℕ) → specs.MayImage result lo hi (specs.stepAt 8 false k) }
+{
+    if lo == i64::MIN { return None }
+    Some(Span { lo: 0, hi: if hi < -lo { -lo } else { hi }, shape: Shape::Env })
+}
+
+/// `=` and `≠` against a constant.
+#[inline(always)]
+fn eq_span(op: u8, acc: bool, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires op { (op ≡ 9) ⊎ (op ≡ 10) }
+    ensures { specs.MayImage result lo hi (specs.stepAt op acc k) }
+{
+    let z = k.cast_signed();
+    if z < lo || z > hi { aff(0, step(op, acc, k, lo) as i128, lo, hi) }
+    else if z == lo || z == hi { mono(op, acc, k, lo, hi) }
+    else { Some(Span { lo: 0, hi: 1, shape: Shape::Env }) }
+}
+
+/// A cast between integer atoms that keeps both ends.
+#[inline(always)]
+fn cast_span(op: u8, k: u64, lo: i64, hi: i64) -> Option<Span>
+    requires ordered { lo ≤ℤ hi }
+    requires op { (51 ≤ op) × (op < 220) }
+    ensures { specs.MayImage result lo hi (specs.stepAt op false k) }
+{
+    if lo != i64::MIN && whole((op - CAST) / 13) && whole((op - CAST) % 13)
+        && step(op, false, k, lo) == lo && step(op, false, k, hi) == hi { Some(Span::of(lo, hi)) } else { None }
+}
+
+/// `chainAll`'s steps over a span, each step's condition read on the span it receives.
+#[inline(always)]
+fn chain_span(steps: &[(u8, u64)], s: Span) -> Option<Span>
+    requires { s.lo ≤ℤ s.hi }
+    ensures {
+        (lo hi : ℤ) (g : ℤ → ℤ) → lo ≤ℤ hi → specs.Imaged s lo hi g
+            → specs.MayImage result lo hi (λ x. specs.chained steps.now (g x))
+    }
+{
+    let mut s = s;
+    for &(o, k) in steps {
+        s = match s.then(o, false, k) { Some(t) => t, None => return None };
+    }
+    Some(s)
 }
