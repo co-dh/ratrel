@@ -1,0 +1,317 @@
+-- qlean's column file (own.rt): where a part may lie in it, and what its bytes read as.
+
+from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌+◌, ◌≤◌, ◌<◌, ◌^◌, ◌%◌, ◌/◌
+from RattleIntegers.Integer use pos, ℤ, ◌≤ℤ◌, ◌+ℤ◌
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from std.Bool use false, cond, true
+from native.List use drop, length, take
+from std.List use List, map
+from Rattle.relk.specs.Stream use bits-lt
+from Rattle.relk.specs.Cols use offAt, widthAt
+from native.Nat use mul-le-mul_left
+from RattleIntegers.Integer use negsuc
+from native.List use length, take, drop, set
+from std.List use ◌++◌, ◌∷◌, [], List
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌≡◌, ◌∙◌
+from Prim.Native.Nat use min, max, ◌-◌
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not
+from RattleIntegers.Proofs.Integer use integers
+from std.Bool use true≢false
+from Rattle.core.specs.Numbers.Bits use of_little_endian, little_endian
+from Rattle.relk.specs.Column use nth
+from Rattle.relk.specs.Cols use span, Col, Ends, Filed, keyed, baseAt, maxvAt, nulAt, resOf, wordAt
+from Rattle.relk.specs.Codec use Unwrapped, Signed64
+from std.Bool use Bool
+from Rattle.relk.specs.Pack use of-little
+from native.Nat use mod-eq_of_lt
+
+-- The bytes `off .. off + n` lie inside a file of `len` bytes. Every reader of a part asks and answers this.
+abbrev pub Held : (len off n : ℕ) → Type 0
+Held len off n = off + n ≤ len
+
+-- The u64 at byte `at`.
+abbrev pub le64 : (m : List ℕ) (at : ℕ) → ℕ
+le64 m at = of_little_endian (take 8 (drop at m)) % (2 ^ 64)
+
+-- The `n` elements of `w` bytes each from byte `at` on.
+abbrev pub elements : {A : Type 0} (elt : ℕ → A) (w : ℕ) (m : List ℕ) (at n : ℕ) → List A
+elements elt w m at n = map (λ i. elt (of_little_endian (take w (drop (at + w * i) m)))) (span (λ i. i) 0 n)
+
+-- A metadata part is 33 bytes a block and a trailer of 32.
+abbrev pub Framed : (m : List ℕ) → Type 0
+Framed m = length m ≡ 33 * (length m / 33) + 32
+
+-- A metadata part that the reader may index: framed, with a block size a column has.
+abbrev pub Sound : (m : List ℕ) → Type 0
+Sound m = Framed m × (6 ≤ le64 m (32 * (length m / 33) + 16)) × (le64 m (32 * (length m / 33) + 16) ≤ 16)
+
+-- What a comparison by bounds asks of block `b`: `Ends` and `Unwrapped`.
+abbrev pub Bounded : (u : Bool) → Col → ℕ → Type 0
+Bounded u c b = Ends u c b × Unwrapped c b
+
+-- Row `j` of block `b` as `Bounded` asks of it.
+abbrev pub Row : (u : Bool) → Col → (b j : ℕ) → Type 0
+Row u c b j =
+    (signed 64 (wordAt c b j) ≡ baseAt c b +ℤ pos (c.step * resOf c b j))
+      × (keyed u (wordAt c b j) ≤ℤ keyed u (unsigned 64 (maxvAt c b)))
+      × (((nulAt c b ≡ false) ⊎ (u ≡ false)) → keyed u (unsigned 64 (baseAt c b)) ≤ℤ keyed u (wordAt c b j))
+
+-- Each row below `n` is so.
+abbrev pub Rowed : (u : Bool) → Col → (b n : ℕ) → Type 0
+Rowed u c b n = (j : ℕ) → j < n → Filed c b j → Row u c b j
+
+-- A row below `n` holds the number `w`.
+abbrev pub Reached : Col → (b : ℕ) → ℤ → ℕ → Type 0
+Reached c b w n = (j : ℕ) × (j < n) × Filed c b j × (wordAt c b j ≡ unsigned 64 w)
+
+pub rows-bounded : (u : Bool) (c : Col) (b n : ℕ) → Rowed u c b n → ((j : ℕ) → Filed c b j → j < n)
+    → (nulAt c b ≡ false → Reached c b (baseAt c b) n) → (nulAt c b ≡ false → Reached c b (maxvAt c b) n) → Bounded u c b
+rows-bounded u c b n rows cover low high =
+    ((λ j filed. (rows j (cover j filed) filed).1, λ side j filed. (rows j (cover j filed) filed).2 side,
+      λ none. ((low none).0, (low none).2, (low none).3), λ none. ((high none).0, (high none).2, (high none).3)),
+      λ j filed. (rows j (cover j filed) filed).0)
+
+-- A row's word as a number whose order as unsigned is the column's: `keyed`, from 0.
+abbrev pub ordinal : (u : Bool) (w : ℕ) → ℕ
+ordinal u w = (w + cond u 0 (2 ^ 63)) % (2 ^ 64)
+
+-- The rows below `n` of block `b` lie in `least .. most`, both of which one of them attains, and `any` says there is
+-- one; without one they are what a pass starts from.
+abbrev pub Spanned : (u : Bool) → Col → (b n least most : ℕ) → Bool → Type 0
+Spanned u c b n least most any =
+    ((j : ℕ) → j < n → Filed c b j → (any ≡ true) × (least ≤ ordinal u (wordAt c b j)) × (ordinal u (wordAt c b j) ≤ most))
+      × (any ≡ true → ((j : ℕ) × (j < n) × Filed c b j × (ordinal u (wordAt c b j) ≡ least))
+                        × ((j : ℕ) × (j < n) × Filed c b j × (ordinal u (wordAt c b j) ≡ most)))
+      × (any ≡ false → (least ≡ 18446744073709551615) × (most ≡ 0))
+
+pub bool-is : (x : Bool) → (x ≡ true) ⊎ (x ≡ false)
+bool-is true = inl refl
+bool-is false = inr refl
+
+pub own-le-either : (x y : ℕ) → (x ≤ y) ⊎ (y ≤ x)
+own-le-either zero y = inl omega
+own-le-either (suc x) zero = inr omega
+own-le-either (suc x) (suc y) = elim (own-le-either x y) [ | inl h ↦ inl (omega h) | inr h ↦ inr (omega h) ]
+
+-- A row that is none leaves the span.
+pub spanned-skip : (u : Bool) (c : Col) (b n least most : ℕ) (any : Bool) → (Filed c b n → ⊥)
+    → Spanned u c b n least most any → Spanned u c b (n + 1) least most any
+spanned-skip u c b n least most any none old =
+    let before : (j : ℕ) → j < n + 1 → Filed c b j → j < n = λ j below at.
+        elim (same_or_not j n) [ | inl same ↦ absurd (none (subst (λ k. Filed c b k) same at)) | inr other ↦ omega (below, other) ] in
+    let kept : any ≡ true → ((j : ℕ) × (j < n + 1) × Filed c b j × (ordinal u (wordAt c b j) ≡ least))
+        × ((j : ℕ) × (j < n + 1) × Filed c b j × (ordinal u (wordAt c b j) ≡ most)) = λ some.
+        let l = (old.1 some).0 in
+        let m = (old.1 some).1 in
+        ((l.0, omega l.1, l.2, l.3), (m.0, omega m.1, m.2, m.3)) in
+    (λ j below at. old.0 j (before j below at) at, kept, old.2)
+
+-- One more row.
+pub spanned-take : (u : Bool) (c : Col) (b n least most key : ℕ) (any : Bool) → Filed c b n
+    → key ≡ ordinal u (wordAt c b n) → key < 2 ^ 64 → Spanned u c b n least most any
+    → Spanned u c b (n + 1) (min least key) (max most key) true
+spanned-take u c b n least most key any filed is small old =
+    let all : (j : ℕ) → j < n + 1 → Filed c b j
+        → (true ≡ true) × (min least key ≤ ordinal u (wordAt c b j)) × (ordinal u (wordAt c b j) ≤ max most key) = λ j below at.
+        elim (same_or_not j n) [
+          | inl same ↦
+              let here : ordinal u (wordAt c b j) ≡ key = ap (λ k. ordinal u (wordAt c b k)) same ∙ sym is in
+              (refl, omega here, omega here)
+          | inr other ↦
+              let was = old.0 j (omega (below, other)) at in (refl, omega was.1, omega was.2)
+        ] in
+    let ends : true ≡ true → ((j : ℕ) × (j < n + 1) × Filed c b j × (ordinal u (wordAt c b j) ≡ min least key))
+        × ((j : ℕ) × (j < n + 1) × Filed c b j × (ordinal u (wordAt c b j) ≡ max most key)) = λ _.
+        elim (bool-is any) [
+          | inl some ↦
+              let l = (old.1 some).0 in
+              let m = (old.1 some).1 in
+              (elim (own-le-either key least) [
+                 | inl under ↦ (n, omega, filed, sym is ∙ omega under)
+                 | inr over ↦ (l.0, omega l.1, l.2, l.3 ∙ omega over) ],
+               elim (own-le-either most key) [
+                 | inl under ↦ (n, omega, filed, sym is ∙ omega under)
+                 | inr over ↦ (m.0, omega m.1, m.2, m.3 ∙ omega over) ])
+          | inr none ↦
+              let start = old.2 none in
+              ((n, omega, filed, sym is ∙ omega (start.0, small)), (n, omega, filed, sym is ∙ omega start.1))
+        ] in
+    (all, ends, λ e. absurd (true≢false e))
+
+-- The order of `ordinal` is the column's.
+pub ordinal-le : (u : Bool) (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 → ordinal u x ≤ ordinal u y → keyed u x ≤ℤ keyed u y
+ordinal-le true x y hx hy le = grind (integers, hx, hy, le)
+ordinal-le false x y hx hy le = grind (integers, hx, hy, le)
+
+pub ordinal-same : (u : Bool) (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 → ordinal u x ≡ ordinal u y → x ≡ y
+ordinal-same true x y hx hy same = omega (same, hx, hy)
+ordinal-same false x y hx hy same = omega (same, hx, hy)
+
+-- A word that is read without wrapping is the number itself.
+pub own-word : (base : ℤ) (k : ℕ) → negsuc (2 ^ 63 - 1) ≤ℤ base → base +ℤ pos k ≤ℤ pos (2 ^ 63 - 1)
+    → (signed 64 ((unsigned 64 base + k) % (2 ^ 64)) ≡ base +ℤ pos k) × ((unsigned 64 base + k) % (2 ^ 64) ≡ unsigned 64 (base +ℤ pos k))
+own-word base k low high = (grind (integers, low, high), grind (integers, low, high))
+
+-- A block whose widest residual does not wrap reads each row without wrapping.
+pub narrow-word : (c : Col) (b j : ℕ) → negsuc (2 ^ 63 - 1) ≤ℤ baseAt c b
+    → baseAt c b +ℤ pos (c.step * (2 ^ widthAt c b - 1)) ≤ℤ pos (2 ^ 63 - 1)
+    → (signed 64 (wordAt c b j) ≡ baseAt c b +ℤ pos (c.step * resOf c b j))
+        × (wordAt c b j ≡ unsigned 64 (baseAt c b +ℤ pos (c.step * resOf c b j)))
+narrow-word c b j low fits =
+    let under : resOf c b j < 2 ^ widthAt c b = bits-lt (of_little_endian c.pack) (8 * offAt c b + j * widthAt c b) (widthAt c b) in
+    let most : c.step * resOf c b j ≤ c.step * (2 ^ widthAt c b - 1) = mul-le-mul_left c.step (omega under) in
+    own-word (baseAt c b) (c.step * resOf c b j) low (grind (integers, most, fits))
+
+-- ---- writing bytes: `x` over `d` from `at` on
+
+abbrev pub own-splice : (d : List ℕ) (at : ℕ) (x : List ℕ) → List ℕ
+own-splice d zero x = x ++ drop (length x) d
+own-splice [] (suc at) x = x
+own-splice (y ∷ d) (suc at) x = y ∷ own-splice d at x
+
+-- `own-splice` is what `Elt::store` leaves.
+pub own-splice-is : (d : List ℕ) (at : ℕ) (x : List ℕ) → at ≤ length d → take at d ++ x ++ drop (at + length x) d ≡ own-splice d at x
+own-splice-is d zero x le =
+    let e : 0 + length x ≡ length x = omega in ap (λ n. x ++ drop n d) e
+own-splice-is [] (suc at) x le = absurd omega
+own-splice-is (y ∷ d) (suc at) x le =
+    let e : suc at + length x ≡ suc (at + length x) = omega in
+    ap (λ n. y ∷ take at d ++ x ++ drop n (y ∷ d)) e ∙ ap (λ l. y ∷ l) (own-splice-is d at x (omega le))
+
+front : (x rest : List ℕ) → take (length x) (x ++ rest) ≡ x
+front [] rest = refl
+front (y ∷ x) rest = ap (λ l. y ∷ l) (front x rest)
+
+drop-nil : (n : ℕ) → drop {A = ℕ} n [] ≡ []
+drop-nil zero = refl
+drop-nil (suc n) = refl
+
+past : (x d : List ℕ) (at : ℕ) → length x ≤ at → drop at (x ++ drop (length x) d) ≡ drop at d
+past [] d at le = refl
+past (y ∷ x) d zero le = absurd omega
+past (y ∷ x) [] (suc at) le = ap (λ l. drop at (x ++ l)) (sym (drop-nil (length x))) ∙ past x [] at (omega le) ∙ drop-nil at
+past (y ∷ x) (z ∷ d) (suc at) le = past x d at (omega le)
+
+-- What was written is what stands there.
+pub own-splice-here : (d : List ℕ) (at : ℕ) (x : List ℕ) → at ≤ length d → take (length x) (drop at (own-splice d at x)) ≡ x
+own-splice-here d zero x le = front x _
+own-splice-here [] (suc at) x le = absurd omega
+own-splice-here (y ∷ d) (suc at) x le = own-splice-here d at x (omega le)
+
+-- Bytes outside what was written are what they were.
+pub own-splice-before : (d : List ℕ) (at : ℕ) (x : List ℕ) (from w : ℕ) → at ≤ length d → from + w ≤ at
+    → take w (drop from (own-splice d at x)) ≡ take w (drop from d)
+own-splice-before d at x from zero le out = refl
+own-splice-before d zero x from (suc w) le out = absurd omega
+own-splice-before [] (suc at) x from (suc w) le out = absurd omega
+own-splice-before (y ∷ d) (suc at) x zero (suc w) le out =
+    ap (λ l. y ∷ l) (own-splice-before d at x zero w (omega le) (omega out))
+own-splice-before (y ∷ d) (suc at) x (suc from) (suc w) le out = own-splice-before d at x from (suc w) (omega le) (omega out)
+
+pub own-splice-after : (d : List ℕ) (at : ℕ) (x : List ℕ) (from : ℕ) → at ≤ length d → at + length x ≤ from
+    → drop from (own-splice d at x) ≡ drop from d
+own-splice-after d zero x from le out = past x d from (omega out)
+own-splice-after [] (suc at) x from le out = absurd omega
+own-splice-after (y ∷ d) (suc at) x zero le out = absurd omega
+own-splice-after (y ∷ d) (suc at) x (suc from) le out = own-splice-after d at x from (omega le) (omega out)
+
+-- The `w` bytes of `m` from `at` on are the number `v`.
+abbrev pub Slot : (m : List ℕ) (at w v : ℕ) → Type 0
+Slot m at w v = take w (drop at m) ≡ little_endian w v
+
+-- A column's metadata with its first `b` blocks written, `nblk` in all.
+abbrev pub Blocked : (m : List ℕ) (nblk : ℕ) (base maxv : List ℤ) (off : List ℕ) (bsum : List ℤ) (width : List ℕ) (b : ℕ) → Type 0
+Blocked m nblk base maxv off bsum width b =
+    (length m ≡ 33 * nblk + 32)
+      × ((i : ℕ) → i < b → Slot m (8 * i) 8 (unsigned 64 (nth (pos 0) base i)))
+      × ((i : ℕ) → i < b → Slot m (8 * nblk + 8 * i) 8 (unsigned 64 (nth (pos 0) maxv i)))
+      × ((i : ℕ) → i < b → Slot m (16 * nblk + 8 * i) 8 (nth 0 off i))
+      × ((i : ℕ) → i < b → Slot m (24 * nblk + 8 * i) 8 (unsigned 64 (nth (pos 0) bsum i)))
+      × ((i : ℕ) → i < b → Slot m (32 * nblk + 24 + i) 1 (nth 0 width i))
+
+dropped : (x d : List ℕ) → length x ≤ length d → length (x ++ drop (length x) d) ≡ length d
+dropped [] d le = refl
+dropped (y ∷ x) [] le = absurd omega
+dropped (y ∷ x) (z ∷ d) le = ap suc (dropped x d (omega le))
+
+pub own-splice-len : (d : List ℕ) (at : ℕ) (x : List ℕ) → at + length x ≤ length d → length (own-splice d at x) ≡ length d
+own-splice-len d zero x le = dropped x d (omega le)
+own-splice-len [] (suc at) x le = absurd omega
+own-splice-len (y ∷ d) (suc at) x le = ap suc (own-splice-len d at x (omega le))
+
+-- `set` is a write of one byte.
+pub own-set-is : (d : List ℕ) (at v : ℕ) → at < length d → set d at v ≡ own-splice d at (v ∷ [])
+own-set-is [] at v lt = absurd omega
+own-set-is (y ∷ d) zero v lt = refl
+own-set-is (y ∷ d) (suc at) v lt = ap (λ l. y ∷ l) (own-set-is d at v (omega lt))
+
+-- ---- a run of writes, each inside the bytes
+
+abbrev pub writes : (ws : List (ℕ × List ℕ)) (m : List ℕ) → List ℕ
+writes [] m = m
+writes (w ∷ ws) m = writes ws (own-splice m w.0 w.1)
+
+abbrev pub Fitting : (ws : List (ℕ × List ℕ)) (len : ℕ) → Type 0
+Fitting [] len = Unit
+Fitting (w ∷ ws) len = (w.0 + length w.1 ≤ len) × Fitting ws len
+
+-- No write of `ws` touches the `n` bytes from `from` on.
+abbrev pub Apart : (ws : List (ℕ × List ℕ)) (from n : ℕ) → Type 0
+Apart [] from n = Unit
+Apart (w ∷ ws) from n = ((from + n ≤ w.0) ⊎ (w.0 + length w.1 ≤ from)) × Apart ws from n
+
+pub writes-len : (ws : List (ℕ × List ℕ)) (m : List ℕ) → Fitting ws (length m) → length (writes ws m) ≡ length m
+writes-len [] m inside = refl
+writes-len (w ∷ ws) m inside =
+    let one = own-splice-len m w.0 w.1 inside.0 in
+    writes-len ws (own-splice m w.0 w.1) (subst⁻¹ (λ n. Fitting ws n) one inside.1) ∙ one
+
+pub writes-keep : (ws : List (ℕ × List ℕ)) (m : List ℕ) (from n v : ℕ) → Fitting ws (length m) → Apart ws from n
+    → Slot m from n v → Slot (writes ws m) from n v
+writes-keep [] m from n v inside apart is = is
+writes-keep (w ∷ ws) m from n v inside apart is =
+    let one = own-splice-len m w.0 w.1 inside.0 in
+    let below : w.0 ≤ length m = omega (inside.0) in
+    let same : Slot (own-splice m w.0 w.1) from n v = elim apart.0 [
+        | inl before ↦ own-splice-before m w.0 w.1 from n below before ∙ is
+        | inr after ↦ ap (λ l. take n l) (own-splice-after m w.0 w.1 from below after) ∙ is
+      ] in
+    writes-keep ws (own-splice m w.0 w.1) from n v (subst⁻¹ (λ k. Fitting ws k) one inside.1) apart.1 same
+
+-- What a write of `v` leaves where it was written.
+pub slot-new : (m : List ℕ) (at w v : ℕ) → at ≤ length m → length (little_endian w v) ≡ w
+    → Slot (own-splice m at (little_endian w v)) at w v
+slot-new m at w v below long =
+    ap (λ n. take n (drop at (own-splice m at (little_endian w v)))) (sym long)
+      ∙ own-splice-here m at (little_endian w v) below
+
+-- A column's whole metadata: every block, and of the trailer what a reader takes from it (`sumnul` apart).
+abbrev pub Metadata : (m : List ℕ) (nblk : ℕ) (base maxv : List ℤ) (off : List ℕ) (bsum : List ℤ) (width : List ℕ)
+    (n lg step : ℕ) → Type 0
+Metadata m nblk base maxv off bsum width n lg step =
+    Blocked m nblk base maxv off bsum width nblk × Slot m (32 * nblk + 8) 8 n × Slot m (32 * nblk + 16) 8 lg
+      × Slot m (33 * nblk + 24) 8 step
+
+-- What a column's numbers are: `nblk` of each, in the range of their type.
+abbrev pub Numbers : (nblk : ℕ) (base maxv : List ℤ) (off : List ℕ) (bsum : List ℤ) (width : List ℕ) (lg step : ℕ) → Type 0
+Numbers nblk base maxv off bsum width lg step =
+    (length base ≡ nblk) × (length maxv ≡ nblk) × (length off ≡ nblk) × (length bsum ≡ nblk) × (length width ≡ nblk)
+      × ((i : ℕ) → i < nblk → Signed64 (nth (pos 0) base i))
+      × ((i : ℕ) → i < nblk → Signed64 (nth (pos 0) maxv i))
+      × ((i : ℕ) → i < nblk → nth 0 off i < 2 ^ 64)
+      × ((i : ℕ) → i < nblk → Signed64 (nth (pos 0) bsum i))
+      × ((i : ℕ) → i < nblk → nth 0 width i < 2 ^ 8)
+      × (lg < 2 ^ 32) × (step < 2 ^ 64)
+
+-- What `metadata` wrote passes `map_with`'s `requires`, so the two compose into the round trip.
+pub metadata-sound : (m : List ℕ) (nblk : ℕ) (base maxv : List ℤ) (off : List ℕ) (bsum : List ℤ) (width : List ℕ) (n lg step : ℕ)
+    → Metadata m nblk base maxv off bsum width n lg step → 6 ≤ lg → lg ≤ 16 → Sound m
+metadata-sound m nblk base maxv off bsum width n lg step held low high =
+    let long : length m ≡ 33 * nblk + 32 = held.0.0 in
+    let count : length m / 33 ≡ nblk = omega long in
+    let small : lg < 2 ^ (8 * 8) = omega high in
+    let read : of_little_endian (take 8 (drop (32 * nblk + 16) m)) ≡ lg = ap of_little_endian held.2 ∙ of-little 8 lg small in
+    let is : le64 m (32 * (length m / 33) + 16) ≡ lg =
+        ap (λ k. le64 m (32 * k + 16)) count ∙ ap (λ v. v % (2 ^ 64)) read ∙ mod-eq_of_lt (omega high) in
+    (long ∙ ap (λ k. 33 * k + 32) (sym count), subst⁻¹ (λ v. 6 ≤ v) is low, subst⁻¹ (λ v. v ≤ 16) is high)
