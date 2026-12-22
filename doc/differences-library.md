@@ -9,35 +9,47 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 
 ## Weaker, with that reason
 
-| names                                                                    | ours adds                                  |
-|--------------------------------------------------------------------------|--------------------------------------------|
-| Rel.mu_le, Rel.le_nu                                                     | Decided Y                                  |
-| Rel.mu_fix, Rel.nu_fix                                                   | Decided (φ (mu φ)), Decided (φ (nu φ))     |
-| Rel.compKstarEqMu                                                        | Decided (S ≫ R∗)                           |
-| Prog.lamEst_iff, lamLongEntire, lamFlatEntire, lamBoundEntire            | Decided R                                  |
-| Prog.lamSimpleEntire                                                     | Decided (dom R)                            |
-| Lang.lamDen_of_flat (ours: lamFlatEntire)                                | Decided S                                  |
-| PowerAllegory.Λ_comp_est, Prog.lamEstIff (ours: lamEst_iff_of)           | a set of the images at the point           |
-| PowerAllegory.lam_sup_comp_est                                           | dom (Λ (U ≫ R ⊔ S)) = 𝟙                    |
-| Prog.ranLdivSdiff                                                        | Decided P                                  |
-| Prog.nuLdivFix                                                           | A and B flat; s, U, V, R, S decided        |
-| Prog.firstIn_iff, nextIn_iff, stackCons                                  | Decided R                                  |
-| Prog.nextInLink                                                          | Decided R, Decided s                       |
-| Prog.lamEstLex                                                           | c, P, Q, R decided                         |
-| Prog.lamEstConj                                                          | g, P, Q, Q' decided                        |
-| InitialAlgebra.greedy_context, Prog.greedySnocContext, greedyConsContext | Decided C (rel's P), Decided (Λ H ≫ est R) |
-| Prelude.iasc_count, Prog.gradeAscCol                                     | Decided (dom c)                            |
-| Paragraph.paraDom                                                        | Decided (dom ok)                           |
-| Lang.orderedDef_iff, orderedCata (AopA6_6b_SortConcrete)                 | Decided Q                                  |
-| Lang.partySet_sem, forest_inv, forest_ofSet and the under_* laws         | Decided B                                  |
+| names                                                                                    | ours adds                                                                      |
+|------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------|
+| Rel.mu_le, Rel.le_nu                                                                     | Decided Y                                                                      |
+| Rel.mu_fix, Rel.nu_fix                                                                   | Decided (φ (mu φ)), Decided (φ (nu φ))                                         |
+| Rel.compKstarEqMu                                                                        | Decided (S ≫ R∗)                                                               |
+| Rel.kstarCompLe, Rel.compKstarLe                                                         | Decided S                                                                      |
+| Rel.muLeKstarComp, Rel.starLinear                                                        | Decided (R∗ ≫ S)                                                               |
+| Rel.mu_rolling                                                                           | Decided (φ (μY : ψ(φ Y))), Decided (ψ (μX : φ(ψ X)))                           |
+| Rel.theta_zero_left                                                                      | Decided (S ≫ T∗)                                                               |
+| Rel.mu_keyOf, Rel.star_keyOf                                                             | Decided (mu (Ψ i)), Decided ((F i)∗), at each i                                |
+| Rel.mu_eq_sInf, Rel.nu_eq_sSup                                                           | the bound is over tests: greatest under the prefixed, least over the postfixed |
+| Prog.lamEst_iff, lamLongEntire, lamFlatEntire, lamBoundEntire                            | Decided R                                                                      |
+| Prog.lamSimpleEntire                                                                     | Decided (dom R)                                                                |
+| Lang.lamDen_of_flat (ours: lamFlatEntire)                                                | Decided S                                                                      |
+| PowerAllegory.Λ_comp_est, Prog.lamEstIff (ours: lamEst_iff_of)                           | a set of the images at the point                                               |
+| PowerAllegory.lam_sup_comp_est                                                           | dom (Λ (U ≫ R ⊔ S)) = 𝟙                                                        |
+| Prog.ranLdivSdiff                                                                        | Decided P                                                                      |
+| Prog.nuLdivFix                                                                           | A and B flat; s, U, V, R, S decided                                            |
+| Prog.firstIn_iff, nextIn_iff, stackCons                                                  | Decided R                                                                      |
+| Prog.nextInLink                                                                          | Decided R, Decided s                                                           |
+| Prog.lamEstLex                                                                           | c, P, Q, R decided                                                             |
+| Prog.lamEstConj                                                                          | g, P, Q, Q' decided                                                            |
+| Prog.greedySnocContext, greedyConsContext                                                | Decided C (rel's P), Decided (Λ H ≫ est R)                                     |
+| hyloInd, hyloLax, hyloFusion                                                             | the bound, or the fold of the bound, decided                                   |
+| InitialAlgebra.dynamic_programming, dynamic_programming_thin, greedy                     | Decided (lam H ≫ est Q), and lam H entire                                      |
+| InitialAlgebra.greedy_context                                                            | Decided (D \ (lam H ≫ est Q)), and lam H entire                                |
+| InitialAlgebra.lam_fold, thinning, thinning_est; lemma81, sortedAlg_fusion, thinningList | the transposes and images they take are entire                                 |
+| InitialAlgebra.ofWf                                                                      | the solutions of the fold's equation are given                                 |
+| Sorting.spec, spec_thinL_dup, spec_merge_dup, tau_le_dup_cat_thinL, dup_cat_le_merge     | every list has its set, and lam holds where the images are a set               |
+| Membership.map_comp_lam                                                                  | the transposes are entire; a set is given by its members                       |
+| Prelude.iasc_count, Prog.gradeAscCol                                                     | Decided (dom c)                                                                |
+| Paragraph.paraDom                                                                        | Decided (dom ok)                                                               |
+| Lang.orderedDef_iff, orderedCata (AopA6_6b_SortConcrete)                                 | Decided Q                                                                      |
+| Lang.partySet_sem, forest_inv, forest_ofSet and the under_* laws                         | Decided B                                                                      |
 
 ## Weaker in one hypothesis, stronger in another
 
-| name                        | ours adds                                           | ours does without              |
-|-----------------------------|-----------------------------------------------------|--------------------------------|
-| Lang.lamDen_total           | T decided at the point; the bound holds the members | equal keys give equal elements |
-| InitialAlgebra.thinning_est | dom (Λ (fold S)) = 𝟙                                | 𝟙 ≤ Q                          |
-| Lang.estUnion_den           | Decided T                                           | the premise hex                |
+| name              | ours adds                                           | ours does without              |
+|-------------------|-----------------------------------------------------|--------------------------------|
+| Lang.lamDen_total | T decided at the point; the bound holds the members | equal keys give equal elements |
+| Lang.estUnion_den | Decided T                                           | the premise hex                |
 
 ## Stronger
 
@@ -52,39 +64,37 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 
 ## Represented differently
 
-| names                                                 | rel                                | ours                                                     |
-|-------------------------------------------------------|------------------------------------|----------------------------------------------------------|
-| Rel.mu, Rel.nu                                        | meet and join over all relations   | over tested relations                                    |
-| InitialAlgebra                                        | α a function, the fold a `mu`      | a record with α, the fold and its laws as fields         |
-| Allegory pair, prod and their laws                    | from a tabulation                  | rpair, rprodMap at elements                              |
-| IsCoproduct, junc                                     | a universal property               | cases on the sum                                         |
-| Obj                                                   | atoms by bit width, with nulls     | long and f64, no null                                    |
-| Bag, bagify, bcons                                    | Mathlib's multiset                 | a sorted list, compared by how often each element occurs |
-| Lang.nat, zer, suc, foldN                             | ℕ                                  | the least fixed point of natF                            |
-| Lang.PF                                               | indexed                            | not indexed                                              |
-| Lang.listPlus, listParam                              | through the parameter functor      | direct                                                   |
-| Lang foldStep, foldrStep, foldDen_*, fold1Den*        | folds over Lean lists              | FoldsL, Folds, Folds1 by recursion, with their iff laws  |
-| Lang leqDen, ltDen, ordRelDen, inU and their iff laws | one denotation each                | leq, <, below                                            |
-| Lang.powerRel, pDen                                   | the power relator                  | mapP at elements                                         |
-| RemoveDup.Lt                                          | List.Lex on keys that end in a top | recursion, a proper prefix after                         |
-| RemoveDup before_*, cand_*, least_*                   | theorems with their hypotheses     | module parameters                                        |
-| Lang.ins_pw                                           | one theorem                        | split into ins, ins_pw, ins-in, ins-out                  |
-| Prelude.maxIff                                        | m = max and m ≠ null               | m = max                                                  |
-| Prog.lplusTypeFunctor, lamLplusDom                    | lplusRelator.map R                 | toList ≫ mapL R ≫ toNonEmpty                             |
-| Lang.bagify_perm, ListFix.transDen, Detab.hCorefl     | an equation or iff of relations    | the same at elements, or as ≤ 𝟙                          |
+| names                                                 | rel                                | ours                                                                               |
+|-------------------------------------------------------|------------------------------------|------------------------------------------------------------------------------------|
+| Rel.mu, Rel.nu                                        | meet and join over all relations   | over tested relations                                                              |
+| InitialAlgebra                                        | α a function, the fold a `mu`      | α a function, the fold a field with its laws; fold_eq_mu where the fold is decided |
+| Rel.graph_comp (ours: graph_comp_graph)               | graph f ≫ graph g                  | the same; our graph_comp reads graph f ≫ R at a point                              |
+| Allegory pair, prod and their laws                    | from a tabulation                  | rpair, rprodMap at elements                                                        |
+| IsCoproduct, junc                                     | a universal property               | cases on the sum                                                                   |
+| Obj                                                   | atoms by bit width, with nulls     | long and f64, no null                                                              |
+| Bag, bagify, bcons                                    | Mathlib's multiset                 | a sorted list, compared by how often each element occurs                           |
+| Lang.nat, zer, suc, foldN                             | ℕ                                  | the least fixed point of natF                                                      |
+| Lang.PF                                               | indexed                            | not indexed                                                                        |
+| Lang.listPlus, listParam                              | through the parameter functor      | direct                                                                             |
+| Lang foldStep, foldrStep, foldDen_*, fold1Den*        | folds over Lean lists              | FoldsL, Folds, Folds1 by recursion, with their iff laws                            |
+| Lang leqDen, ltDen, ordRelDen, inU and their iff laws | one denotation each                | leq, <, below                                                                      |
+| Lang.powerRel, pDen                                   | the power relator                  | mapP at elements                                                                   |
+| RemoveDup.Lt                                          | List.Lex on keys that end in a top | recursion, a proper prefix after                                                   |
+| RemoveDup before_*, cand_*, least_*                   | theorems with their hypotheses     | module parameters                                                                  |
+| Lang.ins_pw                                           | one theorem                        | split into ins, ins_pw, ins-in, ins-out                                            |
+| Prelude.maxIff                                        | m = max and m ≠ null               | m = max                                                                            |
+| Prog.lplusTypeFunctor, lamLplusDom                    | lplusRelator.map R                 | toList ≫ mapL R ≫ toNonEmpty                                                       |
+| Lang.bagify_perm, ListFix.transDen, Detab.hCorefl     | an equation or iff of relations    | the same at elements, or as ≤ 𝟙                                                    |
 
 ## Our counterpart states less: the general law is absent, its use is proved directly
 
-| names                                            | ours                                                                                              |
-|--------------------------------------------------|---------------------------------------------------------------------------------------------------|
-| Sorting, ListCp and their laws                   | no abstract structure; the prelude words sort, filter, merge, thinL and cpF, with laws where used |
-| Relator.cp                                       | cp at one functor, cpF at the sums used                                                           |
-| Relator.powerOf and its laws                     | mapP; pMemLax and lamLax at elements                                                              |
-| Rel.mu_eq_sInf, nu_eq_sSup                       | mu_prefixed, nu_postfixed                                                                         |
-| Prog.foldRP_fusion, foldRP_fmapFusion, foldRP_up | catRP_graph, their one use                                                                        |
-| Prog.gradeAsc                                    | iasc_count, at positions only                                                                     |
-| Membership.map_est_comp_est_le                   | estConcat, its one use, at lists of lists                                                         |
-| Prog and Prelude helpers of Domino               | the steps inside its proof, at elements                                                           |
+| names                                            | ours                                    |
+|--------------------------------------------------|-----------------------------------------|
+| Relator.powerOf and its laws                     | mapP; pMemLax and lamLax at elements    |
+| Rel.mu_eq_sInf, nu_eq_sSup                       | mu_prefixed, nu_postfixed               |
+| Prog.foldRP_fusion, foldRP_fmapFusion, foldRP_up | catRP_graph, their one use              |
+| Prog.gradeAsc                                    | iasc_count, at positions only           |
+| Prog and Prelude helpers of Domino               | the steps inside its proof, at elements |
 
 ## Defects
 
