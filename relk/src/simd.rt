@@ -1,10 +1,11 @@
 //! crate/src/simd.rs: the forms without AVX-512 of its kernels, and `reduce` and `scan` with more than one row in a step.
 use core::simd::prelude::*;
-use crate::res::res_pack_scalar;
-use crate::scan::{op_word, reduce as reduce1, scan as scan1, Op};
+use core::slice::chunk_at_mut;
+use crate::old_scan::{op_word, reduce as reduce1, scan as scan1, Op};
+use crate::pod::Elt;
 use crate::unpack::res_unpack_scalar;
 
-ghost { from native.List use take };
+ghost { from native.List use drop, take };
 
 /// `out`'s running sum from `c` in place, `c - Σ` under `sub`, in the fold's order (backwards under `rev`).
 pub fn prefix_add(rev: bool, sub: bool, out: &mut [u64], c: u64)
@@ -70,43 +71,80 @@ pub fn res_vcmp(p: &[u8], w: u8, nb: usize, lo: u64, span: u64, inv: bool, out: 
     false
 }
 
-/// Writes the first ⌈nb*w/8⌉ bytes of `dst`, no more.
-pub fn res_pack(v: &[u64], w: u8, nb: usize, dst: &mut [u8])
-    requires width { 3 ≤ w }
+/// `v` less `base` (wrapping) at `w` bits each into the first ⌈nb*w/8⌉ bytes of `dst`, no more. The crate stores a vector of
+/// eight, from words; its `res_pack` is this at base 0. Here several fields are joined in a word before each store.
+pub fn res_pack_less<T: Elt>(v: &[T], base: u64, w: u8, nb: usize, dst: &mut [u8])
     requires narrow { w < 64 }
-    requires four { w ≢ 4 }
-    requires eight { w ≢ 8 }
-    requires sixteen { w ≢ 16 }
-    requires thirtytwo { w ≢ 32 }
     requires rows { nb ≤ length v.now }
     requires small { nb ≤ 4294967296 }
     requires room { (nb * w + 7) / 8 ≤ length dst.old }
-    ensures { specs.Holds (nb * w) (specs.digits w (specs.low w (specs.less 0 (take nb v.now)))) dst.old dst.new }
+    ensures { specs.Residuals w base 1 (specs.words T-Elt.int_of (take nb v.now)) dst.old dst.new }
 {
-    res_pack_less(v, 0, w, nb, dst)
+    let w = w as u32;
+    let mut h = Held { held: 0, count: 0, at: 0 };
+    let mut i = 0;
+    if w <= 16 {
+        while i + 4 <= nb {
+            let r = field(v, i, base, w)
+                | field(v, i + 1, base, w) << w
+                | field(v, i + 2, base, w) << (2 * w)
+                | field(v, i + 3, base, w) << (3 * w);
+            h = put(dst, h, r, 4 * w);
+            i += 4;
+        }
+    } else if w <= 32 {
+        while i + 2 <= nb {
+            h = put(dst, h, field(v, i, base, w) | field(v, i + 1, base, w) << w, 2 * w);
+            i += 2;
+        }
+    }
+    while i < nb {
+        h = put(dst, h, field(v, i, base, w), w);
+        i += 1;
+    }
+    let more = (h.count as usize + 7) >> 3;
+    dst[h.at..h.at + more].copy_from_slice(&h.held.to_le_bytes()[..more]);
 }
 
-/// `res_pack` of `v` less `base` (wrapping).
-pub fn res_pack_less(v: &[u64], base: u64, w: u8, nb: usize, dst: &mut [u8])
-    requires width { 3 ≤ w }
-    requires narrow { w < 64 }
-    requires four { w ≢ 4 }
-    requires eight { w ≢ 8 }
-    requires sixteen { w ≢ 16 }
-    requires thirtytwo { w ≢ 32 }
-    requires rows { nb ≤ length v.now }
-    requires small { nb ≤ 4294967296 }
-    requires room { (nb * w + 7) / 8 ≤ length dst.old }
-    ensures { specs.Holds (nb * w) (specs.digits w (specs.low w (specs.less base (take nb v.now)))) dst.old dst.new }
+/// The low `w` bits of `v[i]` less `base`.
+#[inline(always)]
+fn field<T: Elt>(v: &[T], i: usize, base: u64, w: u32) -> u64
+    requires row { i < length v.now }
+    requires width { w < 64 }
+    ensures { result ≡ specs.fieldOf w base 1 (specs.words T-Elt.int_of v.now) i }
 {
-    if base == 0 {
-        return res_pack_scalar(v, w, nb, dst);
+    v[i].i().cast_unsigned().wrapping_sub(base) & ((1u64 << w) - 1)
+}
+
+/// Bits on their way to `dst`: the low `count` of `held`, below 64, belong at byte `at`.
+#[derive(Clone, Copy)]
+pub struct Held {
+    pub held: u64,
+    pub count: u32,
+    pub at: usize,
+}
+
+/// Puts the `w` bits of `r` after those before.
+#[inline(always)]
+pub fn put(dst: &mut [u8], h: Held, r: u64, w: u32) -> Held
+    requires held { h.held < 2 ^ h.count }
+    requires count { h.count < 64 }
+    requires width { w ≤ 64 }
+    requires r { r < 2 ^ w }
+    requires aligned { h.at % 8 ≡ 0 }
+    requires room { 64 ≤ h.count + w → h.at + 8 ≤ length dst.old }
+    ensures sum { specs.written dst.new result.at result.held ≡ specs.written dst.old h.at h.held + 2 ^ (8 * h.at + h.count) * r }
+    ensures place { 8 * result.at + result.count ≡ 8 * h.at + h.count + w }
+    ensures next { (result.at % 8 ≡ 0) × (result.held < 2 ^ result.count) × (result.count < 64) × (length dst.new ≡ length dst.old) }
+    ensures kept { drop result.at dst.new ≡ drop result.at dst.old }
+{
+    let held = h.held | r << h.count;
+    let count = h.count + w;
+    if count < 64 {
+        return Held { held, count, at: h.at };
     }
-    let mut r = Vec::with_capacity(nb);
-    for i in 0..nb {
-        r.push(v[i].wrapping_sub(base));
-    }
-    res_pack_scalar(&r, w, nb, dst)
+    *chunk_at_mut(dst, h.at) = held.to_le_bytes();
+    Held { held: r >> 1 >> (63 - h.count), count: count - 64, at: h.at + 8 }
 }
 
 /// `op_word` in each lane.

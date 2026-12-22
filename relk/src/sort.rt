@@ -7,8 +7,8 @@ use crate::ids::lane;
 use crate::kwin::{self, keys_blk};
 use crate::pod::{self, Elt, NoRoom, Scr};
 use crate::DEFAULT_LG;
-use crate::old_enc::less;
-use crate::pool::{run_map, Fill, COST_ARITH};
+use std::thread;
+use crate::pool::{self, map_at, run_map, Fill, Starts, COST_ARITH};
 ghost { from Prim.Native.Nat use suc, ◌/◌, ◌%◌ };
 ghost { from native.List use drop, get_or, length };
 ghost { from RattleIntegers.Integer use pos };
@@ -18,237 +18,12 @@ ghost { from std.List use map };
 
 /// The `d` bits of `w` from `s`.
 #[inline(always)]
-fn digit(w: u64, s: u32, d: u32) -> usize
+pub fn digit(w: u64, s: u32, d: u32) -> usize
     requires inside { s < 64 }
     requires small { d ≤ 16 }
     ensures { result ≡ w / 2 ^ s % 2 ^ d }
 {
     (w >> s & (1 << d) - 1) as usize
-}
-
-/// How many words have each digit.
-fn old_count(src: &[u64], c: &mut [usize], s: u32, d: u32)
-    requires inside { s < 64 }
-    requires small { d ≤ 16 }
-    requires table { length c.old ≡ 2 ^ d }
-    requires zeros { (v : ℕ) → get_or c.old v 0 ≡ 0 }
-    ensures table { length c.new ≡ 2 ^ d }
-    ensures counts { (v : ℕ) → v < 2 ^ d → get_or c.new v 0 ≡ specs.cnt (specs.digit-of src.now s d) v (length src.now) }
-{
-    let mut i = 0;
-    while i < src.len() {
-        c[digit(src[i], s, d)] += 1;
-        i += 1;
-    }
-}
-
-/// Each count becomes the sum of those before it.
-fn old_starts(c: &mut [usize])
-    requires { 2 * specs.before c.old (length c.old) < 2 ^ 64 }
-    ensures table { length c.new ≡ length c.old }
-    ensures sums { (v : ℕ) → v < length c.old → get_or c.new v 0 ≡ specs.before c.old v }
-{
-    let mut at = 0;
-    let mut v = 0;
-    while v < c.len() {
-        let count = c[v];
-        c[v] = at;
-        at += count;
-        v += 1;
-    }
-}
-
-/// Each word to the next place of its digit.
-fn old_deal(src: &[u64], dst: &mut [u64], c: &mut [usize], s: u32, d: u32)
-    requires rows { length dst.old ≡ length src.now }
-    requires inside { s < 64 }
-    requires small { d ≤ 16 }
-    requires table { length c.old ≡ 2 ^ d }
-    requires starts { (v : ℕ) → v < 2 ^ d → get_or c.old v 0 ≡ specs.start (specs.digit-of src.now s d) (length src.now) v }
-    ensures same { length dst.new ≡ length src.now }
-    ensures dealt { (j : ℕ) → j < length src.now → get_or dst.new (specs.place (specs.digit-of src.now s d) (length src.now) j) 0 ≡ get_or src.now j 0 }
-{
-    let mut k = 0;
-    while k < src.len() {
-        let w = src[k];
-        let v = digit(w, s, d);
-        let to = c[v];
-        dst[to] = w;
-        c[v] = to + 1;
-        k += 1;
-    }
-}
-
-/// The words of `src` into `dst` by their digit, equal digits in `src`'s order.
-#[inline(never)]
-pub fn pass(src: &[u64], dst: &mut [u64], s: u32, d: u32)
-    requires rows { length dst.old ≡ length src.now }
-    requires inside { s < 64 }
-    requires small { d ≤ 16 }
-    ensures same { length dst.new ≡ length src.now }
-    ensures stable {
-        (from : ℕ → ℕ) × specs.Stable (specs.digit-of src.now s d) (length src.now) from
-          × ((p : ℕ) → p < length src.now → get_or dst.new p 0 ≡ get_or src.now (from p) 0)
-    }
-{
-    let mut table = vec![0; 1 << d];
-    let c = table.as_mut_slice();
-    old_count(src, c, s, d);
-    old_starts(c);
-    old_deal(src, dst, c, s, d);
-}
-
-/// Words that ascend below bit `from` and are below `2 ^ to`, in ascending order, by digits of `d` bits.
-pub fn sort_words(words: Vec<u64>, from: u32, to: u32, d: u32) -> Vec<u64>
-    requires bits { to ≤ 64 }
-    requires digit { (0 < d) × (d ≤ 16) }
-    requires low { (i j : ℕ) → i < j → j < length words → get_or words i 0 % 2 ^ from < get_or words j 0 % 2 ^ from }
-    requires high { (i : ℕ) → i < length words → get_or words i 0 < 2 ^ to }
-    ensures same { length result ≡ length words }
-    ensures rows {
-        (at : ℕ → ℕ) × ((p : ℕ) → p < length words →
-          (at p < length words) × (get_or result p 0 ≡ get_or words (at p) 0))
-    }
-    ensures ascending { (p q : ℕ) → p < q → q < length words → get_or result p 0 < get_or result q 0 }
-{
-    let mut a = words;
-    let mut t = vec![0; a.len()];
-    let mut s = from;
-    while s < to {
-        let e = (to - s).min(d);
-        pass(&a, &mut t, s, e);
-        core::mem::swap(&mut a, &mut t);
-        s += e;
-    }
-    a
-}
-
-/// The fewest passes of at most 16 bits, equally wide; short columns take bytes, whose table is no longer than they are.
-fn wide(bits: u32, n: usize) -> u32
-    requires { 0 < bits }
-    ensures { (0 < result) × (result ≤ 16) }
-{
-    if n < 65536 { 8 } else { bits.div_ceil(bits.div_ceil(16)) }
-}
-
-/// Every row in its own place.
-fn ids(out: &mut [usize])
-    ensures same { length out.new ≡ length out.old }
-    ensures rows { (p : ℕ) → p < length out.old → get_or out.new p 0 ≡ p }
-{
-    let mut i = 0;
-    while i < out.len() {
-        out[i] = i;
-        i += 1;
-    }
-}
-
-/// Whether no key is below the one before it.
-fn ordered(xs: &[i64]) -> bool
-    ensures { result ≡ true → specs.Ascending xs.now }
-{
-    let mut j = 1;
-    while j < xs.len() {
-        if xs[j] < xs[j - 1] {
-            return false;
-        }
-        j += 1;
-    }
-    true
-}
-
-/// The least and the greatest key.
-pub fn bounds(xs: &[i64]) -> (i64, i64)
-    requires { 0 < length xs.now }
-    ensures { (i : ℕ) → i < length xs.now → (result.0 ≤ℤ get_or xs.now i (pos 0)) × (get_or xs.now i (pos 0) ≤ℤ result.1) }
-{
-    let (mut mn, mut mx) = (xs[0], xs[0]);
-    let mut l = 1;
-    while l < xs.len() {
-        mn = mn.min(xs[l]);
-        mx = mx.max(xs[l]);
-        l += 1;
-    }
-    (mn, mx)
-}
-
-/// For each place of `order`, its row's key over `mn` from bit `done` up, above the place in `ixb` bits.
-fn words_of(xs: &[i64], order: &[usize], mn: i64, done: u32, ixb: u32) -> Vec<u64>
-    requires inside { (p : ℕ) → p < length order.now → get_or order.now p 0 < length xs.now }
-    requires least { (i : ℕ) → i < length xs.now → mn ≤ℤ get_or xs.now i (pos 0) }
-    requires shifts { (done < 64) × (ixb < 64) }
-    requires fits { length order.now ≤ 2 ^ ixb }
-    ensures same { length result ≡ length order.now }
-    ensures words {
-        (p : ℕ) → p < length order.now
-          → get_or result p 0 ≡ specs.key-of mn xs.now (get_or order.now p 0) / 2 ^ done * 2 ^ ixb % 2 ^ 64 + p
-    }
-{
-    let mut words = Vec::with_capacity(order.len());
-    let mut k = 0;
-    while k < order.len() {
-        words.push(less(xs[order[k]], mn) >> done << ixb | k as u64);
-        k += 1;
-    }
-    words
-}
-
-/// The rows of `old` at the places that the words hold in their low `ixb` bits.
-fn pick(sorted: &[u64], old: &[usize], out: &mut [usize], ixb: u32)
-    requires shift { ixb < 64 }
-    requires same { length out.old ≡ length sorted.now }
-    requires inside { (p : ℕ) → p < length sorted.now → get_or sorted.now p 0 % 2 ^ ixb < length old.now }
-    ensures same { length out.new ≡ length out.old }
-    ensures picked { (p : ℕ) → p < length out.old → get_or out.new p 0 ≡ get_or old.now (get_or sorted.now p 0 % 2 ^ ixb) 0 }
-{
-    let mut r = 0;
-    while r < out.len() {
-        out[r] = old[(sorted[r] & (1 << ixb) - 1) as usize];
-        r += 1;
-    }
-}
-
-/// Rows in order of their keys' low `done` bits to the order of the low `done + part`.
-fn step(xs: &[i64], out: &mut [usize], mn: i64, done: u32, part: u32, ixb: u32)
-    requires rows { length out.old ≡ length xs.now }
-    requires least { (i : ℕ) → i < length xs.now → mn ≤ℤ get_or xs.now i (pos 0) }
-    requires shifts { (done < 64) × (ixb < 64) }
-    requires fits { length xs.now ≤ 2 ^ ixb }
-    requires width { (0 < part) × (ixb + part ≤ 64) }
-    requires whole { (ixb + part ≡ 64) ⊎ ((i : ℕ) → i < length xs.now → specs.key-of mn xs.now i < 2 ^ (done + part)) }
-    requires order { specs.Ordered mn xs.now out.old done }
-    ensures same { length out.new ≡ length xs.now }
-    ensures next { specs.Ordered mn xs.now out.new (done + part) }
-{
-    let words = words_of(xs, out, mn, done, ixb);
-    let sorted = sort_words(words, ixb, ixb + part, wide(part, xs.len()));
-    let old = out.to_vec();
-    pick(&sorted, &old, out, ixb);
-}
-
-/// The rows of `xs` in ascending order of their keys, equal keys in row order.
-pub fn grade(xs: &[i64], out: &mut [usize])
-    requires { length out.old ≡ length xs.now }
-    ensures same { length out.new ≡ length xs.now }
-    ensures grade { specs.Grade xs.now out.new }
-{
-    ids(out);
-    if ordered(xs) {
-        return;
-    }
-    if xs.len() == 0 {
-        return;
-    }
-    let (mn, mx) = bounds(xs);
-    let ixb = width_for((xs.len() - 1) as u64) as u32;
-    let bits = width_for(mx.abs_diff(mn)) as u32;
-    let mut done = 0;
-    while done < bits {
-        // A word holds this many bits of a key beside its row; a wider key takes a sort for each part, the lowest first.
-        let part = (bits - done).min(64 - ixb);
-        step(xs, out, mn, done, part, ixb);
-        done += part;
-    }
 }
 
 /// The least and greatest key in four independent accumulators, because one `lo`/`hi` pair makes the compare a
@@ -434,6 +209,42 @@ fn dist<const DESC: bool>(k: u64, base: u64) -> u64
     ensures { result ≡ specs.dist DESC base k }
 {
     if DESC { base.wrapping_sub(k) } else { k.wrapping_sub(base) }
+}
+
+/// How many chunks a grade's counting passes cut its `n` rows into, whole blocks of `bl`: one a thread where the pool would
+/// split a pass over them, each at least four times the `nb` counters it carries. Every pass is stable, so the grade does not
+/// depend on it, only the time does.
+fn chunks(threads: u32, n: usize, bl: usize, nb: usize) -> usize
+    requires { (0 < bl) × (0 < nb) × (nb ≤ 65536) }
+    ensures { (1 ≤ result) × (result < 2 ^ 32) }
+{
+    let w = if pool::worth(threads, n, COST_ARITH, 8) { threads as usize } else { 1 };
+    w.min(n / (4 * nb)).min(n.div_ceil(bl)).max(1)
+}
+
+/// The blocks of chunk `k` of `ch` of `s`.
+fn part(s: &Ksrc, ch: usize, k: usize) -> (usize, usize)
+    requires { (k < ch) × (ch < 2 ^ 32) }
+    ensures low { result.0 ≡ specs.part-at s.now ch k }
+    ensures high { result.1 ≡ specs.part-at s.now ch (suc k) }
+{
+    pool::cut(s.grid().nblk(), ch as u32, k as u32)
+}
+
+/// Each chunk's first row, then the number of rows.
+fn firsts(s: &Ksrc, ch: usize) -> Result<Vec<usize>, NoRoom>
+    requires { ch < 2 ^ 32 }
+    ensures {
+        (f : List ℕ) → result ≡ Ok f → (length f ≡ ch + 1) × ((k : ℕ) → k ≤ ch → get_or f k 0 ≡ specs.chunk-row s.now ch k)
+    }
+{
+    let mut first = pod::zeros::<usize>("asc", "a grade's chunks", ch + 1)?;
+    let f = first.as_mut_slice();
+    for k in 0..ch {
+        let (_, hi) = part(s, ch, k);
+        f[k + 1] = hi.saturating_mul(s.grid().blk()).min(s.n);
+    }
+    Ok(first)
 }
 
 /// The slot a counter holds, which it then moves past.
@@ -709,6 +520,336 @@ fn deal_src<T: Elt, U: Drop, M: Make<U>, const DESC: bool>(
     }
 }
 
+/// The counters of each chunk, `2 ^ d` a chunk, each chunk's own keys counted.
+#[derive(Drop)]
+struct Tally<'a, 'b, const DESC: bool> {
+    s: &'b Ksrc<'a>,
+    ch: usize,
+    base: u64,
+    sh: u32,
+    d: u32,
+}
+
+impl<const DESC: bool> Fill<usize> for Tally<'_, '_, DESC> {
+    ghost len = { λ it. it.ch * 2 ^ it.d };
+    ghost units = { λ it. it.ch };
+    ghost start = { λ it k. k * 2 ^ it.d };
+    ghost ready = { λ it. specs.HasKeys it.s.now × (it.ch < 2 ^ 32) × (it.sh < 64) × (it.d ≤ 16) × (it.s.now.n < 2 ^ 63) };
+    ghost done = {
+        λ it i x.
+          x ≡ specs.tall (specs.src-dig DESC it.base it.sh it.d it.s.now) (specs.chunk-row it.s.now it.ch) (i / 2 ^ it.d) (i % 2 ^ it.d)
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [usize]) {
+        let len = 1 << self.d;
+        for k in lo..hi {
+            let at = (k - lo) * len;
+            let c = &mut out[at..at + len];
+            c.fill(0);
+            let (a, b) = part(self.s, self.ch, k);
+            tally_src::<usize, DESC>(self.s, a, b, self.base, self.sh, self.d, c);
+        }
+    }
+}
+
+/// Each chunk's keys counted at their digit, the chunks across the pool.
+fn tally_chunks<const DESC: bool>(threads: u32, s: &Ksrc, ch: usize, base: u64, sh: u32, d: u32) -> Result<Vec<usize>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires fits { s.now.n < 2 ^ 63 }
+    ensures {
+        (c : List ℕ) → result ≡ Ok c → specs.Tallied (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) ch (2 ^ d) c
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let len = 1 << d;
+    let mut cnt = pod::zeros::<usize>("asc", "a grade's chunk counts", ch * len)?;
+    run_map(threads, &mut cnt, ch, len, COST_ARITH, (s.n / ch).wrapping_mul(8), &Tally::<DESC> { s, ch, base, sh, d });
+    Ok(cnt)
+}
+
+/// Units that start where a table says.
+#[derive(Drop)]
+struct Offsets<'a> {
+    at: &'a [usize],
+}
+
+impl Starts for Offsets<'_> {
+    ghost start = { λ it k. get_or it.at.now k 0 };
+
+    fn at(&self, k: usize) -> usize {
+        if k < self.at.len() { self.at[k] } else { 0 }
+    }
+}
+
+/// The place of each row in the order by digit, a chunk a unit: chunk `k`'s slots are at `k << d`.
+#[derive(Drop)]
+struct Ranks<'a, 'b, const DESC: bool> {
+    s: &'b Ksrc<'a>,
+    first: &'b [usize],
+    slots: &'b [usize],
+    ch: usize,
+    nb: usize,
+    base: u64,
+    d: u32,
+}
+
+impl<const DESC: bool> Fill<i64> for Ranks<'_, '_, DESC> {
+    ghost len = { λ it. it.s.now.n };
+    ghost units = { λ it. it.ch };
+    ghost start = { λ it k. get_or it.first.now k 0 };
+    ghost ready = {
+        λ it.
+          let dv = specs.src-dig DESC it.base 0 it.d it.s.now in
+          specs.HasKeys it.s.now × (it.ch < 2 ^ 32) × (it.d ≤ 16) × (it.s.now.n < 2 ^ 63) × (it.nb ≤ 2 ^ it.d)
+            × (length it.first.now ≡ it.ch + 1) × ((k : ℕ) → k ≤ it.ch → get_or it.first.now k 0 ≡ specs.chunk-row it.s.now it.ch k)
+            × ((i : ℕ) → i < it.s.now.n → dv i < it.nb)
+            × specs.SlotTable dv (specs.chunk-row it.s.now it.ch) it.s.now.n it.ch (2 ^ it.d) it.nb it.slots.now
+    };
+    ghost done = { λ it i x. x ≡ pos (specs.place (specs.src-dig DESC it.base 0 it.d it.s.now) it.s.now.n i) };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [i64]) {
+        let len = 1 << self.d;
+        let mut st = Scr::<usize>::new();
+        let h = st.uninit(len);
+        for k in lo..hi {
+            h.copy_from_slice(&self.slots[k * len..k * len + len]);
+            let (a, b) = part(self.s, self.ch, k);
+            let (o, at, to) = (self.first[lo], self.first[k], self.first[k + 1]);
+            rank_src::<usize, DESC>(self.s, a, b, at, self.base, 0, self.d, h, &mut out[at - o..to - o]);
+        }
+    }
+}
+
+/// Each row's place in the order by digit, the chunks across the pool.
+fn rank_chunks<const DESC: bool>(
+    threads: u32,
+    s: &Ksrc,
+    ch: usize,
+    nb: usize,
+    base: u64,
+    d: u32,
+    slots: &[usize],
+    out: &mut [i64],
+) -> Result<(), NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires small { d ≤ 16 }
+    requires fits { s.now.n < 2 ^ 63 }
+    requires table { nb ≤ 2 ^ d }
+    requires inside { (i : ℕ) → i < s.now.n → specs.src-dig DESC base 0 d s.now i < nb }
+    requires slots { specs.SlotTable (specs.src-dig DESC base 0 d s.now) (specs.chunk-row s.now ch) s.now.n ch (2 ^ d) nb slots.now }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures ranked {
+        (e : _) → result ≡ Ok e
+          → (j : ℕ) → j < s.now.n → get_or out.new j (pos 0) ≡ pos (specs.place (specs.src-dig DESC base 0 d s.now) s.now.n j)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let first = firsts(s, ch)?;
+    let each = Ranks::<DESC> { s, first: &first, slots, ch, nb, base, d };
+    map_at(threads, out, ch, &Offsets { at: &first }, COST_ARITH, (s.n / ch).wrapping_mul(8), &each);
+    Ok(())
+}
+
+/// Chunk `k`'s own part of each digit's rows in `dst`: a digit's rows are together, the chunks' in turn. Rust shares `dst`
+/// among the chunks and names each its slots by `starts`; here each holds its slots and no other's.
+fn pieces<'a, U>(cnt: &[usize], ch: usize, len: usize, nb: usize, dst: &'a mut [U]) -> Result<Vec<Vec<&'a mut [U]>>, NoRoom>
+    requires table { (length cnt.now ≡ ch * len) × (nb ≤ len) }
+    requires all { specs.lead (specs.tally-at cnt.now len) ch nb ≡ length dst.old }
+    ensures shape {
+        (rows : _) → result ≡ Ok rows
+          → (length rows ≡ ch) × ((k : ℕ) → k < ch → specs.Roomed (specs.tally-at cnt.now len k) nb (specs.lot rows k))
+    }
+    ensures joined {
+        (rows : _) → result ≡ Ok rows → dst.new ≡ specs.joined (λ v. specs.joined (λ k. specs.will (specs.lot rows k) v) ch) nb
+    }
+{
+    let mut rows = pod::room::<Vec<&'a mut [U]>>("asc", "a grade's chunks", ch)?;
+    for _k in 0..ch {
+        rows.push(pod::room::<&'a mut [U]>("asc", "a chunk's digits", nb)?);
+    }
+    let mut rest = dst;
+    for v in 0..nb {
+        for k in 0..ch {
+            let (a, b) = rest.split_at_mut(cnt[k * len + v]);
+            rows[k].push(a);
+            rest = b;
+        }
+    }
+    Ok(rows)
+}
+
+/// Chunk `k`'s rows in order, each written at the front of what is left of its digit's part.
+fn deal_piece<'a, U: Drop, M: Make<U>, const DESC: bool>(
+    s: &Ksrc,
+    ch: usize,
+    k: usize,
+    base: u64,
+    sh: u32,
+    d: u32,
+    m: &M,
+    mut to: Vec<&'a mut [U]>,
+)
+    requires readable { specs.HasKeys s.now }
+    requires chunk { (k < ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    requires digits { (i : ℕ) → i < s.now.n → specs.src-dig DESC base sh d s.now i < length to }
+    requires room { specs.Roomed (specs.tall (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) k) (length to) to }
+    ensures took {
+        specs.Took (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) k (λ i. M-Make.made m.now i (specs.key-at s.now i)) to
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+          ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+    }
+{
+    let (lo, hi) = part(s, ch, k);
+    let mut st = Scr::<u64>::new();
+    let kb = st.uninit(s.grid().blk());
+    for b in lo..hi {
+        let (at, ks) = ksrc_part(s, b, kb);
+        for i in 0..ks.len() {
+            let v = digit(dist::<DESC>(ks[i], base), sh, d);
+            let (x, rest) = core::mem::take(&mut to[v]).split_at_mut(1);
+            x[0] = m.make(at + i, ks[i]);
+            to[v] = rest;
+        }
+    }
+}
+
+/// The first `k` chunks, whose borrows `rows` holds, each dealt on a thread of its own.
+fn deal_from<'a, U: Drop + Send, M: Make<U> + Sync, const DESC: bool>(
+    s: &Ksrc,
+    ch: usize,
+    k: usize,
+    nb: usize,
+    base: u64,
+    sh: u32,
+    d: u32,
+    m: &M,
+    mut rows: Vec<Vec<&'a mut [U]>>,
+)
+    requires readable { specs.HasKeys s.now }
+    requires chunks { (length rows ≡ k) × (k ≤ ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    requires digits { (i : ℕ) → i < s.now.n → specs.src-dig DESC base sh d s.now i < nb }
+    requires room {
+        (j : ℕ) → j < k
+          → specs.Roomed (specs.tall (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) j) nb (specs.lot rows j)
+    }
+    ensures took {
+        (j : ℕ) → j < k
+          → specs.Took (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) j (λ i. M-Make.made m.now i (specs.key-at s.now i))
+            (specs.lot rows j)
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → U-Drop.drop-total_if call x)
+          × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+          ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+    }
+{
+    let Some(to) = rows.pop() else {
+        return;
+    };
+    let k = k - 1;
+    if k == 0 {
+        return deal_piece::<U, M, DESC>(s, ch, k, base, sh, d, m, to);
+    }
+    thread::join(
+        move ||
+            requires readable { specs.HasKeys s.now }
+            requires chunk { (k < ch) × (ch < 2 ^ 32) }
+            requires inside { sh < 64 }
+            requires small { d ≤ 16 }
+            requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+            requires digits { (i : ℕ) → i < s.now.n → specs.src-dig DESC base sh d s.now i < length to }
+            requires room { specs.Roomed (specs.tall (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) k) (length to) to }
+            ensures {
+                specs.Took (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) k (λ i. M-Make.made m.now i (specs.key-at s.now i)) to
+            }
+            panics_only_if {
+                ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+                  ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+            }
+        { deal_piece::<U, M, DESC>(s, ch, k, base, sh, d, m, to) },
+        move ||
+            requires readable { specs.HasKeys s.now }
+            requires chunks { (length rows ≡ k) × (k ≤ ch) × (ch < 2 ^ 32) }
+            requires inside { sh < 64 }
+            requires small { d ≤ 16 }
+            requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+            requires digits { (i : ℕ) → i < s.now.n → specs.src-dig DESC base sh d s.now i < nb }
+            requires room {
+                (j : ℕ) → j < k
+                  → specs.Roomed (specs.tall (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) j) nb (specs.lot rows j)
+            }
+            ensures {
+                (j : ℕ) → j < k
+                  → specs.Took (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) j
+                    (λ i. M-Make.made m.now i (specs.key-at s.now i)) (specs.lot rows j)
+            }
+            total_if {
+                (2 < this-call.lock_limit) × ((call : _) (x : _) → U-Drop.drop-total_if call x)
+                  × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
+            }
+            panics_only_if {
+                ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+                  ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+            }
+        { deal_from::<U, M, DESC>(s, ch, k, nb, base, sh, d, m, rows) },
+    );
+}
+
+/// `pass_src` by chunks: `cnt` is `tally_chunks`' answer, and each chunk has its own part of `dst`.
+fn deal_chunks<U: Drop + Send, M: Make<U> + Sync, const DESC: bool>(
+    s: &Ksrc,
+    ch: usize,
+    nb: usize,
+    base: u64,
+    sh: u32,
+    d: u32,
+    cnt: &[usize],
+    m: &M,
+    dst: &mut [U],
+) -> Result<(), NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { nb ≤ 2 ^ d }
+    requires digits { (i : ℕ) → i < s.now.n → specs.src-dig DESC base sh d s.now i < nb }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    requires counts { specs.Tallied (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) ch (2 ^ d) cnt.now }
+    requires same { length dst.old ≡ s.now.n }
+    ensures dealt {
+        (e : _) → result ≡ Ok e
+          → (o : U) → specs.Slotted o (specs.src-dig DESC base sh d s.now) s.now.n (λ i. M-Make.made m.now i (specs.key-at s.now i)) dst.new s.now.n
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → U-Drop.drop-total_if call x)
+          × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+          ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+    }
+{
+    let rows = pieces::<U>(cnt, ch, 1 << d, nb, dst)?;
+    deal_from::<U, M, DESC>(s, ch, ch, nb, base, sh, d, m, rows);
+    Ok(())
+}
+
 /// A grade's answer: at each place, its row.
 #[derive(Drop)]
 struct Row {}
@@ -731,84 +872,286 @@ fn table<C: Elt>(len: usize) -> Result<Vec<C>, NoRoom>
     pod::vec_of("asc", "a counting sort's buckets", len, C::wrap(0))
 }
 
-/// The words of `a` in order, each written at the slot of its digit, whose counters `h` hold each digit's first slot.
+/// A pass over `ch` chunks: their counts of the digit, then each chunk's rows into its own part of `dst`.
+fn pass_chunks<U: Drop + Send, M: Make<U> + Sync, const DESC: bool>(threads: u32, s: &Ksrc, ch: usize, base: u64, sh: u32, d: u32, m: &M, dst: &mut [U]) -> Result<(), NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires same { length dst.old ≡ s.now.n }
+    requires fits { s.now.n < 2 ^ 63 }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    ensures dealt {
+        (e : _) → result ≡ Ok e
+          → (o : U) → specs.Slotted o (specs.src-dig DESC base sh d s.now) s.now.n (λ i. M-Make.made m.now i (specs.key-at s.now i)) dst.new s.now.n
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → U-Drop.drop-total_if call x)
+          × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+          ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+    }
+{
+    let cnt = tally_chunks::<DESC>(threads, s, ch, base, sh, d)?;
+    deal_chunks::<U, M, DESC>(s, ch, 1 << d, base, sh, d, &cnt, m, dst)
+}
+
+/// The words of `a` in order, each written at the slot of its digit, whose counters `h` hold each digit's first slot; over `ch` chunks where that is more than one.
 #[inline(always)]
-fn pass_buf<T: Elt, U: Drop, M: Make<U>>(a: &[u64], sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U])
+fn pass_buf<T: Elt + Send + Sync, U: Drop + Send, M: Make<U> + Sync>(threads: u32, ch: usize, a: &[u64], sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U]) -> Result<(), NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
     requires inside { sh < 64 }
     requires small { d ≤ 16 }
     requires table { length h.old ≡ 2 ^ d }
     requires same { length dst.old ≡ length a.now }
-    requires fits { length a.now < 2 ^ (8 * T-Elt.W) }
+    requires fits { (length a.now < 2 ^ (8 * T-Elt.W)) × (length a.now < 2 ^ 63) }
     requires ready { (i : ℕ) → i < length a.now → M-Make.ready m.now i (get_or a.now i 0) }
     requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.digit-of a.now sh d) (length a.now) (2 ^ d) 0 }
     ensures table { length h.new ≡ 2 ^ d }
     ensures dealt {
-        (o : U) → specs.Dealt o (specs.digit-of a.now sh d) (length a.now) (λ i. M-Make.made m.now i (get_or a.now i 0)) dst.new (length a.now)
+        (e : _) → result ≡ Ok e
+          → (o : U) → specs.Slotted o (specs.digit-of a.now sh d) (length a.now) (λ i. M-Make.made m.now i (get_or a.now i 0)) dst.new (length a.now)
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+          × ((call : _) (x : _) → U-Drop.drop-total_if call x) × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
+          ⊎ ((call : _) × (x : _) × U-Drop.drop-allows call x panic) ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
     }
 {
+    if ch > 1 {
+        return pass_chunks::<U, M, false>(threads, &Ksrc { kind: key::SK_KEY, src: Held::Made(a), n: a.len() }, ch, 0, sh, d, m, dst);
+    }
     deal::<T, U, M, false>(a, 0, 0, sh, d, h, m, dst);
+    Ok(())
 }
 
 /// `pass_buf` over the keys of `s`, by the distance from `base`.
 #[inline(always)]
-fn pass_src<T: Elt, U: Drop, M: Make<U>, const DESC: bool>(s: &Ksrc, base: u64, sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U])
+fn pass_src<T: Elt + Send + Sync, U: Drop + Send, M: Make<U> + Sync, const DESC: bool>(threads: u32, ch: usize, s: &Ksrc, base: u64, sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U]) -> Result<(), NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
     requires readable { specs.HasKeys s.now }
     requires inside { sh < 64 }
     requires small { d ≤ 16 }
     requires table { length h.old ≡ 2 ^ d }
     requires same { length dst.old ≡ s.now.n }
-    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
     requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
     requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.src-dig DESC base sh d s.now) s.now.n (2 ^ d) 0 }
     ensures table { length h.new ≡ 2 ^ d }
     ensures dealt {
-        (o : U) → specs.Dealt o (specs.src-dig DESC base sh d s.now) s.now.n (λ i. M-Make.made m.now i (specs.key-at s.now i)) dst.new s.now.n
+        (e : _) → result ≡ Ok e
+          → (o : U) → specs.Slotted o (specs.src-dig DESC base sh d s.now) s.now.n (λ i. M-Make.made m.now i (specs.key-at s.now i)) dst.new s.now.n
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+          × ((call : _) (x : _) → U-Drop.drop-total_if call x) × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
+          ⊎ ((call : _) × (x : _) × U-Drop.drop-allows call x panic) ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
     }
 {
+    if ch > 1 {
+        return pass_chunks::<U, M, DESC>(threads, s, ch, base, sh, d, m, dst);
+    }
     deal_src::<T, U, M, DESC>(s, 0, s.grid().nblk(), base, sh, d, h, m, dst);
+    Ok(())
+}
+
+/// The row's entry in `ix`, as it is there.
+#[derive(Drop)]
+struct CellAt<'a, T> {
+    ix: &'a [T],
+}
+
+impl<'a, T: Elt> Make<T> for CellAt<'a, T> {
+    ghost ready = { λ m i _. i < length m.ix.now };
+    ghost made = { λ m i _. get_or m.ix.now i (T-Elt.elt 0) };
+
+    fn make(&self, i: usize, _x: u64) -> T {
+        self.ix[i]
+    }
+}
+
+/// A key's distance from `base`.
+#[derive(Drop)]
+struct Far<const DESC: bool> {
+    base: u64,
+}
+
+impl<const DESC: bool> Make<u64> for Far<DESC> {
+    ghost ready = { λ _ _ _. ⊤ };
+    ghost made = { λ m _ x. specs.dist DESC m.base x };
+
+    fn make(&self, _i: usize, x: u64) -> u64 {
+        dist::<DESC>(x, self.base)
+    }
+}
+
+/// `pass_chunks` of the distances and the rows beside them, `ix`.
+fn pass_two_chunks<T: Elt + Send + Sync, const DESC: bool>(threads: u32, s: &Ksrc, ch: usize, base: u64, sh: u32, d: u32, ix: &[T], w: &mut [u64], iw: &mut [T]) -> Result<(), NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires rows { length ix.now ≡ s.now.n }
+    requires same { (length w.old ≡ s.now.n) × (length iw.old ≡ s.now.n) }
+    requires fits { s.now.n < 2 ^ 63 }
+    ensures words {
+        (e : _) → result ≡ Ok e
+          → specs.Slotted 0 (specs.src-dig DESC base sh d s.now) s.now.n (λ i. specs.dist DESC base (specs.key-at s.now i)) w.new s.now.n
+    }
+    ensures rows {
+        (e : _) → result ≡ Ok e
+          → specs.Slotted 0 (specs.src-dig DESC base sh d s.now) s.now.n (λ i. get_or (map T-Elt.bits_of ix.now) i 0) (map T-Elt.bits_of iw.new) s.now.n
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
+    }
+{
+    let cnt = tally_chunks::<DESC>(threads, s, ch, base, sh, d)?;
+    deal_chunks::<u64, Far<DESC>, DESC>(s, ch, 1 << d, base, sh, d, &cnt, &Far { base }, w)?;
+    deal_chunks::<T, CellAt<T>, DESC>(s, ch, 1 << d, base, sh, d, &cnt, &CellAt { ix }, iw)
 }
 
 /// `pass_buf` of the words and the rows beside them, `ix`, at once.
 #[inline(always)]
-fn pass_two<T: Elt>(a: &[u64], ix: &[T], sh: u32, d: u32, h: &mut [T], w: &mut [u64], iw: &mut [T])
+fn pass_two<T: Elt + Send + Sync>(threads: u32, ch: usize, a: &[u64], ix: &[T], sh: u32, d: u32, h: &mut [T], w: &mut [u64], iw: &mut [T]) -> Result<(), NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
     requires inside { sh < 64 }
     requires small { d ≤ 16 }
     requires table { length h.old ≡ 2 ^ d }
     requires rows { length ix.now ≡ length a.now }
     requires same { (length w.old ≡ length a.now) × (length iw.old ≡ length a.now) }
-    requires fits { length a.now < 2 ^ (8 * T-Elt.W) }
+    requires fits { (length a.now < 2 ^ (8 * T-Elt.W)) × (length a.now < 2 ^ 63) }
     requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.digit-of a.now sh d) (length a.now) (2 ^ d) 0 }
     ensures table { length h.new ≡ 2 ^ d }
-    ensures words { specs.Dealt 0 (specs.digit-of a.now sh d) (length a.now) (λ i. get_or a.now i 0) w.new (length a.now) }
+    ensures words {
+        (e : _) → result ≡ Ok e → specs.Slotted 0 (specs.digit-of a.now sh d) (length a.now) (λ i. get_or a.now i 0) w.new (length a.now)
+    }
     ensures rows {
-        specs.Dealt 0 (specs.digit-of a.now sh d) (length a.now) (λ i. get_or (map T-Elt.bits_of ix.now) i 0) (map T-Elt.bits_of iw.new)
-          (length a.now)
+        (e : _) → result ≡ Ok e
+          → specs.Slotted 0 (specs.digit-of a.now sh d) (length a.now) (λ i. get_or (map T-Elt.bits_of ix.now) i 0) (map T-Elt.bits_of iw.new)
+              (length a.now)
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
     }
 {
+    if ch > 1 {
+        return pass_two_chunks::<T, false>(threads, &Ksrc { kind: key::SK_KEY, src: Held::Made(a), n: a.len() }, ch, 0, sh, d, ix, w, iw);
+    }
     for i in 0..a.len() {
         let v = a[i];
         let t = bump(&mut h[digit(v, sh, d)]);
         w[t] = v;
         iw[t] = ix[i];
     }
+    Ok(())
+}
+
+/// Each row's own number.
+#[derive(Drop)]
+struct Own {
+    n: usize,
+}
+
+impl<T: Elt> Fill<T> for Own {
+    ghost len = { λ it. it.n };
+    ghost units = { λ it. it.n };
+    ghost start = { λ _ k. k };
+    ghost ready = { λ it. it.n < 2 ^ (8 * T-Elt.W) };
+    ghost done = { λ _ i x. T-Elt.bits_of x ≡ i };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [T]) {
+        for i in 0..hi - lo {
+            out[i] = T::wrap((lo + i) as u64);
+        }
+    }
 }
 
 /// `pass_two` over the keys of `s`: their distances from `base`, and their rows.
 #[inline(always)]
-fn pass_two_src<T: Elt, const DESC: bool>(s: &Ksrc, base: u64, sh: u32, d: u32, h: &mut [T], w: &mut [u64], iw: &mut [T])
+fn pass_two_src<T: Elt + Send + Sync, const DESC: bool>(threads: u32, ch: usize, s: &Ksrc, base: u64, sh: u32, d: u32, h: &mut [T], w: &mut [u64], iw: &mut [T]) -> Result<(), NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
     requires readable { specs.HasKeys s.now }
     requires inside { sh < 64 }
     requires small { d ≤ 16 }
     requires table { length h.old ≡ 2 ^ d }
     requires same { (length w.old ≡ s.now.n) × (length iw.old ≡ s.now.n) }
-    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
     requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.src-dig DESC base sh d s.now) s.now.n (2 ^ d) 0 }
     ensures table { length h.new ≡ 2 ^ d }
     ensures words {
-        specs.Dealt 0 (specs.src-dig DESC base sh d s.now) s.now.n (λ i. specs.dist DESC base (specs.key-at s.now i)) w.new s.now.n
+        (e : _) → result ≡ Ok e
+          → specs.Slotted 0 (specs.src-dig DESC base sh d s.now) s.now.n (λ i. specs.dist DESC base (specs.key-at s.now i)) w.new s.now.n
     }
-    ensures rows { specs.Dealt 0 (specs.src-dig DESC base sh d s.now) s.now.n (λ i. i) (map T-Elt.bits_of iw.new) s.now.n }
+    ensures rows {
+        (e : _) → result ≡ Ok e → specs.Slotted 0 (specs.src-dig DESC base sh d s.now) s.now.n (λ i. i) (map T-Elt.bits_of iw.new) s.now.n
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
+    }
 {
+    if ch > 1 {
+        let mut id = pod::zeros::<T>("asc", "a radix sort's row numbers", s.n)?;
+        run_map(threads, &mut id, s.n, 1, COST_ARITH, 8, &Own { n: s.n });
+        return pass_two_chunks::<T, DESC>(threads, s, ch, base, sh, d, &id, w, iw);
+    }
     let mut st = Scr::<u64>::new();
     let kb = st.uninit(s.grid().blk());
     for b in 0..s.grid().nblk() {
@@ -820,13 +1163,15 @@ fn pass_two_src<T: Elt, const DESC: bool>(s: &Ksrc, base: u64, sh: u32, d: u32, 
             iw[t] = T::wrap((at + j) as u64);
         }
     }
+    Ok(())
 }
 
-/// Every digit's histogram in one read of the keys: digit `p`'s counters are `c[p << d ..][.. 1 << d]`. One loop per digit over
+/// Every digit's histogram in one read of the keys of blocks `lo .. hi`: digit `p`'s counters are `c[p << d ..][.. 1 << d]`. One loop per digit over
 /// a block that is in L1, not `np` updates an element.
 #[inline(always)]
-fn digits<T: Elt, const DESC: bool>(s: &Ksrc, base: u64, d: u32, np: usize, c: &mut [T])
+fn digits<T: Elt, const DESC: bool>(s: &Ksrc, lo: usize, hi: usize, base: u64, d: u32, np: usize, c: &mut [T])
     requires readable { specs.HasKeys s.now }
+    requires blocks { (lo ≤ hi) × (hi ≤ specs.blocks-in s.now) }
     requires small { (0 < d) × (d ≤ 16) × ((p : ℕ) → p < np → p * d < 64) }
     requires table { length c.old ≡ np * 2 ^ d }
     requires clear { (i : ℕ) → get_or (map T-Elt.bits_of c.old) i 0 ≡ 0 }
@@ -834,18 +1179,100 @@ fn digits<T: Elt, const DESC: bool>(s: &Ksrc, base: u64, d: u32, np: usize, c: &
     ensures same { length c.new ≡ length c.old }
     ensures counts {
         (p v : ℕ) → p < np → v < 2 ^ d
-          → specs.tally-at (map T-Elt.bits_of c.new) (2 ^ d) p v ≡ specs.cnt (specs.src-dig DESC base (p * d) d s.now) v s.now.n
+          → specs.tally-at (map T-Elt.bits_of c.new) (2 ^ d) p v
+            ≡ specs.cnt (λ i. specs.src-dig DESC base (p * d) d s.now (specs.start-row s.now lo + i)) v
+              (specs.start-row s.now hi - specs.start-row s.now lo)
     }
 {
     let nb = 1usize << d;
     let mut st = Scr::<u64>::new();
     let kb = st.uninit(s.grid().blk());
-    for b in 0..s.grid().nblk() {
+    for b in lo..hi {
         let (_, ks) = ksrc_part(s, b, kb);
         for p in 0..np {
             tally::<T, DESC>(ks, base, p as u32 * d, d, &mut c[p * nb..p * nb + nb]);
         }
     }
+}
+
+/// Every digit's counters of each chunk, `np << d` a chunk.
+#[derive(Drop)]
+struct Digits<'a, 'b, const DESC: bool> {
+    s: &'b Ksrc<'a>,
+    ch: usize,
+    base: u64,
+    d: u32,
+    np: usize,
+}
+
+impl<const DESC: bool> Fill<usize> for Digits<'_, '_, DESC> {
+    ghost len = { λ it. it.ch * (it.np * 2 ^ it.d) };
+    ghost units = { λ it. it.ch };
+    ghost start = { λ it k. k * (it.np * 2 ^ it.d) };
+    ghost ready = {
+        λ it.
+          specs.HasKeys it.s.now × (it.ch < 2 ^ 32) × (0 < it.d) × (it.d ≤ 16) × ((p : ℕ) → p < it.np → p * it.d < 64) × (it.np ≤ 64)
+            × (it.s.now.n < 2 ^ 63)
+    };
+    ghost done = {
+        λ it i x. x ≡ specs.digit-cell DESC it.base it.d it.s.now it.ch (i / (it.np * 2 ^ it.d)) (i % (it.np * 2 ^ it.d))
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [usize]) {
+        let len = self.np * (1 << self.d);
+        for k in lo..hi {
+            let at = (k - lo) * len;
+            let c = &mut out[at..at + len];
+            c.fill(0);
+            let (a, b) = part(self.s, self.ch, k);
+            digits::<usize, DESC>(self.s, a, b, self.base, self.d, self.np, c);
+        }
+    }
+}
+
+/// Every digit's histogram, the keys read by `ch` chunks across the pool.
+fn digit_counts<T: Elt, const DESC: bool>(threads: u32, s: &Ksrc, ch: usize, base: u64, d: u32, np: usize) -> Result<Vec<T>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires small { (0 < d) × (d ≤ 16) × ((p : ℕ) → p < np → p * d < 64) × (np ≤ 64) }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
+    ensures {
+        (c : List T) → result ≡ Ok c
+          → (length c ≡ np * 2 ^ d)
+            × ((p v : ℕ) → p < np → v < 2 ^ d
+              → specs.tally-at (map T-Elt.bits_of c) (2 ^ d) p v ≡ specs.cnt (specs.src-dig DESC base (p * d) d s.now) v s.now.n)
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
+    }
+{
+    let len = np * (1 << d);
+    let mut cnt = table::<T>(len)?;
+    if ch == 1 {
+        digits::<T, DESC>(s, 0, s.grid().nblk(), base, d, np, &mut cnt);
+        return Ok(cnt);
+    }
+    let mut all = pod::zeros::<usize>("asc", "a radix sort's digit counts", ch * len)?;
+    run_map(threads, &mut all, ch, len, COST_ARITH, (s.n / ch).wrapping_mul(8), &Digits::<DESC> { s, ch, base, d, np });
+    for i in 0..len {
+        let mut t = 0;
+        for k in 0..ch {
+            t += all[k * len + i];
+        }
+        cnt[i] = T::wrap(t as u64);
+    }
+    Ok(cnt)
 }
 
 /// The first row's distance.
@@ -1016,7 +1443,9 @@ impl<'a, T: Elt> Make<u64> for PackAt<'a, T> {
 }
 
 /// The last pass: the rows alone, into the answer.
-fn last<T: Elt, const DESC: bool>(
+fn last<T: Elt + Send + Sync, const DESC: bool>(
+    threads: u32,
+    ch: usize,
     s: &Ksrc,
     base: u64,
     sh: u32,
@@ -1028,7 +1457,8 @@ fn last<T: Elt, const DESC: bool>(
     ba: &[u64],
     ia: &[T],
     out: &mut [i64],
-)
+) -> Result<(), NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
     requires readable { specs.HasKeys s.now }
     requires small { (d ≤ 16) × (ixb < 64) }
     requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
@@ -1039,23 +1469,38 @@ fn last<T: Elt, const DESC: bool>(
     }
     ensures table { length h.new ≡ 2 ^ d }
     ensures went {
-        (a psh : ℕ) → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb psh packed j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+        (e : _) → result ≡ Ok e → (a psh : ℕ)
+          → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb psh packed j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
           → specs.Went (pos 0) pos (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n (a + d) out.new
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
     }
 {
     if packed {
-        pass_buf::<T, i64, Low>(ba, sh, d, h, &Low { x: ixb }, out);
-        return;
+        return pass_buf::<T, i64, Low>(threads, ch, ba, sh, d, h, &Low { x: ixb }, out);
     }
     if j > 0 {
-        pass_buf::<T, i64, RowAt<T>>(ba, sh, d, h, &RowAt { ix: ia }, out);
-        return;
+        return pass_buf::<T, i64, RowAt<T>>(threads, ch, ba, sh, d, h, &RowAt { ix: ia }, out);
     }
-    pass_src::<T, i64, Row, DESC>(s, base, sh, d, h, &Row {}, out);
+    pass_src::<T, i64, Row, DESC>(threads, ch, s, base, sh, d, h, &Row {}, out)
 }
 
 /// The pass that moves on to records: each key past its `p` low bits beside its row.
-fn pack<T: Elt, const DESC: bool>(
+fn pack<T: Elt + Send + Sync, const DESC: bool>(
+    threads: u32,
+    ch: usize,
     s: &Ksrc,
     base: u64,
     sh: u32,
@@ -1067,10 +1512,11 @@ fn pack<T: Elt, const DESC: bool>(
     ba: &[u64],
     ia: &[T],
     bb: &mut [u64],
-)
+) -> Result<(), NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
     requires readable { specs.HasKeys s.now }
     requires small { (d ≤ 16) × (ixb < 64) × (p < 64) }
-    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
     requires table { length h.old ≡ 2 ^ d }
     requires room { length bb.old ≡ s.now.n }
     requires word { (r : ℕ) → r < s.now.n → specs.dist DESC base (specs.key-at s.now r) / 2 ^ p * 2 ^ ixb < 2 ^ 64 }
@@ -1079,19 +1525,35 @@ fn pack<T: Elt, const DESC: bool>(
     }
     ensures table { length h.new ≡ 2 ^ d }
     ensures went {
-        (a : ℕ) → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+        (e : _) → result ≡ Ok e → (a : ℕ)
+          → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
           → specs.Went 0 (specs.record-of (λ r. specs.dist DESC base (specs.key-at s.now r)) p ixb) (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n (a + d) bb.new
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
     }
 {
     if j > 0 {
-        pass_buf::<T, u64, PackAt<T>>(ba, sh, d, h, &PackAt { ix: ia, p, x: ixb }, bb);
-        return;
+        return pass_buf::<T, u64, PackAt<T>>(threads, ch, ba, sh, d, h, &PackAt { ix: ia, p, x: ixb }, bb);
     }
-    pass_src::<T, u64, Pack<DESC>, DESC>(s, base, sh, d, h, &Pack { base, p, x: ixb }, bb);
+    pass_src::<T, u64, Pack<DESC>, DESC>(threads, ch, s, base, sh, d, h, &Pack { base, p, x: ixb }, bb)
 }
 
 /// A pass that carries each key and its row on in two buffers.
-fn two<T: Elt, const DESC: bool>(
+fn two<T: Elt + Send + Sync, const DESC: bool>(
+    threads: u32,
+    ch: usize,
     s: &Ksrc,
     base: u64,
     sh: u32,
@@ -1102,10 +1564,11 @@ fn two<T: Elt, const DESC: bool>(
     ia: &[T],
     bb: &mut [u64],
     ib: &mut [T],
-)
+) -> Result<(), NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
     requires readable { specs.HasKeys s.now }
     requires small { d ≤ 16 }
-    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
     requires table { length h.old ≡ 2 ^ d }
     requires room { (length bb.old ≡ s.now.n) × (length ib.old ≡ s.now.n) }
     requires due {
@@ -1113,19 +1576,35 @@ fn two<T: Elt, const DESC: bool>(
     }
     ensures table { length h.new ≡ 2 ^ d }
     ensures went {
-        (a ixb : ℕ) → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+        (e : _) → result ≡ Ok e → (a ixb : ℕ)
+          → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
           → specs.Paired (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n (a + d) bb.new (map T-Elt.bits_of ib.new)
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
     }
 {
     if j > 0 {
-        pass_two::<T>(ba, ia, sh, d, h, bb, ib);
-        return;
+        return pass_two::<T>(threads, ch, ba, ia, sh, d, h, bb, ib);
     }
-    pass_two_src::<T, DESC>(s, base, sh, d, h, bb, ib);
+    pass_two_src::<T, DESC>(threads, ch, s, base, sh, d, h, bb, ib)
 }
 
 /// The passes of `radix`, one for each of `act`'s first `na` digits, its counts in `cnt`; after pass `jp` the rows go on as records.
-fn passes<T: Elt, const DESC: bool, const CARRY: bool>(
+fn passes<T: Elt + Send + Sync, const DESC: bool, const CARRY: bool>(
+    threads: u32,
+    ch: usize,
     s: &Ksrc,
     base: u64,
     bits: u32,
@@ -1137,6 +1616,7 @@ fn passes<T: Elt, const DESC: bool, const CARRY: bool>(
     jp: usize,
     out: &mut [i64],
 ) -> Result<Vec<u64>, NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
     requires readable { specs.HasKeys s.now }
     requires plan {
         (np : ℕ) × specs.Plan (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n d np na jp ixb bits act.now CARRY (map T-Elt.bits_of cnt.now)
@@ -1153,6 +1633,20 @@ fn passes<T: Elt, const DESC: bool, const CARRY: bool>(
         CARRY ≡ true → (w : List ℕ) → result ≡ Ok w
           → (out.new ≡ out.old) × specs.Recorded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n w
     }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
+    }
 {
     let n = s.n;
     // two buffers serve both: a packed word is as wide as the key it replaces; one record pass needs its destination alone
@@ -1167,19 +1661,19 @@ fn passes<T: Elt, const DESC: bool, const CARRY: bool>(
         let sh = act[j] as u32 * d - psh + if packed { ixb } else { 0 };
         slots(cnt, act[j], d, &mut h);
         if j + 1 == na && !CARRY {
-            last::<T, DESC>(s, base, sh, d, j, packed, ixb, &mut h, &ba, &ia, out);
+            last::<T, DESC>(threads, ch, s, base, sh, d, j, packed, ixb, &mut h, &ba, &ia, out)?;
         } else if packed {
-            pass_buf::<T, u64, Word>(&ba, sh, d, &mut h, &Word {}, &mut bb);
+            pass_buf::<T, u64, Word>(threads, ch, &ba, sh, d, &mut h, &Word {}, &mut bb)?;
             core::mem::swap(&mut ba, &mut bb);
         } else if CARRY || j == jp {
             // the key bits below `p` are dropped: none where the records are the answer
             let p = if CARRY { 0 } else { act[j + 1] as u32 * d };
-            pack::<T, DESC>(s, base, sh, d, j, p, ixb, &mut h, &ba, &ia, &mut bb);
+            pack::<T, DESC>(threads, ch, s, base, sh, d, j, p, ixb, &mut h, &ba, &ia, &mut bb)?;
             core::mem::swap(&mut ba, &mut bb);
             psh = p;
             packed = true;
         } else {
-            two::<T, DESC>(s, base, sh, d, j, &mut h, &ba, &ia, &mut bb, &mut ib);
+            two::<T, DESC>(threads, ch, s, base, sh, d, j, &mut h, &ba, &ia, &mut bb, &mut ib)?;
             core::mem::swap(&mut ba, &mut bb);
             core::mem::swap(&mut ia, &mut ib);
         }
@@ -1191,7 +1685,8 @@ fn passes<T: Elt, const DESC: bool, const CARRY: bool>(
 /// wide, or `wid` where `D` is 0. One read counts every digit, and a digit that all rows share gets no pass. The key moves with
 /// its row in a second buffer until what is left of it fits beside the row in one word. Answers the grade in `out`, or under
 /// `CARRY` the sorted records, `out` as it was.
-pub fn radix<T: Elt, const D: u32, const DESC: bool, const CARRY: bool>(
+pub fn radix<T: Elt + Send + Sync, const D: u32, const DESC: bool, const CARRY: bool>(
+    threads: u32,
     s: &Ksrc,
     wid: u32,
     bits: u32,
@@ -1214,14 +1709,28 @@ pub fn radix<T: Elt, const D: u32, const DESC: bool, const CARRY: bool>(
         CARRY ≡ true → (w : List ℕ) → result ≡ Ok w
           → (out.new ≡ out.old) × specs.Recorded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n w
     }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+    }
+    panics_only_if {
+        bounds-panic ⊎ ((call : _) × (x : _) × T-Drop.drop-allows call x panic) ⊎ ((call : _) × (x : _) × T-Clone.clone-allows call x panic)
+          ⊎ ((call : _) × (v : _) × T-Elt.wrap-allows call v panic) ⊎ ((call : _) × (x : _) × T-Elt.bits-allows call x panic)
+          ⊎ ((call : _) × (x : _) × T-Elt.i-allows call x panic) ⊎ ((call : _) × (p : _) × (at : _) × T-Elt.load-allows call p at panic)
+          ⊎ ((call : _) × (x : _) × (p : _) × (at : _) × T-Elt.store-allows call x p at panic)
+          ⊎ ((call : _) × (p : _) × (w : ℕ) × (nb : ℕ) × (base : ℕ) × (out : _) × T-Elt.res_unpack_add-allows call p w nb base out panic)
+    }
 {
     let n = s.n;
     let dig = if D == 0 { wid } else { D };
     let nb = 1usize << dig;
     let np = bits.div_ceil(dig) as usize;
     let ixb = index_bits(n);
-    let mut cnt = table::<T>(np * nb)?;
-    digits::<T, DESC>(s, base, dig, np, &mut cnt);
+    let ch = chunks(threads, n, s.grid().blk(), nb);
+    let cnt = digit_counts::<T, DESC>(threads, s, ch, base, dig, np)?;
     let v0 = first::<DESC>(s, base);
     let (act, na) = active(&cnt, np, dig, n, v0);
     if na == 0 {
@@ -1232,7 +1741,7 @@ pub fn radix<T: Elt, const D: u32, const DESC: bool, const CARRY: bool>(
         return Ok(Vec::new());
     }
     let jp = pack_at(&act, na, bits, dig, ixb);
-    passes::<T, DESC, CARRY>(s, base, bits, dig, ixb, &cnt, &act, na, jp, out)
+    passes::<T, DESC, CARRY>(threads, ch, s, base, bits, dig, ixb, &cnt, &act, na, jp, out)
 }
 
 /// The first `nb` counters, as words.
@@ -1247,6 +1756,47 @@ fn ends_of<C: Elt>(c: &[C], nb: usize) -> Result<Vec<u64>, NoRoom>
     let e = ends.as_mut_slice();
     for v in 0..nb {
         e[v] = c[v].bits();
+    }
+    Ok(ends)
+}
+
+/// `count` over `ch` chunks, each on a thread of its own; its counters are words, however short the rows' are.
+fn count_chunks<const DESC: bool>(
+    threads: u32,
+    s: &Ksrc,
+    ch: usize,
+    nb: usize,
+    rank: bool,
+    base: u64,
+    d: u32,
+    out: &mut [i64],
+) -> Result<Vec<u64>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires small { d ≤ 16 }
+    requires table { nb ≤ 2 ^ d }
+    requires fits { s.now.n < 2 ^ 63 }
+    requires inside { (i : ℕ) → i < s.now.n → specs.src-dig DESC base 0 d s.now i < nb }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures ends {
+        (e : List ℕ) → result ≡ Ok e
+          → (length e ≡ nb) × ((v : ℕ) → v < nb → get_or e v 0 ≡ specs.start (specs.src-dig DESC base 0 d s.now) s.now.n (suc v))
+    }
+    ensures counted { (e : List ℕ) → result ≡ Ok e → specs.Counted (specs.src-dig DESC base 0 d s.now) s.now.n rank out.new }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut cnt = tally_chunks::<DESC>(threads, s, ch, base, 0, d)?;
+    if !rank {
+        deal_chunks::<i64, Row, DESC>(s, ch, nb, base, 0, d, &cnt, &Row {}, out)?;
+    }
+    starts(&mut cnt, 1 << d, nb);
+    if rank {
+        rank_chunks::<DESC>(threads, s, ch, nb, base, d, &cnt, out)?;
+    }
+    let mut ends = pod::zeros::<u64>("asc", "a counting sort's bucket ends", nb)?;
+    for v in 0..nb {
+        ends[v] = if v + 1 < nb { cnt[v + 1] as u64 } else { s.n as u64 };
     }
     Ok(ends)
 }
@@ -1327,6 +1877,7 @@ pub fn count_by<C: Elt, const DESC: bool>(
 /// Counting sort over the key span `span`; `rank` answers ranks instead of the grade. Returns the histogram as running
 /// totals: bucket `v` is the rows of the order before `ends[v]` and at or past `ends[v - 1]`.
 pub fn grade_count(
+    threads: u32,
     s: &Ksrc,
     mn: u64,
     mx: u64,
@@ -1348,10 +1899,26 @@ pub fn grade_count(
             × ((v : ℕ) → v < span + 1 → get_or e v 0 ≡ specs.start (λ i. specs.gap desc mn mx (specs.key-at s.now i)) s.now.n (suc v))
     }
     ensures sorted {
-        (e : List ℕ) → result ≡ Ok e → specs.Sorted (specs.sort-key desc (specs.key-at s.now)) s.now.n rank out.new
+        (e : List ℕ) → result ≡ Ok e → specs.SortedBy (specs.sort-key desc (specs.key-at s.now)) s.now.n rank out.new
     }
+    total_if { 2 < this-call.lock_limit }
 {
     let nb = span as usize + 1;
+    let d = if nb <= 256 {
+        8
+    } else if nb <= 4096 {
+        12
+    } else {
+        16
+    };
+    let ch = chunks(threads, s.n, s.grid().blk(), 1 << d);
+    if ch > 1 {
+        return if desc {
+            count_chunks::<true>(threads, s, ch, nb, rank, mx, d, out)
+        } else {
+            count_chunks::<false>(threads, s, ch, nb, rank, mn, d, out)
+        };
+    }
     match (s.n <= u32::MAX as usize, desc) {
         (true, true) => count_by::<u32, true>(s, nb, rank, mx, out),
         (true, false) => count_by::<u32, false>(s, nb, rank, mn, out),
@@ -1370,7 +1937,7 @@ pub fn grade_perm(s: &Ksrc, mn: u64, mx: u64, desc: bool, rank: bool, out: &mut 
     requires small { s.now.n < 2 ^ 63 }
     requires room { length out.old ≡ s.now.n }
     ensures same { length out.new ≡ length out.old }
-    ensures sorted { result ≡ Ok true → specs.Sorted (specs.sort-key desc (specs.key-at s.now)) s.now.n rank out.new }
+    ensures sorted { result ≡ Ok true → specs.SortedBy (specs.sort-key desc (specs.key-at s.now)) s.now.n rank out.new }
     ensures repeated {
         result ≡ Ok false → (i j : ℕ) × (i < j) × (j < s.now.n) × (specs.key-at s.now i ≡ specs.key-at s.now j)
     }
@@ -1510,7 +2077,7 @@ fn index_bits(n: usize) -> u32
 
 /// The grade of the keys' distances from `base`, or from the key up to `base` when `DESC`; `span` is their range. Under `CARRY`
 /// (the whole distance fits in a word beside a row) the answer is the sorted records and `out` stays as it was, else it is empty.
-pub fn grade_radix<const DESC: bool, const CARRY: bool>(s: &Ksrc, span: u64, base: u64, out: &mut [i64]) -> Result<Vec<u64>, NoRoom>
+pub fn grade_radix<const DESC: bool, const CARRY: bool>(threads: u32, s: &Ksrc, span: u64, base: u64, out: &mut [i64]) -> Result<Vec<u64>, NoRoom>
     requires readable { specs.HasKeys s.now }
     requires some { 0 < span }
     requires inside { (i : ℕ) → i < s.now.n → specs.dist DESC base (specs.key-at s.now i) ≤ span }
@@ -1526,23 +2093,24 @@ pub fn grade_radix<const DESC: bool, const CARRY: bool>(s: &Ksrc, span: u64, bas
         CARRY ≡ true → (w : List ℕ) → result ≡ Ok w
           → (out.new ≡ out.old) × specs.Recorded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n w
     }
+    total_if { 2 < this-call.lock_limit }
 {
     let bits = width_for(span) as u32;
     let wid = sk_digit(bits, s.n);
     if s.n > u32::MAX as usize {
-        return radix::<usize, 0, DESC, CARRY>(s, wid, bits, base, out);
+        return radix::<usize, 0, DESC, CARRY>(threads, s, wid, bits, base, out);
     }
     match wid {
-        16 => radix::<u32, 16, DESC, CARRY>(s, wid, bits, base, out),
-        14 => radix::<u32, 14, DESC, CARRY>(s, wid, bits, base, out),
-        13 => radix::<u32, 13, DESC, CARRY>(s, wid, bits, base, out),
-        10 => radix::<u32, 10, DESC, CARRY>(s, wid, bits, base, out),
-        _ => radix::<u32, 0, DESC, CARRY>(s, wid, bits, base, out),
+        16 => radix::<u32, 16, DESC, CARRY>(threads, s, wid, bits, base, out),
+        14 => radix::<u32, 14, DESC, CARRY>(threads, s, wid, bits, base, out),
+        13 => radix::<u32, 13, DESC, CARRY>(threads, s, wid, bits, base, out),
+        10 => radix::<u32, 10, DESC, CARRY>(threads, s, wid, bits, base, out),
+        _ => radix::<u32, 0, DESC, CARRY>(threads, s, wid, bits, base, out),
     }
 }
 
 /// `grade_radix` in the asked-for order, which starts at `mx` when `desc` and at `mn` if not.
-fn by_radix(s: &Ksrc, desc: bool, mn: u64, mx: u64, out: &mut [i64]) -> Result<Vec<u64>, NoRoom>
+fn by_radix(threads: u32, s: &Ksrc, desc: bool, mn: u64, mx: u64, out: &mut [i64]) -> Result<Vec<u64>, NoRoom>
     requires readable { specs.HasKeys s.now }
     requires range { (i : ℕ) → i < s.now.n → (mn ≤ specs.key-at s.now i) × (specs.key-at s.now i ≤ mx) }
     requires apart { mn < mx }
@@ -1550,11 +2118,12 @@ fn by_radix(s: &Ksrc, desc: bool, mn: u64, mx: u64, out: &mut [i64]) -> Result<V
     requires room { length out.old ≡ s.now.n }
     ensures same { length out.new ≡ length out.old }
     ensures graded { (w : List ℕ) → result ≡ Ok w → specs.Graded (specs.sort-key desc (specs.key-at s.now)) s.now.n out.new }
+    total_if { 2 < this-call.lock_limit }
 {
     if desc {
-        grade_radix::<true, false>(s, mx - mn, mx, out)
+        grade_radix::<true, false>(threads, s, mx - mn, mx, out)
     } else {
-        grade_radix::<false, false>(s, mx - mn, mn, out)
+        grade_radix::<false, false>(threads, s, mx - mn, mn, out)
     }
 }
 
@@ -1563,7 +2132,7 @@ fn invert(g: &[i64], out: &mut [i64])
     requires graded { (key : ℕ → ℕ) × specs.Graded key (length g.now) g.now }
     requires room { length out.old ≡ length g.now }
     ensures same { length out.new ≡ length out.old }
-    ensures ranked { specs.Placed g.now out.new (length g.now) }
+    ensures ranked { specs.RowPlaced g.now out.new (length g.now) }
 {
     for i in 0..g.len() {
         out[g[i] as usize] = i as i64;
@@ -1597,8 +2166,9 @@ fn grade_keyed(
     requires fits { (2 ≤ s.now.n) × (s.now.n < 2 ^ 62) }
     requires room { length out.old ≡ s.now.n }
     ensures same { length out.new ≡ length out.old }
-    ensures answered { (k : _) → result ≡ Ok k → specs.Answered (specs.key-at s.now) s.now.n mn mx desc rank out.new k }
+    ensures answered { (k : _) → result ≡ Ok k → specs.GradeAnswer (specs.key-at s.now) s.now.n mn mx desc rank out.new k }
     ensures plain { (k : types.sort-Keyed) → result ≡ Ok (Some k) → (keyed ≡ true) × (desc ≡ false) × (rank ≡ false) }
+    total_if { 2 < this-call.lock_limit }
 {
     let n = s.n;
     let span = mx - mn;
@@ -1611,20 +2181,20 @@ fn grade_keyed(
         return Ok(None);
     }
     if sk_countable(span, n) {
-        let ends = grade_count(s, mn, mx, desc, rank, span, out)?;
+        let ends = grade_count(threads, s, mn, mx, desc, rank, span, out)?;
         return Ok(if keyed && !desc && !rank { Some(Keyed::Counts { ends, mn }) } else { None });
     }
     let ixb = index_bits(n);
     if keyed && !desc && !rank && width_for(span) as u32 + ixb <= 64 {
-        let w = grade_radix::<false, true>(s, span, mn, out)?;
+        let w = grade_radix::<false, true>(threads, s, span, mn, out)?;
         return Ok(Some(Keyed::Records { w, ixb, mn }));
     }
     if rank {
         let mut g = pod::zeros::<i64>("asc", "a rank's grade", n)?;
-        by_radix(s, desc, mn, mx, &mut g)?;
+        by_radix(threads, s, desc, mn, mx, &mut g)?;
         invert(&g, out);
     } else {
-        by_radix(s, desc, mn, mx, out)?;
+        by_radix(threads, s, desc, mn, mx, out)?;
     }
     Ok(None)
 }
@@ -1638,7 +2208,8 @@ pub fn grade_src(threads: u32, s: &Ksrc, desc: bool, rank: bool, mn: u64, mx: u6
     requires fits { (2 ≤ s.now.n) × (s.now.n < 2 ^ 62) }
     requires room { length out.old ≡ s.now.n }
     ensures same { length out.new ≡ length out.old }
-    ensures sorted { result ≡ Ok tt → specs.Sorted (specs.sort-key desc (specs.key-at s.now)) s.now.n rank out.new }
+    ensures sorted { result ≡ Ok tt → specs.SortedBy (specs.sort-key desc (specs.key-at s.now)) s.now.n rank out.new }
+    total_if { 2 < this-call.lock_limit }
 {
     grade_keyed(threads, s, desc, rank, mn, mx, out, false)?;
     Ok(())
@@ -1651,6 +2222,7 @@ pub fn grade_keys(threads: u32, k: &[u64], desc: bool, mn: u64, mx: u64, out: &m
     requires room { length k.now ≤ length out.old }
     ensures same { length out.new ≡ length out.old }
     ensures graded { result ≡ Ok tt → specs.Graded (specs.run-key desc k.now) (length k.now) out.new }
+    total_if { 2 < this-call.lock_limit }
 {
     if k.is_empty() || grade_runs(k, desc, out) {
         return Ok(());
@@ -1698,7 +2270,7 @@ fn walk<const WORDS: bool, const W: u32>(p: &[u8], cnt: usize, desc: bool, stric
     requires width { specs.IsWidth W }
     requires inside { cnt * W ≤ 8 * length p.now }
     requires small { cnt * W < 2 ^ 64 }
-    ensures ordered { result ≡ true → specs.Chain desc strict (λ j. specs.seen WORDS base step (specs.lane-of p.now W j)) cnt }
+    ensures ordered { result ≡ true → specs.Linked desc strict (λ j. specs.seen WORDS base step (specs.lane-of p.now W j)) cnt }
     ensures broken { result ≡ false → specs.Break desc strict (λ j. specs.seen WORDS base step (specs.lane-of p.now W j)) cnt }
 {
     let mut bad = false;
@@ -1719,7 +2291,7 @@ fn ends_at<const W: u32>(p: &[u8], cnt: usize, desc: bool, strict: bool, words: 
     ensures ordered {
         (r : ℕ × ℕ) → result ≡ Some r
           → (r.0 ≡ specs.foRBits base step (specs.lane-of p.now W 0)) × (r.1 ≡ specs.foRBits base step (specs.lane-of p.now W (cnt - 1)))
-            × specs.Chain desc strict (λ j. specs.seen words base step (specs.lane-of p.now W j)) cnt
+            × specs.Linked desc strict (λ j. specs.seen words base step (specs.lane-of p.now W j)) cnt
     }
     ensures broken { result ≡ None → specs.Break desc strict (λ j. specs.seen words base step (specs.lane-of p.now W j)) cnt }
 {
@@ -1736,7 +2308,7 @@ fn ends_in(w: u8, p: &[u8], cnt: usize, desc: bool, strict: bool, words: bool, b
     ensures ordered {
         (r : ℕ × ℕ) → result ≡ Some r
           → (r.0 ≡ specs.foRBits base step (specs.lane-of p.now w 0)) × (r.1 ≡ specs.foRBits base step (specs.lane-of p.now w (cnt - 1)))
-            × specs.Chain desc strict (λ j. specs.seen words base step (specs.lane-of p.now w j)) cnt
+            × specs.Linked desc strict (λ j. specs.seen words base step (specs.lane-of p.now w j)) cnt
     }
     ensures broken { result ≡ None → specs.Break desc strict (λ j. specs.seen words base step (specs.lane-of p.now w j)) cnt }
 {
@@ -1753,7 +2325,7 @@ pub fn asc_blk(kind: u8, c: &Coc, b: usize, desc: bool, strict: bool) -> Ends
         result.ok ≡ true
           → (specs.word-key kind result.fst ≡ specs.block-key kind (specs.of c.now) b 0)
             × (specs.word-key kind result.lst ≡ specs.block-key kind (specs.of c.now) b (specs.countAt (specs.of c.now) b - 1))
-            × specs.Chain desc strict (specs.block-key kind (specs.of c.now) b) (specs.countAt (specs.of c.now) b)
+            × specs.Linked desc strict (specs.block-key kind (specs.of c.now) b) (specs.countAt (specs.of c.now) b)
     }
     ensures broken { result.ok ≡ false → specs.Break desc strict (specs.block-key kind (specs.of c.now) b) (specs.countAt (specs.of c.now) b) }
 {
@@ -1819,7 +2391,7 @@ impl Fill<Ends> for Inner<'_, '_> {
 /// still leaves inside it.
 pub fn ascending_enc(threads: u32, kind: u8, desc: bool, strict: bool, c: &Coc) -> Result<bool, NoRoom>
     requires exact { specs.Exact kind (specs.of c.now) }
-    ensures ordered { result ≡ Ok true → specs.Chain desc strict (specs.row-key kind (specs.of c.now)) c.now.meta.n }
+    ensures ordered { result ≡ Ok true → specs.Linked desc strict (specs.row-key kind (specs.of c.now)) c.now.meta.n }
     ensures broken { result ≡ Ok false → specs.Break desc strict (specs.row-key kind (specs.of c.now)) c.now.meta.n }
     total_if { 2 < this-call.lock_limit }
 {
@@ -1873,7 +2445,7 @@ pub fn order_enc(threads: u32, kind: u8, desc: bool, rank: bool, c: &Coc, out: &
     requires room { length out.old ≡ c.now.meta.n }
     requires small { c.now.meta.n < 2 ^ 62 }
     ensures same { length out.new ≡ length out.old }
-    ensures sorted { result ≡ Ok tt → specs.Sorted (specs.sort-key desc (specs.row-key kind (specs.of c.now))) c.now.meta.n rank out.new }
+    ensures sorted { result ≡ Ok tt → specs.SortedBy (specs.sort-key desc (specs.row-key kind (specs.of c.now))) c.now.meta.n rank out.new }
     total_if { 2 < this-call.lock_limit }
 {
     order_keyed(threads, kind, desc, rank, c, out, false)?;
@@ -1890,7 +2462,7 @@ pub fn order_keyed(threads: u32, kind: u8, desc: bool, rank: bool, c: &Coc, out:
         (k : _) → result ≡ Ok k
           → (mn : ℕ) × (mx : ℕ) × ((i : ℕ) → i < c.now.meta.n
                 → (mn ≤ specs.row-key kind (specs.of c.now) i) × (specs.row-key kind (specs.of c.now) i ≤ mx))
-              × (mx < 2 ^ 64) × specs.Answered (specs.row-key kind (specs.of c.now)) c.now.meta.n mn mx desc rank out.new k
+              × (mx < 2 ^ 64) × specs.GradeAnswer (specs.row-key kind (specs.of c.now)) c.now.meta.n mn mx desc rank out.new k
     }
     ensures plain { (k : types.sort-Keyed) → result ≡ Ok (Some k) → (keyed ≡ true) × (desc ≡ false) × (rank ≡ false) }
     total_if { 2 < this-call.lock_limit }

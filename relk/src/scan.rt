@@ -1,47 +1,228 @@
-//! Running folds, and their last value.
+//! crate/src/scan.rs: the running scans over a dense payload or an encoded one, and the block skips of the latter.
+//!
+//! `pow`, `exp`, `log` and the trigonometric ops (codes 24 and 30 to 37) have no meaning in Rattle's floats, so no word
+//! op has them; `op_code` reads a Lean object and has no counterpart.
+use core::num::MaybeNan;
+use core::num::casts::FloatCast;
 
-/// What a cell becomes under a new word. `Add` wraps.
-#[derive(Clone, Copy)]
-pub enum Op {
-    Last,
-    Add,
-    Min,
-    Max,
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
+ghost { from RattleIeee.Float use canonicalize };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from native.Bool use eqb };
+ghost { from std.Bool use ◌||◌ };
+
+/// `QAtomicType`'s constructor index of a boolean.
+pub const QT_BOOLEAN: u8 = 0;
+
+/// The bytes of an element at the constructor index `t` of `QAtomicType`.
+pub fn qtype_width(t: u8) -> Option<usize>
+    ensures { result ≡ specs.qwidth t }
+{
+    match t {
+        0 | 1 | 7 | 8 => Some(1),
+        2 => Some(2),
+        3 | 5 | 10 => Some(4),
+        4 | 6 | 9 | 11 => Some(8),
+        _ => None,
+    }
+}
+
+/// The floored quotient and remainder cut to 64 bits, so `i64::MIN / -1` wraps to `i64::MIN`.
+fn fdivmod(x: i64, y: i64) -> (u64, u64)
+    requires { ¬ (y ≡ pos 0) }
+    ensures quotient { result.0 ≡ unsigned 64 (specs.fdiv x y) }
+    ensures remainder { result.1 ≡ unsigned 64 (specs.fmod x y) }
+{
+    let (mut q, mut r) = (x.wrapping_div(y), x.wrapping_rem(y));
+    if r != 0 && (r < 0) != (y < 0) {
+        q = q.wrapping_sub(1);
+        r = r.wrapping_add(y);
+    }
+    (q.cast_unsigned(), r.cast_unsigned())
+}
+
+/// An `f32` word widened, a NaN keeping its sign as the quiet `f64` NaN.
+fn widen32(x: u64) -> u64
+    ensures { result ≡ specs.widen x }
+{
+    let b = (x & 0xffff_ffff) as u32;
+    let v = f32::from_bits(b);
+    if v.is_nan() {
+        ((b >> 31) as u64) << 63 | 0x7ff8_0000_0000_0000
+    } else {
+        let v: MaybeNan<f32> = MaybeNan::<f32>::new(v);
+        let d: MaybeNan<f64> = v.cast();
+        d.to_bits()
+    }
+}
+
+/// One scan step on raw words at the constructor index `op`: the integer ops on `i64` wrapping, the `f` ops on `f64`
+/// bits, a boolean the word 0 or 1.
+pub fn op_eval(op: u8, a: u64, x: u64) -> Result<u64, &'static str>
+    requires { specs.meant op ≡ true }
+    ensures {
+        elim result [
+          | Ok v ↦ (specs.fails op a x ≡ false) × (v ≡ specs.eval op a x)
+          | Err e ↦ (specs.fails op a x ≡ true) × (e.now ≡ specs.stepError op)
+        ]
+    }
+{
+    match op {
+        3 if x == 0 => Err("Op.div: integer division by 0"),
+        4 if x == 0 => Err("Op.mod: integer remainder by 0"),
+        47 if a == 0 => Err("Op.rdiv: integer division by 0"),
+        48 if a == 0 => Err("Op.rmod: integer remainder by 0"),
+        _ => Ok(op_word(op, a, x)),
+    }
+}
+
+/// `rdiv` and `rmod`, whose failure depends on the running value, not on the element.
+pub fn reads_divisor(op: u8) -> bool
+    ensures { result ≡ (eqb op 47 || eqb op 48) }
+{
+    matches!(op, 47 | 48)
+}
+
+/// The chain step `(o, c)` fails at some word.
+fn step_fails(o: u8, c: u64) -> bool
+    ensures some { result ≡ true → (x : ℕ) × (specs.fails o c x ≡ true) }
+    ensures none { result ≡ false → (x : ℕ) → specs.fails o c x ≡ false }
+{
+    o == 3 || o == 4 || (reads_divisor(o) && c == 0)
+}
+
+/// A NaN is the least value, so `fmin` and `fmax` choose under a total order.
+#[inline(always)]
+fn fle(a: u64, x: u64) -> bool
+    ensures { result ≡ specs.fle a x }
+{
+    let (a, x) = (f64::from_bits(a), f64::from_bits(x));
+    a.is_nan() || (!x.is_nan() && a <= x)
+}
+
+/// Which NaN `+ - * /` return is unspecified: fixed here as IEEE 754's recommendation and x86's scalar rule, the first
+/// NaN operand quieted, and x86's default NaN where no operand is one.
+#[inline(always)]
+fn ar(r: MaybeNan<f64>, a: u64, x: u64) -> u64
+    ensures { result ≡ specs.arith r a x }
+{
+    if !r.is_nan() {
+        r.to_bits()
+    } else if f64::from_bits(a).is_nan() {
+        a | 1 << 51
+    } else if f64::from_bits(x).is_nan() {
+        x | 1 << 51
+    } else {
+        0xfff8_0000_0000_0000
+    }
 }
 
 #[inline(always)]
-pub fn op_word(op: Op, a: i64, x: i64) -> i64
-    ensures { result ≡ specs.op_word op a x }
+fn f(v: u64) -> MaybeNan<f64>
+    ensures { result ≡ canonicalize (specs.double-of v) }
+{
+    MaybeNan::<f64>::new(f64::from_bits(v))
+}
+
+/// `v` as a divisor, 1 for 0.
+#[inline(always)]
+fn divisor(v: u64) -> i64
+    ensures value { result ≡ specs.divisor v }
+    ensures nonzero { ¬ (result ≡ pos 0) }
+{
+    (v | (v == 0) as u64).cast_signed()
+}
+
+/// `op_eval` where it has an answer: its errors are excluded by the caller, so the loop over a block's rows carries
+/// no `Result`.
+#[inline(always)]
+pub fn op_word(op: u8, a: u64, x: u64) -> u64
+    requires { specs.meant op ≡ true }
+    ensures { result ≡ specs.eval op a x }
 {
     match op {
-        Op::Last => x,
-        Op::Add => a.wrapping_add(x),
-        Op::Min => if x < a { x } else { a },
-        Op::Max => if a < x { x } else { a },
+        0 => a.wrapping_add(x),
+        1 => a.wrapping_sub(x),
+        2 => a.wrapping_mul(x),
+        3 => fdivmod(a.cast_signed(), divisor(x)).0,
+        4 => fdivmod(a.cast_signed(), divisor(x)).1,
+        47 => fdivmod(x.cast_signed(), divisor(a)).0,
+        48 => fdivmod(x.cast_signed(), divisor(a)).1,
+        5 => if x.cast_signed() < a.cast_signed() { x } else { a },
+        6 => if a.cast_signed() < x.cast_signed() { x } else { a },
+        7 => x.wrapping_neg(),
+        8 => if x.cast_signed() < 0 { x.wrapping_neg() } else { x },
+        9 => (a == x) as u64,
+        10 => (a != x) as u64,
+        11 => (a.cast_signed() < x.cast_signed()) as u64,
+        12 => (a.cast_signed() <= x.cast_signed()) as u64,
+        13 => (x.cast_signed() < a.cast_signed()) as u64,
+        14 => (x.cast_signed() <= a.cast_signed()) as u64,
+        15 => a & x,
+        16 => a | x,
+        17 => x ^ 1,
+        18 => a,
+        19 => x,
+        20 => ar(f(a) + f(x), a, x),
+        21 => ar(f(a) - f(x), a, x),
+        22 => ar(f(a) * f(x), a, x),
+        23 => ar(f(a) / f(x), a, x),
+        25 => if fle(a, x) { a } else { x },
+        26 => if fle(a, x) { x } else { a },
+        27 => x ^ 0x8000_0000_0000_0000,
+        28 => x & 0x7fff_ffff_ffff_ffff,
+        29 => ar(f(x).sqrt(), x, x),
+        40 => (f(a) == f(x)) as u64,
+        41 => (f(a) != f(x)) as u64,
+        42 => (f(a) < f(x)) as u64,
+        43 => (f(a) <= f(x)) as u64,
+        44 => (f(x) < f(a)) as u64,
+        45 => (f(x) <= f(a)) as u64,
+        46 => widen32(x),
+        49 => mix_word(x),
+        NULL => a,
+        _ => fto_word(op - FTO, x),
     }
 }
 
-/// The fold of every row onto `init`.
-pub fn reduce(op: Op, init: i64, xs: &[i64]) -> i64
-    ensures { result ≡ specs.reduce op init xs.now }
+/// splitmix64 at the counter `x`, the finaliser of `(x + 1) * γ`, halved into `0 .. 2^63`.
+pub fn mix_word(x: u64) -> u64
+    ensures { result ≡ specs.mixWord x }
 {
-    let mut a = init;
-    for x in xs {
-        a = op_word(op, a, *x);
-    }
-    a
+    let z = x.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (z ^ (z >> 31)) >> 1
 }
 
-/// `out[i]` is the fold of rows `0 ..= i` onto `init`.
-pub fn scan(op: Op, init: i64, xs: &[i64], out: &mut [i64])
-    requires { length out.old ≡ length xs.now }
-    ensures { out.new ≡ specs.scan op init xs.now }
+/// `Op.null`: the row's null flag, read from the seed's block metadata and residuals; as a step it keeps the
+/// carry, like `first`.
+pub const NULL: u8 = 50;
+
+/// The code of `Op.cast s t` is `CAST + 13 * s + t` (`s`, `t` `QAtomicType` indices, below 13): one `u8` names every
+/// op.
+pub const CAST: u8 = 51;
+
+/// The code of `Op.fto t` is `FTO + t` (`t` a `QAtomicType` index), past every cast's code.
+pub const FTO: u8 = CAST + 13 * 13;
+
+/// The `f64` word `x` as the word of the float atom `t` nearest it, a zero as `+0`; `2^63` at a NaN or a `t`
+/// holding no float.
+pub fn fto_word(t: u8, x: u64) -> u64
+    ensures { result ≡ specs.ftoWord t x }
 {
-    let mut a = init;
-    let mut i = 0;
-    while i < xs.len() {
-        a = op_word(op, a, xs[i]);
-        out[i] = a;
-        i += 1;
+    const NONE: u64 = 1 << 63;
+    let v = f64::from_bits(x);
+    if v.is_nan() {
+        return NONE;
+    }
+    match t {
+        6 => if v == 0.0 { 0 } else { x },
+        5 => {
+            let g: MaybeNan<f32> = MaybeNan::<f64>::new(v).cast();
+            if g == MaybeNan::<f32>::new(0.0) { 0 } else { g.to_bits() as u64 }
+        }
+        _ => NONE,
     }
 }
