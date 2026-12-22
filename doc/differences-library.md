@@ -73,6 +73,21 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | Lang.castDen                                          | a null of an integer has no image                         | the least number is an element, so it has one                         |
 | `<`, `≤`, `asc` at sym                                | the front end asks for `dictionary D` and puts in rank(D) | geqAt, ltAt have no instance; a program names rank D; asc numbers ids |
 
+## Tables on disk (Rel/Run/Table.lean is relcol/src/table.rt, Schema.lean is schema.rt, TableIO.lean is specs/TableIO.antt)
+
+The files are the same, byte for byte.
+
+| what                                  | rel                                              | ours                                                                             |
+|---------------------------------------|--------------------------------------------------|----------------------------------------------------------------------------------|
+| a sum in a column                     | `.tag .l .r`, a band sum as one nullable column  | refused by `write` and `readSide`, which name the column; `readSchema` prints it |
+| Bag and fix in a column               | stored                                           | no such object                                                                   |
+| two columns with one file             | the later one overwrites: `a : A×B` beside `a.1` | `write` refuses the schema                                                       |
+| a null in a file                      | refused where the column has none                | the same                                                                         |
+| `write` of rows that are no side      | the type rules it out                            | refused before the first file is written                                         |
+| `rank` of a dictionary                | `writeDict` works it out                         | the caller gives it to `write_dict`, `write_lib` and `writeOwn`                  |
+| `read`                                | a table                                          | a column; `shared` makes it the table of a typed program, whose object it checks |
+| `intern`, `unenum`, `symAsc`, `ofRun` | there                                            | not ported                                                                       |
+
 ## Our counterpart states less: the general law is absent, its use is proved directly
 
 | names                                            | ours                                    |
