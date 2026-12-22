@@ -845,6 +845,90 @@ fn digits<T: Elt, const DESC: bool>(s: &Ksrc, base: u64, d: u32, np: usize, c: &
     }
 }
 
+/// The first row's distance.
+fn first<const DESC: bool>(s: &Ksrc, base: u64) -> u64
+    requires readable { specs.HasKeys s.now }
+    requires some { 0 < s.now.n }
+    ensures { result ≡ specs.dist DESC base (specs.key-at s.now 0) }
+{
+    let mut st = Scr::<u64>::new();
+    let kb = st.uninit(s.grid().blk());
+    let (_, ks) = ksrc_part(s, 0, kb);
+    dist::<DESC>(ks[0], base)
+}
+
+/// The digits that sort anything, lowest first, and how many: a digit is left out where all `n` rows are counted at the first
+/// row's value of it.
+fn active<T: Elt>(cnt: &[T], np: usize, d: u32, n: usize, v0: u64) -> ([usize; 8], usize)
+    requires few { np ≤ 8 }
+    requires small { (d ≤ 16) × ((p : ℕ) → p < np → p * d < 64) }
+    requires table { length cnt.now ≡ np * 2 ^ d }
+    ensures {
+        specs.Active (λ p. specs.cell (map T-Elt.bits_of cnt.now) (2 ^ d) p (v0 / 2 ^ (p * d) % 2 ^ d) ≡ n) result.0 result.1 np
+    }
+{
+    let mut act = [0usize; 8];
+    let mut na = 0;
+    for p in 0..np {
+        if cnt[(p << d) + digit(v0, p as u32 * d, d)].bits() != n as u64 {
+            act[na] = p;
+            na += 1;
+        }
+    }
+    (act, na)
+}
+
+/// The first pass after which a key's bits from the next active digit on fit in a word beside a row index of `ixb` bits; `na`
+/// where that is after no pass that another follows.
+fn pack_at(act: &[usize; 8], na: usize, bits: u32, d: u32, ixb: u32) -> usize
+    requires few { na ≤ 8 }
+    requires small { (d ≤ 16) × (bits ≤ 64) × (ixb ≤ 64) }
+    requires inside { (i : ℕ) → i < na → get_or act.now i 0 < 8 }
+    ensures inside { result ≤ na }
+    ensures fits { result < na → (suc result < na) × (bits + ixb ≤ 64 + get_or act.now (suc result) 0 * d) }
+{
+    let mut j = 0;
+    while j + 1 < na {
+        if bits + ixb <= 64 + act[j + 1] as u32 * d {
+            return j;
+        }
+        j += 1;
+    }
+    na
+}
+
+/// Digit `p`'s histogram turned into each value's first slot.
+fn slots<T: Elt>(cnt: &[T], p: usize, d: u32, h: &mut [T])
+    requires small { d ≤ 16 }
+    requires table { p * 2 ^ d + 2 ^ d ≤ length cnt.now }
+    requires same { length h.old ≡ 2 ^ d }
+    requires fits {
+        let all = specs.digit-slot (map T-Elt.bits_of cnt.now) (2 ^ d) p (2 ^ d) in
+        (all < 2 ^ (8 * T-Elt.W)) × (all < 2 ^ 64)
+    }
+    ensures same { length h.new ≡ 2 ^ d }
+    ensures slots { (v : ℕ) → v < 2 ^ d → get_or (map T-Elt.bits_of h.new) v 0 ≡ specs.digit-slot (map T-Elt.bits_of cnt.now) (2 ^ d) p v }
+{
+    let nb = 1usize << d;
+    h.copy_from_slice(&cnt[p * nb..p * nb + nb]);
+    starts(h, nb, nb);
+}
+
+/// Every row's record where no digit sorts anything: all keys are `v0` from the base.
+fn records(v0: u64, ixb: u32, n: usize) -> Result<Vec<u64>, NoRoom>
+    requires fits { (ixb < 64) × (n ≤ 2 ^ ixb) × (v0 * 2 ^ ixb < 2 ^ 64) }
+    ensures made {
+        (w : List ℕ) → result ≡ Ok w → (length w ≡ n) × ((i : ℕ) → i < n → get_or w i 0 ≡ v0 * 2 ^ ixb + i)
+    }
+{
+    let mut w = pod::zeros::<u64>("asc", "a radix sort's records", n)?;
+    let r = w.as_mut_slice();
+    for i in 0..n {
+        r[i] = v0 << ixb | i as u64;
+    }
+    Ok(w)
+}
+
 /// The word itself.
 #[derive(Drop)]
 struct Word {}
@@ -926,6 +1010,178 @@ impl<'a, T: Elt> Make<u64> for PackAt<'a, T> {
     fn make(&self, i: usize, v: u64) -> u64 {
         v >> self.p << self.x | self.ix[i].bits()
     }
+}
+
+/// The last pass: the rows alone, into the answer.
+fn last<T: Elt, const DESC: bool>(
+    s: &Ksrc,
+    base: u64,
+    sh: u32,
+    d: u32,
+    j: usize,
+    packed: bool,
+    ixb: u32,
+    h: &mut [T],
+    ba: &[u64],
+    ia: &[T],
+    out: &mut [i64],
+)
+    requires readable { specs.HasKeys s.now }
+    requires small { (d ≤ 16) × (ixb < 64) }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
+    requires table { length h.old ≡ 2 ^ d }
+    requires room { length out.old ≡ s.now.n }
+    requires due {
+        (a psh : ℕ) × specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb psh packed j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+    }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures went {
+        (a psh : ℕ) → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb psh packed j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+          → specs.Went (pos 0) pos (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n (a + d) out.new
+    }
+{
+    if packed {
+        pass_buf::<T, i64, Low>(ba, sh, d, h, &Low { x: ixb }, out);
+        return;
+    }
+    if j > 0 {
+        pass_buf::<T, i64, RowAt<T>>(ba, sh, d, h, &RowAt { ix: ia }, out);
+        return;
+    }
+    pass_src::<T, i64, Row, DESC>(s, base, sh, d, h, &Row {}, out);
+}
+
+/// The pass that moves on to records: each key past its `p` low bits beside its row.
+fn pack<T: Elt, const DESC: bool>(
+    s: &Ksrc,
+    base: u64,
+    sh: u32,
+    d: u32,
+    j: usize,
+    p: u32,
+    ixb: u32,
+    h: &mut [T],
+    ba: &[u64],
+    ia: &[T],
+    bb: &mut [u64],
+)
+    requires readable { specs.HasKeys s.now }
+    requires small { (d ≤ 16) × (ixb < 64) × (p < 64) }
+    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires table { length h.old ≡ 2 ^ d }
+    requires room { length bb.old ≡ s.now.n }
+    requires word { (r : ℕ) → r < s.now.n → specs.dist DESC base (specs.key-at s.now r) / 2 ^ p * 2 ^ ixb < 2 ^ 64 }
+    requires due {
+        (a : ℕ) × specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+    }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures went {
+        (a : ℕ) → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+          → specs.Went 0 (specs.record-of (λ r. specs.dist DESC base (specs.key-at s.now r)) p ixb) (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n (a + d) bb.new
+    }
+{
+    if j > 0 {
+        pass_buf::<T, u64, PackAt<T>>(ba, sh, d, h, &PackAt { ix: ia, p, x: ixb }, bb);
+        return;
+    }
+    pass_src::<T, u64, Pack<DESC>, DESC>(s, base, sh, d, h, &Pack { base, p, x: ixb }, bb);
+}
+
+/// A pass that carries each key and its row on in two buffers.
+fn two<T: Elt, const DESC: bool>(
+    s: &Ksrc,
+    base: u64,
+    sh: u32,
+    d: u32,
+    j: usize,
+    h: &mut [T],
+    ba: &[u64],
+    ia: &[T],
+    bb: &mut [u64],
+    ib: &mut [T],
+)
+    requires readable { specs.HasKeys s.now }
+    requires small { d ≤ 16 }
+    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires table { length h.old ≡ 2 ^ d }
+    requires room { (length bb.old ≡ s.now.n) × (length ib.old ≡ s.now.n) }
+    requires due {
+        (a ixb : ℕ) × specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+    }
+    ensures table { length h.new ≡ 2 ^ d }
+    ensures went {
+        (a ixb : ℕ) → specs.Due (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n a d ixb 0 false j sh ba.now (map T-Elt.bits_of ia.now) (map T-Elt.bits_of h.old)
+          → specs.Paired (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n (a + d) bb.new (map T-Elt.bits_of ib.new)
+    }
+{
+    if j > 0 {
+        pass_two::<T>(ba, ia, sh, d, h, bb, ib);
+        return;
+    }
+    pass_two_src::<T, DESC>(s, base, sh, d, h, bb, ib);
+}
+
+/// The passes of `radix`, one for each of `act`'s first `na` digits, its counts in `cnt`; after pass `jp` the rows go on as records.
+fn passes<T: Elt, const DESC: bool, const CARRY: bool>(
+    s: &Ksrc,
+    base: u64,
+    bits: u32,
+    d: u32,
+    ixb: u32,
+    cnt: &[T],
+    act: &[usize; 8],
+    na: usize,
+    jp: usize,
+    out: &mut [i64],
+) -> Result<Vec<u64>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires plan {
+        (np : ℕ) × specs.Plan (λ r. specs.dist DESC base (specs.key-at s.now r)) s.now.n d np na jp ixb bits act.now CARRY (map T-Elt.bits_of cnt.now)
+    }
+    requires some { 0 < na }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
+    requires room { length out.old ≡ s.now.n }
+    ensures same { length out.new ≡ length out.old }
+    ensures graded {
+        CARRY ≡ false → (w : List ℕ) → result ≡ Ok w
+          → specs.Graded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n out.new
+    }
+    ensures carried {
+        CARRY ≡ true → (w : List ℕ) → result ≡ Ok w
+          → (out.new ≡ out.old) × specs.Recorded (λ i. specs.dist DESC base (specs.key-at s.now i)) s.now.n w
+    }
+{
+    let n = s.n;
+    // two buffers serve both: a packed word is as wide as the key it replaces; one record pass needs its destination alone
+    let mut ba = pod::zeros::<u64>("asc", "a radix sort's key buffer", if na >= 2 { n } else { 0 })?;
+    let mut bb = pod::zeros::<u64>("asc", "a radix sort's key buffer", if na >= 2 || CARRY { n } else { 0 })?;
+    let mut ia = pod::zeros::<T>("asc", "a radix sort's index buffer", if jp > 0 && na >= 2 { n } else { 0 })?;
+    let mut ib = pod::zeros::<T>("asc", "a radix sort's index buffer", if jp > 0 && na >= 2 { n } else { 0 })?;
+    let mut h = pod::zeros::<T>("asc", "a radix pass's counts", 1usize << d)?;
+    let mut psh = 0;
+    let mut packed = false;
+    for j in 0..na {
+        let sh = act[j] as u32 * d - psh + if packed { ixb } else { 0 };
+        slots(cnt, act[j], d, &mut h);
+        if j + 1 == na && !CARRY {
+            last::<T, DESC>(s, base, sh, d, j, packed, ixb, &mut h, &ba, &ia, out);
+        } else if packed {
+            pass_buf::<T, u64, Word>(&ba, sh, d, &mut h, &Word {}, &mut bb);
+            core::mem::swap(&mut ba, &mut bb);
+        } else if CARRY || j == jp {
+            // the key bits below `p` are dropped: none where the records are the answer
+            let p = if CARRY { 0 } else { act[j + 1] as u32 * d };
+            pack::<T, DESC>(s, base, sh, d, j, p, ixb, &mut h, &ba, &ia, &mut bb);
+            core::mem::swap(&mut ba, &mut bb);
+            psh = p;
+            packed = true;
+        } else {
+            two::<T, DESC>(s, base, sh, d, j, &mut h, &ba, &ia, &mut bb, &mut ib);
+            core::mem::swap(&mut ba, &mut bb);
+            core::mem::swap(&mut ia, &mut ib);
+        }
+    }
+    Ok(if CARRY { ba } else { Vec::new() })
 }
 
 /// The first `nb` counters, as words.
