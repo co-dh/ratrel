@@ -1,0 +1,200 @@
+//! Writes a column, reads it back, and reads broken files: each is refused with what is wrong.
+
+use relk::blocks::Blocks;
+use relk::own::{self, Fail};
+use relk::sink::Sink;
+use std::time::Instant;
+
+const I64: u8 = 4;
+
+fn fail(what: &str, f: Fail) {
+    println!("{}: {:?}", what, f);
+}
+
+fn store(path: &str, v: &[i64]) -> bool {
+    let e = match Sink::new(v.len()) {
+        Ok(s) => match s.answer(&Blocks::<i64>::dense(v)) {
+            Ok(e) => e,
+            Err(_) => return false,
+        },
+        Err(_) => return false,
+    };
+    let c = e.coc();
+    match own::metadata(&c, v.len(), 8) {
+        Ok(m) => {
+            let parts: [&[u8]; 2] = [m.as_slice(), c.pack];
+            match own::write(path, 7, 2, v.len() as u64, &parts) {
+                Ok(()) => true,
+                Err(f) => {
+                    fail("write", f);
+                    false
+                }
+            }
+        }
+        Err(f) => {
+            fail("metadata", f);
+            false
+        }
+    }
+}
+
+fn read(what: &str, path: &str, want: &[i64]) {
+    match own::map_at(path, I64, false) {
+        Ok(m) => match m.coc() {
+            Ok(c) => {
+                if let Err(f) = own::check_ends(4, &c, false, path) {
+                    fail(what, f);
+                    return;
+                }
+                let mut bad = 0;
+                for i in 0..want.len() {
+                    if c.get(i) != want[i] {
+                        bad += 1;
+                    }
+                }
+                println!("{}: {} rows, {} differ", what, m.n, bad);
+            }
+            Err(_) => println!("{}: no column", what),
+        },
+        Err(f) => fail(what, f),
+    }
+}
+
+/// The good file with byte `at` set to `x`, then cut to `len` bytes.
+fn broken(what: &str, good: &[u8], at: usize, x: u8, len: usize) {
+    let mut b = good.to_vec();
+    if at < b.len() {
+        b[at] = x;
+    }
+    b.truncate(len);
+    match std::fs::write("/data/tmp/rtidx/own-demo/broken.col", b.as_slice()) {
+        Ok(()) => read(what, "/data/tmp/rtidx/own-demo/broken.col", &[]),
+        Err(e) => println!("{}: {:?}", what, e),
+    }
+}
+
+/// What `Ends` and `Unwrapped` would cost a reader: the pass over the metadata that `check_coc` is, the whole read, and
+/// one pass over the data that finds each block's least and greatest row.
+fn costs(path: &str, n: usize) {
+    let mut v = Vec::new();
+    for i in 0..n {
+        v.push((i * 7919 % 1000) as i64 - 500);
+    }
+    if !store(path, v.as_slice()) {
+        return;
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => {
+            println!("{:?}", e);
+            return;
+        }
+    };
+    let h = match own::head(bytes.as_slice()) {
+        Ok(h) => h,
+        Err(f) => {
+            fail("head", f);
+            return;
+        }
+    };
+    let meta = &bytes[h.off[0]..h.off[0] + h.len[0]];
+    let pack = &bytes[h.off[1]..h.off[1] + h.len[1]];
+    let (mut check, mut read, mut ends) = (u128::MAX, u128::MAX, u128::MAX);
+    let (mut one, mut eight) = (u128::MAX, u128::MAX);
+    let mut wrong = 0;
+    for _ in 0..7 {
+        let t = Instant::now();
+        if own::check_coc(h.n, meta, pack).is_err() {
+            wrong += 1;
+        }
+        check = check.min(t.elapsed().as_nanos());
+        let t = Instant::now();
+        let m = match own::map_at(path, I64, false) {
+            Ok(m) => m,
+            Err(f) => {
+                fail("read", f);
+                return;
+            }
+        };
+        read = read.min(t.elapsed().as_nanos());
+        let c = match m.coc() {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+        let t = Instant::now();
+        let mut x = [0i64; 1024];
+        for b in 0..c.meta.nblk {
+            let nb = (n - b * 1024).min(1024);
+            c.decode_blk(b, nb, &mut x);
+            let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+            for j in 0..nb {
+                lo = lo.min(x[j]);
+                hi = hi.max(x[j]);
+            }
+            if lo != c.meta.base[b] || hi != c.meta.maxv[b] {
+                wrong += 1;
+            }
+        }
+        ends = ends.min(t.elapsed().as_nanos());
+        let t = Instant::now();
+        if own::check_ends(1, &c, false, path).is_err() {
+            wrong += 1;
+        }
+        one = one.min(t.elapsed().as_nanos());
+        let t = Instant::now();
+        if own::check_ends(8, &c, false, path).is_err() {
+            wrong += 1;
+        }
+        eight = eight.min(t.elapsed().as_nanos());
+    }
+    println!("{} rows, min of 7, us: check of the metadata {}, read {}, Ends over the data {}, check_ends on 1 thread {}, on 8 {}; {} wrong", n, check / 1000, read / 1000, ends / 1000, one / 1000, eight / 1000, wrong);
+}
+
+fn main() {
+    let dir = "/data/tmp/rtidx/own-demo";
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        println!("{:?}", e);
+        return;
+    }
+    let n = 100000;
+    let mut v = Vec::new();
+    for i in 0..n {
+        v.push((i * 7919 % 1000) as i64 - 500);
+    }
+    let path = "/data/tmp/rtidx/own-demo/a.col";
+    if !store(path, v.as_slice()) {
+        return;
+    }
+    read("round trip", path, v.as_slice());
+    match own::head_at(path) {
+        Ok((t, k)) => println!("head: type {:?}, {} rows", t, k),
+        Err(f) => fail("head", f),
+    }
+    let good = match std::fs::read(path) {
+        Ok(g) => g,
+        Err(e) => {
+            println!("{:?}", e);
+            return;
+        }
+    };
+    let all = good.len();
+    broken("short", good.as_slice(), all, 0, 10);
+    broken("magic", good.as_slice(), 0, b'x', all);
+    broken("version", good.as_slice(), 8, 3, all);
+    broken("type", good.as_slice(), 9, 1, all);
+    broken("kind", good.as_slice(), 10, 9, all);
+    broken("count", good.as_slice(), 19, 1, all);
+    broken("offset", good.as_slice(), 24, 7, all);
+    broken("length", good.as_slice(), 36, 1, all);
+    broken("truncated", good.as_slice(), all, 0, all / 2);
+    read("no file", "/data/tmp/rtidx/own-demo/absent.col", &[]);
+    broken("lg", good.as_slice(), 88 + 98 * 32 + 16, 3, all);
+    broken("width", good.as_slice(), 88 + 98 * 32 + 24, 70, all);
+    broken("pack offset", good.as_slice(), 88 + 98 * 16 + 3, 255, all);
+    broken("maxv", good.as_slice(), 88 + 98 * 8 + 8 * 3, 1, all);
+    broken("base", good.as_slice(), 88 + 8 * 5 + 1, 255, all);
+    broken("sumn", good.as_slice(), 88 + 98 * 32 + 8, 1, all);
+    for n in [1000000, 10000000] {
+        costs("/data/tmp/rtidx/own-demo/big.col", n);
+    }
+}
