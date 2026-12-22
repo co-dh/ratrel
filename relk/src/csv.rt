@@ -1,0 +1,142 @@
+//! The reader of rel's CSV (`crate/src/csv.rs`, `Rel/Kernel/Db/Csv.lean`): one pass over the records (`lex`), then each
+//! column's words a block at a time (`fill`), then the first refusal in the model's order (`refusal`). A refusal is
+//! the model's text as bytes. The grammar is stated once, in `specs/Csv.antt`.
+
+ghost { from std.List use List };
+ghost { use Rattle.relk.specs.Csv as csv };
+
+/// `CsvShape`'s constructors: one atom; `V+1` (tag, idx, values, nulls); `[C]` (lo, hi, bytes); `1+V` in band.
+pub const SH_ATOM: u8 = 0;
+pub const SH_NULL: u8 = 1;
+pub const SH_TEXT: u8 = 2;
+pub const SH_OPT: u8 = 3;
+
+/// `QAtomicType`'s constructor indices.
+pub const QT_U1: u8 = 0;
+pub const QT_U8: u8 = 1;
+pub const QT_I16: u8 = 2;
+pub const QT_I32: u8 = 3;
+pub const QT_I64: u8 = 4;
+pub const QT_F32: u8 = 5;
+pub const QT_F64: u8 = 6;
+pub const QT_CHAR: u8 = 7;
+pub const QT_I8: u8 = 8;
+pub const QT_SYM: u8 = 9;
+pub const QT_DATE: u8 = 10;
+pub const QT_DATETIME: u8 = 11;
+pub const QT_GENERAL: u8 = 12;
+pub const QT_NAT: u8 = 13;
+
+/// A column as the schema declares it: header name, shape, atom, and the names of a named-element object.
+pub struct Col<'a> { pub name: &'a str, pub shape: u8, pub t: u8, pub names: Vec<&'a str> }
+
+/// The parts a column is stored as, how many hold a word per row, and how many encodings carry them.
+pub fn nparts(shape: u8) -> usize { if shape == SH_NULL || shape == SH_TEXT { 3 } else if shape == SH_OPT { 2 } else { 1 } }
+pub fn row_parts(shape: u8) -> usize { if shape == SH_ATOM { 1 } else { 2 } }
+pub fn encs(shape: u8) -> usize { if shape == SH_OPT { 1 } else { nparts(shape) } }
+
+/// A field: its bytes `lo .. hi` as written (inside the quotes of a quoted one), the byte after its delimiter, and
+/// whether its record ends there.
+#[derive(Clone, Copy)]
+pub struct Field { pub lo: usize, pub hi: usize, pub quoted: bool, pub next: usize, pub end: bool }
+
+/// Decimal digits of `n` appended.
+fn push_dec(s: &mut Vec<u8>, n: usize)
+    ensures { s.new ≡ s.old ++ csv.dec n }
+{
+    if n >= 10 { push_dec(s, n / 10) }
+    s.push(b'0' + (n % 10) as u8);
+}
+
+/// The physical line byte `p` is on, from 1.
+fn line(b: &[u8], p: usize) -> usize
+    ensures { result ≡ csv.lineAt b.now p }
+{
+    let (mut k, mut i) = (1, 0);
+    while i < p && i < b.len() {
+        if b[i] == b'\n' { k += 1 }
+        i += 1;
+    }
+    k
+}
+
+fn hexd(d: u8) -> u8
+    requires { d < 16 }
+    ensures { result ≡ csv.hexd d }
+{
+    if d < 10 { b'0' + d } else { b'a' - 10 + d }
+}
+
+/// A field as an error shows it: printable ASCII as itself, every other byte `\xNN`, cut at 40 bytes.
+pub fn shown(s: &mut Vec<u8>, f: &[u8])
+    ensures { s.new ≡ s.old ++ csv.shown f.now }
+{
+    s.push(b'\'');
+    let mut i = 0;
+    while i < f.len() && i < 40 {
+        let c = f[i];
+        if 32 <= c && c < 127 {
+            s.push(c)
+        } else {
+            s.push(b'\\');
+            s.push(b'x');
+            s.push(hexd(c / 16));
+            s.push(hexd(c % 16));
+        }
+        i += 1;
+    }
+    s.push(b'\'');
+    if f.len() > 40 {
+        s.extend_from_slice(b" (the first 40 of ");
+        push_dec(s, f.len());
+        s.extend_from_slice(b" bytes)");
+    }
+}
+
+fn at_line(b: &[u8], p: usize) -> Vec<u8>
+    ensures { result ≡ csv.atLine b.now p }
+{
+    let mut s = Vec::new();
+    s.extend_from_slice(b"line ");
+    push_dec(&mut s, line(b, p));
+    s.extend_from_slice(b": ");
+    s
+}
+
+fn unclosed(b: &[u8], o: usize) -> Vec<u8>
+    ensures { result ≡ csv.unclosed b.now o }
+{
+    let mut s = Vec::new();
+    s.extend_from_slice(b"a quoted field opened at line ");
+    push_dec(&mut s, line(b, o));
+    s.extend_from_slice(b" is not closed");
+    s
+}
+
+fn lone_cr(b: &[u8], p: usize) -> Vec<u8>
+    ensures { result ≡ csv.loneCr b.now p }
+{
+    let mut s = at_line(b, p);
+    s.extend_from_slice(b"after a closing '\"' comes '\\x0d' with no '\\x0a' after it");
+    s
+}
+
+fn after_quote(b: &[u8], p: usize, c: u8, sep: u8) -> Vec<u8>
+    ensures { result ≡ csv.afterQuote b.now p c sep }
+{
+    let mut s = at_line(b, p);
+    s.extend_from_slice(b"after a closing '\"' comes ");
+    shown(&mut s, &[c]);
+    s.extend_from_slice(b", not ");
+    shown(&mut s, &[sep]);
+    s.extend_from_slice(b" or a record end");
+    s
+}
+
+fn bare_quote(b: &[u8], p: usize) -> Vec<u8>
+    ensures { result ≡ csv.bareQuote b.now p }
+{
+    let mut s = at_line(b, p);
+    s.extend_from_slice(b"a '\"' inside an unquoted field");
+    s
+}
