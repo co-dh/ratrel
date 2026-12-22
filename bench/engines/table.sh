@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # usage: table.sh build | data ROWS | check ROWS | run ROWS
 # The table of the column engines against rel: each query on the old engine (commit OLD, whose columns are vectors), on this tree's
-# engine with plain and with compressed columns, and on rel's compiled Lean, all from the same tick and ref tables.
+# engine with plain and with compressed columns on 1 thread, 8 and all, and on rel's compiled Lean, all from the same tick and ref
+# tables. Beside the times stand the cycles and cache misses of the runs, the bytes of the columns and the memory that a run took.
 #   build  both engines and their proofs with bazel, the old one in a checkout of its commit under WORK
 #   data   the tables of ROWS rows under WORK, cut from the CSVs in SOURCE and loaded by rel; then the same columns as plain i64
 #   check  one run of each cell, no times: do the answers agree?
 #   run    REPS runs of each cell, only on an idle machine; writes WORK/ROWS/table.md
-# rel's repository is read and never written. Set ENGINES_BZ to a script that takes TREE LOG TARGET.. to build another way.
+# rel's repository is read and never written. ENGINES_BZ names the script that builds, called with TREE LOG TARGET..: it limits
+# the jobs, where a bare bazel takes every CPU and the memory of whatever else runs. Trees share WORK's tables, not its programs.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
@@ -16,7 +18,9 @@ source=${SOURCE:-/data/tmp/rel-tick-bench/1e7}
 rel=${REL:-$HOME/repo/rel}
 reps=${REPS:-7}
 max_load=2
-one=${CPU:-2} eight=${CPUS:-0-7}
+many=$(nproc --all)
+one=${CPU:-2} eight=${CPUS:-0-7} all=0-$((many - 1))
+bin=$work/bin/$(basename "$(dirname "$root")")-$(sha256sum <<< "$root" | cut -c1-8)
 bytes=8589934592 lean_bytes=25165824000
 limit=${CELL_TIMEOUT:-3600}
 old_tree=$work/old-${OLD:0:7}/ratrel
@@ -60,24 +64,26 @@ mo mode -
 END
 }
 
+cpus() { # THREADS
+    case $1 in 1) echo "$one" ;; 8) echo "$eight" ;; "$many") echo "$all" ;; *) die "no CPUs are set apart for $1 threads" ;; esac
+}
+
 commit() { echo "$(git -C "$root" rev-parse --short=7 HEAD)$([[ -z $(git -C "$root" status --porcelain --untracked-files=no) ]] || echo +changes)"; }
 
 bazel_build() { # TREE LOG TARGET..
     local rc=0
-    if [[ ${ENGINES_BZ:-} ]]; then
-        bash "$ENGINES_BZ" "$@" || rc=$?
-    else
-        (cd "$1" && bazel build "${@:3}") > "$2" 2>&1 || rc=$?
-    fi
+    bash "$ENGINES_BZ" "$@" || rc=$?
     ((rc == 0)) || { tail -40 "$2" >&2; die "the build of $1 failed (rc $rc), log $2"; }
 }
 
 build() {
-    mkdir -p "$work/bin"
+    [[ -f ${ENGINES_BZ:-} ]] || die "ENGINES_BZ names no file: set it to the script that builds, called with TREE LOG TARGET.."
+    mkdir -p "$bin"
     # The proved crates are targets of their own: the program has no verdict, so building it alone proves nothing.
-    bazel_build "$root" "$work/build-new.log" //bench/engines:engine_run //relcol //relk
-    install -m 755 "$root/bazel-bin/bench/engines/engine_run" "$work/bin/new"
-    commit > "$work/bin/new.commit"
+    bazel_build "$root" "$bin/build-new.log" //bench/engines:engine_run //bench/memory:memory_run //relcol //relk
+    install -m 755 "$root/bazel-bin/bench/engines/engine_run" "$bin/new"
+    install -m 755 "$root/bazel-bin/bench/memory/memory_run" "$bin/memory"
+    commit > "$bin/new.commit"
 
     if [[ ! -e $old_tree/MODULE.bazel ]]; then
         rm -rf "$old_tree.part"
@@ -89,9 +95,9 @@ build() {
     mkdir -p "$old_tree/bench/engines/src"
     cp "$here/BUILD.bazel" "$old_tree/bench/engines/"
     cp "$here/src/main.rt" "$here/old/form.rt" "$old_tree/bench/engines/src/"
-    bazel_build "$old_tree" "$work/build-old.log" //bench/engines:engine_run //relcol //relk
-    install -m 755 "$old_tree/bazel-bin/bench/engines/engine_run" "$work/bin/old"
-    echo "${OLD:0:7}" > "$work/bin/old.commit"
+    bazel_build "$old_tree" "$bin/build-old.log" //bench/engines:engine_run //relcol //relk
+    install -m 755 "$old_tree/bazel-bin/bench/engines/engine_run" "$bin/old"
+    echo "${OLD:0:7}" > "$bin/old.commit"
 }
 
 lean() { # THREADS CPUS QUERY REPS, in the directory of the tables
@@ -103,12 +109,13 @@ lean() { # THREADS CPUS QUERY REPS, in the directory of the tables
         "$lean_bin" "$rel/Bench/TickRun.lean" --setup "$rel/.lake/build/ir/Bench/TickRun.setup.json" < /dev/null
 }
 
-ours() { # BINARY ARGUMENT.., on the CPUs of on, or else on one
-    (ulimit -s unlimited && exec taskset -c "${on:-$one}" prlimit --as="$bytes" timeout "$limit" "$work/bin/$1" "${@:2}" < /dev/null)
+counted=()
+ours() { # BINARY ARGUMENT.., on the CPUs of on, or else on one, under the command counted
+    (ulimit -s unlimited && exec "${counted[@]}" taskset -c "${on:-$one}" prlimit --as="$bytes" timeout "$limit" "$bin/$1" "${@:2}" < /dev/null)
 }
 
 data() {
-    [[ -x $work/bin/new ]] || die "no $work/bin/new: run table.sh build"
+    [[ -x $bin/new ]] || die "no $bin/new: run table.sh build"
     mkdir -p "$dir"/{out,answer,plain/tick,plain/ref}
     head -n $((rows + 1)) "$source/tick.csv" > "$dir/tick.csv"
     local got=$(($(wc -l < "$dir/tick.csv") - 1))
@@ -128,10 +135,23 @@ gate() {
     done
 }
 
-# Appends to cells.tsv: ENGINE THREADS QUERY REP READ_US CHECK_US RUN_US WRITE_US ROWS HASH. rel's hash is that of its last run's files.
+# Appends to cells.tsv: ENGINE THREADS QUERY REP READ_US CHECK_US RUN_US WRITE_US ROWS HASH HELD PEAK, the last two in bytes and only
+# of ours. rel's hash is that of its last run's files. Appends to counts.tsv: ENGINE THREADS QUERY CYCLES MISSES, of one run.
 cell_ours() { # ENGINE FORM QUERY THREADS
-    ours "$([[ $1 == old ]] && echo old || echo new)" "$dir" "$dir/answer" "$2" "$3" "$reps" "$4" > "$dir/cell.out" 2> "$dir/cell.err" ||
-        { cat "$dir/cell.err" >&2; die "$1 failed on $3"; }
+    local on fifos=() counted=()
+    on=$(cpus "$4")
+    if [[ $mode == run ]]; then
+        fifos=("$dir/perf.ctl" "$dir/perf.ack")
+        rm -f "${fifos[@]}"
+        mkfifo -m 600 "${fifos[@]}"
+        counted=(perf stat -x, -o "$dir/perf.out" -e cycles:u,cache-misses --delay=-1 --control="fifo:${fifos[0]},${fifos[1]}" --)
+    fi
+    ours "$([[ $1 == old ]] && echo old || echo new)" "$dir" "$dir/answer" "$2" "$3" "$reps" "$4" "${fifos[@]}" > "$dir/cell.out" 2> "$dir/cell.err" ||
+        { cat "$dir/cell.err" >&2; die "$1 failed on $3 with $4 threads"; }
+    [[ $mode == check ]] || awk -F, -v OFS='\t' -v e="$1" -v t="$4" -v q="$3" -v reps="$reps" '
+        $3 ~ /^cycles/ && $1 ~ /^[0-9]+$/ { c = $1 / reps; n++ }  $3 ~ /^cache-misses/ && $1 ~ /^[0-9]+$/ { m = $1 / reps; n++ }
+        END { if (n != 2) exit 1; printf "%s\t%s\t%s\t%.0f\t%.0f\n", e, t, q, c, m }' "$dir/perf.out" >> "$counts" ||
+        die "perf counted nothing for $3: $(cat "$dir/perf.out")"
     awk -v OFS='\t' -v e="$1" -v t="$4" '{ print e, t, $0 }' "$dir/cell.out" >> "$cells"
 }
 
@@ -149,29 +169,28 @@ cell_lean() { # THREADS CPUS QUERY FILES
 
 measure() {
     : > "$cells"
+    : > "$counts"
     : > "$dir/lean.said"
-    local q op files t cpus
+    local q op files t
     while read -r q op files; do
         [[ $mode == check ]] || gate 600
         echo "$q" >&2
         cell_ours old plain "$q" 1
-        cell_ours plain plain "$q" 1
-        cell_ours coc coc "$q" 1
-        # rel has one query for the four totals, and marks no phase in it.
-        case $files in - | *.chk.csv) ;; *) cell_lean 1 "$one" "$q" "$files" ;; esac
+        for t in 1 8 "$many"; do
+            cell_ours plain plain "$q" "$t"
+            cell_ours coc coc "$q" "$t"
+        done
     done < <(queries)
     for t in 1 8; do
-        [[ $t == 1 ]] && cpus=$one || cpus=$eight
         while read -r q op files; do
-            # Of our engines only the check of the columns takes the threads.
-            ((t == 1)) || on=$cpus cell_ours coc coc "$q" "$t"
+            [[ $mode == check ]] || gate 600
             case $files in
                 -) ;;
                 *.chk.csv)
                     # one run of rel's check writes all four
-                    [[ $q != cproj ]] || lean "$t" "$cpus" check 1 > "$dir/cell.out" 2>&1 || { cat "$dir/cell.out" >&2; die "rel failed on check"; }
+                    [[ $q != cproj ]] || lean "$t" "$(cpus "$t")" check 1 > "$dir/cell.out" 2>&1 || { cat "$dir/cell.out" >&2; die "rel failed on check"; }
                     printf 'lean\t%s\t%s\t-\t-\t-\t-\t-\t%s\n' "$t" "$q" "$(ours new hash "$files")" >> "$cells" ;;
-                *) ((t == 1)) || cell_lean "$t" "$cpus" "$q" "$files" ;;
+                *) cell_lean "$t" "$(cpus "$t")" "$q" "$files" ;;
             esac
         done < <(queries)
     done
@@ -191,9 +210,9 @@ render() { # TITLE, the columns of cells.tsv whose sum is the time, rel's report
     echo
     echo "$1"
     echo
-    echo "| query | operator | rows | old | plain | coc | check, 1 thread | check, 8 threads | Lean, 1 thread | Lean, 8 threads |$more"
-    echo "|---|---|---|---|---|---|---|---|---|---|${3:+---|}"
-    queries | gawk -F'\t' -v parts="$2" -v reported="$3" '
+    echo "| query | operator | rows | old, 1 | plain, 1 | coc, 1 | plain, 8 | coc, 8 | plain, $many | coc, $many | Lean, 1 | Lean, 8 |$more"
+    echo "|---|---|---|---|---|---|---|---|---|---|---|---|${3:+---|}"
+    queries | gawk -F'\t' -v many="$many" -v parts="$2" -v reported="$3" '
         function ms(us) { return us < 100000 ? sprintf("%.2f", us / 1000) : sprintf("%.0f", us / 1000) }
         function cell(e, t, q, what,    k, n, xs) {
             k = e SUBSEP t SUBSEP q
@@ -207,29 +226,69 @@ render() { # TITLE, the columns of cells.tsv whose sum is the time, rel's report
         BEGIN { m = split(parts, at, " "); n = split(reported, xs, " "); for (i = 1; i <= n; i++) { split(xs[i], kv, "="); said[kv[1]] = kv[2] } }
         FILENAME != "-" {
             k = $1 SUBSEP $2 SUBSEP $3; count[k] += 0; rows[$3] = $9
-            if ($5 != "-") { s = 0; for (i = 1; i <= m; i++) s += $(at[i]); time["all", k, ++count[k]] = s; time["check", k, count[k]] = $6 }
+            if ($5 != "-") { s = 0; for (i = 1; i <= m; i++) s += $(at[i]); time["all", k, ++count[k]] = s }
             next
         }
         { split($0, w, " "); q = w[1]
-          print "| " q " | " w[2] " | " rows[q] " | " cell("old", 1, q, "all") " | " cell("plain", 1, q, "all") \
-                " | " cell("coc", 1, q, "all") " | " cell("coc", 1, q, "check") " | " cell("coc", 8, q, "check") \
+          print "| " q " | " w[2] " | " rows[q] " | " cell("old", 1, q, "all") \
+                " | " cell("plain", 1, q, "all") " | " cell("coc", 1, q, "all") " | " cell("plain", 8, q, "all") " | " cell("coc", 8, q, "all") \
+                " | " cell("plain", many, q, "all") " | " cell("coc", many, q, "all") \
                 " | " cell("lean", 1, q, "all") " | " cell("lean", 8, q, "all") " |" \
                 (reported ? " " (q in said ? said[q] : "not reported") " |" : "") }' "$cells" -
+}
+
+counters() {
+    echo
+    echo "## What a run reads and holds"
+    echo
+    echo "Each cell has the figures for 1, 8 and $many threads. held: the bytes of the columns that the query is given. peak: the most memory that a run took beside them; a peak of 8 bytes a row for a column that is held in fewer shows that it was decoded whole. cycles: those of all threads in user mode, in millions. misses: cache-misses, in thousands. check: check_long of relk, the median in ms."
+    echo
+    echo "| query | columns | held, MB | peak, MB | cycles | misses | check |"
+    echo "|---|---|---|---|---|---|---|"
+    queries | gawk -F'\t' -v many="$many" '
+        function three(what, f, q, form,    i, s) { s = ""; for (i = 1; i <= 3; i++) s = s (i > 1 ? " / " : "") sprintf(form, what[f, at[i], q]); return s }
+        function mid(k,    xs, n) { split("", xs); for (n = 1; n <= seen[k]; n++) xs[n] = time[k, n]; n = asort(xs, xs, "@val_num_asc"); return xs[int((n + 1) / 2)] / 1000 }
+        BEGIN { split("1 8 " many, at, " ") }
+        FILENAME == ARGV[1] {
+            if ($1 == "lean") next
+            k = $1 SUBSEP $2 SUBSEP $3; held[$1, $3] = $11 / 1e6; if ($12 / 1e6 > peak[k]) peak[k] = $12 / 1e6; time[k, ++seen[k]] = $6; next }
+        FILENAME == ARGV[2] { cycles[$1, $2, $3] = $4 / 1e6; misses[$1, $2, $3] = $5 / 1e3; next }
+        { split($0, w, " "); q = w[1]
+          for (j = 1; j <= 2; j++) { f = j == 1 ? "plain" : "coc"
+              for (i = 1; i <= 3; i++) check[f, at[i], q] = mid(f SUBSEP at[i] SUBSEP q)
+              print "| " q " | " f " | " sprintf("%.1f", held[f, q]) " | " three(peak, f, q, "%.1f") " | " three(cycles, f, q, "%.0f") \
+                    " | " three(misses, f, q, "%.0f") " | " (f == "coc" ? three(check, f, q, "%.2f") : "-") " |" } }' "$cells" "$counts" -
+}
+
+# One row for each thread count: the rates that bound any query.
+memory() {
+    local t on
+    echo "| threads | read, GB/s | read and write, GB/s |"
+    echo "|---|---|---|"
+    for t in 1 8 "$many"; do
+        on=$(cpus "$t")
+        ours memory "$t" | awk -F'\t' '{ print "| " $1 " | " $2 " | " $3 " |" }'
+    done
 }
 
 report() {
     echo "The column engines on $rows ticks: min / median of $reps runs, in ms. Load before the runs $load_before, after them $(cut -d' ' -f1-3 /proc/loadavg)."
     echo
-    echo "- old: the engine of commit $(cat "$work/bin/old.commit"). plain and coc: commit $(cat "$work/bin/new.commit"), from plain columns and from rel's compressed files. Lean: rel at $(git -C "$rel" rev-parse --short=7 HEAD)."
+    echo "- old: the engine of commit $(cat "$bin/old.commit"). plain and coc: commit $(cat "$bin/new.commit"), from plain columns and from rel's compressed files. Lean: rel at $(git -C "$rel" rev-parse --short=7 HEAD)."
     echo "- The programs that call our engines have no verdict of their own; the engines below them, relcol and relk, are built with their proofs."
-    echo "- check: check_long of relk, the pass over a query's compressed columns that finds a wrong bound in a file. It is in no other cell: a coc run on files needs coc and check."
-    echo "- Our engines evaluate on 1 thread and take no thread count, so only their check has a cell for 8 threads. CPU $one for 1 thread, $eight for 8."
+    echo "- A heading's number is the count of threads: CPU $one for 1, $eight for 8, $all for $many. The old engine takes no thread count."
+    echo "- check, in the last table, is the pass over a query's compressed columns that finds a wrong bound in a file. It is in no time here: a coc run on files needs both."
     ((rows != 10000000)) || echo "- The reported times of rel are one number each; whether they include the files' reading and writing isn't recorded."
     echo "- Every file is in the page cache. Lean maps its tables, so it reads their pages in the query; ours are in memory by then."
     echo "- The answers of each row have the same hash on every engine that has a cell."
+    echo
+    echo "What this machine's memory gives, for a vector of 2 GiB; the second counts the bytes both ways:"
+    echo
+    cat "$dir/memory.md"
     # The reported times are of 1e7 rows, so they stand beside no other size.
     render "## Query only" 7 "$( ((rows != 10000000)) || echo "$reported")"
     render "## From the tables' files to the answer's file" "5 7 8" ""
+    counters
     echo
     if [[ -s $dir/lean.said ]]; then
         echo "What Lean said of its plans:"
@@ -246,23 +305,24 @@ case $mode in
     data | check | run) [[ ${2:-} =~ ^[1-9][0-9]*$ ]] || die "usage: table.sh $mode ROWS" ;;
     *) die "usage: table.sh build | data ROWS | check ROWS | run ROWS" ;;
 esac
-rows=$2 dir=$work/$2 cells=$work/$2/cells.tsv
+rows=$2 dir=$work/$2 cells=$work/$2/cells.tsv counts=$work/$2/counts.tsv
 lean_bin=$(cd "$rel" && elan which lean)
 if [[ $mode == data ]]; then data; exit; fi
 
 [[ $mode == check ]] || gate
 [[ -e $dir/plain/ref/sector ]] || die "no tables in $dir: run table.sh data $rows"
-for b in new old; do [[ -x $work/bin/$b && -e $work/bin/$b.commit ]] || die "no $work/bin/$b: run table.sh build"; done
-[[ $(cat "$work/bin/new.commit") == "$(commit)" ]] || die "$work/bin/new is of $(cat "$work/bin/new.commit"), the tree is at $(commit): run table.sh build"
+for b in new old; do [[ -x $bin/$b && -e $bin/$b.commit ]] || die "no $bin/$b: run table.sh build"; done
+[[ $(cat "$bin/new.commit") == "$(commit)" ]] || die "$bin/new is of $(cat "$bin/new.commit"), the tree is at $(commit): run table.sh build"
 if [[ $mode == check ]]; then reps=1; else ((reps >= 5)) || die "REPS=$reps: at least 5"; fi
 exec 9> /data/tmp/bench.lock
 flock -n 9 || die "/data/tmp/bench.lock is held: another bench is running"
 load_before=$(cut -d' ' -f1-3 /proc/loadavg)
 cd "$dir"
+[[ $mode == check ]] || memory > "$dir/memory.md"
 measure
 agree || die "the answers differ"
 if [[ $mode == check ]]; then
-    echo "$rows rows: the answers of all $(queries | wc -l) queries agree (old $(cat "$work/bin/old.commit"), new $(cat "$work/bin/new.commit"), plain and coc, and Lean where it has the query)"
+    echo "$rows rows: the answers of all $(queries | wc -l) queries agree (old $(cat "$bin/old.commit"), new $(cat "$bin/new.commit"), plain and coc, and Lean where it has the query)"
 else
     report > "$dir/table.md"
     cat "$dir/table.md"
