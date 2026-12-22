@@ -5,6 +5,8 @@ use crate::nums::Nums;
 use crate::reverse::{is_turning, reverse};
 use crate::runs::{steps, Runs};
 use rel::{Tm, Value};
+use relk::enc::Producer;
+use relk::BLK;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.rel.specs.Values as values };
@@ -14,32 +16,70 @@ ghost { from std.Bool use true };
 ghost { from std.List use List };
 ghost { from std.Option use Option, some };
 
-/// The sum of the numbers from `lo` to `hi`, if an `i64` holds every sum on the way.
-fn total(xs: &[i64], lo: usize, hi: usize) -> Option<i64>
+/// `b` and the numbers from `lo` to `hi`, if an `i64` holds every sum on the way.
+fn total(xs: &[i64], b: i64, lo: usize, hi: usize) -> Option<i64>
     requires { (lo ≤ hi) × (hi ≤ length xs.now) }
-    ensures { (b : ℤ) → result ≡ Some b → specs.Sums (pos 0) xs.now lo (hi - lo) b }
+    ensures { (s : ℤ) → result ≡ Some s → specs.Sums b xs.now lo (hi - lo) s }
 {
-    let mut b: i64 = 0;
+    let mut s = b;
     let mut i = lo;
     while i < hi {
-        b = b.checked_add(xs[i])?;
+        s = s.checked_add(xs[i])?;
         i += 1;
     }
-    Some(b)
+    Some(s)
 }
 
-fn totals(ends: &[usize], xs: &[i64]) -> Option<Vec<i64>>
-    requires { specs.Cuts ends.now (length xs.now) }
+/// The rows `x` from `lo` on after those before them: the sums of the runs that end there, and that of the run that goes on.
+fn more(ends: &[usize], x: &[i64], lo: usize, zs: &mut Vec<i64>, sum: i64) -> Option<i64>
+    requires {
+        (xs : List ℤ) × specs.Cuts ends.now (length xs) × (lo + length x.now ≤ length xs) × specs.Summing xs ends.now zs.old sum lo
+    }
     ensures {
-        (zs : List ℤ) → result ≡ Some zs → (length zs ≡ length ends.now - 1)
-          × ((i : ℕ) → i < length ends.now - 1 → specs.Sums (pos 0) xs.now (get_or ends.now i 0) (specs.width ends.now i) (specs.num zs i))
+        (s : ℤ) → result ≡ Some s → (xs : List ℤ) → specs.Cuts ends.now (length xs) → lo + length x.now ≤ length xs
+          → ((j : ℕ) → j < length x.now → specs.num x.now j ≡ specs.num xs (lo + j)) → specs.Summing xs ends.now zs.old sum lo
+          → specs.Summing xs ends.now zs.new s (lo + length x.now)
     }
 {
+    let mut s = sum;
+    let mut j = 0;
+    while j < x.len() {
+        let end = ends[zs.len() + 1] - lo;
+        let stop = end.min(x.len());
+        s = total(x, s, j, stop)?;
+        j = stop;
+        if end == stop {
+            zs.push(s);
+            s = 0;
+        }
+    }
+    Some(s)
+}
+
+/// The sum of each run, block by block, so that a column that is encoded or not yet made is never whole in memory.
+fn totals<P: Producer<i64>>(ends: &[usize], p: &P) -> Option<Vec<i64>>
+    requires { specs.Cuts ends.now (length (P-Producer.rows p.now)) }
+    ensures {
+        (zs : List ℤ) → result ≡ Some zs → (length zs ≡ length ends.now - 1)
+          × ((i : ℕ) → i < length ends.now - 1
+              → specs.Sums (pos 0) (P-Producer.rows p.now) (get_or ends.now i 0) (specs.width ends.now i) (specs.num zs i))
+    }
+{
+    let n = ends[ends.len() - 1];
+    let mut buf = [0i64; BLK];
     let mut zs = Vec::with_capacity(ends.len());
-    let mut i = 0;
-    while i < ends.len() - 1 {
-        zs.push(total(xs, ends[i], ends[i + 1])?);
-        i += 1;
+    let mut sum = 0;
+    let mut b = 0;
+    let mut lo = 0;
+    while lo < n {
+        let nb = (n - lo).min(BLK);
+        sum = more(ends, p.block(b, lo, nb, buf.as_mut_slice())?, lo, &mut zs, sum)?;
+        lo += nb;
+        b += 1;
+    }
+    // The runs that are left have no row.
+    while zs.len() + 1 < ends.len() {
+        zs.push(sum);
     }
     Some(zs)
 }
@@ -115,7 +155,7 @@ pub fn foldl(start: &Tm, step: &Tm, xs: &Col) -> Option<(Runs, Col)>
     if let Col::List(ends, c) = xs {
         let ends = ends.whole();
         if let (Tm::Plus, Col::Long(ks)) = (step, &**c) {
-            return Some((steps(ends.len() - 1), Col::Long(Nums::of(totals(&ends, &ks.whole())?))));
+            return Some((steps(ends.len() - 1), Col::Long(Nums::of(totals(&ends, &ks.blocks())?))));
         }
         if is_counting(step) && size(c) < 4611686018427387904 {
             return Some((steps(ends.len() - 1), Col::Long(Nums::of(lengths(&ends)))));
