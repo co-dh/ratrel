@@ -2585,7 +2585,7 @@ fn on_step(o: &[u64], step: u64) -> bool
 
 /// An answer that owns its blocks' ends and sums, and reads its offsets, widths and residuals where its source holds them.
 #[derive(Drop)]
-struct Shared<'a> {
+pub struct Shared<'a> {
     base: Vec<i64>,
     maxv: Vec<i64>,
     bsum: Vec<i64>,
@@ -2887,6 +2887,13 @@ impl Producer<u64> for ScanProd<'_, '_> {
         let mut st = Scr::<u8, 8192>::new();
         r.cmp_blk(b, nb, bits, st.uninit((nb + 7) / 8 * 64))
     }
+}
+
+/// What `kscan` answers with: the column written, or new metadata over a source's own residuals.
+#[derive(Drop)]
+pub enum Answer<'a> {
+    Written(Enc),
+    Shared(Shared<'a>),
 }
 
 /// Why `kscan` has no answer.
@@ -3452,7 +3459,7 @@ fn scan_cols<'a>(
     ends: bool,
     no_min: bool,
     threads: u32,
-) -> Result<(Enc, Option<u64>), ScanErr>
+) -> Result<(Answer<'a>, Option<u64>), ScanErr>
     requires meant { (specs.meant op ≡ true) × specs.AllMeant pre.now × specs.AllMeant post.now }
     requires divides { 0 < n → specs.Divides op → length cols.now ≤ 1 }
     requires seg { (c : _) → seg ≡ Some c → specs.Reads c n × specs.AsWritten c n }
@@ -3467,8 +3474,9 @@ fn scan_cols<'a>(
     ensures answer {
         (c : _) (last : _) → result ≡ Ok (c, last)
           → (r : types.scan-Scan) × specs.IsScan op rev n seg cols.now pre.now r
-            × specs.ScanAnswer r t post.now ends no_min (specs.ofEnc c) last
+            × specs.ScanAnswer r t post.now ends no_min (specs.ofAnswer c) last
     }
+    ensures written { stream ≡ true → (c : _) (last : _) → ¬ (result ≡ Ok (types.Shared c, last)) }
     ensures refused {
         (e : _) → result ≡ Err e
           → specs.ColsRefused t (length cols.now) post.now ends no_min (specs.IsScan op rev n seg cols.now pre.now) e
@@ -3500,8 +3508,87 @@ fn scan_cols<'a>(
         env: !ends && !has_nul && is_product(&r, post, low),
     };
     // with every row its own segment every row ends one, so it is the plain scan
-    match p.answer(ends && r.seg.is_some(), &nul, no_min) {
-        Ok(c) => Ok((c, p.last(keep_of(t, tw)))),
+    let ends = ends && r.seg.is_some();
+    if !ends && !stream && nul.is_empty() {
+        if let Some(c) = p.try_share_shift(no_min) {
+            return Ok((Answer::Shared(c), p.last(keep_of(t, tw))));
+        }
+    }
+    match p.answer(ends, &nul, no_min) {
+        Ok(c) => Ok((Answer::Written(c), p.last(keep_of(t, tw)))),
         Err(e) => Err(ScanErr::Sink(e)),
     }
+}
+
+/// The column that says where segments start.
+fn seg_col<'a>(seg: Option<Src<'a, u64>>, n: usize) -> Result<Option<Col<'a>>, ScanErr>
+    requires { (e : _) → seg ≡ Some e → specs.SrcWritten n e }
+    ensures reads {
+        (g : _) → result ≡ Ok g
+          → specs.SegOf n seg g × ((c : _) → g ≡ Some c → specs.Reads c n × specs.AsWritten c n)
+    }
+    ensures refused {
+        (r : _) → result ≡ Err r → (e : _) × (seg ≡ Some e) × (r ≡ types.Raw n) × (0 < n) × ¬ (specs.HasRaw 0 n e)
+    }
+{
+    match seg {
+        Some(e) => Ok(Some(Col::One(raw_all(QT_BOOLEAN, n, e)?))),
+        None => Ok(None),
+    }
+}
+
+/// The plain left scan (right under `rev`) of `op` over the sources `es`, the first of them the seed, each read at the type
+/// `s` and mapped by `pre`, restarted at each row that `seg` marks (at every row without it); `post` maps the answers, and
+/// `ends` keeps the segments' last rows only. The word beside the answer is the fold's last row's, cut to the type `t`; none
+/// where there is no row. `no_min`: the answer is nullable, so a row that is no null and holds the word 2^63 is refused.
+pub fn kscan<'a>(
+    op: u8,
+    rev: bool,
+    s: u8,
+    t: u8,
+    n: usize,
+    seg: Option<Src<'a, u64>>,
+    es: &[(usize, Src<'a, u64>)],
+    pre: &[(u8, u64)],
+    post: &[(u8, u64)],
+    ends: bool,
+    no_min: bool,
+    threads: u32,
+) -> Result<(Answer<'a>, Option<u64>), ScanErr>
+    requires seg { (e : _) → seg ≡ Some e → specs.SrcWritten n e }
+    requires es { specs.All (λ e. specs.SrcWritten e.0 e.1) es.now }
+    ensures answer {
+        (c : _) (last : _) → result ≡ Ok (c, last)
+          → (r : types.scan-Scan) × specs.Asked op rev s n seg es.now pre.now post.now r
+            × specs.ScanAnswer r t post.now ends no_min (specs.ofAnswer c) last
+            × (0 < n → specs.NeverFails pre.now × specs.NeverFails post.now)
+    }
+    ensures refused {
+        (e : _) → result ≡ Err e → specs.Refused op rev s t n seg es.now pre.now post.now ends no_min e
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    checked(op, n, es.len(), pre, post)?;
+    let g = seg_col(seg, n)?;
+    let cs = columns(s, es)?;
+    // `first` over several sources and no chain reads them as one column, joined
+    if op == 18 && pre.is_empty() && post.is_empty() && es.len() > 1 {
+        let segs = joined(es, &cs, n)?;
+        let cols = [Col::Cat(&segs)];
+        return match scan_cols(op, rev, t, n, g, &cols, true, pre, post, ends, no_min, threads) {
+            Ok((Answer::Written(c), last)) => Ok((Answer::Written(c), last)),
+            // the joined column is this call's own, so its answer is written
+            Ok((Answer::Shared(_), _)) => unreachable!(),
+            Err(e) => Err(e),
+        };
+    }
+    let cols = separate(es, &cs, n)?;
+    // no op but a stream's `first` has an answer at a null, NULL (50) being the one that reads the first column's and
+    // `min` and `max` ordering it
+    if nul_fold(op).is_none() {
+        if let Some(i) = null_row(&cols, (op == NULL) as usize, n) {
+            return Err(ScanErr::Null(i));
+        }
+    }
+    scan_cols(op, rev, t, n, g, &cols, false, pre, post, ends, no_min, threads)
 }
