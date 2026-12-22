@@ -1,21 +1,26 @@
 //! Running sums: the prelude's `sums` in one pass over its table. Its term lists every pair `j ≤ i` of a key, so run as it
 //! stands it takes the square of the rows.
-use crate::col::{append, picked, size, Col};
+use crate::calc::made;
+use crate::col::{append, size, take, Col};
 use crate::folds::{is_int, is_nil, mapped};
 use crate::keys::keys;
 use crate::matching::matching;
-use crate::nums::Nums;
+use crate::nums::{Nums, Stored};
 use crate::runs::{is_steps, Runs};
 use rel::{Obj, Op, Tm, Unary, Value, Verb};
+use relk::enc::Producer;
+use relk::pool::{run_map, Fill, COST_ARITH};
+use relk::BLK;
 use std::sync::Arc;
-ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from Rattle.rel.specs.Run.Core use Obj };
-ghost { from Rattle.rel.specs.Values use Val };
-ghost { from native.List use length };
+ghost { from Rattle.rel.specs.Values use Val, fits };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.List use get_elem?, length };
 ghost { from std.Bool use true };
 ghost { from std.List use List };
-ghost { from std.Option use Option };
+ghost { from std.Option use Option, some };
 
 fn same_obj(a: &Obj, b: &Obj) -> bool
     ensures { result ≡ true → a.now ≡ b.now }
@@ -187,33 +192,195 @@ pub fn parts<'a>(first: &'a Tm, rest: &'a Tm) -> Option<(&'a Tm, &'a Obj, &'a Tm
     None
 }
 
+/// Rows `at .. at + cnt` of a column: where they lie, or decoded into `buf`.
+fn read<'b>(s: &'b Stored, at: usize, cnt: usize, buf: &'b mut [i64]) -> &'b [i64]
+    requires inside { at + cnt ≤ length s.now }
+    requires room { cnt ≤ length buf.old }
+    ensures length { length result.now ≡ cnt }
+    ensures rows { (j : ℕ) → j < cnt → specs.num result.now j ≡ specs.num s.now (at + j) }
+{
+    s.blocks().range(at, cnt, buf)
+}
+
+/// Whether a row with key `k` and place `p` may stand behind one with key `a` and place `q`.
+fn climbs(a: i64, q: i64, k: i64, p: i64) -> bool
+    ensures { result ≡ true → specs.Climb a q k p }
+{
+    a < k || (a == k && q < p)
+}
+
+/// What a block says of the sums: whether its first row has the key of the row before it, whether another key starts behind
+/// that first row, and the sum of the block's rows since then. `ok` is false where a row isn't in its order.
+#[derive(Clone, Copy)]
+pub struct Edge {
+    pub ok: bool,
+    pub joins: bool,
+    pub fresh: bool,
+    pub sum: i128,
+}
+
+/// The rows of a table: `ks` has their keys, and behind them the key that each row looks for; then their places and numbers.
+#[derive(Clone, Copy)]
+struct Ranked<'a> {
+    ks: &'a Stored,
+    ps: &'a Stored,
+    vs: &'a Stored,
+    m: usize,
+    units: usize,
+    ghost rows: { (length ps.now ≡ m) × (length vs.now ≡ m) × (length ks.now ≡ m + m) },
+    ghost blocks: { (m ≤ units * 1024) × (units * 1024 < m + 1024) },
+}
+
+impl Ranked<'_> {
+    /// Block `b`, decoded into buffers that stay in the L1 cache.
+    fn edge(&self, b: usize) -> Edge
+        requires { b < self.now.units }
+        ensures {
+            result.ok ≡ true
+              → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.m (b * 1024) (min (b * 1024 + 1024) self.now.m) result
+        }
+    {
+        let bad = Edge { ok: false, joins: false, fresh: false, sum: 0 };
+        let lo = b * BLK;
+        let nb = (self.m - lo).min(BLK);
+        let (mut r0, mut r1, mut r2, mut r3) = ([0i64; BLK], [0i64; BLK], [0i64; BLK], [0i64; BLK]);
+        let k = read(self.ks, lo, nb, r0.as_mut_slice());
+        let l = read(self.ks, self.ks.len() - self.m + lo, nb, r1.as_mut_slice());
+        let p = read(self.ps, lo, nb, r2.as_mut_slice());
+        let v = read(self.vs, lo, nb, r3.as_mut_slice());
+        let mut joins = false;
+        if lo > 0 {
+            let a = self.ks.get(lo - 1);
+            if !climbs(a, self.ps.get(lo - 1), k[0], p[0]) {
+                return bad;
+            }
+            joins = a == k[0];
+        }
+        let mut fresh = false;
+        let mut sum: i128 = 0;
+        let mut j = 0;
+        while j < nb {
+            if l[j] != k[j] {
+                return bad;
+            }
+            if j > 0 {
+                if !climbs(k[j - 1], p[j - 1], k[j], p[j]) {
+                    return bad;
+                }
+                if k[j - 1] != k[j] {
+                    fresh = true;
+                    sum = 0;
+                }
+            }
+            sum += v[j] as i128;
+            j += 1;
+        }
+        Edge { ok: true, joins, fresh, sum }
+    }
+
+    /// The sum that each block starts from. None where a row isn't in its order, or an `i64` doesn't hold a sum.
+    fn carried(&self, es: &[Edge]) -> Option<Vec<i64>>
+        requires {
+            (length es.now ≡ self.now.units)
+              × ((b : ℕ) (e : _) → get_elem? es.now b ≡ some e → e.ok ≡ true
+                → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.m (b * 1024) (min (b * 1024 + 1024) self.now.m) e)
+        }
+        ensures {
+            (cs : List ℤ) → result ≡ Some cs
+              → ((i : ℕ) → i < self.now.m → specs.Climbing self.now.ks.now self.now.ps.now self.now.m i)
+                × specs.Carried self.now.ks.now self.now.vs.now self.now.units cs
+        }
+    {
+        let mut cs = Vec::with_capacity(es.len());
+        let mut last: i64 = 0;
+        let mut b = 0;
+        while b < es.len() {
+            let e = es[b];
+            if !e.ok {
+                return None;
+            }
+            let c = if e.joins { last } else { 0 };
+            cs.push(c);
+            let sum = (if e.fresh { 0 } else { c as i128 }) + e.sum;
+            if sum < i64::MIN as i128 || sum > i64::MAX as i128 {
+                return None;
+            }
+            last = sum as i64;
+            b += 1;
+        }
+        Some(cs)
+    }
+}
+
+impl Fill<Edge> for Ranked<'_> {
+    ghost len = { λ s. s.units };
+    ghost units = { λ s. s.units };
+    ghost start = { λ _ j. j };
+    ghost ready = { λ _. ⊤ };
+    ghost done = {
+        λ s b e. e.ok ≡ true → specs.Edged s.ks.now s.ps.now s.vs.now s.m (b * 1024) (min (b * 1024 + 1024) s.m) e
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Edge]) {
+        for b in lo..hi {
+            out[b - lo] = self.edge(b);
+        }
+    }
+}
+
+/// The sum up to each row, from the first row of its key, made when a block is read. A block is refused where an `i64` doesn't
+/// hold one of its sums.
+#[derive(Clone, Copy)]
+struct Running<'a> {
+    of: Ranked<'a>,
+    carry: &'a [i64],
+    ghost carried: { specs.Carried of.ks.now of.vs.now of.units carry.now },
+}
+
+impl Producer<i64> for Running<'_> {
+    ghost rows = { λ s. specs.totals s.of.ks.now s.of.vs.now s.of.m };
+    ghost refused = { λ _. ⊤ };
+    ghost held = { λ s b. (i : ℕ) → i < s.of.m → b * 1024 ≤ i → i < b * 1024 + 1024 → fits (specs.total s.of.ks.now s.of.vs.now i) ≡ true };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let (mut r0, mut r1) = ([0i64; BLK], [0i64; BLK]);
+        let k = read(self.of.ks, lo, nb, r0.as_mut_slice());
+        let v = read(self.of.vs, lo, nb, r1.as_mut_slice());
+        let mut sum = self.carry[b];
+        let mut j = 0;
+        while j < nb {
+            if j > 0 && k[j - 1] != k[j] {
+                sum = 0;
+            }
+            sum = sum.checked_add(v[j])?;
+            buf[j] = sum;
+            j += 1;
+        }
+        Some(&buf[..nb])
+    }
+
+    fn konst(&self, _b: usize) -> Option<i64> {
+        None
+    }
+}
+
 /// The sum of `vs` up to each row, from the first row of its key. None where the rows don't ascend by key and place, or a
 /// key isn't the one that its row looks for, which `ks` has behind the keys.
-fn summed(ks: &[i64], ps: &[i64], vs: &[i64]) -> Option<Vec<i64>>
+fn summed(ks: &Nums, ps: &Nums, vs: &Nums, threads: u32) -> Option<Stored>
     ensures { (zs : List ℤ) → result ≡ Some zs → specs.Summed ks.now ps.now vs.now zs (length ps.now) }
+    total_if { 2 < this-call.lock_limit }
 {
     let m = ps.len();
     if vs.len() != m || ks.len() < m || ks.len() - m != m {
         return None;
     }
-    let mut zs = Vec::with_capacity(m);
-    let mut b: i64 = 0;
-    let mut j = 0;
-    while j < m {
-        if ks[m + j] != ks[j] {
-            return None;
-        }
-        if j > 0 && !(ks[j - 1] == ks[j] && ps[j - 1] < ps[j]) {
-            if ks[j - 1] >= ks[j] {
-                return None;
-            }
-            b = 0;
-        }
-        b = b.checked_add(vs[j])?;
-        zs.push(b);
-        j += 1;
-    }
-    Some(zs)
+    let (ks, ps, vs) = (ks.stored(threads), ps.stored(threads), vs.stored(threads));
+    let units = m.div_ceil(BLK);
+    let of = Ranked { ks: &ks, ps: &ps, vs: &vs, m, units };
+    let mut es = vec![Edge { ok: false, joins: false, fresh: false, sum: 0 }; units];
+    run_map(threads, &mut es, units, 1, COST_ARITH, 32 * BLK, &of);
+    let carry = of.carried(&es)?;
+    made(&Running { of, carry: &carry }, m, !vs.is_dense(), threads)
 }
 
 /// Whether the rows with a run on the left are those with one place on the right, and the others have none.
@@ -248,11 +415,11 @@ pub fn sums(inner: &[usize], xs: &Col, k: &Col, g: &Col, one: &Runs, v: &Col, th
     if let (Col::Pair(gk, places), Col::Long(vs)) = (g, v) {
         if let Col::Long(ps) = &**places {
             if is_steps(one) {
-                let ks = keys(&append(k, gk, threads))?.whole();
-                let zs = summed(&ks, &ps.whole(), &vs.whole())?;
+                let zs = summed(&keys(&append(k, gk, threads))?, ps, vs, threads)?;
                 let (ends, ix) = matching(g, xs, threads)?;
+                // One end for each row of `xs`, as `inner` has them.
                 if alike(inner, &ends.whole()) {
-                    return Some((ends, Col::Long(Nums::of(picked(&zs, &ix.whole())))));
+                    return Some((ends, take(&Col::Long(Nums::Stored(zs)), ix, threads)));
                 }
             }
         }
