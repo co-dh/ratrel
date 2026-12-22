@@ -367,6 +367,23 @@ pub fn move_pack(res: &mut [u8], c: &Coc, pb: usize)
     res.copy_from_slice(&c.pack[so..so + n]);
 }
 
+/// The decode buffers of one block, made once for a run of blocks and lent to each.
+#[derive(Drop)]
+pub struct Work {
+    pub seed: Scr<u64>,
+    pub rest: Scr<u64>,
+    pub nulls: Scr<u64>,
+    pub bytes: Scr<u8, 8192>,
+}
+
+impl Work {
+    // always: called, the inline arrays are zeroed and then copied out
+    #[inline(always)]
+    pub fn new() -> Self {
+        Work { seed: Scr::new(), rest: Scr::new(), nulls: Scr::new(), bytes: Scr::new() }
+    }
+}
+
 /// What a `Sink` writes, a block of its grid at a time: the block's elements, or, where the producer knows more of the block,
 /// what it is made from. `lo` is `b`'s first row and `nb` its count. A method that answers `None` or `false` says nothing.
 pub trait Producer<T: Elt>: Sync {
@@ -385,6 +402,18 @@ pub trait Producer<T: Elt>: Sync {
         requires room { length buf.old ≡ 1024 }
         ensures some { (x : _) → result ≡ Some x → (x.now ≡ specs.blockOf (rows self.now) b) × held self.now b }
         ensures none { result ≡ None → refused self.now };
+
+    /// `block`, lent the writer's `Work` by a producer that decodes into one: to zero one a block costs more than a fold.
+    fn block_in<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [T], w: &mut Work) -> Option<&'s [T]>
+        requires at { lo ≡ b * 1024 }
+        requires inside { lo < length (rows self.now) }
+        requires count { nb ≡ min (length (rows self.now) - lo) 1024 }
+        requires room { length buf.old ≡ 1024 }
+        ensures some { (x : _) → result ≡ Some x → (x.now ≡ specs.blockOf (rows self.now) b) × held self.now b }
+        ensures none { result ≡ None → refused self.now }
+    {
+        self.block(b, lo, nb, buf)
+    }
 
     /// Block `pb` of a column in the writer's own form that block `b` equals, with `pb`.
     fn take<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize)>
@@ -435,7 +464,7 @@ pub trait Producer<T: Elt>: Sync {
     }
 
     /// Block `b`'s 0/1 elements as a bitmap in the zeroed `bits`, the lowest bit first. `true` when filled.
-    fn bits(&self, b: usize, lo: usize, nb: usize, bits: &mut [u64]) -> bool
+    fn bits(&self, b: usize, lo: usize, nb: usize, bits: &mut [u64], w: &mut Work) -> bool
         requires at { lo ≡ b * 1024 }
         requires inside { lo < length (rows self.now) }
         requires count { nb ≡ min (length (rows self.now) - lo) 1024 }
@@ -664,6 +693,7 @@ pub fn move_blk<T: Elt, P: Producer<T>>(
     lo: usize,
     check: bool,
     o: Order,
+    w: &mut Work,
 ) -> Result<(), Fault>
     requires at { lo ≡ m.old.b * 1024 }
     requires inside { lo < length (P-Producer.rows mv.now) }
@@ -717,7 +747,7 @@ pub fn move_blk<T: Elt, P: Producer<T>>(
                 if c.meta.step == m.step && m.floor <= c.meta.width[pb] {
                     move_meta(m, &c, pb, nb, delta);
                     if check && o.holds(m.base, m.maxv) {
-                        let Some(x) = mv.block(m.b, lo, nb, buf) else { return Err(Fault::Refused) };
+                        let Some(x) = mv.block_in(m.b, lo, nb, buf, w) else { return Err(Fault::Refused) };
                         if let Some(i) = min_row(x, nul, lo, o.z) {
                             return Err(Fault::Held(i));
                         }
@@ -730,12 +760,12 @@ pub fn move_blk<T: Elt, P: Producer<T>>(
         }
         if m.step == 1 && m.floor == 0 && !(check && (o.z == 0 || o.z == 1)) {
             let mut w64 = [0u64; BLK / 64];
-            if mv.bits(m.b, lo, nb, w64.as_mut_slice()) {
+            if mv.bits(m.b, lo, nb, w64.as_mut_slice(), w) {
                 return bits_blk(m, pack, w64.as_slice(), nb);
             }
         }
     }
-    let Some(x) = mv.block(m.b, lo, nb, buf) else { return Err(Fault::Refused) };
+    let Some(x) = mv.block_in(m.b, lo, nb, buf, w) else { return Err(Fault::Refused) };
     if null {
         if nul_meta(m, x, nb, nul, lo, o) && check {
             if let Some(i) = min_row(x, nul, lo, o.z) {
