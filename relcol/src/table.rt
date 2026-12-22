@@ -1,11 +1,15 @@
 //! A table directory, as rel's Table.lean lays it out: a directory is a table and a file one column.
 use crate::col::{size, take, Col};
-use crate::nums::{Nums, Stored};
+use crate::nums::{Nums, Reader, Stored};
 use crate::places::{counted, extend, Places};
 use crate::runs::{climb, Runs};
+use crate::tables::{self, has};
 use core::marker::Model;
-use rel::Obj;
+use rel::{fits, floating, stored, Format, Obj, QAtomicType, Value};
 use std::sync::Arc;
+ghost { from Rattle.core.specs.Numbers.Int use unsigned };
+ghost { use Rattle.rel.specs.Kernel.Value as atoms };
+ghost { use RattleIeee.Bits as bits };
 ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
 ghost { from native.List use drop, get_or, length };
 ghost { from std.Bool use true };
@@ -35,8 +39,100 @@ pub enum Wrong {
     Obj,
     /// The file has `n` rows and the file `first` has `want`.
     Count { at: usize, n: usize, first: usize, want: usize },
+    /// Row `row` is the word `word`, the bits of no element of `t`.
+    Word { at: usize, row: usize, word: i64, t: QAtomicType },
     /// A cell that is no slice of the `m` rows of its members.
     Cell { at: usize, row: usize, lo: usize, hi: usize, m: usize },
+    /// Row `row` is the number `n`, which is no element of `t`.
+    Element { at: usize, row: usize, n: i64, t: QAtomicType },
+    /// The cell `[lo, hi)` of row `row` is no list that the law allows.
+    Law { at: usize, row: usize, lo: usize, hi: usize, law: Law },
+    /// Files are left after the last part, from `at` on.
+    Left { at: usize },
+    /// `has` refuses the side and no row shows why.
+    Refused,
+}
+
+/// What a list needs beside its members to be an element.
+#[derive(Clone, Copy)]
+pub enum Law {
+    Ascend,
+    Some,
+    Length(u64),
+}
+
+/// The bits with the sign alone.
+fn sign(f: Format) -> u64
+    ensures { result ≡ bits.top f }
+{
+    match f {
+        Format::Binary32 => 0x80000000,
+        Format::Binary64 => 0x8000000000000000,
+    }
+}
+
+/// The word of a file that holds this element.
+fn word(f: Format, n: i64) -> i64
+    requires { atoms.fitsAt (atoms.floating f) n ≡ true }
+    ensures { unsigned 64 result ≡ specs.bits-of f n }
+{
+    (if n >= 0 { n as u64 } else { sign(f) + (-n) as u64 }).cast_signed()
+}
+
+fn element(f: Format, w: i64) -> Option<i64>
+    ensures { result ≡ specs.element (atoms.floating f) w }
+{
+    let top = sign(f);
+    let b = match f {
+        Format::Binary32 => w.cast_unsigned() % 0x100000000,
+        Format::Binary64 => w.cast_unsigned(),
+    };
+    let n = if b < top { b as i64 } else { -((b - top) as i64) };
+    if fits(floating(f), n) && word(f, n).cast_unsigned() == b { Some(n) } else { None }
+}
+
+/// The words of the file that holds these elements. A number that is no element has none.
+fn words(t: QAtomicType, xs: &Stored) -> Option<Stored>
+    ensures { (ws : List ℤ) → result ≡ Some ws → specs.read-as t ws ≡ Some xs.now }
+{
+    let Some(rel::Stored::Real(f)) = stored(t) else {
+        return Some(xs.share());
+    };
+    let n = xs.len();
+    let mut rows = Reader::of(xs);
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let x = rows.at(i);
+        if !fits(t, x) {
+            return None;
+        }
+        out.push(word(f, x));
+        i += 1;
+    }
+    Some(Stored::Dense(Arc::new(out)))
+}
+
+/// The elements that the words of file `at` are, or the first word that is none.
+fn elements(t: QAtomicType, ws: &Stored, at: usize) -> Result<Stored, Wrong>
+    ensures { (xs : List ℤ) → result ≡ Ok xs → specs.read-as t ws.now ≡ Some xs }
+{
+    let Some(rel::Stored::Real(f)) = stored(t) else {
+        return Ok(ws.share());
+    };
+    let n = ws.len();
+    let mut rows = Reader::of(ws);
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let w = rows.at(i);
+        let Some(x) = element(f, w) else {
+            return Err(Wrong::Word { at, row: i, word: w, t });
+        };
+        out.push(x);
+        i += 1;
+    }
+    Ok(Stored::Dense(Arc::new(out)))
 }
 
 /// Adds these places as numbers, which `counted` reads.
@@ -66,8 +162,11 @@ fn write_vals(a: &Obj, c: &Col, out: &mut Vec<Leaf>, threads: u32) -> bool
             out.push(Leaf::One(*n));
             true
         }
-        (Obj::Atom(_), Col::Long(xs)) => {
-            out.push(Leaf::Column(xs.stored(threads)));
+        (Obj::Atom(t), Col::Long(xs)) => {
+            let Some(ws) = words(*t, &xs.stored(threads)) else {
+                return false;
+            };
+            out.push(Leaf::Column(ws));
             true
         }
         (Obj::Prod(a, b), Col::Pair(x, y)) => write_vals(a, x, out, threads) && write_vals(b, y, out, threads),
@@ -143,8 +242,8 @@ fn read_vals(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usiz
             Some(Leaf::One(n)) => Ok((Col::One(*n), at + 1)),
             _ => Err(Wrong::Missing { at }),
         },
-        Obj::Atom(_) => match ls.get(at) {
-            Some(Leaf::Column(xs)) => Ok((Col::Long(Nums::Stored(xs.share())), at + 1)),
+        Obj::Atom(t) => match ls.get(at) {
+            Some(Leaf::Column(ws)) => Ok((Col::Long(Nums::Stored(elements(*t, ws, at)?)), at + 1)),
             _ => Err(Wrong::Missing { at }),
         },
         Obj::Prod(a, b) => {
@@ -190,4 +289,95 @@ fn read_cells(b: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usi
     let whole = ix.len() == n && climb(&ix);
     let places = if whole { Places::Span(0, n) } else { Places::Each(ix) };
     Ok((Col::List(Runs::of(ends), Box::new(take(&m, places, threads))), end))
+}
+
+/// The files of the rows of `c`, a side of `a`. None claims nothing: the column is no side of `a`, or `a` has no columns.
+pub fn laid(a: &Obj, c: &Col, threads: u32) -> Option<Vec<Leaf>>
+    requires { specs.Fine c.now }
+    ensures { (ls : List specs.Leaf) → result ≡ Some ls → specs.Has a.now c.now × specs.Stores a.now ls c.now [] }
+    total_if { 2 < this-call.lock_limit }
+{
+    if !has(a, c) {
+        return None;
+    }
+    let mut out = Vec::new();
+    if write_vals(a, c, &mut out, threads) { Some(out) } else { None }
+}
+
+/// The side of `a` that these files hold and nothing else.
+pub fn assemble(a: &Obj, ls: &[Leaf], threads: u32) -> Result<Col, Wrong>
+    ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c × specs.Has a.now c × specs.Stores a.now ls.now c [] }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (c, end) = read_vals(a, ls, 0, threads)?;
+    if end < ls.len() {
+        return Err(Wrong::Left { at: end });
+    }
+    if has(a, &c) {
+        return Ok(c);
+    }
+    match fault(a, ls, 0, threads) {
+        Err(why) => Err(why),
+        Ok(_) => Err(Wrong::Refused),
+    }
+}
+
+/// Why the files from `at` on hold no side of `a`, by the rows as the files number them, or the place after them. It claims nothing.
+fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
+    total_if { 2 < this-call.lock_limit }
+{
+    let law = match a {
+        Obj::One => return Ok(at.saturating_add(1)),
+        Obj::Sum(_, _) => return Err(Wrong::Obj),
+        Obj::Prod(a, b) => {
+            let mid = fault(a, ls, at, threads)?;
+            return fault(b, ls, mid, threads);
+        }
+        Obj::Atom(t) => {
+            let (c, end) = read_vals(a, ls, at, threads)?;
+            let Some(row) = no_element(a, &c) else {
+                return Ok(end);
+            };
+            let n = if let Value::Int(n) = tables::row(&c, row) { n } else { 0 };
+            return Err(Wrong::Element { at, row, n, t: *t });
+        }
+        Obj::List(b) => return fault(b, ls, at.saturating_add(2), threads),
+        Obj::Set(b) => {
+            fault(b, ls, at.saturating_add(2), threads)?;
+            Law::Ascend
+        }
+        Obj::NonEmpty(b) => {
+            fault(b, ls, at.saturating_add(2), threads)?;
+            Law::Some
+        }
+        Obj::Vector(n, b) => {
+            fault(b, ls, at.saturating_add(2), threads)?;
+            Law::Length(*n)
+        }
+    };
+    let (c, end) = read_vals(a, ls, at, threads)?;
+    let Some(row) = no_element(a, &c) else {
+        return Ok(end);
+    };
+    if let (Some(Leaf::Column(lo)), Some(Leaf::Column(hi))) = (ls.get(at), ls.get(at.saturating_add(1))) {
+        if row < lo.len() && row < hi.len() {
+            return Err(Wrong::Law { at, row, lo: counted(lo)[row], hi: counted(hi)[row], law });
+        }
+    }
+    Ok(end)
+}
+
+/// The first row of `c` that is no element of `a`.
+fn no_element(a: &Obj, c: &Col) -> Option<usize>
+    requires { specs.Fine c.now }
+    ensures { (i : ℕ) → result ≡ Some i → i < specs.size c.now }
+{
+    let mut i = 0;
+    while i < size(c) {
+        if !rel::has(a, &tables::row(c, i)) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
