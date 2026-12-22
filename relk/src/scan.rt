@@ -17,11 +17,11 @@ ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
 ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
 ghost { from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, neg_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌ };
 ghost { from native.Bool use eqb };
-ghost { from native.List use drop, length };
+ghost { from native.List use drop, get_elem?, length };
 ghost { from std.Option use none, some };
-ghost { from Rattle.relk.types use Aff };
+ghost { from Rattle.relk.types use Aff, All };
 ghost { from std.Bool use false, not, true, ◌&&◌, ◌||◌ };
-ghost { from std.List use map };
+ghost { from std.List use map, ◌∷◌ };
 ghost { from std.Logic use ◌⊎◌ };
 
 /// `QAtomicType`'s constructor index of a boolean.
@@ -1487,6 +1487,131 @@ impl<'a> Scan<'a> {
         Some(op_word(self.op, c, r))
     }
 
+    /// Whether a row of `x`'s block `b`, the `v.len()` rows from `lo` on, reads 0 after `pre`.
+    fn zero_blk(&self, x: &Col, b: usize, lo: usize, v: &mut [u64]) -> bool
+        requires reads { specs.Reads x.now self.now.n }
+        requires written { specs.AsWritten x.now self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires rows { (0 < length v.old) × (length v.old ≡ specs.blockRows self.now.n b) }
+        ensures { specs.Zeroed (specs.preWord self.now x.now) lo (length v.old) result }
+    {
+        if let Some(c) = x.coc(b) {
+            if let Some(s) = self.pre_span((c.meta.base[b], c.meta.maxv[b])) {
+                if s.lo > 0 || s.hi < 0 {
+                    return false;
+                }
+            }
+        }
+        self.words(x, lo, v);
+        for i in 0..v.len() {
+            if v[i] == 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether some row of a folded column reads 0: `div` and `mod` then fail, and every row folds every column.
+    fn zero(&self) -> bool
+        requires written { specs.All (λ c. specs.AsWritten c self.now.n) self.now.xs.now }
+        ensures some {
+            result ≡ true
+              → (k : ℕ) × (c : _) × (get_elem? self.now.xs.now k ≡ some c)
+                × specs.Zeroed (specs.preWord self.now c) 0 self.now.n true
+        }
+        ensures none {
+            result ≡ false → specs.All (λ c. specs.Zeroed (specs.preWord self.now c) 0 self.now.n false) self.now.xs.now
+        }
+    {
+        let g = Grid { n: self.n, lg: DEFAULT_LG };
+        let mut sv = Scr::<u64>::new();
+        let v = sv.uninit(self.n.min(BLK));
+        for k in 0..self.xs.len() {
+            for b in 0..g.nblk() {
+                let (lo, nb) = g.span(b);
+                if self.zero_blk(&self.xs[k], b, lo, &mut v[..nb]) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// `one` of block `b`, the `v.len()` rows from `lo` on. The metadata settle it where they are the writer's (`base`,
+    /// `maxv` words its rows hold); any other block is read.
+    fn one_blk(&self, col: &Col, b: usize, lo: usize, v: &mut [u64]) -> Option<u64>
+        requires reads { specs.Reads col.now self.now.n }
+        requires written { specs.AsWritten col.now self.now.n }
+        requires at { lo ≡ b * 1024 }
+        requires rows { (0 < length v.old) × (length v.old ≡ specs.blockRows self.now.n b) }
+        ensures { specs.Sole (specs.preWord self.now col.now) lo (length v.old) result }
+    {
+        if let Some(e) = col.ends(b) {
+            if let Some(s) = self.pre_span(e) {
+                if s.lo == s.hi {
+                    return Some(s.lo.cast_unsigned());
+                }
+                match s.shape { Shape::Env => (), _ => return None }
+            }
+        }
+        self.words(col, lo, v);
+        for i in 1..v.len() {
+            if v[i] != v[0] {
+                return None;
+            }
+        }
+        Some(v[0])
+    }
+
+    /// The one word every row of `col` holds after `pre` (`kscanStep`'s `one`; 0 at `n = 0`), `None` where two differ.
+    fn one(&self, col: &Col) -> Option<u64>
+        requires reads { specs.Reads col.now self.now.n }
+        requires written { specs.AsWritten col.now self.now.n }
+        ensures sole { specs.Sole (specs.preWord self.now col.now) 0 self.now.n result }
+        ensures empty { self.now.n ≡ 0 → result ≡ Some 0 }
+    {
+        let g = Grid { n: self.n, lg: DEFAULT_LG };
+        let mut sv = Scr::<u64>::new();
+        let v = sv.uninit(self.n.min(BLK));
+        let mut w = None;
+        for b in 0..g.nblk() {
+            let (lo, nb) = g.span(b);
+            let Some(k) = self.one_blk(col, b, lo, &mut v[..nb]) else { return None };
+            if let Some(o) = w {
+                if o != k {
+                    return None;
+                }
+            }
+            w = Some(k);
+        }
+        match w { Some(k) => Some(k), None => Some(0) }
+    }
+
+    /// Per block: true where no metadata-only answer exists, so `konst_blk` and `block_span` are `None`. That is a map of
+    /// one `x` by an op whose span needs one operand constant (`map_span`'s steps; `konst_blk`'s runs take `-` and the
+    /// compares), neither operand's block constant after `pre`. Empty where the op or shape leaves every block open.
+    fn varies(&self) -> Vec<bool>
+        requires written { specs.All (λ c. specs.AsWritten c self.now.n) (self.now.seed ∷ self.now.xs.now) }
+        requires blocks { length self.now.seg_cls ≡ specs.ceil self.now.n 10 }
+        ensures long { (length result ≡ 0) ⊎ (length result ≡ length self.now.seg_cls) }
+        ensures maps {
+            (b : ℕ) → get_elem? result b ≡ some true
+              → (length self.now.xs.now ≡ 1) × ((c : _) → get_elem? self.now.seg_cls b ≡ some c → c.0 ≡ All)
+        }
+    {
+        let mut out = Vec::new();
+        let x = match self.xs { [x] => x, _ => return out };
+        match self.op { 1 | 9 | 10 | 11 | 12 | 13 | 14 | 18 | 19 | 50 => return out, _ => () }
+        for b in 0..self.seg_cls.len() {
+            let undecided = match self.seg_cls[b].0 {
+                SegCls::All => self.col_konst(&self.seed, b).is_none() && self.col_konst(x, b).is_none(),
+                _ => false,
+            };
+            out.push(undecided);
+        }
+        out
+    }
+
     /// A span's column and the `(c, d)` of a span that answers it as `c·x + d` of that column's words `x`.
     fn aff_of(&self, col: &Col<'a>, s: Span) -> Option<(Coc<'a>, i64, i64)>
         ensures { (k c d : _) → result ≡ Some (k, c, d) → specs.Worded col.now k × (s.shape ≡ Aff c d) }
@@ -1507,13 +1632,21 @@ impl<'a> Scan<'a> {
         }
     }
 
+    /// `Col::load` of a folded column through `chain pre`.
+    fn words(&self, c: &Col, lo: usize, out: &mut [u64])
+        requires reads { specs.Reads c.now (lo + length out.old) }
+        ensures { out.new ≡ specs.span (specs.preWord self.now c.now) lo (length out.old) }
+    {
+        c.load(lo, out);
+        chain(self.pre, self.pre_divisors, out);
+    }
+
     /// `Col::load` of a folded column through `chain pre`, a null row then the word `fill`.
     fn col(&self, c: &Col, lo: usize, out: &mut [u64])
         requires reads { specs.Reads c.now (lo + length out.old) }
         ensures { out.new ≡ specs.span (specs.scanWord self.now c.now) lo (length out.old) }
     {
-        c.load(lo, out);
-        chain(self.pre, self.pre_divisors, out);
+        self.words(c, lo, out);
         if let Some(k) = self.fill {
             if c.has_nul() {
                 let mut st = Scr::<u64>::new();
@@ -1810,5 +1943,19 @@ impl Fill<u64> for Moving<'_, '_> {
             out[2 * (j - lo)] = set;
             out[2 * (j - lo) + 1] = t;
         }
+    }
+}
+
+/// `Op.factor` (Rel/Kernel/Scan.lean): the `c` of a step that is `x ↦ c·x + d` on every word, `acc` as `span`'s.
+fn factor(op: u8, acc: bool, k: u64) -> Option<i128>
+    ensures {
+        (c : ℤ) → result ≡ Some c → specs.Slope op acc k c × (neg_ℤ (pos (2 ^ 63)) ≤ℤ c) × (c <ℤ pos (2 ^ 63))
+    }
+{
+    match (op, acc) {
+        (0, _) | (1, true) | (18, true) | (19, false) => Some(1),
+        (1, false) | (7, false) => Some(-1),
+        (2, _) => Some(k.cast_signed() as i128),
+        _ => None,
     }
 }
