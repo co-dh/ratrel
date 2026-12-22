@@ -989,6 +989,19 @@ fn chain_span(steps: &[(u8, u64)], s: Span) -> Option<Span>
     Some(s)
 }
 
+/// Bit `i` of `bits` as the word `i`: 0 or 1.
+fn cmp_words(bits: &Seg, out: &mut [u64])
+    requires { length out.old ≤ 1024 }
+    ensures { out.new ≡ specs.span (λ i. specs.bit (specs.bitOf bits.now i)) 0 (length out.old) }
+{
+    for k in 0..out.len().div_ceil(64) {
+        let word = bits[k];
+        for i in k << 6..((k << 6) + 64).min(out.len()) {
+            out[i] = word >> (i & 63) & 1;
+        }
+    }
+}
+
 /// A reciprocal for a constant divisor in `rdiv` or `rmod`.
 #[derive(Drop)]
 pub struct ChainDivisor { divisor: i64, reciprocal: u64 }
@@ -1329,6 +1342,135 @@ fn low_bits(s: &Col, b: usize, lo: usize, nb: usize) -> Seg
 }
 
 impl<'a> Scan<'a> {
+    /// A folded column's words in `[lo, hi]` after `pre`: the range through the chain; a constant the chain has no shape
+    /// for is evaluated.
+    #[inline(always)]
+    fn pre_span(&self, e: (i64, i64)) -> Option<Span>
+        requires { e.0 ≤ℤ e.1 }
+        ensures { specs.MayImage result e.0 e.1 (specs.chained self.now.pre.now) }
+    {
+        match chain_span(self.pre, Span::of(e.0, e.1)) {
+            Some(s) => Some(s),
+            None => {
+                if e.0 != e.1 { return None }
+                let mut a = e.0.cast_unsigned();
+                for &(o, k) in self.pre {
+                    a = op_word(o, k, a);
+                }
+                let v = a.cast_signed();
+                Some(Span { lo: v, hi: v, shape: Shape::Aff(0, v) })
+            }
+        }
+    }
+
+    /// The one word that the range `e` takes after `pre`.
+    #[inline(always)]
+    fn konst_in(&self, e: (i64, i64)) -> Option<u64>
+        requires { e.0 ≤ℤ e.1 }
+        ensures { (v : _) → result ≡ Some v → specs.OneWord e.0 e.1 v (specs.chained self.now.pre.now) }
+    {
+        let Some(s) = self.pre_span(e) else { return None };
+        if s.lo == s.hi { Some(s.lo.cast_unsigned()) } else { None }
+    }
+
+    /// Block `b`'s single constant word after `self.pre`, where metadata prove every row holds it.
+    fn col_konst(&self, col: &Col, b: usize) -> Option<u64>
+        requires reads { specs.Reads col.now self.now.n }
+        requires written { specs.AsWritten col.now self.now.n }
+        requires block { b * 1024 < self.now.n }
+        ensures { (v : _) → result ≡ Some v → specs.MapsTo self.now col.now b (λ _. signed 64 v) }
+    {
+        let Some(e) = col.ends(b) else { return None };
+        self.konst_in(e)
+    }
+
+    /// `col`'s block `b` after `pre` as the run `a + c·k` (`Col::run`), where `pre` is affine on the block's words: every
+    /// row's word is then that integer, none wrapping (`span` keeps an affine image's ends inside `i64`).
+    fn pre_run(&self, col: &Col, b: usize) -> Option<(i64, i64)>
+        requires reads { specs.Reads col.now self.now.n }
+        requires written { specs.AsWritten col.now self.now.n }
+        requires block { b * 1024 < self.now.n }
+        ensures { (a c : _) → result ≡ Some (a, c) → specs.MapsTo self.now col.now b (λ k. a +ℤ c *ℤ pos k) }
+    {
+        let Some((a, c)) = col.run(b) else { return None };
+        let Some(e) = col.ends(b) else { return None };
+        let Some(s) = self.pre_span(e) else { return None };
+        match s.shape {
+            Shape::Aff(p, q) => {
+                let Some(from) = end(p as i128 * a as i128 + q as i128) else { return None };
+                let Some(by) = p.checked_mul(c) else { return None };
+                Some((from, by))
+            }
+            _ => None,
+        }
+    }
+
+    /// A map as operand `i`'s (0 the seed, 1 `x`) range through `pre`, the op against the other operand's constant word,
+    /// and `post`: that column and the span of the answer words. `seed` and `x` are the ranges of the two columns' words, of
+    /// one block or of all rows. The caller names `i`, so which operand is the source never depends on one block's constancy.
+    fn map_span(&self, i: usize, post: &[(u8, u64)], seed: Option<(i64, i64)>, x: Option<(i64, i64)>) -> Option<(&Col<'a>, Span)>
+        requires ordered { specs.InOrder seed × specs.InOrder x }
+        ensures { (c t : _) → result ≡ Some (c, t) → specs.SpanOf self.now i post.now seed x c.now t }
+    {
+        if self.op == NULL { return None }
+        // the main step `(acc, k)`: `acc` where the seed varies and `x` is the constant `k`
+        let (col, e, step) = match self.xs {
+            [] => {
+                if i != 0 { return None }
+                (&self.seed, seed, None)
+            }
+            [xc] => {
+                if i == 0 {
+                    if self.op == 18 {
+                        (&self.seed, seed, None)
+                    } else {
+                        let Some(e) = x else { return None };
+                        let Some(k) = self.konst_in(e) else { return None };
+                        (&self.seed, seed, Some((true, k)))
+                    }
+                } else if i == 1 {
+                    if self.op == 19 {
+                        (xc, x, None)
+                    } else {
+                        let Some(e) = seed else { return None };
+                        let Some(k) = self.konst_in(e) else { return None };
+                        (xc, x, Some((false, k)))
+                    }
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+        let Some(e) = e else { return None };
+        let Some(s) = self.pre_span(e) else { return None };
+        let s = match step {
+            Some((acc, k)) => match s.then(self.op, acc, k) { Some(t) => t, None => return None },
+            None => s,
+        };
+        match chain_span(post, s) { Some(t) => Some((col, t)), None => None }
+    }
+
+    /// A span's column and the `(c, d)` of a span that answers it as `c·x + d` of that column's words `x`.
+    fn aff_of(&self, col: &Col<'a>, s: Span) -> Option<(Coc<'a>, i64, i64)>
+        ensures { (k c d : _) → result ≡ Some (k, c, d) → specs.Worded col.now k × (s.shape ≡ Aff c d) }
+    {
+        match s.shape {
+            Shape::Aff(c, d) => match col.words() { Some(k) => Some((k, c, d)), None => None },
+            _ => None,
+        }
+    }
+
+    /// A span's column and the `delta` of a span that answers it as that column `+ delta`.
+    fn shift_of(&self, col: &Col<'a>, s: Span) -> Option<(Coc<'a>, i64)>
+        ensures { (k d : _) → result ≡ Some (k, d) → specs.Worded col.now k × (s.shape ≡ Aff (pos 1) d) }
+    {
+        match self.aff_of(col, s) {
+            Some((k, c, d)) => if c == 1 { Some((k, d)) } else { None },
+            None => None,
+        }
+    }
+
     /// `Col::load` of a folded column through `chain pre`, a null row then the word `fill`.
     fn col(&self, c: &Col, lo: usize, out: &mut [u64])
         requires reads { specs.Reads c.now (lo + length out.old) }
