@@ -3,13 +3,16 @@ use crate::bits::width_for;
 use crate::blocks::Grid;
 use crate::coc::Coc;
 use crate::key::{self, Keys, Pass};
+use crate::ids::lane;
 use crate::kwin::{self, keys_blk};
 use crate::pod::{self, Elt, NoRoom, Scr};
 use crate::DEFAULT_LG;
 use crate::old_enc::less;
+use crate::pool::{run_map, Fill, COST_ARITH};
 ghost { from Prim.Native.Nat use suc, ◌/◌, ◌%◌ };
 ghost { from native.List use drop, get_or, length };
 ghost { from RattleIntegers.Integer use pos };
+ghost { from std.Bool use not, ◌||◌ };
 ghost { from std.Logic use ◌⊎◌ };
 ghost { from std.List use map };
 
@@ -1654,4 +1657,253 @@ pub fn grade_keys(threads: u32, k: &[u64], desc: bool, mn: u64, mx: u64, out: &m
     }
     let n = k.len();
     grade_src(threads, &Ksrc { kind: key::SK_KEY, src: Held::Made(k), n }, desc, false, mn, mx, &mut out[..n])
+}
+
+/// A block's first and last word and whether it is ordered inside.
+#[derive(Clone, Copy)]
+pub struct Ends {
+    pub fst: i64,
+    pub lst: i64,
+    pub ok: bool,
+}
+
+/// Whether the key `a` just before the key `b` breaks the order asked for.
+#[inline(always)]
+fn bad_pair(desc: bool, strict: bool, a: u64, b: u64) -> bool
+    ensures { result ≡ specs.bad-pair desc strict a b }
+{
+    match (desc, strict) {
+        (true, true) => a <= b,
+        (true, false) => a < b,
+        (false, true) => b <= a,
+        (false, false) => b < a,
+    }
+}
+
+/// Residual `j` at the lane width `W`, or the word that it stands for where `WORDS`.
+#[inline(always)]
+fn seen<const WORDS: bool, const W: u32>(p: &[u8], j: usize, base: u64, step: u64) -> u64
+    requires width { specs.IsWidth W }
+    requires inside { j * W + W ≤ 8 * length p.now }
+    requires small { j * W < 2 ^ 64 }
+    ensures { result ≡ specs.seen WORDS base step (specs.lane-of p.now W j) }
+{
+    let r = lane::<W>(p, j);
+    if WORDS { base.wrapping_add(step.wrapping_mul(r)) } else { r }
+}
+
+/// Whether `cnt` residuals, or their words, are in order. Every pair is looked at, so that the loop vectorises.
+#[inline(always)]
+fn walk<const WORDS: bool, const W: u32>(p: &[u8], cnt: usize, desc: bool, strict: bool, base: u64, step: u64) -> bool
+    requires width { specs.IsWidth W }
+    requires inside { cnt * W ≤ 8 * length p.now }
+    requires small { cnt * W < 2 ^ 64 }
+    ensures ordered { result ≡ true → specs.Chain desc strict (λ j. specs.seen WORDS base step (specs.lane-of p.now W j)) cnt }
+    ensures broken { result ≡ false → specs.Break desc strict (λ j. specs.seen WORDS base step (specs.lane-of p.now W j)) cnt }
+{
+    let mut bad = false;
+    let mut j = 1;
+    while j < cnt {
+        bad = bad | bad_pair(desc, strict, seen::<WORDS, W>(p, j - 1, base, step), seen::<WORDS, W>(p, j, base, step));
+        j += 1;
+    }
+    !bad
+}
+
+/// The first and the last word of `cnt` residuals at the lane width `W` if they are in order, or their words where `words`.
+fn ends_at<const W: u32>(p: &[u8], cnt: usize, desc: bool, strict: bool, words: bool, base: u64, step: u64) -> Option<(u64, u64)>
+    requires width { specs.IsWidth W }
+    requires some { 0 < cnt }
+    requires inside { cnt * W ≤ 8 * length p.now }
+    requires small { cnt * W < 2 ^ 64 }
+    ensures ordered {
+        (r : ℕ × ℕ) → result ≡ Some r
+          → (r.0 ≡ specs.foRBits base step (specs.lane-of p.now W 0)) × (r.1 ≡ specs.foRBits base step (specs.lane-of p.now W (cnt - 1)))
+            × specs.Chain desc strict (λ j. specs.seen words base step (specs.lane-of p.now W j)) cnt
+    }
+    ensures broken { result ≡ None → specs.Break desc strict (λ j. specs.seen words base step (specs.lane-of p.now W j)) cnt }
+{
+    let ok = if words { walk::<true, W>(p, cnt, desc, strict, base, step) } else { walk::<false, W>(p, cnt, desc, strict, base, step) };
+    if ok { Some((seen::<true, W>(p, 0, base, step), seen::<true, W>(p, cnt - 1, base, step))) } else { None }
+}
+
+/// `ends_at` at the lane width `w`, switched once a block.
+fn ends_in(w: u8, p: &[u8], cnt: usize, desc: bool, strict: bool, words: bool, base: u64, step: u64) -> Option<(u64, u64)>
+    requires width { specs.IsWidth w }
+    requires some { 0 < cnt }
+    requires inside { cnt * w ≤ 8 * length p.now }
+    requires small { cnt * w < 2 ^ 64 }
+    ensures ordered {
+        (r : ℕ × ℕ) → result ≡ Some r
+          → (r.0 ≡ specs.foRBits base step (specs.lane-of p.now w 0)) × (r.1 ≡ specs.foRBits base step (specs.lane-of p.now w (cnt - 1)))
+            × specs.Chain desc strict (λ j. specs.seen words base step (specs.lane-of p.now w j)) cnt
+    }
+    ensures broken { result ≡ None → specs.Break desc strict (λ j. specs.seen words base step (specs.lane-of p.now w j)) cnt }
+{
+    crate::by_width!(w, ends_at(p, cnt, desc, strict, words, base, step))
+}
+
+/// Block `b`'s own order at `kind` and its ends, read off the residuals without decoding. A block's base is the same for all
+/// of it and is its least word in signed order, so the residuals ascend exactly when the signed words do; an `SK_U64` block
+/// holding words on both sides of `2^63` (`kwin::key_ends` None) is walked over its decoded words instead.
+pub fn asc_blk(kind: u8, c: &Coc, b: usize, desc: bool, strict: bool) -> Ends
+    requires exact { specs.Exact kind (specs.of c.now) }
+    requires block { b < specs.ceil c.now.meta.n c.now.meta.lg }
+    ensures ordered {
+        result.ok ≡ true
+          → (specs.word-key kind result.fst ≡ specs.block-key kind (specs.of c.now) b 0)
+            × (specs.word-key kind result.lst ≡ specs.block-key kind (specs.of c.now) b (specs.countAt (specs.of c.now) b - 1))
+            × specs.Chain desc strict (specs.block-key kind (specs.of c.now) b) (specs.countAt (specs.of c.now) b)
+    }
+    ensures broken { result.ok ≡ false → specs.Break desc strict (specs.block-key kind (specs.of c.now) b) (specs.countAt (specs.of c.now) b) }
+{
+    let cnt = (Grid { n: c.meta.n, lg: c.meta.lg }).span(b).1;
+    let mut lb = Scr::<u8, 8192>::new();
+    let (p, w) = c.blk_lanes(b, cnt, &mut lb);
+    let (base, step) = (c.meta.base[b].cast_unsigned(), c.meta.step);
+    // the walk reads words only where the residual order is not the key order
+    let words = kwin::key_ends(kind, c, b).is_none();
+    // a zero-width block is its base repeated, which is not a strict order past one element
+    let r = if w == 0 && strict && cnt > 1 { None } else { ends_in(w, p, cnt, desc, strict, words, base, step) };
+    match r {
+        Some((f, l)) => Ends { fst: f.cast_signed(), lst: l.cast_signed(), ok: true },
+        None => Ends { fst: 0, lst: 0, ok: false },
+    }
+}
+
+/// Whether the metadata alone shows a neighbour pair out of order, with no residual read: a block's greatest and least keys
+/// are attained (`kwin::key_ends`), where it bounds them.
+fn apart(kind: u8, c: &Coc, nb: usize, desc: bool, strict: bool) -> bool
+    requires exact { specs.Exact kind (specs.of c.now) }
+    requires blocks { nb ≡ specs.ceil c.now.meta.n c.now.meta.lg }
+    ensures { result ≡ true → specs.Break desc strict (specs.row-key kind (specs.of c.now)) c.now.meta.n }
+{
+    for b in 1..nb {
+        if let (Some((l0, h0)), Some((l1, h1))) = (kwin::key_ends(kind, c, b - 1), kwin::key_ends(kind, c, b)) {
+            let (last, first) = if desc { (l0, h1) } else { (h0, l1) };
+            if bad_pair(desc, strict, last, first) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The ends of every block but the first, a block a unit. A worker stops at its first block out of order.
+#[derive(Drop)]
+struct Inner<'a, 'b> {
+    kind: u8,
+    c: &'b Coc<'a>,
+    desc: bool,
+    strict: bool,
+}
+
+impl Fill<Ends> for Inner<'_, '_> {
+    ghost len = { λ it. specs.ceil it.c.now.meta.n it.c.now.meta.lg - 1 };
+    ghost units = { λ it. specs.ceil it.c.now.meta.n it.c.now.meta.lg - 1 };
+    ghost start = { λ _ k. k * 1 };
+    ghost ready = { λ it. specs.Exact it.kind (specs.of it.c.now) };
+    ghost done = { λ it i e. specs.Block-ends it.desc it.strict it.kind (specs.of it.c.now) (suc i) e };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Ends]) {
+        let mut live = true;
+        for k in 0..out.len() {
+            out[k] = if live { asc_blk(self.kind, self.c, lo + k + 1, self.desc, self.strict) } else { Ends { fst: 0, lst: 0, ok: false } };
+            live = live && out[k].ok;
+        }
+    }
+}
+
+/// Whether the column's keys at `kind` are in the order asked for. The blocks are checked apart, by block across the pool, and
+/// the pairs between them afterwards from their ends; the first block goes alone and first, so a column that is not sorted
+/// still leaves inside it.
+pub fn ascending_enc(threads: u32, kind: u8, desc: bool, strict: bool, c: &Coc) -> Result<bool, NoRoom>
+    requires exact { specs.Exact kind (specs.of c.now) }
+    ensures ordered { result ≡ Ok true → specs.Chain desc strict (specs.row-key kind (specs.of c.now)) c.now.meta.n }
+    ensures broken { result ≡ Ok false → specs.Break desc strict (specs.row-key kind (specs.of c.now)) c.now.meta.n }
+    total_if { 2 < this-call.lock_limit }
+{
+    if c.meta.n == 0 {
+        return Ok(true);
+    }
+    let nb = c.meta.n.div_ceil(c.meta.blk());
+    if apart(kind, c, nb, desc, strict) {
+        return Ok(false);
+    }
+    let f = asc_blk(kind, c, 0, desc, strict);
+    if !f.ok || nb == 1 {
+        return Ok(f.ok);
+    }
+    let mut e = pod::vec_of("asc", "the key blocks' ends", nb - 1, Ends { fst: 0, lst: 0, ok: false })?;
+    let each = Inner { kind, c, desc, strict };
+    run_map(threads, &mut e, nb - 1, 1, COST_ARITH, c.meta.blk().wrapping_mul(8), &each);
+    // pairs compare as keys, so an `SK_U64` word past `2^63` is above every word below it
+    let (mask, flip) = (kwin::mask(kind), kwin::key_flip(kind));
+    let mut last = f.lst;
+    for b in 0..e.len() {
+        if !e[b].ok || bad_pair(desc, strict, last.cast_unsigned() & mask ^ flip, e[b].fst.cast_unsigned() & mask ^ flip) {
+            return Ok(false);
+        }
+        last = e[b].lst;
+    }
+    Ok(true)
+}
+
+/// The grade of an already ordered column (`asc`), or reversed (`desc_strict`); both are involutions, so they are their own
+/// rank as well.
+pub fn order_runs(asc: bool, desc_strict: bool, out: &mut [i64]) -> bool
+    requires { length out.old < 2 ^ 63 }
+    ensures same { length out.new ≡ length out.old }
+    ensures found { result ≡ asc || desc_strict }
+    ensures rows { result ≡ true → (p : ℕ) → p < length out.old → get_or out.new p (pos 0) ≡ pos (specs.run-row (not asc) (length out.old) p) }
+    ensures untouched { result ≡ false → out.new ≡ out.old }
+{
+    let n = out.len();
+    if asc || desc_strict {
+        fill(out, n, !asc);
+        return true;
+    }
+    false
+}
+
+/// The grade of the column's keys at `kind`, or their ranks. The range is the block metadata's, so the only passes over the
+/// residuals are the ones the chosen engine makes, each decoding a block at a time into L1.
+pub fn order_enc(threads: u32, kind: u8, desc: bool, rank: bool, c: &Coc, out: &mut [i64]) -> Result<(), NoRoom>
+    requires exact { specs.Exact kind (specs.of c.now) }
+    requires room { length out.old ≡ c.now.meta.n }
+    requires small { c.now.meta.n < 2 ^ 62 }
+    ensures same { length out.new ≡ length out.old }
+    ensures sorted { result ≡ Ok tt → specs.Sorted (specs.sort-key desc (specs.row-key kind (specs.of c.now))) c.now.meta.n rank out.new }
+    total_if { 2 < this-call.lock_limit }
+{
+    order_keyed(threads, kind, desc, rank, c, out, false)?;
+    Ok(())
+}
+
+/// `order_enc`, `keyed` as `grade_keyed`'s.
+pub fn order_keyed(threads: u32, kind: u8, desc: bool, rank: bool, c: &Coc, out: &mut [i64], keyed: bool) -> Result<Option<Keyed>, NoRoom>
+    requires exact { specs.Exact kind (specs.of c.now) }
+    requires room { length out.old ≡ c.now.meta.n }
+    requires small { c.now.meta.n < 2 ^ 62 }
+    ensures same { length out.new ≡ length out.old }
+    ensures answered {
+        (k : _) → result ≡ Ok k
+          → (mn : ℕ) × (mx : ℕ) × ((i : ℕ) → i < c.now.meta.n
+                → (mn ≤ specs.row-key kind (specs.of c.now) i) × (specs.row-key kind (specs.of c.now) i ≤ mx))
+              × specs.Answered (specs.row-key kind (specs.of c.now)) c.now.meta.n mn mx desc rank out.new k
+    }
+    ensures plain { (k : types.sort-Keyed) → result ≡ Ok (Some k) → (keyed ≡ true) × (desc ≡ false) × (rank ≡ false) }
+    total_if { 2 < this-call.lock_limit }
+{
+    if c.meta.n == 0 {
+        return Ok(None);
+    }
+    let asc = ascending_enc(threads, kind, desc, false, c)?;
+    let back = !asc && ascending_enc(threads, kind, !desc, true, c)?;
+    if order_runs(asc, back, out) {
+        return Ok(None);
+    }
+    let s = Ksrc { kind, src: Held::Pack(*c), n: c.meta.n };
+    let (mn, mx) = s.range();
+    grade_keyed(threads, &s, desc, rank, mn, mx, out, keyed)
 }
