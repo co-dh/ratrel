@@ -1,12 +1,30 @@
 -- The order codes of `asc`'s key columns.
 
-from Prim.Native.Nat use bit_and, bit_or, bit_xor, zero, ℕ, ◌*◌, ◌-◌, ◌%◌, ◌^◌, ◌≤◌
-from RattleGenerated.Prelude use eqb, ◌&&◌, ◌||◌
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use eqb, leb, ◌&&◌, ◌||◌
+from Rattle.core.specs.Traits.Cmp use Ordering, list_cmp, nat_cmp
 from std.Bool use Bool, cond, false, not, true
 from std.Option use Option, none, some
-from Rattle.core.specs.Numbers.Int use wrapped
-from RattleIntegers.Integer use pos, ℤ
+from Rattle.core.specs.Numbers.Int use signed, unsigned, wrapped
+from RattleIntegers.Integer use leb_ℤ, negsuc, pos, ℤ, ◌≤ℤ◌
 from Rattle.relk.specs.Kwin use key-flip
+from Rattle.relk.specs.Cols use Col, nul, span, widthAt, word
+from Rattle.relk.specs.Column use nth
+from Rattle.relk.specs.Cocops use Flat
+from Rattle.relk.specs.Of use of
+from Rattle.relk.specs.Sort use Graded
+from Rattle.relk.specs.Runs use Exact
+from Rattle.relk.types use Atom, For, Pos, asc-Cells, asc-Col, asc-Ix, asc-Key, asc-RecordKeys, asc-CountKeys, asc-RecordRows, coc-Coc, sink-Enc, sort-Keyed, Records, Counts
+from RattleGenerated.Prelude use ⊤
+from native.List use drop, get_elem?, get_or, length, take
+from RattleOwnership.References use RefValue
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, and_then
+from Rattle.relk.types use Cells, Nul, asc-Col-list, asc-Col-list-cons, asc-Col-list-nil, asc-Col-list-view
+from Rattle.relk.specs.Enc use Stored, bitIn, words
+from Rattle.relk.specs.Sink use ofEnc
+from std.List use List, map, [], ◌∷◌
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
 
 -- Rel.Kernel.ordCode of the `w`-byte word `v`: a float takes IEEE 754 totalOrder, a signed integer flips its sign bit.
 abbrev pub ord-code : (w : ℕ) (float signed : Bool) (v : ℕ) → ℕ
@@ -32,6 +50,413 @@ order-of t =
 abbrev pub sort-kind : (w : ℕ) (float signed : Bool) → ℕ
 sort-kind w float signed = cond (eqb w 8 && not float && not signed) 9 4
 
+abbrev pub linear : (kind w : ℕ) (float signed : Bool) (lo hi : ℤ) → Type 0
+linear kind w float signed lo hi =
+    let top = 2 ^ (8 * w - 1) in
+    let a = cond (not float && signed) (negsuc (top - 1)) (pos 0) in
+    let b = cond (float || signed) (pos (top - 1)) (pos (2 * top - 1)) in
+    (kind ≡ 9) ⊎ ((a ≤ℤ lo) × (hi ≤ℤ b))
+
+-- The code of a signed word.
+abbrev pub word-code : (w : ℕ) (float signed : Bool) → ℤ → ℕ
+word-code w float signed v = ord-code w float signed (unsigned 64 v)
+
+-- Rows at .. at + nb lie in one block of width 0 that holds no null.
+abbrev pub one-block : Col → (at nb : ℕ) → Type 0
+one-block c at nb = (at + nb ≤ c.n) × ((at + nb - 1) / 2 ^ c.lg ≡ at / 2 ^ c.lg) × (nth 0 c.width (at / 2 ^ c.lg) ≡ 0)
+
+-- The `Ix` of a column: positions when there is none, else the column with its one width.
+abbrev pub ix-of : Option coc-Coc → asc-Ix → Type 0
+ix-of c s = elim s [
+    Pos ↦ c ≡ none
+  | For d uw ↦ (c ≡ some d) × (uw ≢ 255 → (b : ℕ) → b < d.meta.nblk → widthAt (of d) b ≡ uw) ]
+
+-- What `Ix::dense` asks of its row count, and the word it answers at row i.
+abbrev pub ix-rows : asc-Ix → ℕ → Type 0
+ix-rows s m = elim s [ Pos ↦ ⊤ | For c _ ↦ m ≡ c.meta.n ]
+
+abbrev pub ix-word : asc-Ix → ℕ → ℕ
+ix-word s i = elim s [ Pos ↦ i % 2 ^ 64 | For c _ ↦ word (of c) i ]
+
+-- An `Ix` that `get` can read at row i.
+abbrev pub ix-reads : asc-Ix → ℕ → Type 0
+ix-reads s i = elim s [
+    Pos ↦ ⊤
+  | For c uw ↦ (i < c.meta.n) × (uw ≢ 255 → (Flat (of c) uw) × (i * uw < 2 ^ 64)) ]
+
+abbrev pub ix-holds : asc-Ix → ℕ → Type 0
+ix-holds s i = elim s [ Pos ↦ ⊤ | For c _ ↦ i < c.meta.n ]
+
+abbrev pub ix-at : asc-Ix → ℕ → ℤ
+ix-at s i = elim s [ Pos ↦ signed 64 i | For c _ ↦ signed 64 (word (of c) i) ]
+
+abbrev pub ix-nul : asc-Ix → ℕ → Bool
+ix-nul s i = elim s [ Pos ↦ false | For c _ ↦ nul (of c) i ]
+
+-- The payload rows of a cell: none where a bound is null or the span is empty, else its bounds, below 0 read as 0.
+abbrev pub to-row : ℤ → ℕ
+to-row z = elim z [ pos n ↦ n | negsuc _ ↦ 0 ]
+
+abbrev pub cells-lo : asc-Cells → asc-Ix
+cells-lo (Rattle.relk.types.make _ _ lo _ _) = lo
+
+abbrev pub cells-hi : asc-Cells → asc-Ix
+cells-hi (Rattle.relk.types.make _ _ _ hi _) = hi
+
+abbrev pub cell-span : asc-Ix → asc-Ix → ℕ → ℕ × ℕ
+cell-span lo hi q =
+    let s = to-row (ix-at lo q) in
+    let e = to-row (ix-at hi q) in
+    cond (ix-nul lo q || ix-nul hi q || leb e s) (0, 0) (s, e)
+
+abbrev pub word-order : List ℕ → List ℕ → Ordering
+word-order a b = list_cmp nat_cmp a b
+
+abbrev pub atom-cols : List asc-Key → List asc-Col
+atom-cols ks = map Atom ks
+
 -- The signed word whose key at `kind` is `k`.
 abbrev pub word-of-key : (kind k : ℕ) → ℤ
 word-of-key kind k = wrapped 64 (pos (bit_xor k (key-flip kind)))
+
+-- The key that a record holds above the row's bits, and the column of them.
+abbrev pub record-key : (kind ixb mn w : ℕ) → ℤ
+record-key kind ixb mn w = word-of-key kind ((w / 2 ^ ixb + mn) % 2 ^ 64)
+
+-- How many of the leading bucket ends are at most i: the bucket of row i.
+abbrev pub ends-under : ℕ → List ℕ → ℕ
+ends-under i [] = 0
+ends-under i (e ∷ es) = cond (leb e i) (suc (ends-under i es)) 0
+
+abbrev pub count-rows : asc-CountKeys → List ℤ
+count-rows s = span (λ i. word-of-key s.kind ((s.mn + ends-under i s.ends.now) % 2 ^ 64)) 0 s.n
+
+-- The input row answer row j reads: its own, or the one the permutation names.
+abbrev pub src-row : Option (List ℤ) → ℕ → ℕ
+src-row p j = elim p [ none ↦ j | some q ↦ to-row (get_or q j (pos 0)) ]
+
+abbrev pub permuted-row : asc-Ix → Option (List ℤ) → ℕ → ℤ
+permuted-row c p j = signed 64 (ix-word c (src-row p j) % 2 ^ 64)
+
+abbrev pub permuted-rows : asc-Ix → Option (List ℤ) → ℕ → List ℤ
+permuted-rows c p m = span (permuted-row c p) 0 m
+
+abbrev pub gathered-reads : coc-Coc → ℕ → List ℤ → Type 0
+gathered-reads c uw p = (j : ℕ) → j < length p → ix-reads (For c uw) (src-row (some p) j)
+
+abbrev pub gathered-rows : coc-Coc → ℕ → List ℤ → List ℤ
+gathered-rows c uw p = permuted-rows (For c uw) (some p) (length p)
+
+abbrev pub permuted-fits : asc-Ix → Option (List ℤ) → ℕ → Type 0
+permuted-fits c p m = elim p [
+    none ↦ ix-rows c m
+  | some q ↦ (length q ≡ m) × ((j : ℕ) → j < m → (pos 0 ≤ℤ get_or q j (pos 0)) × ix-reads c (src-row (some q) j)) ]
+
+abbrev pub opt-now : {A : Type 0} → Option (RefValue A) → Option A
+opt-now o = elim o [ none ↦ none | some r ↦ some r.now ]
+
+abbrev pub nbit : Option (List ℕ) → ℕ → Bool
+nbit nb j = elim nb [ none ↦ false | some b ↦ bitIn b j ]
+
+abbrev pub record-rows : asc-RecordKeys → List ℤ
+record-rows s = map (record-key s.kind s.ixb s.mn) s.w.now
+
+-- `linear` as a test.
+abbrev pub is-linear : asc-Key → Bool
+is-linear k =
+    let top = 2 ^ (8 * k.w - 1) in
+    let a = cond (not k.float && k.signed) (negsuc (top - 1)) (pos 0) in
+    let b = cond (k.float || k.signed) (pos (top - 1)) (pos (2 * top - 1)) in
+    eqb k.kind 9 || (leb_ℤ a k.lo && leb_ℤ k.hi b)
+
+-- What a key column of `m` rows carries: where its codes ascend with its sort keys, every word is inside its bounds.
+-- A word that the bounds hold, in the order of the key's kind: unsigned at kind 9, signed at every other.
+abbrev pub KeyHeld : asc-Key → ℕ → Type 0
+KeyHeld k x = (¬ (k.kind ≡ 9) → (k.lo ≤ℤ signed 64 x) × (signed 64 x ≤ℤ k.hi))
+    × (k.kind ≡ 9 → (unsigned 64 k.lo ≤ x) × (x ≤ unsigned 64 k.hi))
+
+abbrev pub KeyFits : asc-Key → (m : ℕ) → Type 0
+KeyFits k m = (1 ≤ k.w) × (k.w ≤ 8) × (m ≡ (of k.c).n) × (k.kind ≡ sort-kind k.w k.float k.signed)
+    × (linear k.kind k.w k.float k.signed k.lo k.hi
+        → Exact k.kind (of k.c) × ((i : ℕ) → i < m → KeyHeld k (word (of k.c) i)))
+
+abbrev pub Keys : List asc-Key → (m : ℕ) → Type 0
+Keys ks m = (j : ℕ) (k : asc-Key) → get_elem? ks j ≡ some k → KeyFits k m
+
+-- The order codes of every row of each key column.
+abbrev pub code-column : (m : ℕ) → asc-Key → List ℕ
+code-column m k = span (λ i. ord-code k.w k.float k.signed (word (of k.c) i)) 0 m
+
+abbrev pub code-columns : List asc-Key → (m : ℕ) → List (List ℕ)
+code-columns ks m = map (code-column m) ks
+
+-- The rows that a permutation names, each inside the `m`.
+abbrev pub AscPositions : Option (List ℤ) → (m : ℕ) → Type 0
+AscPositions p m = elim p [
+    none ↦ ⊤
+  | some q ↦ (length q ≡ m) × ((i : ℕ) → i < m → (pos 0 ≤ℤ get_or q i (pos 0)) × (to-row (get_or q i (pos 0)) < m)) ]
+
+-- The mixed-radix number of the first `n` digits, the first the most significant.
+unfoldable pub mixed-upto : (rx dig : ℕ → ℕ) → ℕ → ℕ
+mixed-upto rx dig zero = 0
+mixed-upto rx dig (suc n) = mixed-upto rx dig n * rx n + dig n
+
+-- A key's digit at row `i`: its code above the least that its bounds allow.
+abbrev pub key-base : asc-Key → ℕ
+key-base k = cond (is-linear k) (word-code k.w k.float k.signed k.lo) 0
+
+unfoldable pub key-digits : List asc-Key → (i : ℕ) → ℕ → ℕ
+key-digits [] i c = 0
+key-digits (k ∷ ks) i zero = ord-code k.w k.float k.signed (word (of k.c) i) - key-base k
+key-digits (k ∷ ks) i (suc c) = key-digits ks i c
+
+-- A key's radix: how many codes lie between the extreme words' where codes ascend with them, else every code.
+abbrev pub key-radix : asc-Key → ℕ
+key-radix k =
+    cond (is-linear k) (word-code k.w k.float k.signed k.hi - word-code k.w k.float k.signed k.lo + 1) (2 ^ (8 * k.w))
+
+unfoldable pub radices : List asc-Key → ℕ → ℕ
+radices [] i = 1
+radices (k ∷ ks) zero = key-radix k
+radices (k ∷ ks) (suc i) = radices ks i
+
+-- The radices of `n` columns from column `a`, multiplied.
+unfoldable pub span-product : (ℕ → ℕ) → (a n : ℕ) → ℕ
+span-product rx a zero = 1
+span-product rx a (suc n) = span-product rx a n * rx (a + n)
+
+-- `g` cuts columns 0 .. end into runs left to right: each fits 64 bits and takes every column that still fits.
+abbrev pub AscCut : (ℕ → ℕ) → (end : ℕ) → List (ℕ × ℕ) → Type 0
+AscCut rx end g = (j : ℕ) (r : ℕ × ℕ) → get_elem? g j ≡ some r
+    → (r.0 ≤ r.1) × (span-product rx r.0 (r.1 - r.0) ≤ 2 ^ 64)
+      × (j ≡ 0 → r.0 ≡ 0)
+      × ((s : ℕ × ℕ) → get_elem? g (suc j) ≡ some s
+          → (s.0 ≡ r.1) × (2 ^ 64 < span-product rx r.0 (suc (r.1 - r.0))))
+      × (suc j ≡ length g → r.1 ≡ end)
+
+-- The runs closed so far: the next column starts at `at`, and the last run could not take it.
+abbrev pub Open : (ℕ → ℕ) → (at : ℕ) → List (ℕ × ℕ) → Type 0
+Open rx at g = ((j : ℕ) (r : ℕ × ℕ) → get_elem? g j ≡ some r
+    → (r.0 ≤ r.1) × (span-product rx r.0 (r.1 - r.0) ≤ 2 ^ 64)
+      × (j ≡ 0 → r.0 ≡ 0)
+      × ((s : ℕ × ℕ) → get_elem? g (suc j) ≡ some s
+          → (s.0 ≡ r.1) × (2 ^ 64 < span-product rx r.0 (suc (r.1 - r.0))))
+      × (suc j ≡ length g → (r.1 ≡ at) × (2 ^ 64 < span-product rx r.0 (suc (r.1 - r.0)))))
+    × (length g ≡ 0 → at ≡ 0)
+
+-- Row `i` of the columns `vs` as one number, the first column the most significant: `lexLe` is its order.
+unfoldable pub lex-key : List (List ℕ) → ℕ → ℕ
+lex-key [] i = 0
+lex-key (v ∷ vs) i = get_or v i 0 * 2 ^ (64 * length vs) + lex-key vs i
+
+-- Every column has the `m` rows, each a word.
+abbrev pub Columns : List (List ℕ) → (m : ℕ) → Type 0
+Columns vs m = (c : ℕ) (v : List ℕ) → get_elem? vs c ≡ some v
+    → (length v ≡ m) × ((i : ℕ) → i < m → get_or v i 0 < 2 ^ 64)
+
+-- The rows of `f` that the cell at rows `s` .. `e` lists.
+abbrev pub cell-rows : ℕ × ℕ → List ℕ
+cell-rows s = span (λ k. k) s.0 (s.1 - s.0)
+
+abbrev pub row-cell : asc-Cells → ℕ → ℕ × ℕ
+row-cell (Rattle.relk.types.make ix _ lo hi _) i = cell-span lo hi (ix-word ix i)
+
+abbrev pub key-at-row : asc-Key → ℕ → ℕ
+key-at-row k i = ord-code k.w k.float k.signed (word (of k.c) i)
+
+-- How rows `i` and `j` of a key column compare, Lean `ascCol`'s `lexLe`: nulls first and equal, cells by their first elements
+-- that differ, else the shorter first.
+abbrev mutual
+  pub col-cmp : asc-Col → (i j : ℕ) → Ordering
+  col-cmp (Atom k) i j = nat_cmp (key-at-row k i) (key-at-row k j)
+  col-cmp Pos i j = nat_cmp i j
+  col-cmp (Cells c) i j = cells-cmp c i j
+  col-cmp (Nul k b) i j =
+      cond (bitIn b i) (cond (bitIn b j) Equal Less)
+        (cond (bitIn b j) Greater (nat_cmp (key-at-row k i) (key-at-row k j)))
+
+  pub cells-cmp : asc-Cells → (i j : ℕ) → Ordering
+  cells-cmp (Rattle.relk.types.make ix c lo hi els) i j =
+      list_cmp (els-cmp els) (cell-rows (cell-span lo hi (ix-word ix i))) (cell-rows (cell-span lo hi (ix-word ix j)))
+
+  pub els-cmp : asc-Col-list → (i j : ℕ) → Ordering
+  els-cmp asc-Col-list-nil i j = Equal
+  els-cmp (asc-Col-list-cons c cs) i j = and_then (col-cmp c i j) (els-cmp cs i j)
+
+abbrev pub key-fit : asc-Key → (m : ℕ) → Type 0
+key-fit k m = (1 ≤ k.w) × (k.w ≤ 8) × (m ≡ (of k.c).n)
+
+-- A key column that can be read at rows `0 .. m`: every cell's bounds are read, and its span lies in the payload rows.
+abbrev mutual
+  pub col-fit : asc-Col → (m : ℕ) → Type 0
+  col-fit (Atom k) m = key-fit k m
+  col-fit Pos m = ⊤
+  col-fit (Cells c) m = cells-fit c m
+  col-fit (Nul k b) m = key-fit k m × (m ≤ 8 * length b)
+
+  pub cells-fit : asc-Cells → (m : ℕ) → Type 0
+  cells-fit (Rattle.relk.types.make ix c lo hi els) m =
+      ix-rows ix m × (c < 2 ^ 62)
+      × ((i : ℕ) → i < m → (ix-holds lo (ix-word ix i) × ix-reads lo (ix-word ix i))
+          × (ix-holds hi (ix-word ix i) × ix-reads hi (ix-word ix i)) × ((cell-span lo hi (ix-word ix i)).1 ≤ c))
+      × els-fit els c
+
+  pub els-fit : asc-Col-list → (m : ℕ) → Type 0
+  els-fit asc-Col-list-nil m = ⊤
+  els-fit (asc-Col-list-cons c cs) m = col-fit c m × els-fit cs m
+
+abbrev pub cols-fit : List asc-Col → (m : ℕ) → Type 0
+cols-fit [] m = ⊤
+cols-fit (c ∷ cs) m = col-fit c m × cols-fit cs m
+
+abbrev pub cols-cmp : List asc-Col → (i j : ℕ) → Ordering
+cols-cmp [] i j = Equal
+cols-cmp (c ∷ cs) i j = and_then (col-cmp c i j) (cols-cmp cs i j)
+
+-- What `rank`, `works`, `work` and `codes` recur on.
+abbrev mutual
+  pub col-size : asc-Col → ℕ
+  col-size (Atom _) = 1
+  col-size Pos = 1
+  col-size (Cells c) = suc (cells-size c)
+  col-size (Nul _ _) = 1
+
+  pub cells-size : asc-Cells → ℕ
+  cells-size (Rattle.relk.types.make _ _ _ _ els) = els-size els
+
+  pub els-size : asc-Col-list → ℕ
+  els-size asc-Col-list-nil = 0
+  els-size (asc-Col-list-cons c cs) = col-size c + els-size cs
+
+abbrev pub cols-size : List asc-Col → ℕ
+cols-size [] = 0
+cols-size (c ∷ cs) = col-size c + cols-size cs
+
+-- The numbers `key` order rows `0 .. m` as `cmp` does.
+abbrev pub Orders : (key : ℕ → ℕ) (cmp : ℕ → ℕ → Ordering) (m : ℕ) → Type 0
+Orders key cmp m = (i j : ℕ) → i < m → j < m → nat_cmp (key i) (key j) ≡ cmp i j
+
+-- Every number below a rank is a rank.
+abbrev pub Dense : List ℕ → Type 0
+Dense r = (i v : ℕ) → i < length r → v ≤ get_or r i 0 → (j : ℕ) × (j < length r) × (get_or r j 0 ≡ v)
+
+-- The words of span `k` of `u`.
+abbrev pub span-cells : (r : List ℕ) (u : List (ℕ × ℕ)) (k : ℕ) → List ℕ
+span-cells r u k = let s = get_or u k (0 , 0) in drop s.0 (take s.1 r)
+
+abbrev pub CellSpans : (r : List ℕ) (u : List (ℕ × ℕ)) → Type 0
+CellSpans r u = (k : ℕ) (s : ℕ × ℕ) → get_elem? u k ≡ some s → (s.0 ≤ s.1) × (s.1 ≤ length r)
+
+-- Row `w` of the order that `p` lists, `none` for the rows in order.
+abbrev pub rows-in : Option (List ℤ) → (m : ℕ) → Type 0
+rows-in p m = elim p [ none ↦ ⊤ | some q ↦ (length q ≡ m) × ((w : ℕ) → w < m → (pos 0 ≤ℤ get_or q w (pos 0)) × (to-row (get_or q w (pos 0)) < m)) ]
+
+-- How many of `brk 1` .. `brk w` hold.
+unfoldable pub climb : (brk : ℕ → Bool) (w : ℕ) → ℕ
+climb brk zero = 0
+climb brk (suc w) = climb brk w + cond (brk (suc w)) 1 0
+
+-- `row` lists rows in the order of `cmp`, and `brk` holds where a row differs from the one before it.
+abbrev pub Breaks : (cmp : ℕ → ℕ → Ordering) (row : ℕ → ℕ) (brk : ℕ → Bool) (n : ℕ) → Type 0
+Breaks cmp row brk n = (w : ℕ) → suc w < n → cmp (row w) (row (suc w)) ≡ cond (brk (suc w)) Less Equal
+
+-- `row` lists each of rows `0 .. m`, ascending by `key`.
+abbrev pub Listed : (key : ℕ → ℕ) (m : ℕ) (row : ℕ → ℕ) → Type 0
+Listed key m row =
+    ((w : ℕ) → w < m → row w < m) × ((w : ℕ) → suc w < m → key (row w) ≤ key (row (suc w)))
+    × ((i : ℕ) → i < m → (w : ℕ) × (w < m) × (row w ≡ i))
+
+-- Row `w` of an order has another key than the row before it.
+abbrev pub key-break : (key : ℕ → ℕ) (row : ℕ → ℕ) → ℕ → Bool
+key-break key row w = not (eqb (key (row (w - 1))) (key (row w)))
+
+-- The rows are in the order of `cmp` as they stand, or `p` is their stable grade by it; `key` numbers them in that order.
+abbrev pub InOrderBy : (cmp : ℕ → ℕ → Ordering) (m : ℕ) → Type 0
+InOrderBy cmp m = (key : ℕ → ℕ) × Orders key cmp m × ((i j : ℕ) → i ≤ j → j < m → key i ≤ key j)
+
+abbrev pub GradeBy : (cmp : ℕ → ℕ → Ordering) (m : ℕ) (p : List ℤ) → Type 0
+GradeBy cmp m p = (key : ℕ → ℕ) × Orders key cmp m × (length p ≡ m) × Graded key m p
+
+-- The key columns before the first `pos` one: it and every later one decide nothing.
+abbrev pub before-pos : List asc-Col → List asc-Col
+before-pos [] = []
+before-pos (Pos ∷ _) = []
+before-pos (Atom k ∷ cs) = Atom k ∷ before-pos cs
+before-pos (Cells c ∷ cs) = Cells c ∷ before-pos cs
+before-pos (Nul k b ∷ cs) = Nul k b ∷ before-pos cs
+
+abbrev pub AtomsFit : List asc-Col → (m : ℕ) → Type 0
+AtomsFit cs m = (j : ℕ) (k : asc-Key) → get_elem? cs j ≡ some (Atom k) → KeyFits k m
+
+abbrev pub IxFit : List asc-Ix → (m : ℕ) → Type 0
+IxFit cs m = (j : ℕ) (c : asc-Ix) → get_elem? cs j ≡ some c → ix-rows c m × ((i : ℕ) → i < m → ix-reads c i)
+
+-- A lone atom key's sorted column comes off its own grade, so it has to be the column read.
+abbrev pub LoneReads : List asc-Col → List asc-Ix → (m : ℕ) → Type 0
+LoneReads ks cs m = (k : asc-Key) (c : asc-Ix) → get_elem? ks 0 ≡ some (Atom k) → get_elem? cs 0 ≡ some c
+    → (i : ℕ) → i < m → ix-word c i ≡ word (of k.c) i
+
+abbrev pub GradeOf : (cmp : ℕ → ℕ → Ordering) (m : ℕ) → Option (List ℤ) → Type 0
+GradeOf cmp m p = elim p [ none ↦ InOrderBy cmp m | some q ↦ GradeBy cmp m q ]
+
+abbrev pub col-nulls : asc-Col → Option (List ℕ)
+col-nulls (Atom _) = none
+col-nulls Pos = none
+col-nulls (Cells _) = none
+col-nulls (Nul _ b) = some b
+
+-- `e` stores `c` at the rows `p` names, its null rows those of `nb` moved along.
+abbrev pub AnswerColumn : asc-Ix → Option (List ℤ) → (m : ℕ) → Option (List ℕ) → sink-Enc → Type 0
+AnswerColumn c p m nb e = (on : List ℕ) × ((j : ℕ) → j < m → bitIn on j ≡ nbit nb (src-row p j))
+    × Stored false (2 ^ 63) on (words (λ (z : ℤ). z) (permuted-rows c p m)) (ofEnc e)
+
+abbrev pub KascAnswers : List asc-Col → List asc-Ix → (m : ℕ) → List sink-Enc → sink-Enc → Type 0
+KascAnswers ks cs m vs perm = (p : Option (List ℤ)) × GradeOf (cols-cmp (before-pos ks)) m p × (length vs ≡ length cs)
+    × ((i : ℕ) (c : asc-Ix) (k : asc-Col) (e : sink-Enc) → get_elem? cs i ≡ some c → get_elem? ks i ≡ some k → get_elem? vs i ≡ some e
+          → AnswerColumn c p m (col-nulls k) e)
+    × AnswerColumn Pos p m none perm
+
+abbrev pub row-of-record : (w ixb : ℕ) → ℤ
+row-of-record w ixb = pos (w % 2 ^ ixb)
+
+abbrev pub rows-of-records : asc-RecordRows → List ℤ
+rows-of-records s = map (λ w. row-of-record w s.ixb) s.w.now
+
+abbrev pub IsPos : asc-Col → Type 0
+IsPos c = c ≡ Pos
+
+abbrev pub IsAtom : asc-Col → asc-Key → Type 0
+IsAtom c k = c ≡ Atom k
+
+-- What `linear` asks of an atom column's key.
+abbrev pub atom-width : asc-Col → Type 0
+atom-width c = (k : asc-Key) → c ≡ Atom k → (1 ≤ k.w) × (k.w ≤ 8)
+
+-- What the radix's records say of the grade `q` by the key `k`.
+abbrev pub RecordsOf : asc-Key → (m : ℕ) → List ℤ → List ℕ → (ixb mn kind : ℕ) → Type 0
+RecordsOf k m q w ixb mn kind = (length w ≡ m) × (ixb < 64)
+    × ((j : ℕ) → j < m → row-of-record (nth 0 w j) ixb ≡ get_or q j (pos 0))
+    × ((j : ℕ) → j < m → record-key kind ixb mn (nth 0 w j) ≡ signed 64 (word (of k.c) (to-row (get_or q j (pos 0)))))
+    × ((i j : ℕ) → i ≤ j → j < length w → nth 0 w i / 2 ^ ixb ≤ nth 0 w j / 2 ^ ixb)
+
+-- What the counting sort's totals say of it.
+abbrev pub CountsOf : asc-Key → (m : ℕ) → List ℤ → List ℕ → (mn kind : ℕ) → Type 0
+CountsOf k m q ends mn kind =
+    ((j : ℕ) → j < m → word-of-key kind ((mn + ends-under j ends) % 2 ^ 64) ≡ signed 64 (word (of k.c) (to-row (get_or q j (pos 0)))))
+      × ((i j : ℕ) → i ≤ j → j < length ends → nth 0 ends i ≤ nth 0 ends j)
+      × (0 < m → (0 < length ends) × (m ≤ nth 0 ends (length ends - 1)))
+      × (mn + length ends ≤ 2 ^ 64)
+
+abbrev pub KeyedOf : List asc-Col → (m : ℕ) → Bool → Option (List ℤ) → List ℤ → sort-Keyed → ℕ → Type 0
+KeyedOf ks m carried p q (Records w ixb mn) kind = (k : asc-Key) × (get_elem? ks 0 ≡ some (Atom k))
+    × (carried ≡ true → p ≡ some q) × (carried ≡ false → p ≡ none) × RecordsOf k m q w ixb mn kind
+KeyedOf ks m carried p q (Counts ends mn) kind = (k : asc-Key) × (get_elem? ks 0 ≡ some (Atom k)) × (p ≡ some q) × CountsOf k m q ends mn kind
+
+-- `g` is the grade: `p` itself, or what `keyed` holds.
+abbrev pub KeyedAt : List asc-Col → (m : ℕ) → Bool → Option (List ℤ) → Option (List ℤ) → Option (sort-Keyed × ℕ) → Type 0
+KeyedAt ks m carried p g none = p ≡ g
+KeyedAt ks m carried p none (some r) = ⊥
+KeyedAt ks m carried p (some q) (some r) = KeyedOf ks m carried p q r.0 r.1
+
+abbrev pub KeyGrade : List asc-Col → (m : ℕ) → Bool → Option (List ℤ) → Option (sort-Keyed × ℕ) → Type 0
+KeyGrade ks m carried p keyed = (g : Option (List ℤ)) × GradeOf (cols-cmp (before-pos ks)) m g × KeyedAt ks m carried p g keyed
