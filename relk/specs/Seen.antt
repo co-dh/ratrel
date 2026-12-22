@@ -9,7 +9,7 @@ from native.Nat use mod-eq_of_lt, pow-suc
 from RattleGenerated.Prelude use eqb, ltb
 from std.Bool use Bool, cond, false, not, true, true≢false, ◌||◌
 from native.List use get_elem?, get_or, get_or-set-ne, get_or-set_same, length, set
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from RattleIntegers.Integer use ◌-ℤ◌
 from Rattle.relk.specs.Cols use length-span, span, span-next, take-drop-span
 from Rattle.relk.specs.MetaLoops use total-more
@@ -21,7 +21,13 @@ from Rattle.core.specs.Numbers.Int use unsigned
 from std.List use map
 from Rattle.relk.specs.Enc use Constant
 from Rattle.core.specs.Numbers.Bits use count_ones
+from Rattle.core.specs.Traits.Cmp use by_tests
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, nat_cmp
+from std.Logic use ◌≢◌
 from native.List use replicate
+from native.List use get_or-append, get_or-eq_default
+from Rattle.relk.specs.Cols use span-at
+from native.Bits use test_bit, test_bit-mul-two-pow-add_of_le, test_bit-mul-two-pow-add_of_lt, test_bit_def, test_bit_of_lt-two-pow
 from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌, ap₂
 
 -- Each row no earlier than the one before.
@@ -293,6 +299,193 @@ unfolding replicate
 zero-at zero k = refl
 zero-at (suc n) zero = refl
 zero-at (suc n) (suc k) = zero-at n k
+
+-- ---- where the groups start: one rule for every path
+
+abbrev pub start-of : Ordering → ℕ
+start-of Less = 1
+start-of Equal = 0
+start-of Greater = 0
+
+-- 1 where row `i` starts a group under `cmp`: row 0, or a key that differs from the row before, which in order is below it.
+abbrev pub starts-at : (cmp : ℕ → ℕ → Ordering) (i : ℕ) → ℕ
+starts-at cmp zero = 1
+starts-at cmp (suc i) = start-of (cmp i (suc i))
+
+-- No row of `lo .. hi` sorts before the one before it.
+abbrev pub RowsInOrder : (cmp : ℕ → ℕ → Ordering) (lo hi : ℕ) → Type 0
+RowsInOrder cmp lo hi = (i : ℕ) → lo ≤ suc i → suc i < hi → cmp i (suc i) ≢ Greater
+
+-- Rows `lo .. lo + m` are in order, bit `i` of `words` says whether row `lo + i` starts a group, and no other bit is set.
+abbrev pub GroupsMarked : (cmp : ℕ → ℕ → Ordering) (lo m : ℕ) (words : List ℕ) → Type 0
+GroupsMarked cmp lo m words =
+    RowsInOrder cmp lo (lo + m) × ((i : ℕ) → i < m → startBit words i ≡ starts-at cmp (lo + i)) × Unused words m
+
+-- `r + 1` is the first row of `lo .. lo + m` that sorts before the one before it.
+abbrev pub FirstInversion : (cmp : ℕ → ℕ → Ordering) (lo m r : ℕ) → Type 0
+FirstInversion cmp lo m r = (lo ≤ suc r) × (suc r < lo + m) × (cmp r (suc r) ≡ Greater) × RowsInOrder cmp lo (suc r)
+
+abbrev pub code-cmp : (f : ℕ → ℕ) (i j : ℕ) → Ordering
+code-cmp f i j = nat_cmp (f i) (f j)
+
+-- The code of the row before `lo`, 0 where there is none.
+abbrev pub prior : (f : ℕ → ℕ) (lo : ℕ) → ℕ
+prior f zero = 0
+prior f (suc p) = f p
+
+pub cmp-greater : (a b : ℕ) → b < a → nat_cmp a b ≡ Greater
+cmp-greater a b h = ap₂ (λ p q. by_tests p q) ((ltb-eq-false_iff a b).1 (omega h)) ((ltb-eq-true_iff b a).1 h)
+
+pub cmp-ordered : (a b : ℕ) → a ≤ b
+    → (nat_cmp a b ≢ Greater) × (start-of (nat_cmp a b) ≡ min 1 ((b - a) + (a - b)))
+cmp-ordered a b h =
+    let c : (a < b) ⊎ (a ≡ b) = omega in
+    elim c [
+      | inl lt ↦
+          let is : nat_cmp a b ≡ Less =
+            ap₂ (λ p q. by_tests p q) ((ltb-eq-true_iff a b).1 lt) ((ltb-eq-false_iff b a).1 (omega lt))
+          in
+          (λ e. absurd (grind only (sym is ∙ e)), ap start-of is ∙ omega lt)
+      | inr e ↦
+          let is : nat_cmp a b ≡ Equal =
+            ap₂ (λ p q. by_tests p q) ((ltb-eq-false_iff a b).1 (omega e)) ((ltb-eq-false_iff b a).1 (omega e))
+          in
+          (λ g. absurd (grind only (sym is ∙ g)), ap start-of is ∙ omega e)
+    ]
+
+-- Both paths end here: the bits are the group starts off the codes, each no smaller than the one before.
+pub marked-codes : (f : ℕ → ℕ) (lo nb : ℕ) (words : List ℕ)
+    → ((k : ℕ) → k < nb → prior f (lo + k) ≤ f (lo + k))
+    → ((k : ℕ) → k < nb → lo + k ≡ 0 → startBit words k ≡ 1)
+    → ((k : ℕ) → k < nb → 0 < lo + k
+          → startBit words k ≡ min 1 ((f (lo + k) - prior f (lo + k)) + (prior f (lo + k) - f (lo + k))))
+    → Unused words nb → GroupsMarked (code-cmp f) lo nb words
+marked-codes f lo nb words rising first rest unused =
+    (λ i low high.
+        let k = suc i - lo in
+        let at : lo + k ≡ suc i = omega low in
+        let le : f i ≤ f (suc i) =
+          subst (λ t. prior f t ≤ f t) {x = lo + k} {y = suc i} at (rising k (omega (at, high)))
+        in (cmp-ordered (f i) (f (suc i)) le).0,
+     λ k h. starts-value (lo + k) refl h,
+     unused)
+  where
+    starts-value : (t : ℕ) {k : ℕ} → t ≡ lo + k → k < nb → startBit words k ≡ starts-at (code-cmp f) t
+    starts-value zero {k} at h = first k h (omega at)
+    starts-value (suc p) {k} at h =
+        let le : f p ≤ f (suc p) = subst (λ t. prior f t ≤ f t) {x = lo + k} {y = suc p} (sym at) (rising k h) in
+        rest k h (omega at)
+        ∙ ap (λ t. min 1 ((f t - prior f t) + (prior f t - f t))) {x = lo + k} {y = suc p} (sym at)
+        ∙ sym (cmp-ordered (f p) (f (suc p)) le).1
+
+pub inversion-codes : (f : ℕ → ℕ) (lo nb j : ℕ) → j < nb → f (lo + j) < prior f (lo + j)
+    → ((k : ℕ) → k < j → prior f (lo + k) ≤ f (lo + k)) → FirstInversion (code-cmp f) lo nb (lo + j - 1)
+inversion-codes f lo nb j inside falls rising =
+    at (lo + j) refl falls
+  where
+    at : (t : ℕ) → t ≡ lo + j → f t < prior f t → FirstInversion (code-cmp f) lo nb (lo + j - 1)
+    at zero is f< = absurd omega
+    at (suc p) is down =
+        let r : lo + j - 1 ≡ p = omega is in
+        subst (λ q. FirstInversion (code-cmp f) lo nb q) (sym r)
+          (omega (is), omega (is, inside), cmp-greater (f p) (f (suc p)) down,
+           λ i low high.
+             let k = suc i - lo in
+             let here : lo + k ≡ suc i = omega low in
+             let le : f i ≤ f (suc i) =
+               subst (λ t. prior f t ≤ f t) {x = lo + k} {y = suc i} here (rising k (omega (here, high, is)))
+             in (cmp-ordered (f i) (f (suc i)) le).0)
+
+-- The codes as the array holds them: the row before the block, then the block's.
+pub buffered : (f : ℕ → ℕ) (lo nb : ℕ) (x after part : List ℕ) → length x ≡ 1025 → nb ≤ 1024
+    → get_or x 0 0 ≡ prior f lo → part ≡ span (λ i. f (lo + i)) 0 nb → after ≡ (take 1 (take (nb + 1) x) ++ part) ++ drop (nb + 1) x
+    → (k : ℕ) → k ≤ nb → get_or after k 0 ≡ prior f (lo + k)
+buffered f lo nb [] after part long few head codes is k h = absurd omega
+buffered f lo nb (v ∷ rest) after part long few head codes is zero h =
+    let front : take 1 (take (nb + 1) (v ∷ rest)) ≡ [ v ] = ap (λ n. take 1 (take n (v ∷ rest))) {x = nb + 1} {y = suc nb} omega in
+    ap (λ l. get_or l 0 0) is ∙ ap (λ a. get_or ((a ++ part) ++ drop (nb + 1) (v ∷ rest)) 0 0) front ∙ head ∙ ap (prior f) {x = lo} {y = lo + 0} omega
+buffered f lo nb (v ∷ rest) after part long few head codes is (suc m) h =
+    let size : length part ≡ nb = ap length codes ∙ length-span (λ i. f (lo + i)) 0 nb in
+    let inside : m < length part = omega (size, h) in
+    let value : get_or part m 0 ≡ f (lo + m) =
+      ap (λ l. get_or l m 0) codes
+      ∙ or-at 0 (span (λ i. f (lo + i)) 0 nb) m (span-at (λ i. f (lo + i)) 0 nb m (omega h)
+          ∙ ap (λ i. some (f (lo + i))) {x = 0 + m} {y = m} omega)
+    in
+    let front : take 1 (take (nb + 1) (v ∷ rest)) ≡ [ v ] = ap (λ n. take 1 (take n (v ∷ rest))) {x = nb + 1} {y = suc nb} omega in
+    ap (λ l. get_or l (suc m) 0) is
+    ∙ ap (λ a. get_or ((a ++ part) ++ drop (nb + 1) (v ∷ rest)) (suc m) 0) front
+    ∙ get_or-append part (drop (nb + 1) (v ∷ rest)) 0 m inside ∙ value
+    ∙ ap (prior f) {x = suc (lo + m)} {y = lo + suc m} omega
+
+-- A bit of a number, by its digit.
+pub same-bit : (u v k m : ℕ) → test_bit u k ≡ test_bit v m → u / 2 ^ k % 2 ≡ v / 2 ^ m % 2
+same-bit u v k m e =
+    let a = u / 2 ^ k % 2 in
+    let b = v / 2 ^ m % 2 in
+    let q : eqb a 1 ≡ eqb b 1 = sym (test_bit_def u k) ∙ e ∙ test_bit_def v m in
+    let c : (a ≡ 1) ⊎ (a ≡ 0) = omega in
+    elim c [
+      | inl one ↦
+          let other : b ≡ 1 = (eqb-eq-true_iff b 1).0 (sym q ∙ (eqb-eq-true_iff a 1).1 one) in
+          omega (one, other)
+      | inr none-set ↦
+          let other : b ≢ 1 = (eqb-eq-false_iff b 1).0 (sym q ∙ (eqb-eq-false_iff a 1).1 (λ h. absurd (omega (none-set, h)))) in
+          omega (none-set, other)
+    ]
+
+pub bit-above : (u n k : ℕ) → u < 2 ^ n → n ≤ k → u / 2 ^ k % 2 ≡ 0
+bit-above u n k small le =
+    let off : eqb (u / 2 ^ k % 2) 1 ≡ false = sym (test_bit_def u k) ∙ test_bit_of_lt-two-pow n u k small le in
+    let not-one : u / 2 ^ k % 2 ≢ 1 = (eqb-eq-false_iff (u / 2 ^ k % 2) 1).0 off in
+    omega not-one
+
+pub changes-bit : (xs : List ℕ) (base n k : ℕ) → k < n → changes xs base n / 2 ^ k % 2 ≡ change xs (base + k)
+unfolding changes
+changes-bit xs base zero k h = absurd omega
+changes-bit xs base (suc n) k h =
+    let c = change xs (base + n) in
+    let low = changes xs base n in
+    let turned : changes xs base (suc n) ≡ c * 2 ^ n + low = omega in
+    let split : (k < n) ⊎ (k ≡ n) = omega h in
+    elim split [
+      | inl lt ↦
+          ap (λ u. u / 2 ^ k % 2) turned
+          ∙ same-bit (c * 2 ^ n + low) low k k (test_bit-mul-two-pow-add_of_lt n c low k lt)
+          ∙ changes-bit xs base n k lt
+      | inr last ↦
+          let bit : c / 2 ^ (k - n) % 2 ≡ change xs (base + k) =
+            ap (λ i. c / 2 ^ i % 2) {x = k - n} {y = 0} (omega last)
+            ∙ omega (change-le xs (base + n))
+            ∙ ap (λ i. change xs i) {x = base + n} {y = base + k} (omega last)
+          in
+          ap (λ u. u / 2 ^ k % 2) turned
+          ∙ same-bit (c * 2 ^ n + low) c k (k - n)
+              (test_bit-mul-two-pow-add_of_le n c low k (changes-lt xs base n) (omega last))
+          ∙ bit
+    ]
+
+-- The bits `starts` writes: the change of each row, and nothing past the rows.
+pub changes-starts : (x words : List ℕ) (nb : ℕ) → length x ≡ nb + 1 → length words ≡ (nb + 63) / 64
+    → Changes x words (length words)
+    → (i : ℕ) → (i < nb → startBit words i ≡ change x i) × (nb ≤ i → startBit words i ≡ 0)
+changes-starts x words nb long size held i =
+    let j = i / 64 in
+    let k = i % 64 in
+    let c : (j < length words) ⊎ (length words ≤ j) = omega in
+    elim c [
+      | inl there ↦
+          let m = min 64 (length x - 1 - j * 64) in
+          let word : startBit words i ≡ changes x (j * 64) m / 2 ^ k % 2 = ap (λ u. u / 2 ^ k % 2) (held j there) in
+          (λ low.
+              word ∙ changes-bit x (j * 64) m k (omega (low, long))
+              ∙ ap (λ t. change x t) {x = j * 64 + k} {y = i} omega,
+           λ high. word ∙ bit-above (changes x (j * 64) m) m k (changes-lt x (j * 64) m) (omega (high, long)))
+      | inr past ↦
+          let none-there : get_or words j 0 ≡ 0 = get_or-eq_default words 0 {n = j} past in
+          (λ low. absurd (omega (past, low, size)),
+           λ high. ap (λ u. u / 2 ^ k % 2) none-there ∙ omega)
+    ]
 
 -- A block's bit lies in the words, and its count in `at`.
 pub word-inside : (i n m : ℕ) → i < n → m ≡ (n + 63) / 64 → i / 64 < m
