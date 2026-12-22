@@ -8,7 +8,7 @@ use crate::kwin::{self, keys_blk};
 use crate::pod::{self, Elt, NoRoom, Scr};
 use crate::DEFAULT_LG;
 use crate::old_enc::less;
-use crate::pool::{run_map, Fill, COST_ARITH};
+use crate::pool::{self, map_at, run_map, Fill, Starts, COST_ARITH};
 ghost { from Prim.Native.Nat use suc, ◌/◌, ◌%◌ };
 ghost { from native.List use drop, get_or, length };
 ghost { from RattleIntegers.Integer use pos };
@@ -436,6 +436,42 @@ fn dist<const DESC: bool>(k: u64, base: u64) -> u64
     if DESC { base.wrapping_sub(k) } else { k.wrapping_sub(base) }
 }
 
+/// How many chunks a grade's counting passes cut its `n` rows into, whole blocks of `bl`: one a thread where the pool would
+/// split a pass over them, each at least four times the `nb` counters it carries. Every pass is stable, so the grade does not
+/// depend on it, only the time does.
+fn chunks(threads: u32, n: usize, bl: usize, nb: usize) -> usize
+    requires { (0 < bl) × (0 < nb) × (nb ≤ 65536) }
+    ensures { (1 ≤ result) × (result < 2 ^ 32) }
+{
+    let w = if pool::worth(threads, n, COST_ARITH, 8) { threads as usize } else { 1 };
+    w.min(n / (4 * nb)).min(n.div_ceil(bl)).max(1)
+}
+
+/// The blocks of chunk `k` of `ch` of `s`.
+fn part(s: &Ksrc, ch: usize, k: usize) -> (usize, usize)
+    requires { (k < ch) × (ch < 2 ^ 32) }
+    ensures low { result.0 ≡ specs.part-at s.now ch k }
+    ensures high { result.1 ≡ specs.part-at s.now ch (suc k) }
+{
+    pool::cut(s.grid().nblk(), ch as u32, k as u32)
+}
+
+/// Each chunk's first row, then the number of rows.
+fn firsts(s: &Ksrc, ch: usize) -> Result<Vec<usize>, NoRoom>
+    requires { ch < 2 ^ 32 }
+    ensures {
+        (f : List ℕ) → result ≡ Ok f → (length f ≡ ch + 1) × ((k : ℕ) → k ≤ ch → get_or f k 0 ≡ specs.chunk-row s.now ch k)
+    }
+{
+    let mut first = pod::zeros::<usize>("asc", "a grade's chunks", ch + 1)?;
+    let f = first.as_mut_slice();
+    for k in 0..ch {
+        let (_, hi) = part(s, ch, k);
+        f[k + 1] = hi.saturating_mul(s.grid().blk()).min(s.n);
+    }
+    Ok(first)
+}
+
 /// The slot a counter holds, which it then moves past.
 #[inline(always)]
 fn bump<T: Elt>(x: &mut T) -> usize
@@ -707,6 +743,56 @@ fn deal_src<T: Elt, U: Drop, M: Make<U>, const DESC: bool>(
         let (at, ks) = ksrc_part(s, b, kb);
         deal::<T, U, M, DESC>(ks, at, base, sh, d, c, m, dst);
     }
+}
+
+/// The counters of each chunk, `2 ^ d` a chunk, each chunk's own keys counted.
+#[derive(Drop)]
+struct Tally<'a, 'b, const DESC: bool> {
+    s: &'b Ksrc<'a>,
+    ch: usize,
+    base: u64,
+    sh: u32,
+    d: u32,
+}
+
+impl<const DESC: bool> Fill<usize> for Tally<'_, '_, DESC> {
+    ghost len = { λ it. it.ch * 2 ^ it.d };
+    ghost units = { λ it. it.ch };
+    ghost start = { λ it k. k * 2 ^ it.d };
+    ghost ready = { λ it. specs.HasKeys it.s.now × (it.ch < 2 ^ 32) × (it.sh < 64) × (it.d ≤ 16) × (it.s.now.n < 2 ^ 63) };
+    ghost done = {
+        λ it i x.
+          x ≡ specs.tall (specs.src-dig DESC it.base it.sh it.d it.s.now) (specs.chunk-row it.s.now it.ch) (i / 2 ^ it.d) (i % 2 ^ it.d)
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [usize]) {
+        let len = 1 << self.d;
+        for k in lo..hi {
+            let at = (k - lo) * len;
+            let c = &mut out[at..at + len];
+            c.fill(0);
+            let (a, b) = part(self.s, self.ch, k);
+            tally_src::<usize, DESC>(self.s, a, b, self.base, self.sh, self.d, c);
+        }
+    }
+}
+
+/// Each chunk's keys counted at their digit, the chunks across the pool.
+fn tally_chunks<const DESC: bool>(threads: u32, s: &Ksrc, ch: usize, base: u64, sh: u32, d: u32) -> Result<Vec<usize>, NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires fits { s.now.n < 2 ^ 63 }
+    ensures {
+        (c : List ℕ) → result ≡ Ok c → specs.Tallied (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) ch (2 ^ d) c
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let len = 1 << d;
+    let mut cnt = pod::zeros::<usize>("asc", "a grade's chunk counts", ch * len)?;
+    run_map(threads, &mut cnt, ch, len, COST_ARITH, (s.n / ch).wrapping_mul(8), &Tally::<DESC> { s, ch, base, sh, d });
+    Ok(cnt)
 }
 
 /// A grade's answer: at each place, its row.
