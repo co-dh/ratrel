@@ -1,23 +1,126 @@
 //! One block's residuals as bits, the lowest first.
 
-use core::slice::copy_chunk_at;
+use core::slice::{chunk_at_mut, copy_chunk_at};
 
-/// Field `j` of width `w`. It may read 8 bytes past the field's first one.
-#[inline(always)]
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
+ghost { from native.List use take, get_elem? };
+ghost { from std.Option use some };
+
+/// Field `j` of width `w`.
+#[inline]
 pub fn res_get(p: &[u8], w: u8, j: usize) -> u64
     requires width { w ≤ 64 }
     requires row { j < 1024 }
-    requires inside { w ≢ 0 → j * w + w + 64 ≤ 8 * length p.now }
+    requires inside { w ≢ 0 → j * w + w ≤ 8 * length p.now }
     ensures { result ≡ specs.resAt p.now 0 w j }
 {
     if w == 0 {
         return 0;
     }
-    let bit = j * w as usize;
+    let (bit, w) = (j * w as usize, w as usize);
     let (o, sh) = (bit >> 3, bit & 7);
-    let mut v = u64::from_le_bytes(copy_chunk_at(p, o)) >> sh;
-    if sh + w as usize > 64 {
+    // one load where the payload holds a whole word at the field's first byte
+    if sh + w <= 64 && o + 8 <= p.len() {
+        let v = u64::from_le_bytes(copy_chunk_at(p, o)) >> sh;
+        return if w == 64 { v } else { v & ((1u64 << w) - 1) };
+    }
+    let nby = (sh + w + 7) >> 3;
+    let mut b = [0u8; 8];
+    let m = nby.min(8);
+    b[..m].copy_from_slice(&p[o..o + m]);
+    let mut v = u64::from_le_bytes(b) >> sh;
+    if nby > 8 {
         v |= (p[o + 8] as u64) << (64 - sh);
     }
-    v & (!0 >> (64 - w))
+    if w == 64 { v } else { v & ((1u64 << w) - 1) }
+}
+
+/// The field past `end`'s last word, out of the inlined body.
+#[cold]
+#[inline(never)]
+fn edge(p: &[u8], w: u8, j: usize) -> u64
+    requires width { w ≤ 64 }
+    requires row { j < 1024 }
+    requires inside { w ≢ 0 → j * w + w ≤ 8 * length p.now }
+    ensures { result ≡ specs.resAt p.now 0 w j }
+{
+    res_get(p, w, j)
+}
+
+/// As `res_get`, loading a word only below byte `end`.
+#[inline(always)]
+pub fn res_get_in(p: &[u8], w: u8, j: usize, end: usize) -> u64
+    requires width { w ≤ 64 }
+    requires row { j < 1024 }
+    requires end { end ≤ length p.now }
+    requires inside { w ≢ 0 → j * w + w ≤ 8 * length p.now }
+    ensures { result ≡ specs.resAt p.now 0 w j }
+{
+    let (bit, w) = (j * w as usize, w as usize);
+    let (o, sh) = (bit >> 3, bit & 7);
+    if o + 8 > end || sh + w > 64 {
+        return edge(p, w as u8, j);
+    }
+    let v = u64::from_le_bytes(copy_chunk_at(p, o)) >> sh;
+    if w >= 64 { v } else { v & ((1u64 << w) - 1) }
+}
+
+/// Eight fields of `wu` bits, each below `2 ^ wu`, built in words and then stored.
+#[inline(always)]
+fn group(s: &[u64; 8], wu: usize, out: &mut [u8])
+    requires width { wu < 64 }
+    requires fields { (i x : ℕ) → get_elem? s.now i ≡ some x → x < 2 ^ wu }
+    requires short { length out.old ≤ 64 }
+    requires room { specs.digits wu s.now < 2 ^ (8 * length out.old) }
+    ensures packed { of_little_endian out.new ≡ specs.digits wu s.now }
+    ensures length { length out.new ≡ length out.old }
+{
+    let mut t = [0u64; 8];
+    for k in 0..8 {
+        let x = s[k];
+        let bit = k * wu;
+        let sh = bit & 63;
+        t[bit >> 6] |= x << sh;
+        if sh + wu > 64 {
+            t[(bit >> 6) + 1] |= x >> (64 - sh);
+        }
+    }
+    let mut b = [0u8; 64];
+    for i in 0..8 {
+        *chunk_at_mut(&mut b, i * 8) = t[i].to_le_bytes();
+    }
+    out.copy_from_slice(&b[..out.len()]);
+}
+
+/// The low `w` bits of each of `nb` values of `v` into the first ⌈nb*w/8⌉ bytes of `dst`, each group of 8 built in
+/// words before it is stored; no byte past those is written.
+pub fn res_pack_scalar(v: &[u64], w: u8, nb: usize, dst: &mut [u8])
+    requires width { 3 ≤ w }
+    requires narrow { w < 64 }
+    requires four { w ≢ 4 }
+    requires eight { w ≢ 8 }
+    requires sixteen { w ≢ 16 }
+    requires thirtytwo { w ≢ 32 }
+    requires rows { nb ≤ length v.now }
+    requires small { nb ≤ 4294967296 }
+    requires room { (nb * w + 7) / 8 ≤ length dst.old }
+    ensures { specs.Holds (nb * w) (specs.digits w (specs.low w (take nb v.now))) dst.old dst.new }
+{
+    let (wu, m) = (w as usize, (1u64 << w) - 1);
+    let mut g = 0;
+    while g * 8 + 8 <= nb {
+        let mut s = [0u64; 8];
+        for k in 0..8 {
+            s[k] = v[g * 8 + k] & m;
+        }
+        group(&s, wu, &mut dst[g * wu..g * wu + wu]);
+        g += 1;
+    }
+    if g * 8 < nb {
+        let mut s = [0u64; 8];
+        for k in 0..nb - g * 8 {
+            s[k] = v[g * 8 + k] & m;
+        }
+        group(&s, wu, &mut dst[g * wu..g * wu + ((nb - g * 8) * wu + 7) / 8]);
+    }
 }
