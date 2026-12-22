@@ -1,90 +1,271 @@
-//! Two columns joined on their keys, where no two rows of the second share one.
-use crate::bits::width_for;
-ghost { from Prim.Native.Nat use ℕ, ◌%◌ };
-ghost { from RattleIntegers.Integer use pos };
+//! Rows joined on their key columns, as rel's `crate/src/join.rs`: over the concatenation of `R`'s rows `[0, n)` and
+//! `S`'s `[n, nn)`, the `S` row that each `R` row meets, or `None` where two `S` rows are the same.
+use crate::pod::{self, NoRoom};
+use crate::pool::{self, Fill};
+use core::cmp::Ordering;
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌^◌ };
 ghost { from native.List use get_or };
 ghost { from std.List use List };
-ghost { from std.Logic use ◌≢◌, ◌⊎◌ };
+ghost { from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less };
 
 const K: u64 = 0x9E3779B97F4A7C15;
 
-/// The slot that a key's search starts from, among `2 ^ bits`.
-#[inline(always)]
-fn home(key: i64, bits: u32) -> usize
-    requires { (0 < bits) × (bits ≤ 63) }
-    ensures { result ≡ specs.home bits key }
-{
-    let u = key.cast_unsigned();
-    ((u ^ u >> 29).wrapping_mul(K) >> (64 - bits)) as usize
+/// The keys of the rows: one column alone is its own key; several are hashed to one word, a match then checked column by
+/// column.
+#[derive(Clone, Copy)]
+struct Keys<'a> {
+    vs: &'a [Vec<u64>],
 }
 
-/// From `h` on, the first slot that is empty or holds `key`. A slot is a key and its row plus one, 0 where empty.
-#[inline(always)]
-fn probe(slots: &[(i64, usize)], key: i64, h: usize, bits: u32) -> usize
-    requires size { (length slots.now ≡ 2 ^ bits) × (bits ≤ 63) }
-    requires inside { h < 2 ^ bits }
-    requires room { (t : ℕ) × (t < 2 ^ bits) × (specs.row_of slots.now t ≡ 0) }
-    ensures { specs.Stops slots.now (2 ^ bits) key h result }
-{
-    let mut d = 0;
-    while d < slots.len() {
-        let t = h + d & slots.len() - 1;
-        let (x, row) = slots[t];
-        if row == 0 || x == key {
-            return t;
+impl Keys<'_> {
+    #[inline(always)]
+    fn key(&self, i: usize) -> u64
+        requires { (c : ℕ) → c < length self.now.vs.now → i < length (get_or self.now.vs.now c []) }
+        ensures { result ≡ specs.key self.now.vs.now i }
+    {
+        if self.vs.len() == 1 {
+            return self.vs[0][i];
         }
-        d += 1;
+        let mut h = 0u64;
+        let mut c = 0;
+        while c < self.vs.len() {
+            h = (h.rotate_left(23) ^ self.vs[c][i]).wrapping_mul(K);
+            c += 1;
+        }
+        h
     }
-    h
+
+    #[inline(always)]
+    fn exact(&self) -> bool
+        ensures yes { result ≡ true → length self.now.vs.now ≡ 1 }
+        ensures no { result ≡ false → length self.now.vs.now ≢ 1 }
+    {
+        self.vs.len() == 1
+    }
+
+    #[inline(always)]
+    fn eq(&self, i: usize, j: usize) -> bool
+        requires { (c : ℕ) → c < length self.now.vs.now → (i < length (get_or self.now.vs.now c [])) × (j < length (get_or self.now.vs.now c [])) }
+        ensures yes { result ≡ true → specs.Same self.now.vs.now i j }
+        ensures no { result ≡ false → specs.Same self.now.vs.now i j → ⊥ }
+    {
+        let mut c = 0;
+        while c < self.vs.len() {
+            if self.vs[c][i] != self.vs[c][j] {
+                return false;
+            }
+            c += 1;
+        }
+        true
+    }
+
+    fn cmp(&self, i: usize, j: usize) -> Ordering
+        requires { (c : ℕ) → c < length self.now.vs.now → (i < length (get_or self.now.vs.now c [])) × (j < length (get_or self.now.vs.now c [])) }
+        ensures less { result ≡ Less → specs.Before self.now.vs.now i j }
+        ensures greater { result ≡ Greater → specs.Before self.now.vs.now j i }
+        ensures equal { result ≡ Equal → specs.Same self.now.vs.now i j }
+    {
+        let mut c = 0;
+        while c < self.vs.len() {
+            let x = self.vs[c][i];
+            let y = self.vs[c][j];
+            if x < y {
+                return Ordering::Less;
+            }
+            if y < x {
+                return Ordering::Greater;
+            }
+            c += 1;
+        }
+        Ordering::Equal
+    }
 }
 
-/// For each row of `r`, the row of `s` with its key plus one, 0 where none; false where two rows of `s` share a key.
-pub fn hits(r: &[i64], s: &[i64], hit: &mut [usize]) -> bool
-    requires { length hit.old ≡ length r.now }
-    ensures same { length hit.new ≡ length r.now }
-    ensures distinct { result ≡ true → specs.Distinct s.now (length s.now) }
-    ensures repeated { result ≡ false → specs.Repeated s.now }
-    ensures hits { result ≡ true → (i : ℕ) → i < length r.now → specs.Hit s.now (length s.now) (get_or r.now i (pos 0)) (get_or hit.new i 0) }
+/// What one pass over rows `lo .. hi`, each against the one before, says about repeats: `Some(true)` an adjacent pair
+/// is equal (a repeat), `Some(false)` the rows are strictly monotone (none), `None` neither (the hash decides).
+fn neighbours(k: &Keys, lo: usize, hi: usize) -> Option<bool>
+    requires { (lo ≤ hi) × (hi < 2 ^ 62) }
+    requires cover { (c : ℕ) → c < length k.now.vs.now → hi ≤ length (get_or k.now.vs.now c []) }
+    ensures repeated { result ≡ Some true → specs.Repeated k.now.vs.now lo hi }
+    ensures distinct { result ≡ Some false → specs.Distinct k.now.vs.now lo hi }
+    ensures neither { result ≡ None → specs.Rises k.now.vs.now lo hi × specs.Falls k.now.vs.now lo hi }
 {
-    let bits = width_for((2 * s.len() as u64).saturating_sub(1)).max(1).min(63) as u32;
-    let mut table = vec![(0, 0); 1 << bits];
-    let mut j = 0;
-    while j < s.len() {
-        let t = probe(&table, s[j], home(s[j], bits), bits);
-        if table[t].1 != 0 {
-            return false;
+    let mut up = false;
+    let mut down = false;
+    let mut i = lo + 1;
+    while i < hi {
+        match k.cmp(i - 1, i) {
+            Ordering::Equal => return Some(true),
+            Ordering::Less => up = true,
+            Ordering::Greater => down = true,
         }
-        table[t] = (s[j], j + 1);
+        i += 1;
+    }
+    if up && down {
+        None
+    } else {
+        Some(false)
+    }
+}
+
+/// An open-addressing table of `S` rows: slot `(key, row + 1)`, `row + 1 = 0` empty, at least twice the rows.
+#[derive(Drop)]
+struct Table {
+    bits: u32,
+    slots: Vec<(u64, u64)>,
+}
+
+impl Table {
+    fn new(m: usize) -> Result<Table, NoRoom>
+        requires { m < 2 ^ 62 }
+        ensures made {
+            (t : types.join-Table) → result ≡ Ok t
+                → (0 < t.bits) × (t.bits ≤ 63) × (m < 2 ^ t.bits) × (length t.slots ≡ 2 ^ t.bits) × ((s : ℕ) → specs.row_of t.slots s ≡ 0)
+        }
+    {
+        let bits = (2 * m.max(1)).next_power_of_two().trailing_zeros();
+        match pod::vec_of("join1", "the S rows' hash table", 1usize << bits, (0u64, 0u64)) {
+            Ok(slots) => Ok(Table { bits, slots }),
+            Err(e) => Err(e),
+        }
+    }
+
+    #[inline(always)]
+    fn home(&self, key: u64) -> usize
+        requires { (0 < self.now.bits) × (self.now.bits ≤ 63) }
+        ensures { result ≡ specs.home self.now.bits key }
+    {
+        ((key ^ key >> 29).wrapping_mul(K) >> (64 - self.bits)) as usize
+    }
+
+    /// Insert row `j`; false where an equal row is already in (checked only where `dup`).
+    fn insert(&mut self, k: &Keys, j: usize, dup: bool) -> bool
+        requires shape { (0 < self.old.bits) × (self.old.bits ≤ 63) × (length self.old.slots ≡ 2 ^ self.old.bits) }
+        requires row { j < 2 ^ 62 }
+        requires held { (s : ℕ) → specs.row_of self.old.slots s ≤ j }
+        requires cover { (c : ℕ) → c < length k.now.vs.now → j < length (get_or k.now.vs.now c []) }
+        ensures same { (self.new.bits ≡ self.old.bits) × (length self.new.slots ≡ length self.old.slots) }
+        ensures put {
+            (lo : ℕ) → lo ≤ j → j < lo + 2 ^ self.old.bits → specs.Table k.now.vs.now lo j self.old.bits self.old.slots → result ≡ true
+                → specs.Table k.now.vs.now lo (j + 1) self.old.bits self.new.slots
+                  × (dup ≡ true → (i : ℕ) → lo ≤ i → i < j → specs.Same k.now.vs.now i j → ⊥)
+        }
+        ensures found {
+            (lo : ℕ) → lo ≤ j → j < lo + 2 ^ self.old.bits → specs.Table k.now.vs.now lo j self.old.bits self.old.slots → result ≡ false
+                → (i : ℕ) × (lo ≤ i) × (i < j) × specs.Same k.now.vs.now i j
+        }
+    {
+        let key = k.key(j);
+        let mask = self.slots.len() - 1;
+        let mut s = self.home(key);
+        let mut d = 0;
+        while d < self.slots.len() {
+            let (x, r) = self.slots[s];
+            if r == 0 {
+                self.slots[s] = (key, j as u64 + 1);
+                return true;
+            }
+            if dup && x == key && (k.exact() || k.eq(r as usize - 1, j)) {
+                return false;
+            }
+            s = (s + 1) & mask;
+            d += 1;
+        }
+        false
+    }
+
+    /// The `S` row with row `i`'s key, plus one; 0 where none.
+    #[inline(always)]
+    fn find(&self, k: &Keys, i: usize) -> u64
+        requires shape { (0 < self.now.bits) × (self.now.bits ≤ 63) × (length self.now.slots ≡ 2 ^ self.now.bits) }
+        requires cover { (c : ℕ) → c < length k.now.vs.now → i < length (get_or k.now.vs.now c []) }
+        requires held { (s c : ℕ) → c < length k.now.vs.now → specs.row_of self.now.slots s ≤ length (get_or k.now.vs.now c []) }
+        ensures {
+            (lo hi : ℕ) → specs.Table k.now.vs.now lo hi self.now.bits self.now.slots → hi < lo + 2 ^ self.now.bits
+                → ((c : ℕ) → c < length k.now.vs.now → hi ≤ length (get_or k.now.vs.now c []))
+                → specs.Hit k.now.vs.now lo hi i result
+        }
+    {
+        let key = k.key(i);
+        let mask = self.slots.len() - 1;
+        let mut s = self.home(key);
+        let mut d = 0;
+        while d < self.slots.len() {
+            let (x, r) = self.slots[s];
+            if r == 0 || x == key && (k.exact() || k.eq(r as usize - 1, i)) {
+                return r;
+            }
+            s = (s + 1) & mask;
+            d += 1;
+        }
+        0
+    }
+}
+
+/// The closure of `hits`' `run_map`.
+#[derive(Clone, Copy)]
+struct Matches<'a> {
+    t: &'a Table,
+    k: &'a Keys<'a>,
+    n: usize,
+    nn: usize,
+}
+
+impl Fill<u64> for Matches<'_> {
+    ghost len = { λ it. it.n };
+    ghost units = { λ it. it.n };
+    ghost start = { λ it j. j };
+    ghost ready = {
+        λ it. ((0 < it.t.now.bits) × (it.t.now.bits ≤ 63) × (length it.t.now.slots ≡ 2 ^ it.t.now.bits))
+          × specs.Table it.k.now.vs.now it.n it.nn it.t.now.bits it.t.now.slots
+          × ((it.n ≤ it.nn) × (it.nn < it.n + 2 ^ it.t.now.bits) × (it.nn < 2 ^ 62))
+          × ((c : ℕ) → c < length it.k.now.vs.now → it.nn ≤ length (get_or it.k.now.vs.now c []))
+    };
+    ghost done = { λ it i x. specs.Hit it.k.now.vs.now it.n it.nn i x };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [u64]) {
+        let mut d = 0;
+        while d < out.len() {
+            out[d] = self.t.find(self.k, lo + d);
+            d += 1;
+        }
+    }
+}
+
+/// Over the working keys `vs` of `nn` rows, the first `n` `R`'s: `None` where two `S` rows share a key, else each
+/// `R` row's `S` row plus one, 0 where none.
+pub fn hits(threads: u32, vs: &[Vec<u64>], nn: usize, n: usize) -> Result<Option<Vec<u64>>, NoRoom>
+    requires split { (n ≤ nn) × (nn < 2 ^ 62) }
+    requires cover { (c : ℕ) → c < length vs.now → nn ≤ length (get_or vs.now c []) }
+    ensures none { result ≡ Ok None → specs.Repeated vs.now n nn }
+    ensures some {
+        (h : List ℕ) → result ≡ Ok (Some h)
+          → (length h ≡ n) × specs.Distinct vs.now n nn × ((i : ℕ) → i < n → specs.Hit vs.now n nn i (get_or h i 0))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let k = Keys { vs };
+    let dup = match neighbours(&k, n, nn) {
+        Some(true) => return Ok(None),
+        Some(false) => false,
+        None => true,
+    };
+    let mut t = match Table::new(nn - n) {
+        Ok(t) => t,
+        Err(e) => return Err(e),
+    };
+    let mut j = n;
+    while j < nn {
+        if !t.insert(&k, j, dup) {
+            return Ok(None);
+        }
         j += 1;
     }
-    let mut i = 0;
-    while i < r.len() {
-        hit[i] = table[probe(&table, r[i], home(r[i], bits), bits)].1;
-        i += 1;
-    }
-    true
-}
-
-/// The pairs of rows of `r` and `s` with one key, in `r`'s order; none where two rows of `s` share a key.
-pub fn join1(r: &[i64], s: &[i64]) -> Option<(Vec<usize>, Vec<usize>)>
-    ensures none { result ≡ None → specs.Repeated s.now }
-    ensures some {
-        (at : List ℕ × List ℕ) → result ≡ Some at → specs.Distinct s.now (length s.now) × specs.Pairs r.now s.now (length r.now) at.0 at.1
-    }
-{
-    let mut hit = vec![0; r.len()];
-    if !hits(r, s, &mut hit) {
-        return None;
-    }
-    let mut a = Vec::with_capacity(r.len());
-    let mut b = Vec::with_capacity(r.len());
-    let mut i = 0;
-    while i < r.len() {
-        if hit[i] != 0 {
-            a.push(i);
-            b.push(hit[i] - 1);
-        }
-        i += 1;
-    }
-    Some((a, b))
+    let mut hit = match pod::zeros::<u64>("join1", "the R rows' matches", n) {
+        Ok(hit) => hit,
+        Err(e) => return Err(e),
+    };
+    let f = Matches { t: &t, k: &k, n, nn };
+    pool::run_map(threads, &mut hit, n, 1, pool::COST_ARITH, 32, &f);
+    Ok(Some(hit))
 }

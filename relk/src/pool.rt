@@ -1,0 +1,394 @@
+//! Kernels on threads, after crate/src/pool.rs and c.rs: each thread has one slice of the units, cut as the pool cuts
+//! them, and the slices are disjoint. The pool that lives on has no counterpart: its threads wait on a `Condvar`, which is
+//! `#[partial]`, and they would get each pass's borrows through raw pointers. So every pass starts its threads by
+//! `thread::join`, the last slice on this one.
+use crate::old_coc::Coc;
+use crate::old_scan::{op_word, reduce as reduce1, Op};
+use crate::{gather, simd, BLK};
+use std::io;
+use std::thread;
+
+/// The widest pool.
+pub const MAX_THREADS: u32 = 64;
+/// A pass splits when `n * cost * wide`, its work in payload bytes, reaches this.
+pub const SPLIT: usize = 8388608;
+pub const COST_ARITH: u32 = 4;
+
+/// Slice `k` of `[0, n)` cut `parts` ways, the remainder spread over the first slices.
+pub fn cut(n: usize, parts: u32, k: u32) -> (usize, usize)
+    requires { k < parts }
+    ensures low { result.0 ≡ specs.sliceStart n parts k }
+    ensures high { result.1 ≡ specs.sliceStart n parts (k + 1) }
+{
+    let (q, r, k) = (n / parts as usize, n % parts as usize, k as usize);
+    let lo = q * k + k.min(r);
+    (lo, lo + q + (k < r) as usize)
+}
+
+/// How many threads a pass may use: `fixed`, or when it is 0 the CPUs this thread may run on.
+#[partial]
+#[unconfined]
+pub fn width(fixed: u32) -> io::Result<u32>
+    ensures { (w : _) → result ≡ Ok w → (1 ≤ w) × (w ≤ 64) }
+{
+    let want = if fixed != 0 { fixed as usize } else { thread::available_parallelism()?.get() };
+    Ok(want.max(1).min(MAX_THREADS as usize) as u32)
+}
+
+/// Whether a pass of `n` units of `cost`, touching `wide` payload bytes a unit, is worth starting threads for;
+/// `wide = 0` declines outright. Wrapping, as C's `size_t` product was.
+pub fn worth(threads: u32, n: usize, cost: u32, wide: usize) -> bool
+    ensures yes { result ≡ true → specs.Worth threads n cost wide }
+    ensures no { result ≡ false → specs.Worth threads n cost wide → ⊥ }
+{
+    threads > 1 && n.wrapping_mul(cost as usize).wrapping_mul(wide) >= SPLIT
+}
+
+/// What `run` does on each slice of the units.
+pub trait Slice: Sync {
+    /// what a slice needs of the whole pass
+    ghost ready: { Self → ℕ → Type 0 };
+    /// what slice `k`, the units `lo .. hi`, has done
+    ghost ran: { Self → ℕ → ℕ → ℕ → Type 0 };
+
+    fn slice(&self, k: u32, lo: usize, hi: usize)
+        requires units { (n : ℕ) × ready self.now n × (lo ≤ hi) × (hi ≤ n) }
+        ensures { ran self.now k lo hi };
+}
+
+/// The slices from `k` on.
+fn run_from<F: Slice>(parts: u32, k: u32, n: usize, f: &F)
+    requires part { k < parts }
+    requires ready { F-Slice.ready f.now n }
+    ensures { specs.Ran (F-Slice.ran f.now) n parts k }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (g : _) (k lo hi : ℕ) → F-Slice.slice-total_if call g k lo hi) }
+    panics_only_if { (call : _) × (g : _) × (k : _) × (lo : _) × (hi : _) × F-Slice.slice-allows call g k lo hi panic }
+{
+    let (lo, hi) = cut(n, parts, k);
+    if hi == n {
+        if lo < hi {
+            f.slice(k, lo, hi);
+        }
+        return;
+    }
+    thread::join(
+        move ||
+            requires { (n : ℕ) × F-Slice.ready f.now n × (lo ≤ hi) × (hi ≤ n) }
+            ensures { F-Slice.ran f.now k lo hi }
+            panics_only_if { (call : _) × (g : _) × (k : _) × (lo : _) × (hi : _) × F-Slice.slice-allows call g k lo hi panic }
+        { f.slice(k, lo, hi) },
+        move ||
+            requires { (k + 1 < parts) × F-Slice.ready f.now n }
+            ensures { specs.Ran (F-Slice.ran f.now) n parts (k + 1) }
+            total_if { (2 < this-call.lock_limit) × ((call : _) (g : _) (k lo hi : ℕ) → F-Slice.slice-total_if call g k lo hi) }
+            panics_only_if { (call : _) × (g : _) × (k : _) × (lo : _) × (hi : _) × F-Slice.slice-allows call g k lo hi panic }
+        { run_from(parts, k + 1, n, f) },
+    );
+}
+
+/// `f.slice(k, lo, hi)` over the slices of `[0, n)`, on one thread or several; answers how many slices there were, 1 when
+/// the split was declined.
+pub fn run<F: Slice>(threads: u32, n: usize, cost: u32, wide: usize, f: &F) -> u32
+    requires ready { F-Slice.ready f.now n }
+    ensures parts { specs.Parts threads n cost wide result }
+    ensures ran { specs.Passed (F-Slice.ran f.now) threads n cost wide }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (g : _) (k lo hi : ℕ) → F-Slice.slice-total_if call g k lo hi) }
+    panics_only_if { (call : _) × (g : _) × (k : _) × (lo : _) × (hi : _) × F-Slice.slice-allows call g k lo hi panic }
+{
+    if !worth(threads, n, cost, wide) {
+        f.slice(0, 0, n);
+        return 1;
+    }
+    run_from(threads, 0, n, f);
+    threads
+}
+
+/// Where each unit of an output starts.
+pub trait Starts: Sync {
+    ghost start: { Self → ℕ → ℕ };
+
+    fn at(&self, k: usize) -> usize
+        ensures { result ≡ start self.now k };
+}
+
+/// Units of one length, `run_map`'s.
+impl Starts for usize {
+    ghost start = { λ unit k. specs.saturated (k * unit) };
+
+    fn at(&self, k: usize) -> usize {
+        k.saturating_mul(*self)
+    }
+}
+
+/// What `map_at` does on each slice of the units: it fills the slice's part of the output.
+pub trait Fill<T>: Sync {
+    /// the length of the whole output, the number of units and where each starts
+    ghost len: { Self → ℕ };
+    ghost units: { Self → ℕ };
+    ghost start: { Self → ℕ → ℕ };
+    /// what every slice needs
+    ghost ready: { Self → Type 0 };
+    /// element `i` of the output once it is filled
+    ghost done: { Self → ℕ → T → Type 0 };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [T])
+        requires ready { ready self.now }
+        requires units { specs.Slice (units self.now) lo hi }
+        requires part { length out.old ≡ specs.width (start self.now) (len self.now) lo hi }
+        ensures length { length out.new ≡ length out.old }
+        ensures done { specs.Each (done self.now) (specs.clip (start self.now lo) (len self.now)) out.new };
+}
+
+/// The slices from `k` on; `out` is what is left of the output, which is `len` long.
+fn map_from<T: Send, A: Starts, F: Fill<T>>(parts: u32, k: u32, out: &mut [T], len: usize, units: usize, at: &A, f: &F)
+    requires part { k < parts }
+    requires begun { (specs.sliceStart units parts k < units) ⊎ (k ≡ 0) }
+    requires ready { F-Fill.ready f.now }
+    requires len { len ≡ F-Fill.len f.now }
+    requires units { units ≡ F-Fill.units f.now }
+    requires same { (j : ℕ) → j ≤ units → A-Starts.start at.now j ≡ F-Fill.start f.now j }
+    requires ascending { specs.Rising (F-Fill.start f.now) units }
+    requires covers { len ≤ F-Fill.start f.now units }
+    requires rest { length out.old + specs.clip (F-Fill.start f.now (specs.sliceStart units parts k)) len ≡ len }
+    ensures length { length out.new ≡ length out.old }
+    ensures done {
+        specs.Each (F-Fill.done f.now) (specs.clip (F-Fill.start f.now (specs.sliceStart units parts k)) len) out.new
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (a : _) (k : ℕ) → A-Starts.at-total_if call a k)
+          × ((call : _) (g : _) (lo hi : ℕ) (out : _) → F-Fill.fill-total_if call g lo hi out)
+    }
+    panics_only_if {
+        ((call : _) × (g : _) × (lo : _) × (hi : _) × (o : _) × F-Fill.fill-allows call g lo hi o panic)
+        ⊎ ((call : _) × (g : _) × (k : _) × A-Starts.at-allows call g k panic)
+    }
+{
+    let (lo, hi) = cut(units, parts, k);
+    if hi == units {
+        return f.fill(lo, hi, out);
+    }
+    let end = at.at(hi).min(len);
+    let start = at.at(lo).min(end);
+    let (front, back) = out.split_at_mut(end - start);
+    thread::join(
+        move ||
+            requires {
+                F-Fill.ready f.now × specs.Slice (F-Fill.units f.now) lo hi
+                  × (length front.old ≡ specs.width (F-Fill.start f.now) (F-Fill.len f.now) lo hi)
+            }
+            ensures {
+                (length front.new ≡ length front.old)
+                  × specs.Each (F-Fill.done f.now) (specs.clip (F-Fill.start f.now lo) (F-Fill.len f.now)) front.new
+            }
+            panics_only_if { (call : _) × (g : _) × (lo : _) × (hi : _) × (o : _) × F-Fill.fill-allows call g lo hi o panic }
+        { f.fill(lo, hi, front) },
+        move ||
+            requires {
+                (k + 1 < parts) × ((specs.sliceStart units parts (k + 1) < units) ⊎ (k + 1 ≡ 0)) × F-Fill.ready f.now × (len ≡ F-Fill.len f.now) × (units ≡ F-Fill.units f.now)
+                  × ((j : ℕ) → j ≤ units → A-Starts.start at.now j ≡ F-Fill.start f.now j)
+                  × specs.Rising (F-Fill.start f.now) units × (len ≤ F-Fill.start f.now units)
+                  × (length back.old + specs.clip (F-Fill.start f.now (specs.sliceStart units parts (k + 1))) len ≡ len)
+            }
+            ensures {
+                (length back.new ≡ length back.old)
+                  × specs.Each (F-Fill.done f.now)
+                      (specs.clip (F-Fill.start f.now (specs.sliceStart units parts (k + 1))) len) back.new
+            }
+            total_if {
+        (2 < this-call.lock_limit) × ((call : _) (a : _) (k : ℕ) → A-Starts.at-total_if call a k)
+          × ((call : _) (g : _) (lo hi : ℕ) (out : _) → F-Fill.fill-total_if call g lo hi out)
+    }
+            panics_only_if {
+                ((call : _) × (g : _) × (lo : _) × (hi : _) × (o : _) × F-Fill.fill-allows call g lo hi o panic)
+                ⊎ ((call : _) × (g : _) × (k : _) × A-Starts.at-allows call g k panic)
+            }
+        { map_from(parts, k + 1, back, len, units, at, f) },
+    );
+}
+
+/// `f.fill(lo, hi, &mut out[at(lo) .. at(hi)])` once per slice of `[0, units)`, on as many threads as `worth` allows;
+/// answers how many slices there were. Every element of `out` ends as `f` says, however many there were.
+pub fn map_at<T: Send, A: Starts, F: Fill<T>>(
+    threads: u32,
+    out: &mut [T],
+    units: usize,
+    at: &A,
+    cost: u32,
+    wide: usize,
+    f: &F,
+) -> u32
+    requires ready { F-Fill.ready f.now }
+    requires len { length out.old ≡ F-Fill.len f.now }
+    requires units { units ≡ F-Fill.units f.now }
+    requires same { (j : ℕ) → j ≤ units → A-Starts.start at.now j ≡ F-Fill.start f.now j }
+    requires ascending { specs.Rising (F-Fill.start f.now) units }
+    requires first { F-Fill.start f.now 0 ≡ 0 }
+    requires covers { length out.old ≤ F-Fill.start f.now units }
+    ensures parts { specs.Parts threads units cost wide result }
+    ensures length { length out.new ≡ length out.old }
+    ensures done { specs.Each (F-Fill.done f.now) 0 out.new }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (a : _) (k : ℕ) → A-Starts.at-total_if call a k)
+          × ((call : _) (g : _) (lo hi : ℕ) (out : _) → F-Fill.fill-total_if call g lo hi out)
+    }
+    panics_only_if {
+        ((call : _) × (g : _) × (lo : _) × (hi : _) × (o : _) × F-Fill.fill-allows call g lo hi o panic)
+        ⊎ ((call : _) × (g : _) × (k : _) × A-Starts.at-allows call g k panic)
+    }
+{
+    if !worth(threads, units, cost, wide) {
+        f.fill(0, units, out);
+        return 1;
+    }
+    let len = out.len();
+    map_from(threads, 0, out, len, units, at, f);
+    threads
+}
+
+/// `map_at` over units of `unit` elements, the last of which may be short.
+pub fn run_map<T: Send, F: Fill<T>>(
+    threads: u32,
+    out: &mut [T],
+    units: usize,
+    unit: usize,
+    cost: u32,
+    wide: usize,
+    f: &F,
+) -> u32
+    requires ready { F-Fill.ready f.now }
+    requires len { length out.old ≡ F-Fill.len f.now }
+    requires units { units ≡ F-Fill.units f.now }
+    requires same { (j : ℕ) → j ≤ units → F-Fill.start f.now j ≡ j * unit }
+    requires covers { length out.old ≤ units * unit }
+    requires fits { units * unit < 2 ^ 64 }
+    ensures parts { specs.Parts threads units cost wide result }
+    ensures length { length out.new ≡ length out.old }
+    ensures done { specs.Each (F-Fill.done f.now) 0 out.new }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (g : _) (lo hi : ℕ) (out : _) → F-Fill.fill-total_if call g lo hi out)
+    }
+    panics_only_if { (call : _) × (g : _) × (lo : _) × (hi : _) × (o : _) × F-Fill.fill-allows call g lo hi o panic }
+{
+    map_at(threads, out, units, &unit, cost, wide, f)
+}
+
+/// The fold of the slices from `k` on, `xs`, onto `init`. `unit` is where each slice but the first starts, so it changes no row.
+fn folded(op: Op, unit: i64, init: i64, xs: &[i64], n: usize, parts: u32, k: u32) -> i64
+    requires swaps { specs.Swaps op unit }
+    requires part { k < parts }
+    requires rest { length xs.now + specs.sliceStart n parts k ≡ n }
+    ensures { result ≡ specs.reduce op init xs.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (lo, hi) = cut(n, parts, k);
+    if hi == n {
+        return simd::reduce(op, init, xs);
+    }
+    let (front, back) = xs.split_at(hi - lo);
+    let (a, b) = thread::join(
+        move || ensures { result ≡ specs.reduce op init front.now } { simd::reduce(op, init, front) },
+        move ||
+            requires { specs.Swaps op unit × (k + 1 < parts) × (length back.now + specs.sliceStart n parts (k + 1) ≡ n) }
+            ensures { result ≡ specs.reduce op unit back.now }
+            total_if { 2 < this-call.lock_limit }
+        { folded(op, unit, unit, back, n, parts, k + 1) },
+    );
+    op_word(op, a, b)
+}
+
+/// The fold of every row onto `init`.
+pub fn reduce(op: Op, init: i64, xs: &[i64], threads: u32) -> i64
+    ensures { result ≡ specs.reduce op init xs.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    if !worth(threads, xs.len(), COST_ARITH, 8) {
+        return reduce1(op, init, xs);
+    }
+    match op {
+        Op::Last => reduce1(op, init, xs),
+        Op::Add => folded(op, 0, init, xs, xs.len(), threads, 0),
+        Op::Min => folded(op, i64::MAX, init, xs, xs.len(), threads, 0),
+        Op::Max => folded(op, i64::MIN, init, xs, xs.len(), threads, 0),
+    }
+}
+
+/// `out[p] = xs[ix[p]]`, a row a unit.
+#[derive(Drop)]
+struct Taking<'a> {
+    ix: &'a [usize],
+    xs: &'a [i64],
+}
+
+impl Fill<i64> for Taking<'_> {
+    ghost len = { λ it. length it.ix.now };
+    ghost units = { λ it. length it.ix.now };
+    ghost start = { λ it k. k };
+    ghost ready = { λ it. (p : ℕ) → p < length it.ix.now → specs.get_or it.ix.now p 0 < length it.xs.now };
+    ghost done = { λ it i x. x ≡ specs.taken it.xs.now it.ix.now i };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [i64]) {
+        let part = self.ix.split_at(hi).0.split_at(lo).1;
+        gather::dense(part, self.xs, out);
+    }
+}
+
+/// `out[p] = xs[ix[p]]`.
+pub fn dense(ix: &[usize], xs: &[i64], out: &mut [i64], threads: u32)
+    requires rows { length out.old ≡ length ix.now }
+    requires inside { (p : ℕ) → p < length ix.now → specs.get_or ix.now p 0 < length xs.now }
+    ensures same { length out.new ≡ length ix.now }
+    ensures taken { specs.Taken ix.now xs.now out.new }
+    total_if { 2 < this-call.lock_limit }
+{
+    let f = Taking { ix, xs };
+    run_map(threads, out, ix.len(), 1, COST_ARITH, 16, &f);
+}
+
+/// The rows from block `first` on, as many as `out` holds.
+fn blocks(c: &Coc, first: usize, out: &mut [i64])
+    requires whole { specs.Whole c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack c.now.meta.n }
+    requires n { 1024 * first + length out.old ≤ c.now.meta.n }
+    ensures { specs.From c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack first (length out.old) out.new }
+{
+    let mut b = 0;
+    while BLK * b < out.len() {
+        let at = BLK * b;
+        let nb = (out.len() - at).min(BLK);
+        c.decode_blk(first + b, nb, out.split_at_mut(at).1);
+        b += 1;
+    }
+}
+
+/// The column's first `n` rows, a block a unit.
+#[derive(Drop)]
+struct Decoding<'a> {
+    c: &'a Coc,
+    n: usize,
+}
+
+impl Fill<i64> for Decoding<'_> {
+    ghost len = { λ it. it.n };
+    ghost units = { λ it. (it.n + 1023) / 1024 };
+    ghost start = { λ it k. k * 1024 };
+    ghost ready = {
+        λ it. specs.Whole it.c.now.meta.base it.c.now.meta.off it.c.now.meta.width it.c.now.pack it.c.now.meta.n
+          × (it.n ≤ it.c.now.meta.n)
+    };
+    ghost done = { λ it i x. x ≡ specs.elem it.c.now.meta.base it.c.now.meta.off it.c.now.meta.width it.c.now.pack i };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [i64]) {
+        blocks(self.c, lo, out);
+    }
+}
+
+/// The rows into `out`, which is `n` long.
+pub fn decode(c: &Coc, out: &mut [i64], threads: u32)
+    requires whole { specs.Whole c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack c.now.meta.n }
+    requires n { length out.old ≡ c.now.meta.n }
+    ensures { specs.Elems c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack c.now.meta.n out.new }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = out.len();
+    let f = Decoding { c, n };
+    run_map(threads, out, n.div_ceil(BLK), BLK, COST_ARITH, 8 * BLK, &f);
+}

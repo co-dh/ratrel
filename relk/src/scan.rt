@@ -1278,3 +1278,82 @@ fn fold_many<const OP: u8>(
         out[i] = c;
     })
 }
+
+/// `k` at every row that `f` flags.
+fn put(k: u64, f: &[u64], out: &mut [u64])
+    requires { length f.now ≡ length out.old }
+    ensures { out.new ≡ specs.span (λ i. cond (eqb (specs.nth 0 f.now i) 0) (specs.nth 0 out.old i) k) 0 (length out.old) }
+{
+    for i in 0..out.len() {
+        out[i] = if f[i] != 0 { k } else { out[i] };
+    }
+}
+
+impl<'a> Scan<'a> {
+    /// `Col::load` of a folded column through `chain pre`, a null row then the word `fill`.
+    fn col(&self, c: &Col, lo: usize, out: &mut [u64])
+        requires reads { specs.Reads c.now (lo + length out.old) }
+        ensures { out.new ≡ specs.span (specs.scanWord self.now c.now) lo (length out.old) }
+    {
+        c.load(lo, out);
+        chain(self.pre, self.pre_divisors, out);
+        if let Some(k) = self.fill {
+            if c.has_nul() {
+                let mut st = Scr::<u64>::new();
+                let f = st.uninit(out.len());
+                c.nuls(lo, f);
+                put(k, f, out);
+            }
+        }
+    }
+
+    /// `col` of each of `cs`, `nb` words a column.
+    fn others(&self, cs: &[Col], lo: usize, nb: usize, out: &mut [u64])
+        requires reads { specs.All (λ c. specs.Reads c (lo + nb)) cs.now }
+        requires room { length out.old ≡ length cs.now * nb }
+        ensures { out.new ≡ specs.laid (map (specs.scanWord self.now) cs.now) lo nb }
+    {
+        for k in 0..cs.len() {
+            self.col(&cs[k], lo, &mut out[k * nb..k * nb + nb]);
+        }
+    }
+
+    /// `kscanRow` over one block at the op `OP`: the shapes that need no per-row `seg` test (every row a segment, or none)
+    /// and one folded column are loops of their own, so the map shape vectorises.
+    #[inline(always)]
+    fn fold<const OP: u8>(&self, cls: SegCls, g: &Seg, lo: usize, c: u64, out: &mut [u64])
+        requires meant { specs.meant self.now.op ≡ true }
+        requires code { (OP ≡ self.now.op) ⊎ (OP ≡ specs.CAST) }
+        requires block { length out.old ≤ 1024 }
+        requires inside { lo + length out.old ≤ self.now.n }
+        requires few { length self.now.xs.now * 1024 < 2 ^ 63 }
+        requires starts { (i : ℕ) → i < length out.old → specs.begins cls g.now i ≡ specs.scanStarts self.now (lo + i) }
+        ensures {
+            out.new ≡ specs.kscanIn self.now.rev self.now.op c (specs.scanRows self.now lo (length out.old))
+        }
+    {
+        let nb = out.len();
+        let mut ss = Scr::<u64>::new();
+        // the seed is read only at a segment start
+        let none = match cls { SegCls::None => true, _ => false };
+        let sd = ss.uninit(if none { 0 } else { nb });
+        // `null`: the seed is its null flags, not the words
+        if !none {
+            if self.op == NULL { self.seed.nuls(lo, sd) } else { self.col(&self.seed, lo, sd) }
+        }
+        match self.xs {
+            [] => fold_none(self.rev, cls, g, sd, c, out),
+            [x0, rest @ ..] => {
+                self.col(x0, lo, out);
+                if rest.is_empty() {
+                    fold_one::<OP>(self.op, self.rev, cls, g, sd, c, out)
+                } else {
+                    let mut sr = Scr::<u64, 0>::new();
+                    let xr = sr.uninit(rest.len() * nb);
+                    self.others(rest, lo, nb, xr);
+                    fold_many::<OP>(self.op, self.rev, cls, g, sd, xr, rest.len(), c, out)
+                }
+            }
+        }
+    }
+}
