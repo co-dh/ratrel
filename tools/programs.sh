@@ -2,6 +2,7 @@
 # Takes ANTT OUT PROOFS CRATE PROGRAM,.. LIBRARY=SOURCES.., and writes each program of CRATE's specs as a Rattle function,
 # with the proof that it has its type.
 # PROGRAM/frame is a program with one parameter, a finite relation, and its function takes the set of that relation's pairs.
+# Each further /frame is one more such parameter.
 # Nothing here is trusted: each function's contract names the program, so a wrong one is refused when CRATE is proved.
 set -euo pipefail
 antt=$PWD/$1 out=$PWD/$2 proofs=$PWD/$3 crate=$4
@@ -9,6 +10,18 @@ IFS=, read -ra programs <<< "$5"
 shift 5
 work=$(mktemp -d "$PWD/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+
+# Splits a word of the program list into the program's name and the suffixes of its frames' names: "", 2, 3 …
+parameters() { # PROGRAM/frame/frame…
+    name=${1%%/*} frames=()
+    local rest=${1#"$name"}
+    while [[ $rest == /frame* ]]; do
+        frames+=("$((${#frames[@]} + 1))")
+        rest=${rest#/frame}
+    done
+    [[ -z $rest ]] || { echo "$1: a program is NAME, NAME/frame, NAME/frame/frame …" >&2; exit 1; }
+    ((${#frames[@]} == 0)) || frames[0]=
+}
 
 # The libraries come with dependencies first, and each mounts those before it.
 mounts=
@@ -36,7 +49,7 @@ project listing "$work/listed" ""
 from Rattle.rel.specs.Typed use Obj, f64, has, long, ◌⊕◌, ◌⊗◌, ◌⟶◌
 use Rattle.rel.specs.Typed as typed
 from std.Bool use true
-from std.Path use ◌≡◌
+from std.Path use refl, ◌≡◌
 
 -- An object as object! reads it: the constructors have the names of Rattle's types.
 pub data Object : Type 0 where
@@ -68,33 +81,27 @@ from-of {A} _ = object A
 abbrev pub to-of : {A B : Obj} → A ⟶ B → Object
 to-of {B = B} _ = object B
 
-abbrev pub On-frame : {A B C D : Obj} → (A ⟶ B → C ⟶ D) → Type 0
-On-frame {A} {B} _ = (v : Val) → has (Obj.P (A ⊗ B)) v ≡ true → Tm
+abbrev pub On-frame : {A B : Obj} {T : Type 0} → (A ⟶ B → T) → Type 0 → Type 0
+On-frame {A} {B} _ S = (v : Val) → has (Obj.P (A ⊗ B)) v ≡ true → S
 
-abbrev pub on-frame : {A B C D : Obj} (f : A ⟶ B → C ⟶ D) → On-frame f
-on-frame f v ok = erase (f (typed.tab v ok))
-
-abbrev pub frame-of : {A B C D : Obj} → (A ⟶ B → C ⟶ D) → Object
+abbrev pub frame-of : {A B : Obj} {T : Type 0} → (A ⟶ B → T) → Object
 frame-of {A} {B} _ = Set (Pair (object A) (object B))
 
-abbrev pub starts-of : {A B C D : Obj} → (A ⟶ B → C ⟶ D) → Object
-starts-of {C = C} _ = object C
-
-abbrev pub ends-of : {A B C D : Obj} → (A ⟶ B → C ⟶ D) → Object
-ends-of {D = D} _ = object D
+-- Stands for a parameter where only the objects of a program matter.
+abbrev pub blank : {A B : Obj} → A ⟶ B
+blank = typed.tab nil refl
 END
     for word in "${programs[@]}"; do
-        name=${word%/frame}
-        if [[ $word == */frame ]]; then
-            printf '\nabbrev pub listed-%s : On-frame specs.%s\nlisted-%s = λ frame ok. on-frame specs.%s frame ok\n' "$name" "$name" "$name" "$name"
-            printf '\nabbrev pub frame-%s : Object\nframe-%s = frame-of specs.%s\n' "$name" "$name" "$name"
-            printf '\nabbrev pub from-%s : Object\nfrom-%s = starts-of specs.%s\n' "$name" "$name" "$name"
-            printf '\nabbrev pub to-%s : Object\nto-%s = ends-of specs.%s\n' "$name" "$name" "$name"
-            continue
-        fi
-        printf '\nabbrev pub listed-%s : Tm\nlisted-%s = erase specs.%s\n' "$name" "$name" "$name"
-        printf '\nabbrev pub from-%s : Object\nfrom-%s = from-of specs.%s\n' "$name" "$name" "$name"
-        printf '\nabbrev pub to-%s : Object\nto-%s = to-of specs.%s\n' "$name" "$name" "$name"
+        parameters "$word"
+        applied=specs.$name type= ends= binders= tables=
+        for i in "${frames[@]}"; do
+            printf '\nabbrev pub frame%s-%s : Object\nframe%s-%s = frame-of (%s)\n' "$i" "$name" "$i" "$name" "$applied"
+            type+="On-frame ($applied) (" ends+=")" binders+=" frame$i ok$i" tables+=" (typed.tab frame$i ok$i)" applied+=" blank"
+        done
+        printf '\nabbrev pub listed-%s : %sTm%s\nlisted-%s = %serase (specs.%s%s)\n' \
+            "$name" "$type" "$ends" "$name" "${binders:+λ$binders. }" "$name" "$tables"
+        printf '\nabbrev pub from-%s : Object\nfrom-%s = from-of (%s)\n' "$name" "$name" "$applied"
+        printf '\nabbrev pub to-%s : Object\nto-%s = to-of (%s)\n' "$name" "$name" "$applied"
     done
 } > "$work/listed/Lib.antt"
 
@@ -110,21 +117,23 @@ shown() {
     printf '//! Written by tools/programs.sh from the specs of this crate.\n\n'
     printf '#![targets("x86_64-linux")]\n#![total]\n\nuse rel::{object, program, Program, Shared, Tm, Value};\nuse std::sync::Arc;\n\nghost { from Rattle.rel.specs.Typed use erase };\nghost { use Rattle.rel.specs.Typed as typed };\n'
     for word in "${programs[@]}"; do
-        name=${word%/frame}
+        parameters "$word"
         term=$(shown "listed-$name")
         # Rust has no token for these operators, and `@object` tells an object from a term by its place.
         term=${term//⊗/*} term=${term//⊕/+} term=${term//L⁺/NonEmpty} term=${term//loopʳ/loopr} term=${term//typed./}
         from=$(shown "from-$name")
         to=$(shown "to-$name")
-        if [[ $word == */frame ]]; then
-            printf '\nfn %s_term(frame: &Arc<Value>) -> Tm\n    ensures { (ok : _) → result ≡ erase (specs.%s (typed.tab frame.now ok)) }\n{\n    program!(%s)\n}\n' "$name" "$name" "${term#λ frame ok. }"
-            printf '\npub fn %s(frame: &Shared<object!(%s)>) -> Program<object!(%s), object!(%s)>\n    ensures { (ok : _) → result ≡ erase (specs.%s (typed.tab frame.now ok)) }\n{\n    Program::new(%s_term(frame.value()))\n}\n' \
-                "$name" "$(shown "frame-$name")" "$from" "$to" "$name" "$name"
-            continue
-        fi
-        printf '\nfn %s_term() -> Tm\n    ensures { result ≡ erase specs.%s }\n{\n    program!(%s)\n}\n' "$name" "$name" "$term"
-        printf '\npub fn %s() -> Program<object!(%s), object!(%s)>\n    ensures { result ≡ erase specs.%s }\n{\n    Program::new(%s_term())\n}\n' \
-            "$name" "$from" "$to" "$name" "$name"
+        values= shares= given= tables= arguments= binders=
+        for i in "${frames[@]}"; do
+            type=$(shown "frame$i-$name")
+            values+=", frame$i: &Arc<Value>" shares+=", frame$i: &Shared<object!($type)>" arguments+=", frame$i.value()"
+            given+="(ok$i : _) " tables+=" (typed.tab frame$i.now ok$i)" binders+=" frame$i ok$i"
+        done
+        term=${term#"λ$binders. "} meant="result ≡ erase specs.$name"
+        [[ -z $tables ]] || meant="$given→ result ≡ erase (specs.$name$tables)"
+        printf '\nfn %s_term(%s) -> Tm\n    ensures { %s }\n{\n    program!(%s)\n}\n' "$name" "${values#, }" "$meant" "$term"
+        printf '\npub fn %s(%s) -> Program<object!(%s), object!(%s)>\n    ensures { %s }\n{\n    Program::new(%s_term(%s))\n}\n' \
+            "$name" "${shares#, }" "$from" "$to" "$meant" "$name" "${arguments#, }"
     done
 } > "$out"
 
@@ -133,11 +142,15 @@ shown() {
     printf 'from Rattle.core.specs.Lemmas.Auto use auto\nuse Rattle.rel.specs.Typed as typed\nuse Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as specs\n' "$crate" "$crate"
     printf '\npub ruleset default_tactic = (auto)\n'
     for word in "${programs[@]}"; do
-        name=${word%/frame}
+        parameters "$word"
         printf '\npub %s-new-requires {𝓁} : needs.%s-new-requires-goal {𝓁}\n' "$name" "$name"
         # A shared frame knows that its value has the object, which `tab` asks for.
-        if [[ $word == */frame ]]; then
-            printf '%s-new-requires known =\n  let ok = known.value.ensures.has in ∣ (specs.%s (typed.tab known.value.result.now ok), known.%s_term.ensures.value ok) ∣₁\n' "$name" "$name" "$name"
+        if ((${#frames[@]})); then
+            typed= tables= oks=
+            for i in "${frames[@]}"; do
+                typed+="let ok$i = known.value${i:+-$i}.ensures.has in " tables+=" (typed.tab known.value${i:+-$i}.result.now ok$i)" oks+=" ok$i"
+            done
+            printf '%s-new-requires known =\n  %s∣ (specs.%s%s, known.%s_term.ensures.value%s) ∣₁\n' "$name" "$typed" "$name" "$tables" "$name" "$oks"
             continue
         fi
         printf '%s-new-requires known = ∣ (specs.%s, known.%s_term.ensures.value) ∣₁\n' "$name" "$name" "$name"
