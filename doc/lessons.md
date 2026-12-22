@@ -179,8 +179,8 @@ copying values. Sorting, joining and sharing a `let` come first when the columns
   so has every caller. The size is `2 * threads`, and `2 * it.threads - 1` in the closure.
 - A program can be quadratic although each kernel is linear: `tk` counted the whole table once for each row, 14.5 s
   for 10^4 rows. Running a repeated row once (`relcol/src/shared.rt`) gives 13 ms.
-- SIGTRAP from 10^5 rows: lists are recursive values. `ulimit -s 4000000`; `unlimited` fails under an address space
-  limit.
+- SIGTRAP on a long list: a function on lists calls itself for each member. `Value`'s `drop` is a loop for that reason;
+  `copy` and `insert` still recurse. `ulimit -s 4000000` helps; `unlimited` fails under an address space limit.
 
 ## Tools and working together
 - Develop in a private copy and publish once it builds. Delete the old binary before `unproved.sh`: an old one ran and
