@@ -5,16 +5,18 @@ use Rattle.rel.specs.Kernel.Db.Csv as Csv
 from Rattle.rel.specs.Kernel.Op use
     Unary, Verb, add, divide, eval, finite, fpow, fval, fvalAt, fverb, greater, idiv, imod, lesser, mixWord,
     mul, quotient, rank, rankAt, sub, unsigned
-from Rattle.rel.specs.Kernel.Value use fitsAt, floating
-from Rattle.rel.specs.Run.Core use L, Obj, atom, char, date, f32, f64, long, ◌⊕◌, ◌⊗◌
+from Rattle.rel.specs.Kernel.Value use
+    QAtomicType, Stored, castOK, fitsAt, floating, stored, whole, real as float
+from Rattle.rel.specs.Run.Core use L, Obj, atom, char, date, f64, long, ◌⊕◌, ◌⊗◌
 from Rattle.rel.specs.Run.Has use has
 from Rattle.rel.specs.Values use Val, cons, fits, int, members, nil, pair, ranked
 from RattleIeee.Convert use of_int, to_signed
-from RattleIeee.Float use Float, Format, binary32, binary64
+from RattleIeee.Float use Float, Format, binary64
 from RattleIntegers.Integer use eqb_ℤ, ltb_ℤ, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
+from std.Path use ◌≡◌
 
 pub data Op : Type 0 where
   inl : Op
@@ -34,11 +36,8 @@ pub data Op : Type 0 where
   real : Format → Verb → Op
   unary : Format → Unary → Op
   power : Format → Op
-  -- An `f32` as an `f64`.
-  wide : Op
-  -- The same number as a float and as an `i64`, where the other holds it exactly.
-  widen : Op
-  narrow : Op
+  -- The same number at the second atom, where that holds it exactly.
+  cast : QAtomicType → QAtomicType → Op
   -- A text to the day that it spells.
   ymd : Op
 
@@ -55,8 +54,8 @@ pub data Word : Obj → Obj → Type 0 where
   real : (F : Format) → Verb → Word (atom (floating F) ⊗ atom (floating F)) (atom (floating F))
   unary : (F : Format) → Unary → Word (atom (floating F)) (atom (floating F))
   power : (F : Format) → Word (atom (floating F) ⊗ atom (floating F)) (atom (floating F))
-  wide : Word f32 f64
-  widen : Word long f64
+  cast : (s t : QAtomicType) → castOK s t ≡ true → Word (atom s) (atom t)
+  -- `$` has no kernel for this pair. It is the last step of `round` and the others at `f64 ⟶ i64`.
   narrow : Word f64 long
   ymd : Word (L char) date
 
@@ -72,9 +71,8 @@ code Word.mix = Op.mix
 code (Word.real F k) = Op.real F k
 code (Word.unary F u) = Op.unary F u
 code (Word.power F) = Op.power F
-code Word.wide = Op.wide
-code Word.widen = Op.widen
-code Word.narrow = Op.narrow
+code (Word.cast s t _) = Op.cast s t
+code Word.narrow = Op.cast QAtomicType.f64 QAtomicType.i64
 code Word.ymd = Op.ymd
 
 abbrev pub under-left : Val → List Val
@@ -114,10 +112,14 @@ abbrev pub held-in : Option ℤ → Option (List Val)
 held-in none = some []
 held-in (some c) = cond (fits c) (some [ int c ]) none
 
+-- This number, if it is an element of the atom.
+abbrev pub kept : QAtomicType → Option ℤ → List Val
+kept t none = []
+kept t (some c) = cond (fitsAt t c) [ int c ] []
+
 -- The float that is this result, as its rank. A NaN is none.
 abbrev pub ranks : Format → Option ℤ → List Val
-ranks F none = []
-ranks F (some c) = cond (fitsAt (floating F) c) [ int c ] []
+ranks F = kept (floating F)
 
 -- From the floats of the format `F` to those of `G`. Both are computed at `f64` and rounded once, as in rel.
 abbrev pub on-float : (F G : Format) → (Float → Float) → Val → List Val
@@ -142,21 +144,35 @@ same-number n a =
     && (ltb_ℤ a (pos 0x43e0000000000000)
         && (eqb_ℤ (to_signed 63 (fval a)) n && holds (rank (of_int binary64 n)) a))
 
-abbrev pub widened : ℤ → Option ℤ → List Val
-widened n none = []
-widened n (some a) = cond (same-number n a) [ int a ] []
+abbrev pub then : Option ℤ → (ℤ → Option ℤ) → Option ℤ
+then none f = none
+then (some a) f = f a
 
-abbrev pub narrowed : ℤ → ℤ → List Val
-narrowed a n = cond (fits n && same-number n a) [ int n ] []
+abbrev pub only-if : Bool → ℤ → Option ℤ
+only-if b n = cond b (some n) none
 
--- The answer, if it is an element of the format's atom.
-abbrev pub within : Format → Option ℤ → Option ℤ
-within F none = none
-within F (some c) = cond (fitsAt (floating F) c) (some c) none
+-- A float of the format as the same number at `f64`, by the ranks. An infinity is no number.
+abbrev pub raise : Format → ℤ → Option ℤ
+raise F a = rank (finite (fvalAt F a))
 
-abbrev pub when-same : ℤ → Option ℤ → Option ℤ
-when-same n none = none
-when-same n (some a) = cond (same-number n a) (some a) none
+-- The way back, where the format holds the number.
+abbrev pub lower : Format → ℤ → Option ℤ
+lower F b = then (rankAt F (fval b)) λ a. only-if (holds (raise F a) b) a
+
+-- The number `n`, held the first way, as the second holds it. An integer and a float meet at `f64`, which holds every `f32`.
+abbrev pub convert : Option Stored → Option Stored → ℤ → Option ℤ
+convert (some whole) (some whole) n = some n
+convert (some whole) (some (float G)) n =
+    then (rank (of_int binary64 n)) λ b. then (only-if (same-number n b) b) (lower G)
+convert (some (float F)) (some whole) a =
+    then (raise F a) λ b. only-if (same-number (to_signed 63 (fval b)) b) (to_signed 63 (fval b))
+convert (some (float F)) (some (float G)) a = then (raise F a) (lower G)
+convert _ _ _ = none
+
+-- The answer, if it is an element of the atom.
+abbrev pub within : QAtomicType → Option ℤ → Option ℤ
+within t none = none
+within t (some c) = cond (fitsAt t c) (some c) none
 
 -- What a function from one or two numbers to a number answers. One of a single number does not read the second. The other
 -- functions have no answer here.
@@ -164,23 +180,18 @@ abbrev pub said : Op → ℤ → ℤ → Option ℤ
 said (verb k) m n = answer k m n
 said mix m n = some (pos (mixWord (unsigned m)))
 said (real F k) a b =
-    cond (fitsAt (floating F) a && fitsAt (floating F) b) (within F (rankAt F (fverb k (fvalAt F a) (fvalAt F b)))) none
-said (unary F u) a b = cond (fitsAt (floating F) a) (within F (rankAt F (eval u (fvalAt F a)))) none
+    cond (fitsAt (floating F) a && fitsAt (floating F) b) (within (floating F) (rankAt F (fverb k (fvalAt F a) (fvalAt F b)))) none
+said (unary F u) a b = cond (fitsAt (floating F) a) (within (floating F) (rankAt F (eval u (fvalAt F a)))) none
 said (power F) a b =
-    cond (fitsAt (floating F) a && fitsAt (floating F) b) (within F (rankAt F (fpow (fvalAt F a) (fvalAt F b)))) none
-said wide a b = cond (fitsAt (floating binary32) a) (within binary64 (rankAt binary64 (finite (fvalAt binary32 a)))) none
-said widen m n = when-same m (rank (of_int binary64 m))
-said narrow a b =
-    cond (fits (to_signed 63 (fval a)) && same-number (to_signed 63 (fval a)) a) (some (to_signed 63 (fval a))) none
+    cond (fitsAt (floating F) a && fitsAt (floating F) b) (within (floating F) (rankAt F (fpow (fvalAt F a) (fvalAt F b)))) none
+said (cast s t) m n = cond (fitsAt s m) (within t (convert (stored s) (stored t) m)) none
 said _ m n = none
 
 -- The functions of one number, and those of a pair of numbers.
 abbrev pub alone : Op → Bool
 alone mix = true
 alone (unary F u) = true
-alone wide = true
-alone widen = true
-alone narrow = true
+alone (cast s t) = true
 alone _ = false
 
 abbrev pub paired : Op → Bool
@@ -213,9 +224,6 @@ apply mix _ = some []
 apply (real F k) x = some (on-floats F (fverb k) x)
 apply (unary F u) x = some (on-float F F (eval u) x)
 apply (power F) x = some (on-floats F fpow x)
-apply wide x = some (on-float binary32 binary64 finite x)
-apply widen (int n) = some (widened n (rank (of_int binary64 n)))
-apply widen _ = some []
-apply narrow (int a) = some (narrowed a (to_signed 63 (fval a)))
-apply narrow _ = some []
+apply (cast s t) (int n) = some (cond (fitsAt s n) (kept t (convert (stored s) (stored t) n)) [])
+apply (cast s t) _ = some []
 apply ymd x = held-in (Csv.ymd (numbers-in (members x)))

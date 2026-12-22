@@ -1,100 +1,93 @@
 //! The set of each run's rows: its distinct rows, in the order of their values.
 use crate::col::Col;
+use crate::grade::{graded, order};
 use crate::keys::{both, keys};
-use crate::look::{graded, groups, starts};
+use crate::look::groups;
 use crate::nums::{Nums, Stored};
 use crate::places::Places;
-use crate::runs::owners;
-use relk::group::group;
-use relk::old_sort::grade;
-use std::sync::Arc;
-ghost { from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌ };
-ghost { from Rattle.core.specs.Traits.Cmp use and_then, int_cmp };
-ghost { from RattleIntegers.Integer use pos, ◌≤ℤ◌ };
+use crate::runs::owned;
+use relk::pod::Scr;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌ };
 ghost { from native.List use get_or, length };
 ghost { from std.List use List };
 
-/// Whether the keys climb from place `lo` to `hi`.
-fn climb(ks: &[i64], lo: usize, hi: usize) -> bool
-    requires { hi ≤ length ks.now }
-    ensures { result ≡ true → specs.Climbs ks.now lo hi }
+/// The run of the last of the rows `x`, which lie from place `lo` on. None where one doesn't climb and doesn't start a run.
+fn climb(ends: &[usize], x: &[i64], lo: usize, run: usize, before: i64) -> Option<usize>
+    requires cuts { (m : ℕ) × specs.Cuts ends.now m × (lo + length x.now ≤ m) }
+    requires run { run < length ends.now }
+    ensures { (r : ℕ) → result ≡ Some r → (r < length ends.now) × specs.Rises ends.now before x.now lo (length x.now) }
 {
-    let mut p = lo;
-    while p < hi && hi - p > 1 {
-        if ks[p] >= ks[p + 1] {
-            return false;
+    let (mut r, mut last) = (run, before);
+    let mut j = 0;
+    while j < x.len() {
+        if x[j] <= last {
+            while ends[r] < lo + j {
+                r += 1;
+            }
+            if ends[r] != lo + j {
+                return None;
+            }
         }
-        p += 1;
+        last = x[j];
+        j += 1;
     }
-    true
+    Some(r)
 }
 
-fn climbs(ends: &[usize], ks: &[i64]) -> bool
+/// Whether the keys climb in each run.
+fn climbs(ends: &[usize], ks: &Stored) -> bool
     requires { specs.Cuts ends.now (length ks.now) }
     ensures {
         result ≡ true → (i : ℕ) → suc i < length ends.now → specs.Climbs ks.now (get_or ends.now i 0) (get_or ends.now (suc i) 0)
     }
 {
-    let mut i = 0;
-    while i < ends.len() - 1 {
-        if !climb(ks, ends[i], ends[i + 1]) {
-            return false;
-        }
-        i += 1;
+    let xs = ks.blocks();
+    let mut room = Scr::<i64>::new();
+    let buf = room.uninit(xs.g.blk());
+    let (mut run, mut last) = (0, 0);
+    let mut b = 0;
+    while b < xs.g.nblk() {
+        let x = xs.view(b, buf);
+        run = match climb(ends, x, xs.g.span(b).0, run, last) {
+            Some(r) => r,
+            None => return false,
+        };
+        last = x[x.len() - 1];
+        b += 1;
     }
     true
 }
 
-fn longs(xs: &[usize]) -> Vec<i64>
-    requires { (j : ℕ) → j < length xs.now → get_or xs.now j 0 < 9223372036854775808 }
-    ensures {
-        (length result ≡ length xs.now) × ((j : ℕ) → j < length xs.now → get_or result j (pos 0) ≡ pos (get_or xs.now j 0))
-    }
-{
-    let mut out = Vec::with_capacity(xs.len());
-    let mut j = 0;
-    while j < xs.len() {
-        out.push(xs[j] as i64);
-        j += 1;
-    }
-    out
-}
-
 /// The first `n` places of `ix`, looked up in `xs`.
-fn taken(xs: &[usize], ix: &[usize], n: usize) -> Vec<usize>
+fn taken(xs: &Places, ix: &[usize], n: usize) -> Vec<usize>
     requires { (n ≤ length ix.now) × ((c : ℕ) → c < n → get_or ix.now c 0 < length xs.now) }
     ensures { (length result ≡ n) × ((c : ℕ) → c < n → get_or result c 0 ≡ get_or xs.now (get_or ix.now c 0) 0) }
 {
     let mut out = Vec::with_capacity(n);
     let mut c = 0;
     while c < n {
-        out.push(xs[ix[c]]);
+        out.push(xs.get(ix[c]));
         c += 1;
     }
     out
 }
 
-/// One place for each group of `bk`, and the run that it lies in.
-fn grouped(ends: &[usize], ks: &[i64], own: &[usize], bk: &[i64]) -> (Vec<usize>, Vec<usize>)
-    requires cuts { specs.Cuts ends.now (length ks.now) × (2 ≤ length ends.now) }
-    requires own { specs.Owned ends.now own.now (length ends.now - 1) }
-    requires like {
-        (length bk.now ≡ length ks.now)
-          × specs.Like (length ks.now) bk.now
-            (λ i j. and_then (int_cmp (pos (get_or own.now i 0)) (pos (get_or own.now j 0))) (specs.by ks.now i j))
-    }
-    ensures {
-        (order : List ℕ) × (g : List ℕ) × (first : List ℕ) × (k : ℕ)
-          × specs.Grouped ks.now bk.now ends.now own.now order g first result.0 result.1 k (length ends.now - 2)
-    }
+/// Where the places of each run start among `out`, which has them in the order of the runs.
+fn split(ends: &[usize], out: &[usize]) -> Vec<usize>
+    requires { (i : ℕ) → suc i < length ends.now → get_or ends.now i 0 ≤ get_or ends.now (suc i) 0 }
+    ensures { specs.Split ends.now out.now result }
 {
-    let mut order = vec![0; bk.len()];
-    let mut g = vec![0; bk.len()];
-    let mut first = vec![0; bk.len()];
-    let k = group(bk, &mut order, &mut g, &mut first);
-    let out = taken(&order, &first, k);
-    let w = taken(own, &out, k);
-    (out, w)
+    let mut to = Vec::with_capacity(ends.len());
+    let mut c = 0;
+    let mut r = 0;
+    while r < ends.len() {
+        while c < out.len() && out[c] < ends[r] {
+            c += 1;
+        }
+        to.push(c);
+        r += 1;
+    }
+    to
 }
 
 /// For each run of rows, one place for each distinct row, in the order of the rows' values. None where a column has no key.
@@ -117,15 +110,15 @@ pub fn sets(ends: &[usize], c: &Col, threads: u32) -> Option<(Vec<usize>, Places
             return Some((ends.to_vec(), Places::Span(0, *n)));
         }
     }
-    let ks = &ks.whole();
-    if ends.len() < 2 || climbs(ends, ks) {
+    let ks = ks.stored(threads);
+    if ends.len() < 2 || climbs(ends, &ks) {
         return Some((ends.to_vec(), Places::Span(0, ks.len())));
     }
-    let own = owners(ends);
-    let bk = both(&Stored::Dense(Arc::new(longs(&own))), &Stored::Dense(ks.clone()), threads)?.whole();
-    let (out, w) = grouped(ends, ks, &own, &bk);
+    let bk = both(&owned(ends, threads), &ks, threads)?;
+    let (order, at, vals) = graded(&bk, threads).ok()??;
+    let out = taken(&order, &at, vals.len());
     // The groups ascend by run first, so each run's groups lie together.
-    Some((starts(&longs(&w), 0, ends.len() - 2), Places::Each(out)))
+    Some((split(ends, &out), Places::Each(out)))
 }
 
 /// One place for each distinct row, in the order of the rows' values. None where a column has no key.
@@ -143,10 +136,7 @@ pub fn distinct(c: &Col, threads: u32) -> Option<Places>
                 if let Some(_) = groups(&ks) {
                     return Some(Places::Span(0, ks.len()));
                 }
-                let ks = ks.whole();
-                let mut order = vec![0; ks.len()];
-                grade(&ks, &mut order);
-                return Some(Places::Each(order));
+                return order(&ks, threads).ok();
             }
         }
     }
@@ -165,14 +155,13 @@ pub fn distinct(c: &Col, threads: u32) -> Option<Places>
         }
         return Some(Places::Span(0, ks.len()));
     }
-    let ks = ks.whole();
     // `groups` has an answer for no rows.
     if ks.len() == 0 {
         return None;
     }
-    let (order, at, vals) = graded(&ks)?;
+    let (order, at, vals) = graded(&ks, threads).ok()??;
     if vals.len() == ks.len() {
         return Some(order);
     }
-    Some(Places::Each(taken(&order.whole(), &at, vals.len())))
+    Some(Places::Each(taken(&order, &at, vals.len())))
 }
