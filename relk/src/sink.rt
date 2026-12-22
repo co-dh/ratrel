@@ -1,0 +1,304 @@
+//! The writer of one answer column: the `Sink` of the crate's ffi.rs, without Lean's objects.
+//!
+//! One thread writes the blocks in order, so where a block's residuals go is known when its metadata is, and they are packed in
+//! place. So the staged rooms, the arena, `each`, `staged`, `lay` and `direct` have no counterpart. Nor has `bools`: it is a
+//! write of a producer whose `bits` answers every block. The answer is always the column (`enc`), and `T` is its element.
+
+use crate::blocks::Grid;
+use crate::coc::{Coc, Meta};
+use crate::enc::{move_blk, width_of, EncMeta, Fault, Order, Producer};
+use crate::pod::{Elt, NoRoom, Scr};
+use crate::{BLK, DEFAULT_LG};
+
+ghost { from Rattle.core.specs.Numbers.Int use unsigned };
+ghost { from native.List use length };
+
+/// A stored column that owns its parts.
+#[derive(Drop)]
+pub struct Enc {
+    pub base: Vec<i64>,
+    pub maxv: Vec<i64>,
+    pub off: Vec<u64>,
+    pub bsum: Vec<i64>,
+    pub width: Vec<u8>,
+    pub step: u64,
+    pub n: usize,
+    pub pack: Vec<u8>,
+    ghost shape: { specs.Shape (specs.col base maxv off bsum width step 10 n (length base) (length base) []) },
+    ghost inside: { specs.AllInside (specs.col base maxv off bsum width step 10 n (length base) (length base) pack) },
+}
+
+impl Enc {
+    /// The column as every reader takes it.
+    pub fn coc<'a>(&'a self) -> Coc<'a>
+        ensures { specs.of result ≡ specs.ofEnc self.now }
+    {
+        let nblk = self.base.len();
+        let meta = Meta {
+            base: self.base.as_slice(),
+            maxv: self.maxv.as_slice(),
+            off: self.off.as_slice(),
+            bsum: self.bsum.as_slice(),
+            width: self.width.as_slice(),
+            step: self.step,
+            lg: DEFAULT_LG,
+            n: self.n,
+            nblk,
+            mblk: nblk,
+        };
+        Coc { meta, pack: self.pack.as_slice() }
+    }
+}
+
+/// A row that is no null and holds the word `word`, which the nullable column of `what` reads as null.
+#[derive(Clone, Copy)]
+pub struct HeldRow {
+    pub what: &'static str,
+    pub row: usize,
+    pub word: u64,
+}
+
+/// Why there is no answer.
+#[derive(Clone, Copy)]
+pub enum SinkErr {
+    /// So many rows that their blocks pass 2^64.
+    Rows(usize),
+    /// A step outside 1 .. 2^63.
+    Step(u64),
+    /// `no_min`'s first row.
+    Row(HeldRow),
+    /// The producer refused a block.
+    Producer,
+    Room(NoRoom),
+}
+
+/// The writer of one answer column of `n` rows.
+#[derive(Clone, Copy)]
+pub struct Sink {
+    pub n: usize,
+    pub step: u64,
+    pub no_min: Option<&'static str>,
+    pub ord: Order,
+    ghost rows: { n ≤ 2 ^ 64 - 1024 },
+    ghost steps: { (0 < step) × (step < 2 ^ 63) },
+}
+
+/// What a column's metadata takes for each block: base, maxv, off, bsum and width.
+const META: usize = 33;
+
+impl Sink {
+    pub fn new(n: usize) -> Result<Sink, SinkErr>
+        ensures made {
+            (s : types.sink-Sink) → result ≡ Ok s
+              → (s.n ≡ n) × (s.step ≡ 1) × (s.no_min ≡ None) × (s.ord.u ≡ false) × (unsigned 64 s.ord.z ≡ 2 ^ 63)
+        }
+        ensures refused { (e : types.sink-SinkErr) → result ≡ Err e → (e ≡ types.Rows n) × (2 ^ 64 - 1024 < n) }
+    {
+        if n > usize::MAX - (BLK - 1) {
+            return Err(SinkErr::Rows(n));
+        }
+        Ok(Sink { n, step: 1, no_min: None, ord: Order::SIGNED })
+    }
+
+    /// The column's step `k`: its residuals are `(key - base) / k`.
+    pub fn step(self, k: u64) -> Result<Sink, SinkErr>
+        ensures made { (s : types.sink-Sink) → result ≡ Ok s → s ≡ record self { step = k } }
+        ensures refused { (e : types.sink-SinkErr) → result ≡ Err e → (e ≡ types.Step k) × ((k ≡ 0) ⊎ (2 ^ 63 ≤ k)) }
+    {
+        if k == 0 || k >= 1 << 63 {
+            return Err(SinkErr::Step(k));
+        }
+        Ok(Sink { step: k, ..self })
+    }
+
+    /// A nullable answer: the write is an error, naming `what` and the first row, where a row not null holds the order's `z`.
+    pub fn no_min(self, what: &'static str) -> Sink
+        ensures { result ≡ record self { no_min = Some what } }
+    {
+        Sink { no_min: Some(what), ..self }
+    }
+
+    /// The column's order and forbidden word; signed by default.
+    pub fn order(self, o: Order) -> Sink
+        ensures { result ≡ record self { ord = o } }
+    {
+        Sink { ord: o, ..self }
+    }
+
+    /// The column that `p` denotes, its null rows the set bits of `nul` (empty: none). With `shrinks`, `None` where the encoded
+    /// form is not smaller than the dense elements it replaces.
+    pub fn write_nul<T: Elt, P: Producer<T>>(self, p: &P, shrinks: bool, nul: &[u8]) -> Result<Option<Enc>, SinkErr>
+        requires rows { length (P-Producer.rows p.now) ≡ self.n }
+        requires step {
+            (b : ℕ) → b * 1024 < self.n
+              → specs.OnStep self.ord.u self.step nul.now (b * 1024)
+                (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows p.now) b))
+        }
+        ensures stored {
+            (c : types.sink-Enc) → result ≡ Ok (Some c)
+              → specs.Stored self.ord.u (unsigned 64 self.ord.z) nul.now (specs.words T-Elt.int_of (P-Producer.rows p.now))
+                (specs.ofEnc c)
+        }
+        ensures raw {
+            (c : types.sink-Enc) → result ≡ Ok (Some c) → nul.now ≡ []
+              → specs.raw (specs.ofEnc c) ≡ specs.words T-Elt.int_of (P-Producer.rows p.now)
+        }
+        ensures step { (c : types.sink-Enc) → result ≡ Ok (Some c) → c.step ≡ self.step }
+        ensures held {
+            (c : types.sink-Enc) → result ≡ Ok (Some c) → (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b
+        }
+        ensures clean {
+            (c : types.sink-Enc) → result ≡ Ok (Some c) → self.no_min ≢ None
+              → specs.Without nul.now (unsigned 64 self.ord.z) 0 (specs.words T-Elt.int_of (P-Producer.rows p.now))
+        }
+        ensures small {
+            (c : types.sink-Enc) → result ≡ Ok (Some c) → shrinks ≡ true
+              → 33 * length c.base + length c.pack < self.n * T-Elt.W
+        }
+        ensures large { result ≡ Ok None → shrinks ≡ true }
+        ensures first {
+            (h : types.sink-HeldRow) → result ≡ Err (types.Row h)
+              → (self.no_min ≡ Some h.what) × (h.word ≡ unsigned 64 self.ord.z)
+                × specs.FirstWith nul.now h.word 0 (specs.words T-Elt.int_of (P-Producer.rows p.now)) h.row
+        }
+        ensures refused { result ≡ Err types.Producer → P-Producer.refused p.now }
+    {
+        let g = Grid { n: self.n, lg: DEFAULT_LG };
+        let nblk = g.nblk();
+        // what the residuals may come to before the size test is failed, the metadata being fixed
+        let below = if shrinks { self.n as u128 * T::W as u128 } else { u128::MAX };
+        let fixed = META as u128 * nblk as u128;
+        if fixed >= below {
+            return Ok(None);
+        }
+        let floors = bounded(p, nblk);
+        let (mut base, mut maxv, mut off) = (Vec::<i64>::new(), Vec::<i64>::new(), Vec::<u64>::new());
+        let (mut bsum, mut width, mut pack) = (Vec::<i64>::new(), Vec::<u8>::new(), Vec::<u8>::new());
+        if base.try_reserve(nblk).is_err()
+            || maxv.try_reserve(nblk).is_err()
+            || off.try_reserve(nblk).is_err()
+            || bsum.try_reserve(nblk).is_err()
+            || width.try_reserve(nblk).is_err()
+        {
+            return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the metadata", n: nblk }));
+        }
+        let mut st = Scr::<T>::new();
+        let buf = st.uninit(BLK);
+        for b in 0..nblk {
+            let (lo, nb) = g.span(b);
+            let floor = if floors { floor_of(p, b, self.step) } else { 0 };
+            let mut m = EncMeta { b, base: 0, maxv: 0, width: 0, bsum: 0, step: self.step, floor };
+            let at = pack.len() as u64;
+            match move_blk(p, &mut m, &mut pack, buf, nb, nul, lo, self.no_min.is_some(), self.ord) {
+                Ok(()) => {}
+                Err(Fault::Held(row)) => {
+                    let Some(what) = self.no_min else { unreachable!() };
+                    return Err(SinkErr::Row(HeldRow { what, row, word: self.ord.z.cast_unsigned() }));
+                }
+                Err(Fault::Refused) => return Err(SinkErr::Producer),
+                Err(Fault::NoRoom(n)) => return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the residuals", n })),
+            }
+            base.push(m.base);
+            maxv.push(m.maxv);
+            off.push(at);
+            bsum.push(m.bsum);
+            width.push(m.width);
+            if fixed + pack.len() as u128 >= below {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Enc { base, maxv, off, bsum, width, step: self.step, n: self.n, pack }))
+    }
+
+    /// `write_nul` with no size test and no null: the answer of a kernel whose form is decided.
+    pub fn answer<T: Elt, P: Producer<T>>(self, p: &P) -> Result<Enc, SinkErr>
+        requires rows { length (P-Producer.rows p.now) ≡ self.n }
+        requires step {
+            (b : ℕ) → b * 1024 < self.n
+              → specs.OnStep self.ord.u self.step [] (b * 1024) (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows p.now) b))
+        }
+        ensures stored {
+            (c : types.sink-Enc) → result ≡ Ok c
+              → specs.Stored self.ord.u (unsigned 64 self.ord.z) [] (specs.words T-Elt.int_of (P-Producer.rows p.now)) (specs.ofEnc c)
+        }
+        ensures raw {
+            (c : types.sink-Enc) → result ≡ Ok c
+              → specs.raw (specs.ofEnc c) ≡ specs.words T-Elt.int_of (P-Producer.rows p.now)
+        }
+        ensures step { (c : types.sink-Enc) → result ≡ Ok c → c.step ≡ self.step }
+        ensures held { (c : types.sink-Enc) → result ≡ Ok c → (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b }
+        ensures clean {
+            (c : types.sink-Enc) → result ≡ Ok c → self.no_min ≢ None
+              → specs.Without [] (unsigned 64 self.ord.z) 0 (specs.words T-Elt.int_of (P-Producer.rows p.now))
+        }
+        ensures first {
+            (h : types.sink-HeldRow) → result ≡ Err (types.Row h)
+              → (self.no_min ≡ Some h.what) × (h.word ≡ unsigned 64 self.ord.z)
+                × specs.FirstWith [] h.word 0 (specs.words T-Elt.int_of (P-Producer.rows p.now)) h.row
+        }
+        ensures refused { result ≡ Err types.Producer → P-Producer.refused p.now }
+    {
+        self.answer_nul(p, &[])
+    }
+
+    /// `answer` of a column whose null rows are the set bits of `nul`.
+    pub fn answer_nul<T: Elt, P: Producer<T>>(self, p: &P, nul: &[u8]) -> Result<Enc, SinkErr>
+        requires rows { length (P-Producer.rows p.now) ≡ self.n }
+        requires step {
+            (b : ℕ) → b * 1024 < self.n
+              → specs.OnStep self.ord.u self.step nul.now (b * 1024)
+                (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows p.now) b))
+        }
+        ensures stored {
+            (c : types.sink-Enc) → result ≡ Ok c
+              → specs.Stored self.ord.u (unsigned 64 self.ord.z) nul.now (specs.words T-Elt.int_of (P-Producer.rows p.now))
+                (specs.ofEnc c)
+        }
+        ensures raw {
+            (c : types.sink-Enc) → result ≡ Ok c → nul.now ≡ []
+              → specs.raw (specs.ofEnc c) ≡ specs.words T-Elt.int_of (P-Producer.rows p.now)
+        }
+        ensures step { (c : types.sink-Enc) → result ≡ Ok c → c.step ≡ self.step }
+        ensures held { (c : types.sink-Enc) → result ≡ Ok c → (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b }
+        ensures clean {
+            (c : types.sink-Enc) → result ≡ Ok c → self.no_min ≢ None
+              → specs.Without nul.now (unsigned 64 self.ord.z) 0 (specs.words T-Elt.int_of (P-Producer.rows p.now))
+        }
+        ensures first {
+            (h : types.sink-HeldRow) → result ≡ Err (types.Row h)
+              → (self.no_min ≡ Some h.what) × (h.word ≡ unsigned 64 self.ord.z)
+                × specs.FirstWith nul.now h.word 0 (specs.words T-Elt.int_of (P-Producer.rows p.now)) h.row
+        }
+        ensures refused { result ≡ Err types.Producer → P-Producer.refused p.now }
+    {
+        match self.write_nul(p, false, nul) {
+            Ok(Some(c)) => Ok(c),
+            Ok(None) => unreachable!(),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Whether `p` bounds every block (`Producer::bound`).
+fn bounded<T: Elt, P: Producer<T>>(p: &P, nblk: usize) -> bool
+    requires { (b : ℕ) → b < nblk → b * 1024 < length (P-Producer.rows p.now) }
+{
+    for b in 0..nblk {
+        if p.bound(b).is_none() {
+            return false;
+        }
+    }
+    true
+}
+
+/// The width of block `b`'s bounds.
+fn floor_of<T: Elt, P: Producer<T>>(p: &P, b: usize, step: u64) -> u8
+    requires inside { b * 1024 < length (P-Producer.rows p.now) }
+    requires step { 0 < step }
+    ensures { result ≤ 64 }
+{
+    match p.bound(b) {
+        Some((lo, hi)) => width_of(lo, hi, step),
+        None => 0,
+    }
+}
