@@ -153,6 +153,88 @@ impl<'a, T: Elt> Blocks<'a, T> {
         &buf[..nb]
     }
 
+    /// Block `k`'s least and greatest element as words, from its metadata alone: a `For` block's `base` and `maxv` where
+    /// `base` is not negative and it holds no null, a `Pos` block its own rows; `None` where only its elements could tell.
+    /// `maxv` is the writer's (`specs.Ends`) and nothing checks it: what has to be in range asks `reach`.
+    pub fn bounds(&self, k: usize) -> Option<(u64, u64)>
+        requires block { k < specs.ceil self.now.g.n self.now.g.lg }
+        ensures bounds { (lo hi : ℕ) → result ≡ Some (lo, hi) → specs.Bounds self.now.src self.now.g k lo hi }
+        ensures none { result ≡ None → specs.Unbounded self.now.src k }
+    {
+        let (lo, nb) = self.g.span(k);
+        match self.src {
+            Src::For(c) => {
+                if !c.meta.nul(k) && c.meta.base[k] >= 0 {
+                    return Some((c.meta.base[k] as u64, c.meta.maxv[k].cast_unsigned()));
+                }
+                None
+            }
+            Src::Pos => Some((lo as u64, (lo + nb).saturating_sub(1) as u64)),
+            Src::Dense(_) => None,
+        }
+    }
+
+    /// Words that block `k`'s elements lie between, from what `attach` has checked: a `For` block's base and the greatest
+    /// value over it that its width can hold, `None` where that sum is no word. It may be wider than `bounds`.
+    pub fn reach(&self, k: usize) -> Option<(u64, u64)>
+        requires block { k < specs.ceil self.now.g.n self.now.g.lg }
+        ensures reach { (lo hi : ℕ) → result ≡ Some (lo, hi) → specs.Reach self.now.src self.now.g k lo hi }
+        ensures none { result ≡ None → specs.Unreached self.now.src k }
+        ensures within {
+            (lo hi : ℕ) → result ≡ Some (lo, hi) → (i : ℕ) → i < self.now.g.n → i / 2 ^ self.now.g.lg ≡ k
+              → (lo ≤ specs.wordIn self.now.src i) × (specs.wordIn self.now.src i ≤ hi)
+        }
+    {
+        let (lo, nb) = self.g.span(k);
+        match self.src {
+            Src::For(c) => {
+                let (w, base) = (c.meta.w(k), c.meta.base[k]);
+                if w >= 64 || base < 0 {
+                    return None;
+                }
+                let hi = base as u128 + c.meta.step as u128 * ((1u64 << w) - 1) as u128;
+                if hi > u64::MAX as u128 {
+                    return None;
+                }
+                Some((base as u64, hi as u64))
+            }
+            Src::Pos => Some((lo as u64, (lo + nb - 1) as u64)),
+            Src::Dense(_) => None,
+        }
+    }
+
+    /// The column's least word `lo` and the bits of the greatest distance `x.wrapping_sub(lo)` of an element above it, from
+    /// metadata alone: a `For` block's whole residual range, a `Pos`'s rows; `None` where there is no metadata or a width
+    /// is 64.
+    pub fn word_span(&self) -> Option<(u64, u32)>
+        ensures spans { (lo bits : ℕ) → result ≡ Some (lo, bits) → specs.Spans self.now.src self.now.g.n lo bits }
+        ensures none { result ≡ None → specs.Unspanned self.now.src }
+        ensures near {
+            (lo bits : ℕ) → result ≡ Some (lo, bits) → (i : ℕ) → i < self.now.g.n
+              → (specs.wordIn self.now.src i + 2 ^ 64 - lo) % 2 ^ 64 < 2 ^ bits
+        }
+    {
+        let (lo, hi) = match self.src {
+            Src::Dense(_) => return None,
+            Src::Pos => (0, self.g.n.saturating_sub(1) as i128),
+            Src::For(c) => {
+                let (m, mut lo, mut hi) = (c.meta, i128::MAX, i128::MIN);
+                for b in 0..m.nblk {
+                    let w = m.w(b);
+                    if w >= 64 {
+                        return None;
+                    }
+                    let base = m.base[b] as i128;
+                    lo = lo.min(base);
+                    hi = hi.max(base + m.step as i128 * ((1u64 << w) - 1) as i128);
+                }
+                if m.nblk == 0 { (0, 0) } else { (lo, hi) }
+            }
+        };
+        prove! { specs.Ranged self.now.src self.now.g.n lo hi };
+        Some(((lo as i64).cast_unsigned(), 128 - ((hi - lo) as u128).leading_zeros()))
+    }
+
     /// Elements `at .. at + cnt`, as the slice of `buf` they are restored into: one or more of this source's own blocks,
     /// whichever its block size cuts them from.
     pub fn range<'b>(&self, at: usize, cnt: usize, buf: &'b mut [T]) -> &'b [T]
