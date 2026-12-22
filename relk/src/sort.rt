@@ -7,6 +7,7 @@ use crate::ids::lane;
 use crate::kwin::{self, keys_blk};
 use crate::pod::{self, Elt, NoRoom, Scr};
 use crate::DEFAULT_LG;
+use std::thread;
 use crate::old_enc::less;
 use crate::pool::{self, map_at, run_map, Fill, Starts, COST_ARITH};
 ghost { from Prim.Native.Nat use suc, ◌/◌, ◌%◌ };
@@ -877,6 +878,201 @@ fn rank_chunks<const DESC: bool>(
     let first = firsts(s, ch)?;
     let each = Ranks::<DESC> { s, first: &first, slots, ch, nb, base, d };
     map_at(threads, out, ch, &Offsets { at: &first }, COST_ARITH, (s.n / ch).wrapping_mul(8), &each);
+    Ok(())
+}
+
+/// Chunk `k`'s own part of each digit's rows in `dst`: a digit's rows are together, the chunks' in turn. Rust shares `dst`
+/// among the chunks and names each its slots by `starts`; here each holds its slots and no other's.
+fn pieces<'a, U>(cnt: &[usize], ch: usize, len: usize, nb: usize, dst: &'a mut [U]) -> Result<Vec<Vec<&'a mut [U]>>, NoRoom>
+    requires table { (length cnt.now ≡ ch * len) × (nb ≤ len) }
+    requires all { specs.lead (specs.tally-at cnt.now len) ch nb ≡ length dst.old }
+    ensures shape {
+        (rows : _) → result ≡ Ok rows
+          → (length rows ≡ ch) × ((k : ℕ) → k < ch → specs.Room (specs.tally-at cnt.now len k) nb (specs.lot rows k))
+    }
+    ensures joined {
+        (rows : _) → result ≡ Ok rows → dst.new ≡ specs.joined (λ v. specs.joined (λ k. specs.will (specs.lot rows k) v) ch) nb
+    }
+{
+    let mut rows = pod::room::<Vec<&'a mut [U]>>("asc", "a grade's chunks", ch)?;
+    for _k in 0..ch {
+        rows.push(pod::room::<&'a mut [U]>("asc", "a chunk's digits", nb)?);
+    }
+    let mut rest = dst;
+    for v in 0..nb {
+        for k in 0..ch {
+            let (a, b) = rest.split_at_mut(cnt[k * len + v]);
+            rows[k].push(a);
+            rest = b;
+        }
+    }
+    Ok(rows)
+}
+
+/// Chunk `k`'s rows in order, each written at the front of what is left of its digit's part.
+fn deal_piece<'a, U: Drop, M: Make<U>, const DESC: bool>(
+    s: &Ksrc,
+    ch: usize,
+    k: usize,
+    base: u64,
+    sh: u32,
+    d: u32,
+    m: &M,
+    mut to: Vec<&'a mut [U]>,
+)
+    requires readable { specs.HasKeys s.now }
+    requires chunk { (k < ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    requires digits { (i : ℕ) → i < s.now.n → specs.src-dig DESC base sh d s.now i < length to }
+    requires room { specs.Room (specs.tall (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) k) (length to) to }
+    ensures took {
+        specs.Took (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) k (λ i. M-Make.made m.now i (specs.key-at s.now i)) to
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+          ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+    }
+{
+    let (lo, hi) = part(s, ch, k);
+    let mut st = Scr::<u64>::new();
+    let kb = st.uninit(s.grid().blk());
+    for b in lo..hi {
+        let (at, ks) = ksrc_part(s, b, kb);
+        for i in 0..ks.len() {
+            let v = digit(dist::<DESC>(ks[i], base), sh, d);
+            let (x, rest) = core::mem::take(&mut to[v]).split_at_mut(1);
+            x[0] = m.make(at + i, ks[i]);
+            to[v] = rest;
+        }
+    }
+}
+
+/// The first `k` chunks, whose borrows `rows` holds, each dealt on a thread of its own.
+fn deal_from<'a, U: Drop + Send, M: Make<U> + Sync, const DESC: bool>(
+    s: &Ksrc,
+    ch: usize,
+    k: usize,
+    nb: usize,
+    base: u64,
+    sh: u32,
+    d: u32,
+    m: &M,
+    mut rows: Vec<Vec<&'a mut [U]>>,
+)
+    requires readable { specs.HasKeys s.now }
+    requires chunks { (length rows ≡ k) × (k ≤ ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    requires digits { (i : ℕ) → i < s.now.n → specs.src-dig DESC base sh d s.now i < nb }
+    requires room {
+        (j : ℕ) → j < k
+          → specs.Room (specs.tall (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) j) nb (specs.lot rows j)
+    }
+    ensures took {
+        (j : ℕ) → j < k
+          → specs.Took (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) j (λ i. M-Make.made m.now i (specs.key-at s.now i))
+            (specs.lot rows j)
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → U-Drop.drop-total_if call x)
+          × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+          ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+    }
+{
+    let Some(to) = rows.pop() else {
+        return;
+    };
+    let k = k - 1;
+    if k == 0 {
+        return deal_piece::<U, M, DESC>(s, ch, k, base, sh, d, m, to);
+    }
+    thread::join(
+        move ||
+            requires readable { specs.HasKeys s.now }
+            requires chunk { (k < ch) × (ch < 2 ^ 32) }
+            requires inside { sh < 64 }
+            requires small { d ≤ 16 }
+            requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+            requires digits { (i : ℕ) → i < s.now.n → specs.src-dig DESC base sh d s.now i < length to }
+            requires room { specs.Room (specs.tall (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) k) (length to) to }
+            ensures {
+                specs.Took (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) k (λ i. M-Make.made m.now i (specs.key-at s.now i)) to
+            }
+            panics_only_if {
+                ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+                  ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+            }
+        { deal_piece::<U, M, DESC>(s, ch, k, base, sh, d, m, to) },
+        move ||
+            requires readable { specs.HasKeys s.now }
+            requires chunks { (length rows ≡ k) × (k ≤ ch) × (ch < 2 ^ 32) }
+            requires inside { sh < 64 }
+            requires small { d ≤ 16 }
+            requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+            requires digits { (i : ℕ) → i < s.now.n → specs.src-dig DESC base sh d s.now i < nb }
+            requires room {
+                (j : ℕ) → j < k
+                  → specs.Room (specs.tall (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) j) nb (specs.lot rows j)
+            }
+            ensures {
+                (j : ℕ) → j < k
+                  → specs.Took (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) j
+                    (λ i. M-Make.made m.now i (specs.key-at s.now i)) (specs.lot rows j)
+            }
+            total_if {
+                (2 < this-call.lock_limit) × ((call : _) (x : _) → U-Drop.drop-total_if call x)
+                  × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
+            }
+            panics_only_if {
+                ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+                  ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+            }
+        { deal_from::<U, M, DESC>(s, ch, k, nb, base, sh, d, m, rows) },
+    );
+}
+
+/// `pass_src` by chunks: `cnt` is `tally_chunks`' answer, and each chunk has its own part of `dst`.
+fn deal_chunks<U: Drop + Send, M: Make<U> + Sync, const DESC: bool>(
+    s: &Ksrc,
+    ch: usize,
+    nb: usize,
+    base: u64,
+    sh: u32,
+    d: u32,
+    cnt: &[usize],
+    m: &M,
+    dst: &mut [U],
+) -> Result<(), NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires table { nb ≤ 2 ^ d }
+    requires digits { (i : ℕ) → i < s.now.n → specs.src-dig DESC base sh d s.now i < nb }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    requires counts { specs.Tallied (specs.src-dig DESC base sh d s.now) (specs.chunk-row s.now ch) ch (2 ^ d) cnt.now }
+    requires same { length dst.old ≡ s.now.n }
+    ensures dealt {
+        (e : _) → result ≡ Ok e
+          → (o : U) → specs.Slotted o (specs.src-dig DESC base sh d s.now) s.now.n (λ i. M-Make.made m.now i (specs.key-at s.now i)) dst.new s.now.n
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → U-Drop.drop-total_if call x)
+          × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+          ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+    }
+{
+    let rows = pieces::<U>(cnt, ch, 1 << d, nb, dst)?;
+    deal_from::<U, M, DESC>(s, ch, ch, nb, base, sh, d, m, rows);
     Ok(())
 }
 
