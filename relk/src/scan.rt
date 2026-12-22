@@ -7,9 +7,10 @@ use core::num::casts::FloatCast;
 
 ghost { from Prim.Native.Nat use ℕ };
 ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
-ghost { from RattleIeee.Float use canonicalize };
-ghost { from RattleIntegers.Integer use pos };
+ghost { from RattleIeee.Float use binary32, binary64, canonicalize };
+ghost { from RattleIntegers.Integer use eqb_ℤ, leb_ℤ, neg_ℤ, pos };
 ghost { from native.Bool use eqb };
+ghost { from std.Option use none, some };
 ghost { from std.Bool use ◌||◌ };
 
 /// `QAtomicType`'s constructor index of a boolean.
@@ -173,6 +174,8 @@ pub fn op_word(op: u8, a: u64, x: u64) -> u64
         27 => x ^ 0x8000_0000_0000_0000,
         28 => x & 0x7fff_ffff_ffff_ffff,
         29 => ar(f(x).sqrt(), x, x),
+        38 => crate::ew::floor64(f64::from_bits(x)).to_bits(),
+        39 => crate::ew::round_even(x),
         40 => (f(a) == f(x)) as u64,
         41 => (f(a) != f(x)) as u64,
         42 => (f(a) < f(x)) as u64,
@@ -182,7 +185,7 @@ pub fn op_word(op: u8, a: u64, x: u64) -> u64
         46 => widen32(x),
         49 => mix_word(x),
         NULL => a,
-        _ => fto_word(op - FTO, x),
+        _ => if op >= FTO { fto_word(op - FTO, x) } else { cast_word(op, x) },
     }
 }
 
@@ -207,12 +210,14 @@ pub const CAST: u8 = 51;
 /// The code of `Op.fto t` is `FTO + t` (`t` a `QAtomicType` index), past every cast's code.
 pub const FTO: u8 = CAST + 13 * 13;
 
+/// The word of a number that an atom does not hold.
+const NONE: u64 = 1 << 63;
+
 /// The `f64` word `x` as the word of the float atom `t` nearest it, a zero as `+0`; `2^63` at a NaN or a `t`
 /// holding no float.
 pub fn fto_word(t: u8, x: u64) -> u64
     ensures { result ≡ specs.ftoWord t x }
 {
-    const NONE: u64 = 1 << 63;
     let v = f64::from_bits(x);
     if v.is_nan() {
         return NONE;
@@ -223,6 +228,130 @@ pub fn fto_word(t: u8, x: u64) -> u64
             let g: MaybeNan<f32> = MaybeNan::<f64>::new(v).cast();
             if g == MaybeNan::<f32>::new(0.0) { 0 } else { g.to_bits() as u64 }
         }
+        _ => NONE,
+    }
+}
+
+/// The number that a word stands for, before it is written at another atom.
+#[derive(Clone, Copy)]
+enum V {
+    I(i64),
+    F(f64),
+}
+
+/// The number atom that holds an atom's words: `char` a `u8`, `date` an `i32`, `datetime` an `i64`.
+fn store(a: u8) -> u8
+    ensures { result ≡ specs.stored a }
+{
+    match a { 7 => 1, 10 => 3, 11 => 4, a => a }
+}
+
+fn int(k: i64, nul: i64) -> Option<V>
+    ensures { specs.IsRead result (cond (eqb_ℤ k nul) none (some (specs.exact k))) }
+{
+    if k == nul { None } else { Some(V::I(k)) }
+}
+
+/// The number that the word `x` stands for at the number atom `s`: none at a null, an infinity, a NaN, or an `s` of no
+/// numbers.
+fn cast_read(s: u8, x: u64) -> Option<V>
+    ensures { specs.IsRead result (specs.castRead s x) }
+{
+    match s {
+        1 => Some(V::I((x & 0xff) as i64)),
+        8 => int(((x & 0xff) as u8).cast_signed() as i64, i8::MIN as i64),
+        2 => int(((x & 0xffff) as u16).cast_signed() as i64, i16::MIN as i64),
+        3 => int(((x & 0xffff_ffff) as u32).cast_signed() as i64, i32::MIN as i64),
+        4 => int(x.cast_signed(), i64::MIN),
+        5 => {
+            let v = f32::from_bits((x & 0xffff_ffff) as u32);
+            if !v.is_finite() { return None }
+            let f: f64 = FloatCast::cast(v);
+            Some(V::F(f))
+        }
+        6 => {
+            let f = f64::from_bits(x);
+            if f.is_finite() { Some(V::F(f)) } else { None }
+        }
+        _ => None,
+    }
+}
+
+/// The word of the number `v` at an integer atom of the range `lo ..= hi`, which leaves out `i64::MIN`.
+fn at(v: V, lo: i64, hi: i64) -> u64
+    requires { (specs.finite (specs.valueOf v) ≡ true) × (leb_ℤ (neg_ℤ (specs.most 64)) lo ≡ true) }
+    ensures { result ≡ specs.wholeWord lo hi (specs.valueOf v) }
+{
+    let k = match v {
+        V::I(k) => k,
+        // `f as i64` is exact below 2^63 in magnitude; converting back tests that `f` is whole.
+        V::F(f) => {
+            if !(-9223372036854775808.0 <= f && f < 9223372036854775808.0) { return NONE }
+            let k: i64 = FloatCast::cast(f);
+            let back: MaybeNan<f64> = FloatCast::cast(k);
+            if back != MaybeNan::<f64>::new(f) { return NONE }
+            k
+        }
+    };
+    if lo <= k && k <= hi { k.cast_unsigned() } else { NONE }
+}
+
+/// The word of the number `v` as an `f32`, where an `f32` is `v`.
+fn to_f32(v: V) -> u64
+    requires { specs.finite (specs.valueOf v) ≡ true }
+    ensures { result ≡ specs.floatWord binary32 (specs.valueOf v) }
+{
+    let g = match v {
+        V::I(k) => {
+            let g: MaybeNan<f32> = FloatCast::cast(k);
+            let back: i128 = FloatCast::cast(g);
+            if back != k as i128 { return NONE }
+            g
+        }
+        V::F(f) => {
+            // Where `g` is an infinity it differs from `f`, which is none.
+            let f = MaybeNan::<f64>::new(f);
+            let g: MaybeNan<f32> = FloatCast::cast(f);
+            let back: MaybeNan<f64> = FloatCast::cast(g);
+            if back != f { return NONE }
+            g
+        }
+    };
+    if g == MaybeNan::<f32>::new(0.0) { 0 } else { g.to_bits() as u64 }
+}
+
+fn to_f64(v: V) -> u64
+    requires { specs.finite (specs.valueOf v) ≡ true }
+    ensures { result ≡ specs.floatWord binary64 (specs.valueOf v) }
+{
+    let g = match v {
+        V::I(k) => {
+            let g: MaybeNan<f64> = FloatCast::cast(k);
+            let back: i128 = FloatCast::cast(g);
+            if back != k as i128 { return NONE }
+            g
+        }
+        V::F(f) => MaybeNan::<f64>::new(f),
+    };
+    if g == MaybeNan::<f64>::new(0.0) { 0 } else { g.to_bits() }
+}
+
+/// `Op.cast s t` at the code `CAST + 13 s + t`: the word `x` read at `s`, and the word of `t` holding exactly that
+/// number, `+0` the one zero; `2^63` where there is none.
+pub fn cast_word(code: u8, x: u64) -> u64
+    requires { 51 ≤ code }
+    ensures { result ≡ specs.castWord code x }
+{
+    let (s, t) = (store((code - CAST) / 13), store((code - CAST) % 13));
+    let v = match cast_read(s, x) { Some(v) => v, None => return NONE };
+    match t {
+        1 => at(v, 0, 255),
+        8 => at(v, -(i8::MAX as i64), i8::MAX as i64),
+        2 => at(v, -(i16::MAX as i64), i16::MAX as i64),
+        3 => at(v, -(i32::MAX as i64), i32::MAX as i64),
+        4 => at(v, -i64::MAX, i64::MAX),
+        5 => to_f32(v),
+        6 => to_f64(v),
         _ => NONE,
     }
 }
