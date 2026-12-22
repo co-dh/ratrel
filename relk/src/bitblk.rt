@@ -1,0 +1,78 @@
+//! A coc block of width 1 and base 0 is a bit vector: its `blk / 8` payload bytes hold its rows, the lowest bit first.
+//! The coc kernels ask `Coc::bit_blk` once per block, outside the element loops, and work on the payload's words.
+
+use core::slice::copy_chunk_at;
+use crate::coc::Coc;
+use crate::cocops::{EQ, GT, LE, LT, NE};
+
+ghost { from Rattle.core.specs.Numbers.Bits use of_little_endian };
+ghost { from native.List use get_or };
+
+/// Word `i` of a payload.
+pub fn word(p: &[u8], i: usize) -> u64
+    requires inside { i * 8 + 8 ≤ length p.now }
+    ensures { result ≡ specs.wordOf p.now i }
+{
+    u64::from_le_bytes(copy_chunk_at(p, i * 8))
+}
+
+/// The bits of word `i` that are rows of an `nb`-row block.
+pub fn live(nb: usize, i: usize) -> u64
+    requires row { i * 64 < nb }
+    ensures { result ≡ specs.liveWord nb i }
+{
+    let r = nb - (i << 6).min(nb);
+    if r >= 64 { !0 } else { !0 >> (64 - r) }
+}
+
+impl<'a> Coc<'a> {
+    /// Block `b`'s payload when the block is a bit vector: width 1, base 0, step 1, no null.
+    pub fn bit_blk(&self, b: usize) -> Option<&'a [u8]>
+        requires block { b < self.now.meta.mblk }
+        ensures some {
+            (p : _) → result ≡ Some p → specs.BitBlk (specs.of self.now) b × (p.now ≡ specs.bitPayload (specs.of self.now) b)
+        }
+        ensures none { result ≡ None → ¬ specs.BitBlk (specs.of self.now) b }
+    {
+        let m = &self.meta;
+        if m.step != 1 || m.w(b) != 1 || m.nul(b) || m.base[b] != 0 {
+            return None;
+        }
+        let at = m.off[b] as usize;
+        Some(&self.pack[at..at + m.blk() / 8])
+    }
+}
+
+/// `x op v`, `op` a comparison code of cocops.rs.
+fn holds(op: i32, x: i64, v: i64) -> bool
+    ensures { result ≡ specs.cmp op x v }
+{
+    match op {
+        EQ => x == v,
+        NE => x != v,
+        LT => x < v,
+        LE => x <= v,
+        GT => x > v,
+        _ => x >= v,
+    }
+}
+
+/// `x op v` of a bit block into the zeroed words `out`: each of the two values 0, 1 passes or not, so the answer is
+/// none, all, the bits or their complement.
+pub fn mask_cmp(p: &[u8], nb: usize, op: i32, v: i64, out: &mut [u64])
+    requires payload { 8 * specs.ceil nb 6 ≤ length p.now }
+    requires room { specs.ceil nb 6 ≤ length out.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or out.old k 0 ≡ 0 }
+    ensures { specs.Masked (specs.bitRow p.now op v) nb out.old out.new }
+{
+    let inv = match (holds(op, 0, v), holds(op, 1, v)) {
+        (false, false) => return,
+        (true, true) => !0u64,
+        (false, true) => 0,
+        (true, false) => !0u64,
+    };
+    let fill = holds(op, 0, v) && holds(op, 1, v);
+    for i in 0..nb.div_ceil(64) {
+        out[i] = if fill { live(nb, i) } else { (word(p, i) ^ inv) & live(nb, i) };
+    }
+}
