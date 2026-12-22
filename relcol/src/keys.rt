@@ -1,76 +1,116 @@
 //! One `i64` for each row of a column, in the order of the rows' values, so that every sort and search is on numbers.
 use crate::col::{size, Col};
 use crate::nums::{Nums, Stored};
+use crate::calc::{made, repeated};
+use crate::grade::{bounds, graded};
+use relk::blocks::Blocks;
+use relk::enc::Producer;
 use relk::old_enc::less;
-use relk::group::group;
-use relk::old_sort::bounds;
-ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+use relk::BLK;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌ };
 ghost { from Rattle.core.specs.Traits.Cmp use and_then };
 ghost { use Rattle.rel.specs.Values as values };
+ghost { from Rattle.relk.specs.Column use residual };
 ghost { from RattleIntegers.Integer use pos, ℤ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use cond, false };
 ghost { from std.List use List };
 
-/// Two keys as one, if an `i64` holds the product of their spans.
-fn packed(a: &[i64], b: &[i64]) -> Option<Vec<i64>>
-    requires { length b.now ≡ length a.now }
+/// The two keys of each row as one: the first's distance from the least, in steps of the second's span, and the second's distance.
+#[derive(Clone, Copy)]
+struct Packed<'a> {
+    a: Blocks<'a, i64>,
+    b: Blocks<'a, i64>,
+    x: (i64, i64),
+    y: (i64, i64),
+    span: u64,
+    ghost same: { b.g.n ≡ a.g.n },
+    ghost first: { specs.Inside (specs.elements a) x },
+    ghost second: { specs.Inside (specs.elements b) y },
+    ghost wide: { span ≡ residual y.0 y.1 + 1 },
+    ghost room: { residual x.0 x.1 * span + span < 2 ^ 63 },
+}
+
+impl Producer<i64> for Packed<'_> {
+    ghost rows = { λ s. specs.paired s.x s.y (specs.elements s.a) (specs.elements s.b) s.a.g.n };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut l = [0i64; BLK];
+        let mut r = [0i64; BLK];
+        let x = self.a.block(b, lo, nb, l.as_mut_slice())?;
+        let y = self.b.block(b, lo, nb, r.as_mut_slice())?;
+        let mut i = 0;
+        while i < nb {
+            buf[i] = (less(x[i], self.x.0) * self.span + less(y[i], self.y.0)) as i64;
+            i += 1;
+        }
+        Some(&buf[..nb])
+    }
+}
+
+/// Two keys as one, by the ends that each is known to lie between. None where an `i64` doesn't hold the product of their spans.
+pub fn packed(a: &Stored, b: &Stored, x: (i64, i64), y: (i64, i64), threads: u32) -> Option<Stored>
+    requires same { length b.now ≡ length a.now }
+    requires first { specs.Inside a.now x }
+    requires second { specs.Inside b.now y }
     ensures same { (ks : List ℤ) → result ≡ Some ks → length ks ≡ length a.now }
-    ensures order {
+    ensures value {
         (ks : List ℤ) → result ≡ Some ks
-          → specs.Like (length a.now) ks (λ i j. and_then (specs.by a.now i j) (specs.by b.now i j))
+          → (i : ℕ) → i < length a.now → specs.num ks i ≡ specs.pack x y (specs.num a.now i) (specs.num b.now i)
     }
+    total_if { 2 < this-call.lock_limit }
 {
+    // No number lies between the ends that `bounds` gives for no rows.
     if a.len() == 0 {
-        return Some(Vec::new());
+        return Some(a.share());
     }
-    let (ma, xa) = bounds(a);
-    let (mb, xb) = bounds(b);
-    let w = xb.abs_diff(mb).checked_add(1)?;
-    let most = xa.abs_diff(ma).checked_mul(w)?.checked_add(w)?;
+    let span = y.1.abs_diff(y.0).checked_add(1)?;
+    let most = x.1.abs_diff(x.0).checked_mul(span)?.checked_add(span)?;
     if most > i64::MAX as u64 {
         return None;
     }
-    let mut ks = Vec::with_capacity(a.len());
-    let mut i = 0;
-    while i < a.len() {
-        ks.push((less(a[i], ma) * w + less(b[i], mb)) as i64);
-        i += 1;
-    }
-    Some(ks)
+    made(&Packed { a: a.blocks(), b: b.blocks(), x, y, span }, a.len(), !a.is_dense() && !b.is_dense(), threads)
 }
 
-/// The same order in numbers below the length.
-pub fn ranks(xs: &[i64]) -> Vec<i64>
-    ensures same { length result ≡ length xs.now }
-    ensures order { specs.Like (length xs.now) result (specs.by xs.now) }
+/// The same order in numbers below the length. None where there is no room.
+pub fn ranks(xs: &Stored, threads: u32) -> Option<Stored>
+    ensures same { (ks : List ℤ) → result ≡ Some ks → length ks ≡ length xs.now }
+    ensures order { (ks : List ℤ) → result ≡ Some ks → specs.Like (length xs.now) ks (specs.by xs.now) }
+    total_if { 2 < this-call.lock_limit }
 {
-    let mut order = vec![0; xs.len()];
-    let mut g = vec![0; xs.len()];
-    let mut first = vec![0; xs.len()];
-    group(xs, &mut order, &mut g, &mut first);
+    let (order, at, _vals) = graded(xs, threads).ok()??;
+    // The order goes through the rows at random, so the ranks need a word for each.
     let mut ks = vec![0; xs.len()];
+    let mut g = 0;
     let mut p = 0;
     while p < xs.len() {
-        ks[order[p]] = g[p] as i64;
-        p += 1;
+        if at[g + 1] <= p {
+            g += 1;
+        } else {
+            ks[order.get(p)] = g as i64;
+            p += 1;
+        }
     }
-    ks
+    Some(Stored::Dense(Arc::new(ks)))
 }
 
 /// The order of the first key, equal ones by the second. None where not even ranks fit.
-pub fn both(a: &[i64], b: &[i64]) -> Option<Vec<i64>>
+pub fn both(a: &Stored, b: &Stored, threads: u32) -> Option<Stored>
     requires { length b.now ≡ length a.now }
     ensures same { (ks : List ℤ) → result ≡ Some ks → length ks ≡ length a.now }
     ensures order {
         (ks : List ℤ) → result ≡ Some ks
           → specs.Like (length a.now) ks (λ i j. and_then (specs.by a.now i j) (specs.by b.now i j))
     }
+    total_if { 2 < this-call.lock_limit }
 {
-    if let Some(ks) = packed(a, b) {
+    if let Some(ks) = packed(a, b, bounds(a), bounds(b), threads) {
         return Some(ks);
     }
-    packed(&ranks(a), &ranks(b))
+    let a = ranks(a, threads)?;
+    let b = ranks(b, threads)?;
+    packed(&a, &b, bounds(&a), bounds(&b), threads)
 }
 
 /// The rank of the kind of every row, which orders them before all else. None for lists, whose rows have two kinds.
@@ -103,21 +143,22 @@ fn chosen(side: &[bool], ix: &[usize], x: &[i64], y: &[i64]) -> Vec<i64>
 }
 
 /// None for a column with lists, which nothing sorts yet.
-pub fn keys(c: &Col) -> Option<Nums>
+pub fn keys(c: &Col, threads: u32) -> Option<Nums>
     requires { specs.Fine c.now }
     ensures { (ks : List ℤ) → result ≡ Some ks → specs.Keyed c.now (specs.size c.now) ks }
+    total_if { 2 < this-call.lock_limit }
 {
     match c {
-        Col::One(n) => Some(Nums::of(vec![0; *n])),
+        Col::One(n) => repeated(0, *n, threads),
         Col::Long(xs) => Some(xs.share()),
         Col::Pair(a, b) => {
-            let x = keys(a)?;
+            let x = keys(a, threads)?;
             // No two rows of the first are equal, so the second never decides.
             if let Nums::Stored(Stored::Pos(_n)) = &x {
                 return Some(x);
             }
-            let y = keys(b)?.whole();
-            Some(Nums::of(both(&x.whole(), &y)?))
+            let y = keys(b, threads)?;
+            Some(Nums::Stored(both(&x.stored(threads), &y.stored(threads), threads)?))
         }
         Col::List(_, _) => None,
         Col::Mixed(side, ix, a, b) => {
@@ -126,9 +167,12 @@ pub fn keys(c: &Col) -> Option<Nums>
             if p == q {
                 return None;
             }
-            let x = keys(a)?.whole();
-            let y = keys(b)?.whole();
-            Some(Nums::of(both(&chosen(side, &vec![0; side.len()], &[p], &[q]), &chosen(side, ix, &x, &y))?))
+            // The places go through both columns at random.
+            let x = keys(a, threads)?.whole(threads);
+            let y = keys(b, threads)?.whole(threads);
+            let kinds = Stored::Dense(Arc::new(chosen(side, &vec![0; side.len()], &[p], &[q])));
+            let rows = Stored::Dense(Arc::new(chosen(side, ix, &x, &y)));
+            Some(Nums::Stored(both(&kinds, &rows, threads)?))
         }
     }
 }

@@ -319,7 +319,7 @@ counters() {
     echo
     echo "## What a run reads and holds"
     echo
-    echo "Each cell has the figures for 1, 8 and $many threads. held: the bytes of the columns that the query is given. peak: the most memory that a run took beside them; a peak of 8 bytes a row for a column that is held in fewer shows that it was decoded whole. cycles: those of all threads in user mode, in millions. misses: cache-misses, in thousands. check: check_long of relk, the median in ms."
+    echo "Each cell has the figures for 1, 8 and $many threads. held: the bytes of the columns that the query is given. peak: the most memory that a run took beside them; a peak of 8 bytes a row for a column that is held in fewer shows that it was decoded whole. cycles: those of all threads in user mode, in millions. misses: cache-misses, in thousands. check: stored of relk, the median in ms."
     echo
     echo "| query | columns | held, MB | peak, MB | cycles | misses | check |"
     echo "|---|---|---|---|---|---|---|"
