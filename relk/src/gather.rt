@@ -7,7 +7,7 @@ use core::slice::copy_chunk_at;
 use crate::pool::{run_map, Fill, COST_ARITH};
 use crate::sink::{Enc, Sink, SinkErr};
 use crate::old_coc::Coc;
-use crate::enc::{decode, Producer};
+use crate::enc::{decode, movable, Producer};
 use crate::structural::{all_below, enc as structural_enc};
 use crate::DEFAULT_LG;
 ghost { from native.List use get_elem?, get_or };
@@ -447,6 +447,54 @@ impl<'a> Producer<i64> for Take<'a> {
         let o = buf.split_at_mut(nb).0;
         if self.fill(b, lo, nb, o) { Some(o) } else { None }
     }
+
+    /// An index block reading one whole block of `e` in order, `i0 .. i0 + nb` from a block start: that block. A `For`
+    /// index block is decoded only where its metadata already say so (ends `nb - 1` apart, the sum of a run).
+    fn take<'s>(&'s self, b: usize) -> Option<(coc::Coc<'s>, usize)> {
+        // before `span`: at another `lg`, `b` may be no block of the index
+        if self.ix.g.lg != DEFAULT_LG {
+            return None;
+        }
+        let (lo, nb) = self.ix.g.span(b);
+        let i0 = match self.ix.src {
+            Src::Pos => lo,
+            Src::For(c) => match run_start(&self.ix, &c, b, lo, nb) {
+                Some(i) => i,
+                None => return None,
+            },
+            Src::Dense(_) => return None,
+        };
+        let pb = i0 >> DEFAULT_LG;
+        if i0 & 1023 == 0 && movable::<i64>(&self.e, pb, b, self.ix.g.n) { Some((self.e, pb)) } else { None }
+    }
+}
+
+/// The row where index block `b` starts a run of `nb` rows in order, tested on every row.
+fn run_start<'a>(ix: &Blocks<'a, i64>, c: &coc::Coc<'a>, b: usize, lo: usize, nb: usize) -> Option<usize>
+    requires src { ix.now.src ≡ types.For c.now }
+    requires grid { ix.now.g.lg ≡ 10 }
+    requires block { b < specs.ceil ix.now.g.n ix.now.g.lg }
+    requires at { lo ≡ b * 1024 }
+    requires count { nb ≡ min (ix.now.g.n - lo) 1024 }
+    ensures run { (i : ℕ) → result ≡ Some i → (k : ℕ) → k < nb → specs.rowWord ix.now (lo + k) ≡ i + k }
+{
+    let (base, maxv, sum) = (c.meta.base[b], c.meta.maxv[b], c.meta.bsum[b]);
+    let m = nb as i64;
+    // wrapping: metadata is not checked, and a wrong sum only sends the block to the copying path
+    let run = m.wrapping_mul(base).wrapping_add(m * (m - 1) / 2);
+    if c.meta.nul(b) || base < 0 || maxv.wrapping_sub(base) != m - 1 || sum != run || base.cast_unsigned() & 1023 != 0 {
+        return None;
+    }
+    let mut buf = vec![0i64; ix.g.blk()];
+    let x = ix.view(b, &mut buf);
+    let mut k = 0;
+    while k < nb {
+        if x[k] != base.wrapping_add(k as i64) {
+            return None;
+        }
+        k += 1;
+    }
+    Some(base.cast_unsigned() as usize)
 }
 
 
