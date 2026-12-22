@@ -1,189 +1,757 @@
-//! The Frame of Reference encoder, and the whole column's decode.
+//! The Frame of Reference encoder's steps for one block, and what a `Sink` (sink.rt) writes, a `Producer`.
+//!
+//! In Rust the block's metadata slots, its room for residuals and the element width are given at run time, as raw parts of one
+//! buffer. Here `EncMeta` holds the block's numbers, its residuals go to the end of the pack, and the element is a parameter
+//! `T: Elt`. So `EncPack`, `elts`, `narrow`, `filled`, `for_meta` (it is `encode_meta_blk` once `T` is known) and
+//! `pack_words` (it reads an i64 slice as u64) have no counterpart, nor has `coc_sumnul`: this form has no trailer.
+//! A closure can't state what it fills, so a kernel's closure, and `Moving`, is a struct that implements `Producer`.
+//! `Producer::ends` is left out: it lays blocks out ahead for many threads, and here they are written in order.
 
-use core::simd::i64x8;
-use core::simd::cmp::SimdOrd;
-use core::slice::{chunk_at_mut, copy_chunk_at};
-use crate::{BLK, DEFAULT_LG};
 use crate::bits::width_for;
-use crate::old_coc::{Coc, Meta};
-ghost { from native.List use get_elem? };
-ghost { from std.Option use some };
+use crate::blocks::Blocks;
+use crate::coc::{Coc, NUL_FLAG, WIDTH_MASK};
+use crate::pod::{Elt, Scr};
+use crate::simd::res_pack;
+use crate::{BLK, DEFAULT_LG};
 
-/// One block's metadata.
+ghost { from Prim.Native.Nat use max, min };
+ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
+ghost { from native.List use drop, length, replicate, take };
+ghost { from RattleIntegers.Integer use negsuc };
+ghost { from std.Bool use cond };
+ghost { from std.List use map };
+
+/// Block `b`'s metadata as it is made: what the meta step writes, and the two numbers that it is given.
 #[derive(Clone, Copy)]
 pub struct EncMeta {
+    pub b: usize,
     pub base: i64,
     pub maxv: i64,
     pub width: u8,
     pub bsum: i64,
+    /// the column's step: a residual is `(key - base) / step`
+    pub step: u64,
+    /// the least width the block is written at: 0 but where the producer bounds the block (`Producer::bound`), whose base and
+    /// maxv stay its rows' own
+    pub floor: u8,
+    ghost some_step: { 0 < step },
+    ghost low_floor: { floor ≤ 64 },
 }
 
-/// Bits on their way to `dst`: the low `count` of `held`, below 64, belong at byte `at`.
+/// Why a block isn't written.
 #[derive(Clone, Copy)]
-struct Held {
-    held: u64,
-    count: u32,
-    at: usize,
+pub enum Fault {
+    /// This row is no null and holds the order's `z`.
+    Held(usize),
+    /// The producer refused the block.
+    Refused,
+    /// No room for this many bytes of residuals.
+    NoRoom(usize),
 }
 
-/// Puts the `w` bits of `r` after those before.
-#[inline(always)]
-fn put(dst: &mut [u8], h: Held, r: u64, w: u32) -> Held
-    requires held { h.held < 2 ^ h.count }
-    requires count { h.count < 64 }
-    requires width { w ≤ 64 }
-    requires r { r < 2 ^ w }
-    requires aligned { h.at % 8 ≡ 0 }
-    requires room { 64 ≤ h.count + w → h.at + 8 ≤ length dst.old }
-    ensures sum { specs.written dst.new result.at result.held ≡ specs.written dst.old h.at h.held + 2 ^ (8 * h.at + h.count) * r }
-    ensures place { 8 * result.at + result.count ≡ 8 * h.at + h.count + w }
-    ensures next { (result.at % 8 ≡ 0) × (result.held < 2 ^ result.count) × (result.count < 64) × (length dst.new ≡ length dst.old) }
-{
-    let held = h.held | r << h.count;
-    let count = h.count + w;
-    if count < 64 {
-        return Held { held, count, at: h.at };
+/// A column's order and forbidden word: a `nat` column compares unsigned, and a nullable column holds no `z` that isn't null,
+/// which it would read as null.
+#[derive(Clone, Copy)]
+pub struct Order {
+    pub u: bool,
+    pub z: i64,
+    // only its own last word lets a nullable block's codes, one more than its values, fit a word: nat's 2^64 - 1, else -2^63
+    ghost word: { z ≡ cond u (negsuc 0) (negsuc (2 ^ 63 - 1)) },
+}
+
+impl Order {
+    /// Every column but `nat`: signed, the word 2^63 forbidden.
+    pub const SIGNED: Order = Order { u: false, z: i64::MIN };
+
+    /// `k` where `i64`'s order is the column's: the top bit flipped when unsigned, its own inverse.
+    #[inline(always)]
+    pub fn key(self, k: i64) -> i64
+        ensures { result ≡ specs.turned self.u k }
+    {
+        if self.u { k ^ i64::MIN } else { k }
     }
-    *chunk_at_mut(dst, h.at) = held.to_le_bytes();
-    Held { held: r >> 1 >> (63 - h.count), count: count - 64, at: h.at + 8 }
-}
 
-/// `v - base`, wrapping.
-#[inline(always)]
-pub fn less(v: i64, base: i64) -> u64
-    requires { base ≤ℤ v }
-    ensures { result ≡ specs.residual base v }
-{
-    v.cast_unsigned().wrapping_sub(base.cast_unsigned())
-}
-
-/// The elements of `src` minus `base` into `dst` at `w` bits.
-#[inline(never)]
-pub fn pack_block(dst: &mut [u8], src: &[i64], base: i64, w: u8)
-    requires width { w ≤ 64 }
-    requires rows { length src.now ≤ 1024 }
-    requires over { specs.Over w base src.now }
-    requires room { 128 * w ≤ length dst.old }
-    ensures packed { specs.Packed dst.new w base src.now }
-    ensures length { length dst.new ≡ length dst.old }
-{
-    if w == 0 {
-        return;
-    }
-    let w = w as u32;
-    let mut h = Held { held: 0, count: 0, at: 0 };
-    let mut i = 0;
-    if w <= 16 {
-        while i + 4 <= src.len() {
-            let r = less(src[i], base)
-                | less(src[i + 1], base) << w
-                | less(src[i + 2], base) << (2 * w)
-                | less(src[i + 3], base) << (3 * w);
-            h = put(dst, h, r, 4 * w);
-            i += 4;
+    /// Whether `z` lies in `[mn, mx]` in the column's order: a block of those ends may hold it.
+    pub fn holds(self, mn: i64, mx: i64) -> bool
+        ensures yes {
+            result ≡ true
+              → (specs.keyed self.u (unsigned 64 mn) ≤ℤ specs.keyed self.u (unsigned 64 self.z))
+                × (specs.keyed self.u (unsigned 64 self.z) ≤ℤ specs.keyed self.u (unsigned 64 mx))
         }
-    } else if w <= 32 {
-        while i + 2 <= src.len() {
-            h = put(dst, h, less(src[i], base) | less(src[i + 1], base) << w, 2 * w);
-            i += 2;
+        ensures no {
+            result ≡ false
+              → (specs.keyed self.u (unsigned 64 self.z) <ℤ specs.keyed self.u (unsigned 64 mn))
+                ⊎ (specs.keyed self.u (unsigned 64 mx) <ℤ specs.keyed self.u (unsigned 64 self.z))
+        }
+    {
+        let z = self.key(self.z);
+        self.key(mn) <= z && z <= self.key(mx)
+    }
+}
+
+/// The word of `v` less `base`, wrapping.
+#[inline(always)]
+fn less<T: Elt>(v: T, base: i64) -> u64
+    ensures { result ≡ specs.far (unsigned 64 base) (unsigned 64 (T-Elt.int_of v)) }
+{
+    v.i().cast_unsigned().wrapping_sub(base.cast_unsigned())
+}
+
+/// `nb` elements of `src` minus `base` into `dst` at `w` bits, the first ⌈nb*w/8⌉ bytes of it.
+pub fn pack_block<T: Elt>(dst: &mut [u8], src: &[T], nb: usize, base: i64, w: u8)
+    requires width { w ≤ 64 }
+    requires rows { nb ≤ length src.now }
+    requires small { nb ≤ 65536 }
+    requires room { (nb * w + 7) / 8 ≤ length dst.old }
+    ensures { specs.Residuals w (unsigned 64 base) 1 (specs.words T-Elt.int_of (take nb src.now)) dst.old dst.new }
+{
+    match w {
+        0 => {}
+        1 | 2 | 4 => pack_sub(dst, src, nb, base, w),
+        8 => pack_at::<T, u8>(dst, src, nb, base),
+        16 => pack_at::<T, u16>(dst, src, nb, base),
+        32 => pack_at::<T, u32>(dst, src, nb, base),
+        64 => pack_at::<T, u64>(dst, src, nb, base),
+        _ => {
+            let mut st = Scr::<u64>::new();
+            let v = st.uninit(nb);
+            for i in 0..nb {
+                v[i] = less(src[i], base);
+            }
+            res_pack(v, w, nb, dst);
         }
     }
-    while i < src.len() {
-        h = put(dst, h, less(src[i], base), w);
-        i += 1;
-    }
-    if h.count > 0 {
-        *chunk_at_mut(dst, h.at) = h.held.to_le_bytes();
+}
+
+/// `pack_block` below a byte: 8/w residuals to one, built and then stored.
+fn pack_sub<T: Elt>(dst: &mut [u8], src: &[T], nb: usize, base: i64, w: u8)
+    requires width { (w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 4) }
+    requires rows { nb ≤ length src.now }
+    requires small { nb ≤ 65536 }
+    requires room { (nb * w + 7) / 8 ≤ length dst.old }
+    ensures { specs.Residuals w (unsigned 64 base) 1 (specs.words T-Elt.int_of (take nb src.now)) dst.old dst.new }
+{
+    let per = 8 / w as usize;
+    for k in 0..nb.div_ceil(per) {
+        let at = k * per;
+        dst[k] = sub_byte(&src[at..nb.min(at + per)], base, w);
     }
 }
 
-/// The base is the minimum, the width the bit length of `max - min`, and `bsum` the wrapping sum of every element.
-pub fn encode_meta_blk(x: &[i64]) -> EncMeta
-    requires { 0 < length x.now }
-    ensures over { specs.Over result.width result.base x.now }
-    ensures under { (j : ℕ) (v : ℤ) → get_elem? x.now j ≡ some v → v ≤ℤ result.maxv }
-    ensures width { result.width ≤ 64 }
+/// The residuals of at most 8/w elements as a byte.
+#[inline(always)]
+fn sub_byte<T: Elt>(g: &[T], base: i64, w: u8) -> u8
+    requires width { (w ≡ 1) ⊎ (w ≡ 2) ⊎ (w ≡ 4) }
+    requires rows { length g.now * w ≤ 8 }
+    ensures { result ≡ specs.digits w (specs.low w (specs.less (unsigned 64 base) (specs.words T-Elt.int_of g.now))) }
 {
-    let first = i64x8::splat(x[0]);
-    let (mut mns, mut mxs, mut ss) = (first, first, i64x8::splat(0));
-    let mut i = 0;
-    while i + 8 <= x.len() {
-        let v = i64x8::from_array(copy_chunk_at(x, i));
-        mns = mns.simd_min(v);
-        mxs = mxs.simd_max(v);
-        ss = ss + v;
-        i += 8;
+    let mut a = 0u64;
+    for t in 0..g.len() {
+        a |= (less(g[t], base) & ((1 << w) - 1)) << (t * w as usize);
     }
-    let (mns, mxs, ss) = (mns.to_array(), mxs.to_array(), ss.to_array());
-    let (mut mn, mut mx, mut s) = (mns[0], mxs[0], ss[0]);
-    let mut k = 1;
-    while k < 8 {
-        mn = mn.min(mns[k]);
-        mx = mx.max(mxs[k]);
-        s = s.wrapping_add(ss[k]);
-        k += 1;
-    }
-    while i < x.len() {
-        mn = mn.min(x[i]);
-        mx = mx.max(x[i]);
-        s = s.wrapping_add(x[i]);
-        i += 1;
-    }
-    EncMeta { base: mn, maxv: mx, width: width_for(mx.abs_diff(mn)), bsum: s }
+    a as u8
 }
 
-pub fn encode(x: &[i64]) -> Coc
-    ensures whole { specs.Whole result.meta.base result.meta.off result.meta.width result.pack result.meta.n }
-    ensures elems { specs.Elems result.meta.base result.meta.off result.meta.width result.pack result.meta.n x.now }
+/// `pack_block` at a lane's width, that of `L`.
+fn pack_at<T: Elt, L: Elt>(dst: &mut [u8], src: &[T], nb: usize, base: i64)
+    requires rows { nb ≤ length src.now }
+    requires small { nb ≤ 65536 }
+    requires lane { L-Elt.W ≤ 8 }
+    requires room { nb * L-Elt.W ≤ length dst.old }
+    ensures { specs.Residuals (8 * L-Elt.W) (unsigned 64 base) 1 (specs.words T-Elt.int_of (take nb src.now)) dst.old dst.new }
 {
-    let mut meta = Meta {
-        base: Vec::new(),
-        maxv: Vec::new(),
-        off: Vec::new(),
-        bsum: Vec::new(),
-        width: Vec::new(),
-        lg: DEFAULT_LG,
-        n: x.len(),
-    };
-    let mut pack = Vec::new();
-    let mut rest = x;
-    while rest.len() > 0 {
-        let (src, more) = rest.split_at(rest.len().min(BLK));
-        rest = more;
-        let m = encode_meta_blk(src);
-        let at = pack.len();
-        meta.base.push(m.base);
-        meta.maxv.push(m.maxv);
-        meta.off.push(at as u64);
-        meta.bsum.push(m.bsum);
-        meta.width.push(m.width);
-        pack.resize_with_copies(at + 128 * m.width as usize, 0);
-        pack_block(pack.as_mut_slice().split_at_mut(at).1, src, m.base, m.width);
-    }
-    let end = pack.len();
-    pack.resize_with_copies(end + 8, 0);
-    Coc { meta, pack }
-}
-
-/// The whole column into `out`, which is `n` long.
-pub fn decode(c: &Coc, out: &mut [i64])
-    requires whole { specs.Whole c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack c.now.meta.n }
-    requires n { length out.old ≡ c.now.meta.n }
-    ensures { specs.Elems c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack c.now.meta.n out.new }
-{
-    let mut b = 0;
-    while BLK * b < out.len() {
-        let at = BLK * b;
-        let nb = (out.len() - at).min(BLK);
-        c.decode_blk(b, nb, out.split_at_mut(at).1);
-        b += 1;
+    for i in 0..nb {
+        L::wrap(less(src[i], base)).store(dst, i * L::W);
     }
 }
 
-/// Decoding what `encode` made of `x` gives `x` back.
-pub fn round(x: &[i64], out: &mut [i64])
-    requires { length out.old ≡ length x.now }
-    ensures { out.new ≡ x.now }
+/// The width of the residuals from `mn` to `mx` at `step`.
+#[inline(always)]
+pub fn width_of(mn: i64, mx: i64, step: u64) -> u8
+    requires { 0 < step }
+    ensures { specs.WidthFor 0 (specs.far (unsigned 64 mn) (unsigned 64 mx) / step) result }
 {
-    decode(&encode(x), out)
+    let span = mx.cast_unsigned().wrapping_sub(mn.cast_unsigned());
+    // a division costs more than the test
+    width_for(if step == 1 { span } else { span / step })
+}
+
+/// The writer's block: base the minimum in `o`'s order, width the bit length of `max - min`, `bsum` the sum of every element.
+/// The block holds no null.
+pub fn encode_meta_blk<T: Elt>(m: &mut EncMeta, x: &[T], nb: usize, o: Order)
+    requires some { 0 < nb }
+    requires rows { nb ≤ length x.now }
+    ensures { specs.Planned o.u m.old m.new (specs.words T-Elt.int_of (take nb x.now)) }
+{
+    let first = o.key(x[0].i());
+    let (mut mn, mut mx, mut s) = (first, first, 0i64);
+    for i in 0..nb {
+        let v = x[i].i();
+        let c = o.key(v);
+        mn = mn.min(c);
+        mx = mx.max(c);
+        s = s.wrapping_add(v);
+    }
+    let (mn, mx) = (o.key(mn), o.key(mx));
+    m.base = mn;
+    m.maxv = mx;
+    m.bsum = s;
+    m.width = width_of(mn, mx, m.step).max(m.floor);
+}
+
+/// The first row whose key is not its block's minimum plus a multiple of `step`, with that minimum: its residual would read
+/// back as another key. Only an explicit step above 1 pays this pass.
+pub fn incongruent<T: Elt>(x: &[T], step: u64) -> Option<(usize, i64)>
+    requires { 0 < step }
+    ensures none {
+        result ≡ None → (b : ℕ) → specs.OnStep false step [] (b * 1024) (specs.words T-Elt.int_of (specs.blockOf x.now b))
+    }
+    ensures some {
+        (i : ℕ) (mn : ℤ) → result ≡ Some (i, mn)
+          → let xs = specs.words T-Elt.int_of (specs.blockOf x.now (i / 1024)) in
+            (i < length x.now) × ((mx : ℕ) × specs.Extremal false xs (unsigned 64 mn) mx)
+              × (specs.far (unsigned 64 mn) (specs.nth 0 xs (i % 1024)) % step ≢ 0)
+    }
+{
+    for b in 0..x.len().div_ceil(BLK) {
+        let lo = b * BLK;
+        let blk = &x[lo..x.len().min(lo + BLK)];
+        let mut mn = blk[0].i();
+        for i in 0..blk.len() {
+            mn = mn.min(blk[i].i());
+        }
+        for i in 0..blk.len() {
+            if less(blk[i], mn) % step != 0 {
+                return Some((lo + i, mn));
+            }
+        }
+    }
+    None
+}
+
+/// The key whose residual at step 1 is `k`'s at `step`: `pack_block` then packs `(k - base) / step`.
+#[inline(always)]
+fn stepped(k: i64, base: i64, step: u64) -> i64
+    requires { 0 < step }
+    ensures { specs.far (unsigned 64 base) (unsigned 64 result) ≡ specs.far (unsigned 64 base) (unsigned 64 k) / step }
+{
+    base.wrapping_add((k.cast_unsigned().wrapping_sub(base.cast_unsigned()) / step).cast_signed())
+}
+
+/// The whole column into `out`.
+pub fn decode<T: Elt>(c: &Coc, out: &mut [T])
+    requires { length out.old ≡ c.now.meta.n }
+    ensures { out.new ≡ map T-Elt.elt (specs.raw (specs.of c.now)) }
+{
+    let s = Blocks::<T>::from(*c);
+    for b in 0..s.g.nblk() {
+        let (lo, nb) = s.g.span(b);
+        s.load(b, nb, &mut out[lo..lo + nb]);
+    }
+}
+
+/// The residuals of the block that `encode_meta_blk` planned.
+pub fn for_pack<T: Elt>(res: &mut [u8], m: &EncMeta, x: &[T], nb: usize)
+    requires width { m.now.width ≤ 64 }
+    requires rows { nb ≤ length x.now }
+    requires small { nb ≤ 65536 }
+    requires room { (nb * m.now.width + 7) / 8 ≤ length res.old }
+    ensures {
+        specs.Residuals m.now.width (unsigned 64 m.now.base) m.now.step (specs.words T-Elt.int_of (take nb x.now)) res.old res.new
+    }
+{
+    if m.step == 1 {
+        return pack_block(res, x, nb, m.base, m.width);
+    }
+    let mut st = Scr::<i64>::new();
+    let y = st.uninit(nb);
+    for i in 0..nb {
+        y[i] = stepped(x[i].i(), m.base, m.step);
+    }
+    pack_block(res, y, nb, m.base, m.width);
+}
+
+/// Row `i` of a column is null: bit `i` of the bitmap `nul`; a bit past `nul` is 0.
+#[inline(always)]
+pub fn is_nul(nul: &[u8], i: usize) -> bool
+    ensures { result ≡ specs.bitIn nul.now i }
+{
+    i >> 3 < nul.len() && nul[i >> 3] >> (i & 7) & 1 != 0
+}
+
+/// The metadata of a block some of whose `nb` rows, `lo ..`, are null. Its values are the other rows less `o.z`, which a
+/// checked write refuses. The base is the least value in `o`'s order less one, wrapping (0 with no value), so every residual is
+/// at least 1 and the null is residual 0. Answers whether a row that is no null holds `o.z`.
+pub fn nul_meta<T: Elt>(m: &mut EncMeta, x: &[T], nb: usize, nul: &[u8], lo: usize, o: Order) -> bool
+    requires rows { nb ≤ length x.now }
+    requires inside { lo + nb < 2 ^ 64 }
+    ensures planned { specs.NulPlanned o.u (unsigned 64 o.z) nul.now lo m.old m.new (specs.words T-Elt.int_of (take nb x.now)) }
+    ensures held {
+        result ≡ true
+          → (i : ℕ) × specs.FirstWith nul.now (unsigned 64 o.z) lo (specs.words T-Elt.int_of (take nb x.now)) i
+    }
+    ensures clean {
+        result ≡ false → specs.Without nul.now (unsigned 64 o.z) lo (specs.words T-Elt.int_of (take nb x.now))
+    }
+{
+    let (mut mn, mut mx, mut s, mut any, mut min) = (0i64, 0i64, 0i64, false, false);
+    for i in 0..nb {
+        let k = x[i].i();
+        if is_nul(nul, lo + i) {
+            continue;
+        }
+        if k == o.z {
+            min = true;
+            continue;
+        }
+        let c = o.key(k);
+        if any {
+            mn = mn.min(c);
+            mx = mx.max(c);
+        } else {
+            mn = c;
+            mx = c;
+            any = true;
+        }
+        s = s.wrapping_add(k);
+    }
+    // a nat block whose least value is 0 has the base 2^64 - 1
+    let (f, mx) = if any { (o.key(mn).wrapping_sub(1), o.key(mx)) } else { (0, 0) };
+    m.base = f;
+    m.maxv = mx;
+    m.bsum = s;
+    m.width = width_of(f, mx, m.step) | NUL_FLAG;
+    min
+}
+
+/// The residuals of a block that `nul_meta` planned: 0 for a null row and for `o.z`, for every other row its key less the base,
+/// so the null is tested on the block and never decoded.
+pub fn nul_pack<T: Elt>(res: &mut [u8], m: &EncMeta, x: &[T], nb: usize, nul: &[u8], lo: usize, o: Order)
+    requires width { m.now.width % 128 ≤ 64 }
+    requires rows { nb ≤ length x.now }
+    requires small { nb ≤ 65536 }
+    requires inside { lo + nb < 2 ^ 64 }
+    requires room { (nb * (m.now.width % 128) + 7) / 8 ≤ length res.old }
+    ensures {
+        specs.NulResiduals (unsigned 64 o.z) nul.now lo (m.now.width % 128) (unsigned 64 m.now.base) m.now.step
+          (specs.words T-Elt.int_of (take nb x.now)) res.old res.new
+    }
+{
+    // packed from `i64`: the base is below the element type's range where the least value is the type's least
+    let mut st = Scr::<i64>::new();
+    let y = st.uninit(nb);
+    for i in 0..nb {
+        let k = x[i].i();
+        // a null's `base` stays `base` under any step: residual 0
+        y[i] = if is_nul(nul, lo + i) || k == o.z { m.base } else { stepped(k, m.base, m.step) };
+    }
+    pack_block(res, y, nb, m.base, m.width & WIDTH_MASK);
+}
+
+/// Block `pb` of `p` taken whole, shifted by `delta`: its metadata is the block's shifted.
+pub fn move_meta(m: &mut EncMeta, p: &Coc, pb: usize, nb: usize, delta: i64)
+    requires block { pb < p.now.meta.mblk }
+    requires rows { nb ≤ 65536 }
+    ensures same { specs.SameBlock m.old m.new }
+    ensures base { unsigned 64 m.new.base ≡ (unsigned 64 (specs.baseAt (specs.of p.now) pb) + unsigned 64 delta) % 2 ^ 64 }
+    ensures maxv { unsigned 64 m.new.maxv ≡ (unsigned 64 (specs.maxvAt (specs.of p.now) pb) + unsigned 64 delta) % 2 ^ 64 }
+    ensures bsum {
+        unsigned 64 m.new.bsum ≡ (unsigned 64 (specs.nth (pos 0) p.now.meta.bsum.now pb) + unsigned 64 delta * nb) % 2 ^ 64
+    }
+    ensures width { m.new.width ≡ specs.nth 0 p.now.meta.width.now pb }
+{
+    m.base = p.meta.base[pb].wrapping_add(delta);
+    m.maxv = p.meta.maxv[pb].wrapping_add(delta);
+    m.bsum = p.meta.bsum[pb].wrapping_add(delta.wrapping_mul(nb as i64));
+    m.width = p.meta.width[pb];
+}
+
+/// Block `pb` of `c`'s residuals, whole. `attach` has checked that the pack holds them, so nothing is read past its end.
+pub fn move_pack(res: &mut [u8], c: &Coc, pb: usize)
+    requires block { pb < c.now.meta.mblk }
+    requires room { length res.old ≡ 2 ^ c.now.meta.lg * specs.widthAt (specs.of c.now) pb / 8 }
+    ensures { res.new ≡ specs.part c.now.pack.now (specs.offAt (specs.of c.now) pb) (length res.old) }
+{
+    let so = c.meta.off[pb] as usize;
+    let n = res.len();
+    res.copy_from_slice(&c.pack[so..so + n]);
+}
+
+/// What a `Sink` writes, a block of its grid at a time: the block's elements, or, where the producer knows more of the block,
+/// what it is made from. `lo` is `b`'s first row and `nb` its count. A method that answers `None` or `false` says nothing.
+pub trait Producer<T: Elt> {
+    /// The whole answer.
+    ghost rows: { Self → List T };
+    /// Why a block may be refused.
+    ghost refused: { Self → Type 0 } = { λ _. ⊥ };
+    /// What an answered block shows of the producer: a check that it makes as it goes.
+    ghost held: { Self → ℕ → Type 0 } = { λ _ _. ⊤ };
+
+    /// Block `b`: a slice of the producer's own memory, or written into `buf`. `None` refuses it, and with it the answer.
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [T]) -> Option<&'s [T]>
+        requires at { lo ≡ b * 1024 }
+        requires inside { lo < length (rows self.now) }
+        requires count { nb ≡ min (length (rows self.now) - lo) 1024 }
+        requires room { length buf.old ≡ 1024 }
+        ensures some { (x : _) → result ≡ Some x → (x.now ≡ specs.blockOf (rows self.now) b) × held self.now b }
+        ensures none { result ≡ None → refused self.now };
+
+    /// Block `pb` of a column in the writer's own form that block `b` equals, with `pb`.
+    fn take<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize)>
+        requires { b * 1024 < length (rows self.now) }
+        ensures {
+            (c : _) (pb : ℕ) → result ≡ Some (c, pb)
+              → specs.Moved c pb (pos 0) (specs.words T-Elt.int_of (specs.blockOf (rows self.now) b)) × held self.now b
+        }
+    {
+        None
+    }
+
+    /// Block `pb` of a column in the writer's own form that, shifted by `delta`, block `b` equals.
+    fn shift<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize, i64)>
+        requires { b * 1024 < length (rows self.now) }
+        ensures {
+            (c : _) (pb : ℕ) (delta : ℤ) → result ≡ Some (c, pb, delta)
+              → specs.Moved c pb delta (specs.words T-Elt.int_of (specs.blockOf (rows self.now) b)) × held self.now b
+        }
+    {
+        match self.take(b) {
+            Some((c, pb)) => Some((c, pb, 0)),
+            None => None,
+        }
+    }
+
+    /// Block `b` of a column, mapped by `c·x + d`, with its exact ends.
+    fn scale<'s>(&'s self, b: usize) -> Option<ScaledBlock<'s>>
+        requires { b * 1024 < length (rows self.now) }
+        ensures {
+            (s : _) → result ≡ Some s
+              → specs.ScaledTo s b (specs.words T-Elt.int_of (specs.blockOf (rows self.now) b)) × held self.now b
+        }
+    {
+        None
+    }
+
+    /// The value that every row of block `b` has.
+    fn konst(&self, b: usize) -> Option<T>
+        requires { b * 1024 < length (rows self.now) }
+        ensures {
+            (v : T) → result ≡ Some v
+              → specs.Constant (unsigned 64 (T-Elt.int_of v)) (specs.words T-Elt.int_of (specs.blockOf (rows self.now) b))
+                × held self.now b
+        }
+    {
+        None
+    }
+
+    /// Block `b`'s 0/1 elements as a bitmap in the zeroed `bits`, the lowest bit first. `true` when filled.
+    fn bits(&self, b: usize, lo: usize, nb: usize, bits: &mut [u64]) -> bool
+        requires at { lo ≡ b * 1024 }
+        requires inside { lo < length (rows self.now) }
+        requires count { nb ≡ min (length (rows self.now) - lo) 1024 }
+        requires zeroed { bits.old ≡ replicate 16 0 }
+        ensures {
+            result ≡ true
+              → specs.Bitmap bits.new (specs.words T-Elt.int_of (specs.blockOf (rows self.now) b)) × held self.now b
+        }
+    {
+        false
+    }
+
+    /// Bounds on block `b`'s elements, where the producer has the whole answer written at widths from bounds: each block at the
+    /// width of its bounds, its base and maxv its rows' own. One block without it writes the column exactly.
+    fn bound(&self, b: usize) -> Option<(i64, i64)>
+        requires { b * 1024 < length (rows self.now) }
+        ensures {
+            (lo hi : ℤ) → result ≡ Some (lo, hi)
+              → specs.Between lo hi (specs.words T-Elt.int_of (specs.blockOf (rows self.now) b))
+        }
+    {
+        None
+    }
+}
+
+/// A column read as the writer's elements: the encoder's input where it is dense, a transcode where it is not. A block of the
+/// writer's own grid is read where it lies, any other is cut from the blocks it crosses.
+impl<'a, T: Elt> Producer<T> for Blocks<'a, T> {
+    ghost rows = { λ s. specs.vals T-Elt.elt s };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [T]) -> Option<&'s [T]> {
+        if self.g.lg == DEFAULT_LG { Some(self.view(b, buf)) } else { Some(self.range(lo, nb, buf)) }
+    }
+}
+
+/// Whether block `pb` of `c` stands as block `b` of a column of `n` elements of 8 bytes. A block written wider than its ends
+/// need (a floor, `Producer::bound`) does not, so it is encoded anew and the answer keeps the writer's width.
+pub fn movable<T: Elt>(c: &Coc, pb: usize, b: usize, n: usize) -> bool
+    ensures { result ≡ true → (T-Elt.W ≡ 8) × specs.Movable (specs.of c.now) pb b n }
+{
+    let m = c.meta;
+    if T::W != 8 || m.lg != DEFAULT_LG || b >= n.div_ceil(BLK) || pb >= m.nblk || m.n <= pb << m.lg {
+        return false;
+    }
+    (m.n - (pb << m.lg)).min(BLK) == (n - (b << DEFAULT_LG)).min(BLK)
+        && !m.nul(pb)
+        && m.w(pb) == width_of(m.base[pb], m.maxv[pb], m.step)
+}
+
+/// Whether `movable`'s block may be shifted by `delta`: neither end leaves `i64`.
+pub fn shiftable<T: Elt>(c: &Coc, pb: usize, b: usize, n: usize, delta: i64) -> bool
+    ensures {
+        result ≡ true
+          → (T-Elt.W ≡ 8) × specs.Movable (specs.of c.now) pb b n × specs.InWord (specs.baseAt (specs.of c.now) pb +ℤ delta)
+            × specs.InWord (specs.maxvAt (specs.of c.now) pb +ℤ delta)
+    }
+{
+    if !movable::<T>(c, pb, b, n) {
+        return false;
+    }
+    delta == 0 || (c.meta.base[pb].checked_add(delta).is_some() && c.meta.maxv[pb].checked_add(delta).is_some())
+}
+
+/// A constant block `v`, with no element written: width 0, `base = maxv = v`, `bsum = v * nb`.
+pub fn konst_meta(m: &mut EncMeta, v: i64, nb: usize)
+    requires { nb ≤ 65536 }
+    ensures same { specs.SameBlock m.old m.new }
+    ensures ends { (m.new.base ≡ v) × (m.new.maxv ≡ v) × (m.new.width ≡ 0) }
+    ensures bsum { unsigned 64 m.new.bsum ≡ unsigned 64 v * nb % 2 ^ 64 }
+{
+    m.base = v;
+    m.maxv = v;
+    m.bsum = v.wrapping_mul(nb as i64);
+    m.width = 0;
+}
+
+/// Zeroed room for a whole block of residuals of `w` bits at the end of `pack`; answers where it begins. A short last block
+/// reserves a full block's room too, so equal columns are equal bytes.
+fn grow(pack: &mut Vec<u8>, w: u8) -> Result<usize, Fault>
+    requires { w ≤ 64 }
+    ensures made {
+        (at : ℕ) → result ≡ Ok at → (at ≡ length pack.old) × (pack.new ≡ pack.old ++ replicate (128 * w) 0)
+    }
+    ensures refused { (e : _) → result ≡ Err e → e ≡ types.NoRoom (128 * w) }
+{
+    let (at, n) = (pack.len(), BLK / 8 * w as usize);
+    match pack.try_reserve(n) {
+        Ok(_) => {
+            pack.resize_with_copies(at + n, 0);
+            Ok(at)
+        }
+        Err(_) => Err(Fault::NoRoom(n)),
+    }
+}
+
+/// A 0/1 block of `nb` rows from its bitmap, as `encode_meta_blk` would: constant, else base 0, width 1 and the bitmap as
+/// residuals. A bit past `nb` is not read.
+pub fn bits_blk(m: &mut EncMeta, pack: &mut Vec<u8>, w64: &[u64], nb: usize) -> Result<(), Fault>
+    requires some { 0 < nb }
+    requires rows { nb ≤ 1024 }
+    requires words { length w64.now ≡ 16 }
+    requires plain { (m.old.step ≡ 1) × (m.old.floor ≡ 0) }
+    ensures done {
+        result ≡ Ok tt → (xs : List ℕ) → length xs ≡ nb → specs.Bitmap w64.now xs
+          → (u : Bool) (z lo : ℕ) → specs.BlockWritten u z [] lo xs m.old m.new pack.old pack.new
+    }
+    ensures refused { (e : _) → result ≡ Err e → e ≡ types.NoRoom 128 }
+{
+    let mut masked = [0u8; BLK / 8];
+    let mut pc = 0usize;
+    for wi in 0..nb.div_ceil(64) {
+        let live = if nb - wi * 64 >= 64 { u64::MAX } else { (1 << (nb - wi * 64)) - 1 };
+        let x = w64[wi] & live;
+        pc += x.count_ones() as usize;
+        x.store(masked.as_mut_slice(), wi * 8);
+    }
+    if pc == 0 || pc == nb {
+        konst_meta(m, if pc == nb { 1 } else { 0 }, nb);
+        return Ok(());
+    }
+    m.base = 0;
+    m.maxv = 1;
+    m.bsum = pc as i64;
+    m.width = 1;
+    let at = grow(pack, 1)?;
+    pack.as_mut_slice().split_at_mut(at).1.copy_from_slice(masked.as_slice());
+    Ok(())
+}
+
+/// An unflagged source block on the answer's grid mapped by `c·x + d`; `min` and `max` are the image's ends.
+#[derive(Clone, Copy)]
+pub struct ScaledBlock<'a> {
+    pub src: Coc<'a>,
+    pub c: i64,
+    pub d: i64,
+    pub min: i64,
+    pub max: i64,
+}
+
+impl<'a> ScaledBlock<'a> {
+    fn write(self, m: &mut EncMeta, nb: usize, pack: &mut Vec<u8>) -> Result<(), Fault>
+        requires scaled { (xs : List ℕ) × (length xs ≡ nb) × (0 < nb) × (nb ≤ 1024) × specs.ScaledTo self m.old.b xs }
+        requires plain { m.old.step ≡ 1 }
+        ensures done {
+            result ≡ Ok tt → (xs : List ℕ) → length xs ≡ nb → specs.ScaledTo self m.old.b xs
+              → (z lo : ℕ) → specs.BlockWritten false z [] lo xs m.old m.new pack.old pack.new
+        }
+        ensures refused { (e : _) → result ≡ Err e → (n : ℕ) × (e ≡ types.NoRoom n) }
+    {
+        let (b, c, d) = (m.b, self.c.cast_unsigned(), self.d.cast_unsigned());
+        let src = self.src.meta;
+        m.base = self.min;
+        m.maxv = self.max;
+        // a wrapping sum is linear: `Σ(c·x + d) = c·Σx + d·nb`
+        m.bsum = c.wrapping_mul(src.bsum[b].cast_unsigned()).wrapping_add(d.wrapping_mul(nb as u64)).cast_signed();
+        m.width = width_of(self.min, self.max, 1).max(m.floor);
+        if m.width == 0 {
+            return Ok(());
+        }
+        let at = grow(pack, m.width)?;
+        // a row `base + s·r` maps to `min + off + c·s·r`: the new residuals in the unpack's own pass, as `off + mul·r`
+        let off = c.wrapping_mul(src.base[b].cast_unsigned()).wrapping_add(d).wrapping_sub(self.min.cast_unsigned());
+        let mut st = Scr::<u64>::new();
+        let r = st.uninit(nb);
+        self.src.unpack_blk(b, nb, off, c.wrapping_mul(src.step), r);
+        pack_block(pack.as_mut_slice().split_at_mut(at).1, r, nb, 0, m.width);
+        Ok(())
+    }
+}
+
+/// Whether `nul` marks one of the rows `lo .. lo + nb`; only rows that it has bits for are tested.
+fn has_nul(nul: &[u8], lo: usize, nb: usize) -> bool
+    requires { lo + nb < 2 ^ 64 }
+    ensures { result ≡ specs.some_bit nul.now lo nb }
+{
+    if lo >> 3 >= nul.len() {
+        return false;
+    }
+    for i in 0..nb {
+        if is_nul(nul, lo + i) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The first row that is no null and holds `z`. Searched only once the block is suspect, so a clean block is not read again.
+fn min_row<T: Elt>(x: &[T], nul: &[u8], lo: usize, z: i64) -> Option<usize>
+    requires { lo + length x.now < 2 ^ 64 }
+    ensures some { (i : ℕ) → result ≡ Some i → specs.FirstWith nul.now (unsigned 64 z) lo (specs.words T-Elt.int_of x.now) i }
+    ensures none { result ≡ None → specs.Without nul.now (unsigned 64 z) lo (specs.words T-Elt.int_of x.now) }
+{
+    for i in 0..x.len() {
+        if x[i].i() == z && !is_nul(nul, lo + i) {
+            return Some(lo + i);
+        }
+    }
+    None
+}
+
+/// Block `m.b` of the producer `mv`, rows `lo ..`, null where `nul` says: its metadata into `m`, its residuals after those in
+/// `pack`, and whatever the producer computes for the block it computes once. A moved block's metadata and residuals are its
+/// column's, which the writer's own step would choose for the same elements: a source block of another step is not moved, and a
+/// bitmap is taken only at step 1.
+///
+/// With `check`, a block holding `o.z` in a row not null is refused: the first such row, and nothing packed. Outside a flagged
+/// block the test is the block's ends against `o.z`. Unsigned, only the writer's own steps, `konst` and `bits` run: `scale` and
+/// `shift` read ends in the signed order.
+pub fn move_blk<T: Elt, P: Producer<T>>(
+    mv: &P,
+    m: &mut EncMeta,
+    pack: &mut Vec<u8>,
+    buf: &mut [T],
+    nb: usize,
+    nul: &[u8],
+    lo: usize,
+    check: bool,
+    o: Order,
+) -> Result<(), Fault>
+    requires at { lo ≡ m.old.b * 1024 }
+    requires inside { lo < length (P-Producer.rows mv.now) }
+    requires last { length (P-Producer.rows mv.now) < 2 ^ 64 }
+    requires count { nb ≡ min (length (P-Producer.rows mv.now) - lo) 1024 }
+    requires room { length buf.old ≡ 1024 }
+    requires step {
+        specs.OnStep o.u m.old.step nul.now lo (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows mv.now) m.old.b))
+    }
+    ensures done {
+        result ≡ Ok tt
+          → specs.BlockWritten o.u (unsigned 64 o.z) nul.now lo
+              (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows mv.now) m.old.b)) m.old m.new pack.old pack.new
+            × P-Producer.held mv.now m.old.b
+    }
+    ensures clean {
+        result ≡ Ok tt → check ≡ true
+          → specs.Without nul.now (unsigned 64 o.z) lo (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows mv.now) m.old.b))
+    }
+    ensures first {
+        (i : ℕ) → result ≡ Err (types.Held i)
+          → (check ≡ true)
+            × specs.FirstWith nul.now (unsigned 64 o.z) lo
+              (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows mv.now) m.old.b)) i
+    }
+    ensures refused { result ≡ Err types.Refused → P-Producer.refused mv.now }
+{
+    let null = has_nul(nul, lo, nb);
+    if !null {
+        // before `konst`: on a constant block both write the same bytes, and `scale` reads the block's metadata alone
+        if T::W == 8 && m.step == 1 && !o.u {
+            if let Some(s) = mv.scale(m.b) {
+                // refused by its ends, as any other block
+                if !check || !o.holds(s.min, s.max) {
+                    return s.write(m, nb, pack);
+                }
+            }
+        }
+        if m.floor == 0 {
+            if let Some(v) = mv.konst(m.b) {
+                if check && v.i() == o.z {
+                    return Err(Fault::Held(lo));
+                }
+                konst_meta(m, v.i(), nb);
+                return Ok(());
+            }
+        }
+        if !o.u {
+            if let Some((c, pb, delta)) = mv.shift(m.b) {
+                if c.meta.step == m.step && m.floor <= c.meta.width[pb] {
+                    move_meta(m, &c, pb, nb, delta);
+                    if check && o.holds(m.base, m.maxv) {
+                        let Some(x) = mv.block(m.b, lo, nb, buf) else { return Err(Fault::Refused) };
+                        if let Some(i) = min_row(x, nul, lo, o.z) {
+                            return Err(Fault::Held(i));
+                        }
+                    }
+                    let at = grow(pack, m.width)?;
+                    move_pack(pack.as_mut_slice().split_at_mut(at).1, &c, pb);
+                    return Ok(());
+                }
+            }
+        }
+        if m.step == 1 && m.floor == 0 && !(check && (o.z == 0 || o.z == 1)) {
+            let mut w64 = [0u64; BLK / 64];
+            if mv.bits(m.b, lo, nb, w64.as_mut_slice()) {
+                return bits_blk(m, pack, w64.as_slice(), nb);
+            }
+        }
+    }
+    let Some(x) = mv.block(m.b, lo, nb, buf) else { return Err(Fault::Refused) };
+    if null {
+        if nul_meta(m, x, nb, nul, lo, o) && check {
+            if let Some(i) = min_row(x, nul, lo, o.z) {
+                return Err(Fault::Held(i));
+            }
+        }
+        let at = grow(pack, m.width & WIDTH_MASK)?;
+        nul_pack(pack.as_mut_slice().split_at_mut(at).1, m, x, nb, nul, lo, o);
+        return Ok(());
+    }
+    encode_meta_blk(m, x, nb, o);
+    if check && o.holds(m.base, m.maxv) {
+        if let Some(i) = min_row(x, nul, lo, o.z) {
+            return Err(Fault::Held(i));
+        }
+    }
+    let at = grow(pack, m.width)?;
+    for_pack(pack.as_mut_slice().split_at_mut(at).1, m, x, nb);
+    Ok(())
 }

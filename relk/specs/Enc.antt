@@ -1,0 +1,193 @@
+-- What the encoder (enc.rs) and the Sink write: the words of a list of elements, block by block. A word is an element as q
+-- reads it, extended to 64 bits. A block's list is `xs`, its first row `lo`; the writer's blocks have 1024 rows.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.relk.specs.Blocks use part
+from Rattle.relk.specs.Cols use
+    Col, Ends, baseAt, ceil, isNul, keyed, maxvAt, nulAt, span, widthAt, wordAt
+from Rattle.relk.specs.Column use digits, nth
+from Rattle.relk.specs.Of use of
+from Rattle.relk.specs.Prefix use less
+from Rattle.relk.specs.Res use Holds, low
+from Rattle.relk.types use coc-Coc, enc-EncMeta, enc-ScaledBlock
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌<ℤ◌, ◌≤ℤ◌, negsuc
+from native.Bits use test_bit
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌, ◌≢◌
+from std.Path use ◌≡◌
+
+abbrev pub words : {T : Type 0} → (T → ℤ) → List T → List ℕ
+words int = map (λ x. unsigned 64 (int x))
+
+abbrev pub blockOf : {A : Type 0} → List A → ℕ → List A
+blockOf l b = part l (b * 1024) 1024
+
+abbrev pub total : List ℕ → ℕ
+total [] = 0
+total (x ∷ xs) = x + total xs
+
+-- How far b lies above a, wrapping.
+abbrev pub far : (a b : ℕ) → ℕ
+far a b = (b + 2 ^ 64 - a) % 2 ^ 64
+
+-- Bit i of a bitmap; a bit past its end is 0.
+abbrev pub bitIn : List ℕ → ℕ → Bool
+bitIn nul i = test_bit (nth 0 nul (i / 8)) (i % 8)
+
+abbrev pub some_bit : List ℕ → (lo k : ℕ) → Bool
+some_bit nul lo zero = false
+some_bit nul lo (suc k) = bitIn nul lo || some_bit nul (suc lo) k
+
+-- In a block that holds a null, row j is written as null: its bit is set, or it holds the word z that stands for null.
+abbrev pub gone : List ℕ → (z lo : ℕ) → List ℕ → ℕ → Bool
+gone nul z lo xs j = bitIn nul (lo + j) || eqb (nth 0 xs j) z
+
+-- The words of the other rows.
+abbrev pub present : List ℕ → (z lo : ℕ) → List ℕ → List ℕ
+present nul z lo [] = []
+present nul z lo (x ∷ xs) = cond (bitIn nul lo || eqb x z) (present nul z (suc lo) xs) (x ∷ present nul z (suc lo) xs)
+
+-- No row that is no null holds z.
+abbrev pub Without : List ℕ → (z lo : ℕ) → List ℕ → Type 0
+Without nul z lo xs = (j : ℕ) → j < length xs → bitIn nul (lo + j) ≡ false → nth 0 xs j ≢ z
+
+-- Row i, counted from the column's first, is the first that is no null and holds z.
+abbrev pub FirstWith : List ℕ → (z lo : ℕ) → List ℕ → ℕ → Type 0
+FirstWith nul z lo xs i =
+    (j : ℕ) × (i ≡ lo + j) × (j < length xs) × (bitIn nul i ≡ false) × (nth 0 xs j ≡ z)
+      × ((k : ℕ) → k < j → bitIn nul (lo + k) ≡ false → nth 0 xs k ≢ z)
+
+-- The word that orders as k does in i64's order, for a nat column (u) by its top bit flipped.
+abbrev pub turned : Bool → ℤ → ℤ
+turned u k = signed 64 ((unsigned 64 k + cond u (2 ^ 63) 0) % 2 ^ 64)
+
+-- mn and mx are the least and the greatest of xs, and among them.
+abbrev pub Extremal : (u : Bool) → List ℕ → (mn mx : ℕ) → Type 0
+Extremal u xs mn mx =
+    ((j : ℕ) → j < length xs → (keyed u mn ≤ℤ keyed u (nth 0 xs j)) × (keyed u (nth 0 xs j) ≤ℤ keyed u mx))
+      × ((j : ℕ) × (j < length xs) × (nth 0 xs j ≡ mn)) × ((j : ℕ) × (j < length xs) × (nth 0 xs j ≡ mx))
+
+-- The least width from floor on that holds range.
+abbrev pub WidthFor : (floor range w : ℕ) → Type 0
+WidthFor floor range w = (floor ≤ w) × (w ≤ 64) × (range < 2 ^ w) × (floor < w → 2 ^ (w - 1) ≤ range)
+
+-- A step above 1 needs a block without nulls, whose rows differ by its multiples.
+abbrev pub OnStep : (u : Bool) (step : ℕ) → List ℕ → (lo : ℕ) → List ℕ → Type 0
+OnStep u step nul lo xs =
+    (step ≡ 1)
+      ⊎ ((some_bit nul lo (length xs) ≡ false)
+        × ((i j : ℕ) → i < length xs → j < length xs → keyed u (nth 0 xs i) ≤ℤ keyed u (nth 0 xs j) → far (nth 0 xs i) (nth 0 xs j) % step ≡ 0))
+
+-- ---- a block's metadata and residuals before they are in a column
+
+abbrev pub SameBlock : (old new : enc-EncMeta) → Type 0
+SameBlock old new = (new.b ≡ old.b) × (new.step ≡ old.step) × (new.floor ≡ old.floor)
+
+abbrev pub Planned : (u : Bool) → (old new : enc-EncMeta) → List ℕ → Type 0
+Planned u old new xs =
+    SameBlock old new × Extremal u xs (unsigned 64 new.base) (unsigned 64 new.maxv)
+      × (unsigned 64 new.bsum ≡ total xs % 2 ^ 64)
+      × WidthFor old.floor (far (unsigned 64 new.base) (unsigned 64 new.maxv) / old.step) new.width
+
+-- The base is one below the least word, so that residual 0 is the null's alone.
+abbrev pub NulPlanned : (u : Bool) (z : ℕ) → List ℕ → (lo : ℕ) → (old new : enc-EncMeta) → List ℕ → Type 0
+NulPlanned u z nul lo old new xs =
+    SameBlock old new
+      × (((present nul z lo xs ≡ []) × (new.base ≡ pos 0) × (new.maxv ≡ pos 0))
+        ⊎ ((least : ℕ) × Extremal u (present nul z lo xs) least (unsigned 64 new.maxv)
+          × (unsigned 64 new.base ≡ (least + 2 ^ 64 - 1) % 2 ^ 64)))
+      × (unsigned 64 new.bsum ≡ total (present nul z lo xs) % 2 ^ 64)
+      × ((w : ℕ) × (new.width ≡ 128 + w) × WidthFor 0 (far (unsigned 64 new.base) (unsigned 64 new.maxv) / old.step) w)
+
+-- The residuals of xs stand w bits wide in the first bytes of new.
+abbrev pub Residuals : (w base step : ℕ) → List ℕ → (old new : List ℕ) → Type 0
+Residuals w base step xs old new =
+    Holds (length xs * w) (digits w (low w (map (λ x. x / step) (less base xs)))) old new
+
+abbrev pub NulResiduals : (z : ℕ) → List ℕ → (lo w base step : ℕ) → List ℕ → (old new : List ℕ) → Type 0
+NulResiduals z nul lo w base step xs old new =
+    Holds (length xs * w)
+      (digits w (low w (span (λ j. cond (gone nul z lo xs j) 0 (far base (nth 0 xs j) / step)) 0 (length xs)))) old new
+
+-- ---- a block of a column
+
+abbrev pub countAt : Col → ℕ → ℕ
+countAt c b = min (c.n - b * 2 ^ c.lg) (2 ^ c.lg)
+
+-- bsum is the wrapping sum of the rows that are no null.
+abbrev pub Summed : Col → ℕ → Type 0
+Summed c b =
+    unsigned 64 (nth (pos 0) c.bsum b) ≡ total (span (λ j. cond (isNul c b j) 0 (wordAt c b j)) 0 (countAt c b)) % 2 ^ 64
+
+-- Block b's metadata is what the writer gives: a kernel that answers from metadata asks it of its columns.
+abbrev pub Kept : (u : Bool) → Col → ℕ → Type 0
+Kept u c b = Ends u c b × Summed c b
+
+-- Block b's rows are xs, and null as `nul` and z say.
+abbrev pub Stores : List ℕ → (z lo : ℕ) → List ℕ → Col → ℕ → Type 0
+Stores nul z lo xs c b =
+    (length xs ≡ countAt c b) × (nulAt c b ≡ some_bit nul lo (length xs))
+      × ((j : ℕ) → j < length xs
+        → (isNul c b j ≡ (nulAt c b && gone nul z lo xs j)) × (isNul c b j ≡ false → wordAt c b j ≡ nth 0 xs j))
+
+-- One block's metadata and residuals as a column, so that a block is spoken of before the column is there.
+abbrev pub alone : enc-EncMeta → (nb : ℕ) (res : List ℕ) → Col
+alone m nb res = record {
+  base = m.base ∷ []; maxv = m.maxv ∷ []; off = 0 ∷ []; bsum = m.bsum ∷ []; width = m.width ∷ []; step = m.step; lg = 10; n = nb;
+  nblk = 1; mblk = 1; pack = res
+}
+
+-- What a block's step leaves: its metadata, and its residuals after those of the blocks before.
+abbrev pub BlockWritten : (u : Bool) (z : ℕ) → List ℕ → (lo : ℕ) → List ℕ → (old new : enc-EncMeta) (packed pack : List ℕ) → Type 0
+BlockWritten u z nul lo xs old new packed pack =
+    SameBlock old new
+      × ((res : List ℕ) × (pack ≡ packed ++ res) × (new.width % 128 ≤ 64) × (length res ≡ 128 * (new.width % 128))
+        × Kept u (alone new (length xs) res) 0 × Stores nul z lo xs (alone new (length xs) res) 0)
+
+-- The column c that the Sink writes for the words ws.
+abbrev pub Stored : (u : Bool) (z : ℕ) → List ℕ → List ℕ → Col → Type 0
+Stored u z nul ws c =
+    (c.n ≡ length ws) × (c.lg ≡ 10) × (c.nblk ≡ ceil (length ws) 10) × (c.mblk ≡ c.nblk)
+      × ((b : ℕ) → b < c.nblk → Kept u c b × Stores nul z (b * 1024) (blockOf ws b) c b)
+
+-- ---- what a producer may know of a block with the words xs
+
+abbrev pub InWord : ℤ → Type 0
+InWord x = (negsuc (2 ^ 63 - 1) ≤ℤ x) × (x <ℤ pos (2 ^ 63))
+
+-- Block pb of a stored column, each row more by delta, is xs.
+abbrev pub Moved : coc-Coc → (pb : ℕ) (delta : ℤ) → List ℕ → Type 0
+Moved c pb delta xs =
+    (pb < c.meta.nblk) × (c.meta.lg ≡ 10) × (countAt (of c) pb ≡ length xs) × (nulAt (of c) pb ≡ false) × Kept false (of c) pb
+      × InWord (baseAt (of c) pb +ℤ delta) × InWord (maxvAt (of c) pb +ℤ delta)
+      × ((j : ℕ) → j < length xs → nth 0 xs j ≡ (wordAt (of c) pb j + unsigned 64 delta) % 2 ^ 64)
+
+-- Block b of src, each row times c and more by d, is xs, whose ends are min and max.
+abbrev pub ScaledTo : enc-ScaledBlock → (b : ℕ) → List ℕ → Type 0
+ScaledTo s b xs =
+    (b < s.src.meta.nblk) × (s.src.meta.lg ≡ 10) × (countAt (of s.src) b ≡ length xs) × (nulAt (of s.src) b ≡ false)
+      × Summed (of s.src) b × Extremal false xs (unsigned 64 s.min) (unsigned 64 s.max)
+      × ((j : ℕ) → j < length xs → nth 0 xs j ≡ (unsigned 64 s.c * wordAt (of s.src) b j + unsigned 64 s.d) % 2 ^ 64)
+
+-- Bit j of the 64-bit words bits.
+abbrev pub bitOf : List ℕ → ℕ → Bool
+bitOf bits j = test_bit (nth 0 bits (j / 64)) (j % 64)
+
+abbrev pub Bitmap : (bits xs : List ℕ) → Type 0
+Bitmap bits xs = (j : ℕ) → j < length xs → nth 0 xs j ≡ cond (bitOf bits j) 1 0
+
+abbrev pub Constant : (v : ℕ) → List ℕ → Type 0
+Constant v xs = (j : ℕ) → j < length xs → nth 0 xs j ≡ v
+
+abbrev pub Between : (lo hi : ℤ) → List ℕ → Type 0
+Between lo hi xs = (j : ℕ) → j < length xs → (lo ≤ℤ signed 64 (nth 0 xs j)) × (signed 64 (nth 0 xs j) ≤ℤ hi)
+
+-- Whether block pb of c stands as block b of n rows: the writer's grid, as many rows, no null, and the width it would give.
+abbrev pub Movable : Col → (pb b n : ℕ) → Type 0
+Movable c pb b n =
+    (c.lg ≡ 10) × (b < ceil n 10) × (pb < c.nblk) × (countAt c pb ≡ min (n - b * 1024) 1024) × (nulAt c pb ≡ false)
+      × WidthFor 0 (far (unsigned 64 (baseAt c pb)) (unsigned 64 (maxvAt c pb)) / c.step) (widthAt c pb)
