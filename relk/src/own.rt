@@ -13,7 +13,8 @@
 use crate::coc::{Coc, ViewErr, view, NUL_FLAG, WIDTH_MASK};
 use crate::pod::{Elt, zeros};
 use crate::pool::{run_map, Fill, COST_ARITH};
-use crate::{MAX_LG, MIN_LG};
+use crate::sink::Enc;
+use crate::{DEFAULT_LG, MAX_LG, MIN_LG};
 use std::io;
 
 ghost { from Prim.Native.Nat use ℕ };
@@ -34,6 +35,9 @@ pub const OWN_VERSION: u8 = 10;
 pub const OWN_OLDEST: u8 = 10;
 /// The constructor index of `u1`, whose values are 0 and 1.
 const QT_U1: u8 = 0;
+/// That of `long`, the one element relcol stores, and its q type code.
+const QT_LONG: u8 = 4;
+const LONG_CODE: u8 = 7;
 
 /// The part count of `kind`, None when `kind` is no kind: the one test the writer and the reader make of it.
 pub fn nparts(kind: u8) -> Option<usize>
@@ -299,6 +303,13 @@ impl Mapped {
     /// The column as every kernel takes it.
     pub fn coc<'a>(&'a self) -> Result<Coc<'a>, ViewErr>
         ensures blocks { (v : types.coc-Coc) → result ≡ Ok v → v.meta.mblk ≡ length self.now.base }
+        ensures made {
+            (v : types.coc-Coc) → result ≡ Ok v
+              → let rows = min self.now.n (length self.now.base * 2 ^ self.now.lg) in
+                specs.of v
+                  ≡ specs.col self.now.base self.now.maxv self.now.off self.now.bsum self.now.width self.now.step self.now.lg
+                      rows (specs.ceil rows self.now.lg) (length self.now.base) self.now.pack
+        }
     {
         view(
             self.base.as_slice(), self.maxv.as_slice(), self.off.as_slice(), self.bsum.as_slice(), self.width.as_slice(),
@@ -595,7 +606,7 @@ pub fn replace(target: &str, segs: &[u8]) -> Result<(), Fail> {
     Ok(())
 }
 
-/// The column file of `parts`, in the layout the note above describes.
+/// The column file of `parts`, in the layout the note above describes. No `ensures`: `std::fs` has no contract.
 #[partial]
 #[unconfined]
 pub fn write(target: &str, code: u8, kind: u8, count: u64, parts: &[&[u8]]) -> Result<(), Fail> {
@@ -690,4 +701,54 @@ pub fn head_at(path: &str) -> Result<(Option<u8>, u64), Fail> {
         Some(t) => Ok((Some(t), h.n)),
         None => Err(Fail::Type { code: h.code }),
     }
+}
+
+/// A `long` column read from a file, whose blocks' `base` and `maxv` bound their rows: what `lt` and `geq` ask before they
+/// answer a block by its bounds, so no reader looks at the data again for it.
+#[derive(Drop)]
+pub struct Checked {
+    pub enc: Enc,
+    ghost ends: { (b : ℕ) → b < length enc.base → specs.Ends false (specs.ofEnc enc) b },
+}
+
+/// The `long` column file at `path`, with what `map_at` checks. The data is for `check_long`.
+#[partial]
+#[unconfined]
+pub fn read_long(path: &str) -> Result<Mapped, Fail> {
+    map_at(path, QT_LONG, false)
+}
+
+/// `check_ends`, and the column in the form relcol reads: blocks of 1024 rows, none beyond the last row's.
+pub fn check_long(threads: u32, m: Mapped, column: &str) -> Result<Checked, Fail>
+    ensures same {
+        (v : types.own-Checked) → result ≡ Ok v
+          → specs.ofEnc v.enc ≡ specs.col m.base m.maxv m.off m.bsum m.width m.step 10 m.n (length m.base) (length m.base) m.pack
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if m.lg != DEFAULT_LG {
+        return Err(Fail::Lg { found: m.lg as u64 });
+    }
+    let (rows, nblk) = (m.n, m.base.len());
+    match m.coc() {
+        Ok(c) => {
+            if c.meta.n != rows || c.meta.nblk != nblk {
+                return Err(Fail::Blocks { n: rows as u64, nblk, lg: DEFAULT_LG as u64 });
+            }
+            check_ends(threads, &c, false, column)?;
+        }
+        Err(_) => return Err(Fail::Layout { n: rows as u64, meta: nblk, pack: m.pack.len() }),
+    }
+    let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
+    Ok(Checked { enc: Enc { base, maxv, off, bsum, width, step, n, pack } })
+}
+
+/// `e` as the `long` column file at `path`, which `read_long` reads. No `ensures`: `std::fs` has no contract.
+#[partial]
+#[unconfined]
+pub fn write_long(path: &str, e: &Enc) -> Result<(), Fail> {
+    let c = e.coc();
+    let m = metadata(&c, e.n, 8)?;
+    let parts: [&[u8]; 2] = [m.as_slice(), c.pack];
+    write(path, LONG_CODE, 2, e.n as u64, &parts)
 }
