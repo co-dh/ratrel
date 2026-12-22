@@ -43,10 +43,11 @@ project listing "$work/listed" ""
     # antt nf prints a name that is imported here without its module, as program! reads it. A name with arguments may keep
     # its module, as the `pair` and `cons` of values do; one without arguments may not, so it is imported from one module.
     printf 'from Rattle.rel.specs.Untyped use\n    Tm, app, asc, at, comp, cons, conv, diff, div, dom, est, foldl, foldr, geq, id, join, lam, last, lit, lt, meet, mem, minus, nu, outl, outr, pair, plus, range, splitAt, tab\nfrom Rattle.rel.specs.Values use Val, int, nil, one\n'
-    printf 'from Rattle.rel.specs.Untyped use loop, loopʳ, op\nfrom Rattle.rel.specs.Words use Op\nfrom Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos, fexp, ffloor, flog, fneg, fround, fsin, fsqrt, ftan, greater, idiv, imod, lesser, mul, sub\nfrom Rattle.rel.specs.Typed use erase\nfrom RattleIntegers.Integer use negsuc, pos\nuse Rattle.%s.specs as specs\n' "$crate"
+    printf 'from Rattle.rel.specs.Untyped use loop, loopʳ, op\nfrom Rattle.rel.specs.Words use Op\nfrom Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos, fexp, ffloor, flog, fneg, fround, fsin, fsqrt, ftan, greater, idiv, imod, lesser, mul, sub\nfrom Rattle.rel.specs.Typed use erase\nfrom RattleIeee.Float use binary32, binary64\nfrom RattleIntegers.Integer use negsuc, pos\nuse Rattle.%s.specs as specs\n' "$crate"
     cat << 'END'
 
-from Rattle.rel.specs.Typed use Obj, f64, has, long, ◌⊕◌, ◌⊗◌, ◌⟶◌
+from Rattle.rel.specs.Kernel.Value use u1, u8, i16, i32, i64, f32, f64, char, i8, sym, date, datetime
+from Rattle.rel.specs.Typed use Obj, atom, has, ◌⊕◌, ◌⊗◌, ◌⟶◌
 use Rattle.rel.specs.Typed as typed
 from std.Bool use true
 from std.Path use refl, ◌≡◌
@@ -56,6 +57,10 @@ pub data Object : Type 0 where
   Unit : Object
   Long : Object
   Float : Object
+  Float32 : Object
+  Char : Object
+  Sym : Object
+  Date : Object
   Pair : Object → Object → Object
   List : Object → Object
   Set : Object → Object
@@ -66,8 +71,12 @@ pub data Object : Type 0 where
 
 abbrev pub object : Obj → Object
 object Obj.one = Unit
-object long = Long
-object f64 = Float
+object (atom i64) = Long
+object (atom f64) = Float
+object (atom f32) = Float32
+object (atom char) = Char
+object (atom sym) = Sym
+object (atom date) = Date
 object (A ⊗ B) = Pair (object A) (object B)
 object (Obj.L A) = List (object A)
 object (Obj.P A) = Set (object A)
