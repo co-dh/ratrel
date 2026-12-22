@@ -7,7 +7,7 @@ use crate::sink::{Enc, Sink, SinkErr};
 use crate::pod::Elt;
 ghost { from native.List use get_elem? };
 ghost { from std.List use map };
-ghost { from Prim.Native.Nat use min };
+ghost { from Prim.Native.Nat use min, suc };
 ghost { from native.List use get_or };
 use crate::key::{SK_I64, SK_U64};
 use crate::kwin;
@@ -576,6 +576,7 @@ fn blocks(ks: &[Key], g: Grid, b: usize, t: &mut [u64], buf: &mut [u64]) -> (usi
     requires room { (length ks.now * 2 ^ g.lg ≤ length t.old) × (2 ^ g.lg ≤ length buf.old) }
     ensures at { (result.0 ≡ b * 2 ^ g.lg) × (result.1 ≡ min (g.n - result.0) (2 ^ g.lg)) }
     ensures long { (length t.new ≡ length t.old) × (length buf.new ≡ length buf.old) }
+    ensures inside { (0 < result.1) × (result.0 + result.1 ≤ g.n) }
     ensures codes {
         (j : ℕ) → (k : _) → get_elem? ks.now j ≡ Some k → (i : ℕ) → i < result.1
           → get_elem? t.new (j * 2 ^ g.lg + i)
@@ -642,4 +643,78 @@ fn lsd(threads: u32, vs: &[Vec<u64>], m: usize) -> Result<Option<Vec<i64>>, NoRo
         });
     }
     Ok(p)
+}
+
+/// The rows already in `lexLe` order: for a first column in code order `sort::ascending_enc`, which decides one key
+/// alone; else one pass a block at a time over every key's codes, each row against the one before it.
+pub fn sorted(threads: u32, ks: &[Key], m: usize) -> Result<bool, NoRoom>
+    requires keys { specs.Keys ks.now m }
+    requires small { length ks.now * 65536 < 2 ^ 63 }
+    ensures yes {
+        result ≡ Ok true → (i : ℕ) → (j : ℕ) → i ≤ j → j < m
+          → specs.lex-key (specs.code-columns ks.now m) i ≤ specs.lex-key (specs.code-columns ks.now m) j
+    }
+    ensures no {
+        result ≡ Ok false → (i : ℕ) × (suc i < m)
+          × (specs.lex-key (specs.code-columns ks.now m) (suc i) < specs.lex-key (specs.code-columns ks.now m) i)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if ks.len() == 0 {
+        return Ok(true);
+    }
+    let k0 = &ks[0];
+    if m < 2 {
+        return Ok(true);
+    }
+    if k0.linear() {
+        if !sort::ascending_enc(threads, k0.kind, false, false, &k0.c)? {
+            return Ok(false);
+        }
+        if ks.len() == 1 {
+            return Ok(true);
+        }
+    }
+    let src: Blocks<u64> = Blocks::new(Src::For(k0.c), k0.c.meta.n);
+    let g = src.g;
+    let (blk, nk) = (g.blk(), ks.len());
+    let mut buf = vec![0u64; 2 * blk];
+    let mut t = vec![0u64; nk * blk];
+    let mut prev = vec![0u64; nk];
+    for b in 0..g.nblk() {
+        let (at, cnt) = blocks(ks, g, b, &mut t, &mut buf);
+        if at != 0 && !le_at(&prev, 1, 0, &t, blk, 0, nk) {
+            return Ok(false);
+        }
+        for j in 1..cnt {
+            if !le_at(&t, blk, j - 1, &t, blk, j, nk) {
+                return Ok(false);
+            }
+        }
+        for c in 0..nk {
+            prev[c] = t[c * blk + cnt - 1];
+        }
+    }
+    Ok(true)
+}
+
+/// Row `i` of the columns of `a`, each `s` words on from the one before, against row `j` of those of `b`.
+fn le_at(a: &[u64], s: usize, i: usize, b: &[u64], t: usize, j: usize, nk: usize) -> bool
+    requires first { (nk * s ≤ length a.now) × (i < s) }
+    requires second { (nk * t ≤ length b.now) × (j < t) }
+    ensures le {
+        result ≡ true → (c : ℕ) → c < nk → ((d : ℕ) → d < c → get_or a.now (d * s + i) 0 ≡ get_or b.now (d * t + j) 0)
+          → get_or a.now (c * s + i) 0 ≤ get_or b.now (c * t + j) 0
+    }
+    ensures gt {
+        result ≡ false → (c : ℕ) × (c < nk) × ((d : ℕ) → d < c → get_or a.now (d * s + i) 0 ≡ get_or b.now (d * t + j) 0)
+          × (get_or b.now (c * t + j) 0 < get_or a.now (c * s + i) 0)
+    }
+{
+    for c in 0..nk {
+        if a[c * s + i] != b[c * t + j] {
+            return a[c * s + i] < b[c * t + j];
+        }
+    }
+    true
 }
