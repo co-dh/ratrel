@@ -1,6 +1,7 @@
 //! codec.rs: the whole column's decode, and the comparison of a column with a value into a mask of bits, by blocks.
 
 use crate::cocops::{EQ, GE, GT, LE, LT};
+use crate::pod::Elt;
 
 ghost { from native.List use get_or };
 ghost { from RattleIntegers.Integer use negsuc, pos, ℤ };
@@ -39,5 +40,73 @@ pub fn mask_fill(w: &mut [u64], nb: usize)
     }
     if nb & 63 != 0 {
         w[full] = !0 >> (64 - (nb & 63));
+    }
+}
+
+/// `out[j]` becomes residual `j` of the `W`-bit block `p`, for every residual of the bytes that hold its first `nb`.
+fn expand<const W: u32>(p: &[u8], nb: usize, out: &mut [u8])
+    requires width { specs.IsSub W }
+    requires rows { nb ≤ 65536 }
+    requires inside { (nb * W + 7) / 8 ≤ length p.now }
+    requires room { (nb * W + 7) / 8 * (8 / W) ≤ length out.old }
+    ensures { specs.Expanded p.now W ((nb * W + 7) / 8 * (8 / W)) out.old out.new }
+{
+    for g in 0..(nb * W as usize).div_ceil(8) {
+        let b = p[g];
+        for t in 0..8 / W {
+            out[g * (8 / W) as usize + t as usize] = (b >> (t * W)) & ((1u8 << W) - 1);
+        }
+    }
+}
+
+/// ORs into `out` bit `i` = whether element `i` of `p` is in [lo, hi], flipped when `inv`.
+fn words<T: Elt>(p: &[u8], nb: usize, lo: u64, hi: u64, inv: bool, out: &mut [u64])
+    requires size { 1 ≤ T-Elt.W }
+    requires word { T-Elt.W ≤ 8 }
+    requires low { lo < 2 ^ (8 * T-Elt.W) }
+    requires high { hi < 2 ^ (8 * T-Elt.W) }
+    requires rows { nb ≤ 65536 }
+    requires inside { nb * T-Elt.W ≤ length p.now }
+    requires room { specs.ceil nb 6 ≤ length out.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or out.old k 0 ≡ 0 }
+    ensures { specs.Masked (specs.inRange p.now (8 * T-Elt.W) lo hi inv) nb out.old out.new }
+{
+    let (lo, hi) = (T::wrap(lo).bits(), T::wrap(hi).bits());
+    for k in 0..nb.div_ceil(64) {
+        let mut word = 0u64;
+        for j in 0..(nb - 64 * k).min(64) {
+            let r = T::load(p, (64 * k + j) * T::W).bits();
+            word |= (((lo <= r && r <= hi) ^ inv) as u64) << j;
+        }
+        out[k] |= word;
+    }
+}
+
+/// `words` over the residuals of a block of a power-of-two width.
+fn mask_at<const W: u32>(p: &[u8], nb: usize, lo: u64, hi: u64, inv: bool, out: &mut [u64], scratch: &mut [u8])
+    requires width { specs.IsPow W }
+    requires low { lo < 2 ^ W }
+    requires high { hi < 2 ^ W }
+    requires rows { nb ≤ 65536 }
+    requires inside { nb * W ≤ 8 * length p.now }
+    requires room { specs.ceil nb 6 ≤ length out.old }
+    requires zeroed { (k : ℕ) → k < specs.ceil nb 6 → get_or out.old k 0 ≡ 0 }
+    requires spare { specs.IsSub W → (nb + 7) / 8 * 8 ≤ length scratch.old }
+    ensures { specs.Masked (specs.inRange p.now W lo hi inv) nb out.old out.new }
+{
+    match W {
+        0 => {
+            if !inv {
+                mask_fill(out, nb);
+            }
+        }
+        1 | 2 | 4 => {
+            expand::<W>(p, nb, scratch);
+            words::<u8>(scratch, nb, lo, hi, inv, out);
+        }
+        8 => words::<u8>(p, nb, lo, hi, inv, out),
+        16 => words::<u16>(p, nb, lo, hi, inv, out),
+        32 => words::<u32>(p, nb, lo, hi, inv, out),
+        _ => words::<u64>(p, nb, lo, hi, inv, out),
     }
 }
