@@ -3,8 +3,9 @@ use crate::col::{size, take, Col};
 use crate::nums::{Nums, Reader, Stored};
 use crate::places::{counted, extend, Places};
 use crate::runs::{climb, Runs};
+use crate::tables::{self, has};
 use core::marker::Model;
-use rel::{fits, floating, stored, Format, Obj, QAtomicType};
+use rel::{fits, floating, stored, Format, Obj, QAtomicType, Value};
 use std::sync::Arc;
 ghost { from Rattle.core.specs.Numbers.Int use unsigned };
 ghost { use Rattle.rel.specs.Kernel.Value as atoms };
@@ -42,6 +43,22 @@ pub enum Wrong {
     Word { at: usize, row: usize, word: i64, t: QAtomicType },
     /// A cell that is no slice of the `m` rows of its members.
     Cell { at: usize, row: usize, lo: usize, hi: usize, m: usize },
+    /// Row `row` is the number `n`, which is no element of `t`.
+    Element { at: usize, row: usize, n: i64, t: QAtomicType },
+    /// The cell `[lo, hi)` of row `row` is no list that the law allows.
+    Law { at: usize, row: usize, lo: usize, hi: usize, law: Law },
+    /// Files are left after the last part, from `at` on.
+    Left { at: usize },
+    /// `has` refuses the side and no row shows why.
+    Refused,
+}
+
+/// What a list needs beside its members to be an element.
+#[derive(Clone, Copy)]
+pub enum Law {
+    Ascend,
+    Some,
+    Length(u64),
 }
 
 /// The bits with the sign alone.
@@ -272,4 +289,95 @@ fn read_cells(b: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usi
     let whole = ix.len() == n && climb(&ix);
     let places = if whole { Places::Span(0, n) } else { Places::Each(ix) };
     Ok((Col::List(Runs::of(ends), Box::new(take(&m, places, threads))), end))
+}
+
+/// The files of the rows of `c`, a side of `a`. None claims nothing: the column is no side of `a`, or `a` has no columns.
+pub fn laid(a: &Obj, c: &Col, threads: u32) -> Option<Vec<Leaf>>
+    requires { specs.Fine c.now }
+    ensures { (ls : List specs.Leaf) → result ≡ Some ls → specs.Has a.now c.now × specs.Stores a.now ls c.now [] }
+    total_if { 2 < this-call.lock_limit }
+{
+    if !has(a, c) {
+        return None;
+    }
+    let mut out = Vec::new();
+    if write_vals(a, c, &mut out, threads) { Some(out) } else { None }
+}
+
+/// The side of `a` that these files hold and nothing else.
+pub fn assemble(a: &Obj, ls: &[Leaf], threads: u32) -> Result<Col, Wrong>
+    ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c × specs.Has a.now c × specs.Stores a.now ls.now c [] }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (c, end) = read_vals(a, ls, 0, threads)?;
+    if end < ls.len() {
+        return Err(Wrong::Left { at: end });
+    }
+    if has(a, &c) {
+        return Ok(c);
+    }
+    match fault(a, ls, 0, threads) {
+        Err(why) => Err(why),
+        Ok(_) => Err(Wrong::Refused),
+    }
+}
+
+/// Why the files from `at` on hold no side of `a`, by the rows as the files number them, or the place after them. It claims nothing.
+fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
+    total_if { 2 < this-call.lock_limit }
+{
+    let law = match a {
+        Obj::One => return Ok(at.saturating_add(1)),
+        Obj::Sum(_, _) => return Err(Wrong::Obj),
+        Obj::Prod(a, b) => {
+            let mid = fault(a, ls, at, threads)?;
+            return fault(b, ls, mid, threads);
+        }
+        Obj::Atom(t) => {
+            let (c, end) = read_vals(a, ls, at, threads)?;
+            let Some(row) = no_element(a, &c) else {
+                return Ok(end);
+            };
+            let n = if let Value::Int(n) = tables::row(&c, row) { n } else { 0 };
+            return Err(Wrong::Element { at, row, n, t: *t });
+        }
+        Obj::List(b) => return fault(b, ls, at.saturating_add(2), threads),
+        Obj::Set(b) => {
+            fault(b, ls, at.saturating_add(2), threads)?;
+            Law::Ascend
+        }
+        Obj::NonEmpty(b) => {
+            fault(b, ls, at.saturating_add(2), threads)?;
+            Law::Some
+        }
+        Obj::Vector(n, b) => {
+            fault(b, ls, at.saturating_add(2), threads)?;
+            Law::Length(*n)
+        }
+    };
+    let (c, end) = read_vals(a, ls, at, threads)?;
+    let Some(row) = no_element(a, &c) else {
+        return Ok(end);
+    };
+    if let (Some(Leaf::Column(lo)), Some(Leaf::Column(hi))) = (ls.get(at), ls.get(at.saturating_add(1))) {
+        if row < lo.len() && row < hi.len() {
+            return Err(Wrong::Law { at, row, lo: counted(lo)[row], hi: counted(hi)[row], law });
+        }
+    }
+    Ok(end)
+}
+
+/// The first row of `c` that is no element of `a`.
+fn no_element(a: &Obj, c: &Col) -> Option<usize>
+    requires { specs.Fine c.now }
+    ensures { (i : ℕ) → result ≡ Some i → i < specs.size c.now }
+{
+    let mut i = 0;
+    while i < size(c) {
+        if !rel::has(a, &tables::row(c, i)) {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
