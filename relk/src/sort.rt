@@ -1098,41 +1098,95 @@ fn table<C: Elt>(len: usize) -> Result<Vec<C>, NoRoom>
     pod::vec_of("asc", "a counting sort's buckets", len, C::wrap(0))
 }
 
-/// The words of `a` in order, each written at the slot of its digit, whose counters `h` hold each digit's first slot.
+/// A pass over `ch` chunks: their counts of the digit, then each chunk's rows into its own part of `dst`.
+fn pass_chunks<U: Drop + Send, M: Make<U> + Sync, const DESC: bool>(threads: u32, s: &Ksrc, ch: usize, base: u64, sh: u32, d: u32, m: &M, dst: &mut [U]) -> Result<(), NoRoom>
+    requires readable { specs.HasKeys s.now }
+    requires some { (0 < ch) × (ch < 2 ^ 32) }
+    requires inside { sh < 64 }
+    requires small { d ≤ 16 }
+    requires same { length dst.old ≡ s.now.n }
+    requires fits { s.now.n < 2 ^ 63 }
+    requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
+    ensures dealt {
+        (e : _) → result ≡ Ok e
+          → (o : U) → specs.Slotted o (specs.src-dig DESC base sh d s.now) s.now.n (λ i. M-Make.made m.now i (specs.key-at s.now i)) dst.new s.now.n
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → U-Drop.drop-total_if call x)
+          × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
+    }
+    panics_only_if {
+        ((call : _) × (x : _) × U-Drop.drop-allows call x panic)
+          ⊎ ((call : _) × (g : _) × (i : _) × (x : _) × M-Make.make-allows call g i x panic)
+    }
+{
+    let cnt = tally_chunks::<DESC>(threads, s, ch, base, sh, d)?;
+    deal_chunks::<U, M, DESC>(s, ch, 1 << d, base, sh, d, &cnt, m, dst)
+}
+
+/// The words of `a` in order, each written at the slot of its digit, whose counters `h` hold each digit's first slot; over `ch` chunks where that is more than one.
 #[inline(always)]
-fn pass_buf<T: Elt, U: Drop, M: Make<U>>(a: &[u64], sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U])
+fn pass_buf<T: Elt, U: Drop + Send, M: Make<U> + Sync>(threads: u32, ch: usize, a: &[u64], sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U]) -> Result<(), NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
     requires inside { sh < 64 }
     requires small { d ≤ 16 }
     requires table { length h.old ≡ 2 ^ d }
     requires same { length dst.old ≡ length a.now }
-    requires fits { length a.now < 2 ^ (8 * T-Elt.W) }
+    requires fits { (length a.now < 2 ^ (8 * T-Elt.W)) × (length a.now < 2 ^ 63) }
     requires ready { (i : ℕ) → i < length a.now → M-Make.ready m.now i (get_or a.now i 0) }
     requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.digit-of a.now sh d) (length a.now) (2 ^ d) 0 }
     ensures table { length h.new ≡ 2 ^ d }
     ensures dealt {
-        (o : U) → specs.Slotted o (specs.digit-of a.now sh d) (length a.now) (λ i. M-Make.made m.now i (get_or a.now i 0)) dst.new (length a.now)
+        (e : _) → result ≡ Ok e
+          → (o : U) → specs.Slotted o (specs.digit-of a.now sh d) (length a.now) (λ i. M-Make.made m.now i (get_or a.now i 0)) dst.new (length a.now)
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+          × ((call : _) (x : _) → U-Drop.drop-total_if call x) × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
     }
 {
+    if ch > 1 {
+        return pass_chunks::<U, M, false>(threads, &Ksrc { kind: key::SK_KEY, src: Held::Made(a), n: a.len() }, ch, 0, sh, d, m, dst);
+    }
     deal::<T, U, M, false>(a, 0, 0, sh, d, h, m, dst);
+    Ok(())
 }
 
 /// `pass_buf` over the keys of `s`, by the distance from `base`.
 #[inline(always)]
-fn pass_src<T: Elt, U: Drop, M: Make<U>, const DESC: bool>(s: &Ksrc, base: u64, sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U])
+fn pass_src<T: Elt, U: Drop + Send, M: Make<U> + Sync, const DESC: bool>(threads: u32, ch: usize, s: &Ksrc, base: u64, sh: u32, d: u32, h: &mut [T], m: &M, dst: &mut [U]) -> Result<(), NoRoom>
+    requires chunks { (0 < ch) × (ch < 2 ^ 32) }
     requires readable { specs.HasKeys s.now }
     requires inside { sh < 64 }
     requires small { d ≤ 16 }
     requires table { length h.old ≡ 2 ^ d }
     requires same { length dst.old ≡ s.now.n }
-    requires fits { s.now.n < 2 ^ (8 * T-Elt.W) }
+    requires fits { (s.now.n < 2 ^ (8 * T-Elt.W)) × (s.now.n < 2 ^ 63) }
     requires ready { (i : ℕ) → i < s.now.n → M-Make.ready m.now i (specs.key-at s.now i) }
     requires slots { specs.Slots (map T-Elt.bits_of h.old) (specs.src-dig DESC base sh d s.now) s.now.n (2 ^ d) 0 }
     ensures table { length h.new ≡ 2 ^ d }
     ensures dealt {
-        (o : U) → specs.Slotted o (specs.src-dig DESC base sh d s.now) s.now.n (λ i. M-Make.made m.now i (specs.key-at s.now i)) dst.new s.now.n
+        (e : _) → result ≡ Ok e
+          → (o : U) → specs.Slotted o (specs.src-dig DESC base sh d s.now) s.now.n (λ i. M-Make.made m.now i (specs.key-at s.now i)) dst.new s.now.n
+    }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (x : _) → T-Drop.drop-total_if call x) × ((call : _) (x : _) → T-Clone.clone-total_if call x)
+          × ((call : _) (v : _) → T-Elt.wrap-total_if call v) × ((call : _) (x : _) → T-Elt.bits-total_if call x)
+          × ((call : _) (x : _) → T-Elt.i-total_if call x) × ((call : _) (p : _) (at : _) → T-Elt.load-total_if call p at)
+          × ((call : _) (x : _) (p : _) (at : _) → T-Elt.store-total_if call x p at)
+          × ((call : _) (p : _) (w nb base : ℕ) (out : _) → T-Elt.res_unpack_add-total_if call p w nb base out)
+          × ((call : _) (x : _) → U-Drop.drop-total_if call x) × ((call : _) (g : _) (i x : ℕ) → M-Make.make-total_if call g i x)
     }
 {
+    if ch > 1 {
+        return pass_chunks::<U, M, DESC>(threads, s, ch, base, sh, d, m, dst);
+    }
     deal_src::<T, U, M, DESC>(s, 0, s.grid().nblk(), base, sh, d, h, m, dst);
+    Ok(())
 }
 
 /// `pass_buf` of the words and the rows beside them, `ix`, at once.
