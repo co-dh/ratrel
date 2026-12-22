@@ -1,0 +1,160 @@
+//! Runs `join::join1` against the definition read row by row: the rows of R (the first `n`) that meet a row of S, with the row
+//! of S each meets; None where two rows of S are the same; the error where `n` passes the rows.
+
+#![dialect(Rust)]
+
+use relk::asc::{Col, Key};
+use relk::blocks::Blocks;
+use relk::join::{self, JoinErr};
+use relk::sink::{Enc, Sink};
+
+/// A key column as the definition reads it: `on` marks the nulls, none where empty.
+struct Plain {
+    ws: Vec<u64>,
+    on: Vec<u8>,
+    e: Enc,
+}
+
+fn encode(ws: &[u64], on: &[u8]) -> Enc {
+    let Ok(s) = Sink::new(ws.len()) else { panic!("no sink") };
+    let Ok(e) = s.answer_nul(&Blocks::<u64>::dense(ws), on) else { panic!("no column") };
+    e
+}
+
+fn nul(on: &[u8], i: usize) -> bool {
+    i / 8 < on.len() && on[i / 8] >> (i % 8) & 1 != 0
+}
+
+/// Column of `n` words `f`, null where `z`.
+fn plain(n: usize, f: impl Fn(usize) -> u64, z: impl Fn(usize) -> bool) -> Plain {
+    let mut ws = Vec::with_capacity(n);
+    let mut on = vec![0u8; (n + 7) / 8];
+    let mut any = false;
+    for i in 0..n {
+        ws.push(f(i));
+        if z(i) {
+            on[i / 8] |= 1u8 << (i % 8);
+            any = true;
+        }
+    }
+    if !any {
+        on = Vec::new();
+    }
+    let e = encode(&ws, &on);
+    Plain { ws, on, e }
+}
+
+fn col(x: &Plain) -> Col {
+    let k = Key::new(x.e.coc(), (8, false, true));
+    if x.on.is_empty() { Col::Atom(k) } else { Col::Nul(k, x.on.clone()) }
+}
+
+fn same(a: &Enc, b: &Enc) -> bool {
+    a.n == b.n && a.step == b.step && a.base == b.base && a.maxv == b.maxv && a.off == b.off && a.bsum == b.bsum && a.width == b.width
+        && a.pack == b.pack
+}
+
+/// Rows `i` and `j` hold the same key: nulls are one value. `strict` is the wrong rule, a null meeting nothing.
+fn equal(xs: &[Plain], i: usize, j: usize, strict: bool) -> bool {
+    for x in xs {
+        let (a, b) = (nul(&x.on, i), nul(&x.on, j));
+        if a != b || (strict && a) || (!a && x.ws[i] != x.ws[j]) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The answer by the definition: `None` where two rows of S are the same, else the rows of R and of S that meet.
+fn want(xs: &[Plain], nn: usize, n: usize, strict: bool) -> Option<(Vec<u64>, Vec<u64>)> {
+    for j in n..nn {
+        for k in n..j {
+            if equal(xs, k, j, strict) {
+                return None;
+            }
+        }
+    }
+    let (mut ir, mut is) = (Vec::new(), Vec::new());
+    for i in 0..n {
+        for j in n..nn {
+            if equal(xs, i, j, strict) {
+                ir.push(i as u64);
+                is.push((j - n) as u64);
+                break;
+            }
+        }
+    }
+    Some((ir, is))
+}
+
+/// `join1` on `xs` against `want`; answers the rows met, `None` where S repeats.
+fn check(runs: &mut usize, what: &str, xs: &[Plain], n: usize) -> Option<usize> {
+    let nn = xs[0].ws.len();
+    let want = want(xs, nn, n, false);
+    let mut ks = Vec::new();
+    for x in xs {
+        ks.push(col(x));
+    }
+    for t in [1u32, 3, 8] {
+        let Ok(got) = join::join1(t, &ks, nn, n) else { panic!("join1 {what}: an error, n {n} of {nn}") };
+        match (&got, &want) {
+            (None, None) => {}
+            (Some((m, r, s)), Some((ir, is))) => {
+                assert!(*m == ir.len(), "join1 {what}: {m} rows of {}, n {n} of {nn}, {t} threads", ir.len());
+                assert!(same(r, &encode(ir, &[])), "join1 {what}: the rows of R, n {n} of {nn}, {t} threads");
+                assert!(same(s, &encode(is, &[])), "join1 {what}: the rows of S, n {n} of {nn}, {t} threads");
+            }
+            _ => panic!("join1 {what}: repeated and met differ, n {n} of {nn}"),
+        }
+        *runs += 1;
+    }
+    match want {
+        Some((ir, _)) => Some(ir.len()),
+        None => None,
+    }
+}
+
+fn main() {
+    let mut runs = 0;
+    for n in [0usize, 1, 2, 1023, 1024, 1025, 5000] {
+        for s in [1usize, 5, 1500] {
+            let (nn, no) = (n + s, |_: usize| false);
+            // no row of R meets one
+            let x = plain(nn, |i| if i < n { (i % 9) as u64 * 2 + 1 } else { (i - n) as u64 * 2 }, no);
+            assert!(check(&mut runs, "no match", &[x], n) == Some(0));
+            // every row of R meets one, many the same: iR is the positions
+            let x = plain(nn, |i| if i < n { (i % s) as u64 } else { (i - n) as u64 }, no);
+            assert!(check(&mut runs, "repeated on the left", &[x], n) == Some(n));
+            // some meet: repeats on the left, a gap
+            let x = plain(nn, |i| if i < n { (i % (s + 2)) as u64 } else { (i - n) as u64 }, no);
+            check(&mut runs, "repeated on the left, some met", &[x], n);
+            // two key columns, met only where both agree
+            let a = plain(nn, |i| if i < n { (i % 4) as u64 } else { ((i - n) % 3) as u64 }, no);
+            let b = plain(nn, |i| if i < n { (i % 700) as u64 } else { ((i - n) / 3) as u64 }, no);
+            check(&mut runs, "two columns", &[a, b], n);
+            if s > 1 {
+                let x = plain(nn, |i| (i % 3) as u64, no);
+                if s > 3 {
+                    assert!(check(&mut runs, "repeated on the right", &[x], n) == None);
+                }
+                // one null in S meets every null of R; its word differs from theirs, which must not show
+                let x = plain(nn, |i| if i < n { (i % s) as u64 } else { (i - n) as u64 }, |i| if i < n { i % 7 == 0 } else { i == n + 2 % s });
+                check(&mut runs, "one null in S", core::slice::from_ref(&x), n);
+                if n > 0 {
+                    let xs = [x];
+                    let (Some((a, _)), Some((b, _))) = (want(&xs, nn, n, false), want(&xs, nn, n, true)) else { panic!("nulls: no rows") };
+                    assert!(a.len() != b.len(), "nulls: the rule where a null meets nothing is not told apart");
+                }
+                // two nulls in S are a repeat, whatever their words
+                let x = plain(nn, |i| i as u64, |i| i == n || i == n + 1);
+                assert!(check(&mut runs, "two nulls in S", &[x], n) == None);
+            }
+        }
+        // more rows of R than rows
+        let x = plain(n, |i| i as u64, |_| false);
+        let got = join::join1(1, &[col(&x)], n, n + 1);
+        assert!(matches!(got, Err(JoinErr::Past(a, b)) if a == n + 1 && b == n), "join1 past: n {n}");
+        runs += 1;
+    }
+    println!("join1: {runs} runs agree");
+}
