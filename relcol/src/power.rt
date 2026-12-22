@@ -1,0 +1,197 @@
+//! The best members of each list: those that no member of the list beats.
+use crate::col::Col;
+use crate::folds::before;
+use crate::nodes::keep;
+use crate::nums::{Reader, Stored};
+use crate::runs::{nested, Runs};
+use rel::Tm;
+use relk::pool::{worth, COST_ARITH};
+use std::thread;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use Bool, false };
+ghost { from std.List use List };
+ghost { from std.Path use ◌≡◌ };
+
+/// Whether `a` is at least `b`, or without `up` at most `b`.
+#[inline(always)]
+fn beats(up: bool, a: i64, b: i64) -> bool
+    ensures { result ≡ specs.beats up a b }
+{
+    if up { a >= b } else { a <= b }
+}
+
+/// The number of the rows `lo` to `hi` that beats them all.
+fn top1(up: bool, xs: &mut Reader, lo: usize, hi: usize) -> i64
+    requires { (lo < hi) × (hi ≤ length (specs.elements xs.old.xs)) }
+    ensures { specs.Top up (specs.elements xs.old.xs) lo hi result × (xs.new.xs ≡ xs.old.xs) }
+{
+    let mut t = xs.at(lo);
+    let mut i = lo;
+    while i < hi {
+        let x = xs.rest(i);
+        let n = x.len().min(hi - i);
+        let mut j = 0;
+        while j < n {
+            if beats(up, x[j], t) {
+                t = x[j];
+            }
+            j += 1;
+        }
+        i += n;
+    }
+    t
+}
+
+/// Which of the rows from `lo` on beat `t`.
+fn against1(up: bool, xs: &mut Reader, t: i64, lo: usize, out: &mut [bool])
+    requires { lo + length out.old ≤ length (specs.elements xs.old.xs) }
+    ensures { specs.Against up (specs.elements xs.old.xs) t lo out.new × (length out.new ≡ length out.old) × (xs.new.xs ≡ xs.old.xs) }
+{
+    let mut i = 0;
+    while i < out.len() {
+        let x = xs.rest(lo + i);
+        let n = x.len().min(out.len() - i);
+        let mut j = 0;
+        while j < n {
+            out[i + j] = beats(up, x[j], t);
+            j += 1;
+        }
+        i += n;
+    }
+}
+
+/// `top1` on as many as `parts` threads.
+fn top(up: bool, xs: &Stored, lo: usize, hi: usize, parts: u32) -> i64
+    requires { (lo < hi) × (hi ≤ length xs.now) }
+    ensures { specs.Top up xs.now lo hi result }
+    total_if { 2 < this-call.lock_limit }
+{
+    if parts < 2 || hi - lo < 2 {
+        return top1(up, &mut Reader::on(xs, lo), lo, hi);
+    }
+    let mid = lo + 1 + (hi - lo - 1) / parts as usize;
+    if mid >= hi {
+        return top1(up, &mut Reader::on(xs, lo), lo, hi);
+    }
+    let rest = parts - 1;
+    let (a, b) = thread::join(
+        move ||
+            requires { (lo < mid) × (mid ≤ length xs.now) }
+            ensures { specs.Top up xs.now lo mid result }
+        { top1(up, &mut Reader::on(xs, lo), lo, mid) },
+        move ||
+            requires { (mid < hi) × (hi ≤ length xs.now) }
+            ensures { specs.Top up xs.now mid hi result }
+            total_if { 2 < this-call.lock_limit }
+        { top(up, xs, mid, hi, rest) },
+    );
+    if beats(up, a, b) { a } else { b }
+}
+
+/// `against1` on as many as `parts` threads.
+fn against(up: bool, xs: &Stored, t: i64, lo: usize, out: &mut [bool], parts: u32)
+    requires { (lo + length out.old ≤ length xs.now) × (length xs.now < 18446744073709551616) }
+    ensures { specs.Against up xs.now t lo out.new × (length out.new ≡ length out.old) }
+    total_if { 2 < this-call.lock_limit }
+{
+    if parts < 2 {
+        return against1(up, &mut Reader::on(xs, lo), t, lo, out);
+    }
+    let q = out.len() / parts as usize;
+    let mid = lo + q;
+    let rest = parts - 1;
+    let (front, back) = out.split_at_mut(q);
+    thread::join(
+        move ||
+            requires { lo + length front.old ≤ length xs.now }
+            ensures { specs.Against up xs.now t lo front.new × (length front.new ≡ length front.old) }
+        { against1(up, &mut Reader::on(xs, lo), t, lo, front) },
+        move ||
+            requires { (mid + length back.old ≤ length xs.now) × (length xs.now < 18446744073709551616) }
+            ensures { specs.Against up xs.now t mid back.new × (length back.new ≡ length back.old) }
+            total_if { 2 < this-call.lock_limit }
+        { against(up, xs, t, mid, back, rest) },
+    );
+}
+
+/// Which members of the runs `r` to `s` beat all of their run: a member as `us` has it, the run as `vs` has it.
+fn led1(up: bool, ends: &[usize], us: &Stored, vs: &Stored, r: usize, s: usize, out: &mut [bool])
+    requires { specs.Leading ends.now us.now vs.now r s (length out.old) }
+    ensures { specs.Led up us.now vs.now ends.now r s out.new × (length out.new ≡ length out.old) }
+{
+    let from = ends[r];
+    let mut x = Reader::on(vs, from);
+    let mut y = Reader::on(us, from);
+    let mut i = r;
+    while i < s {
+        let (lo, hi) = (ends[i], ends[i + 1]);
+        if lo < hi {
+            let t = top1(up, &mut x, lo, hi);
+            against1(up, &mut y, t, lo, &mut out[lo - from..hi - from]);
+        }
+        i += 1;
+    }
+}
+
+/// `led1` on as many as `parts` threads, also where one run has most of the rows.
+fn led(up: bool, ends: &[usize], us: &Stored, vs: &Stored, r: usize, s: usize, out: &mut [bool], parts: u32)
+    requires { specs.Leading ends.now us.now vs.now r s (length out.old) }
+    ensures { specs.Led up us.now vs.now ends.now r s out.new × (length out.new ≡ length out.old) }
+    total_if { 2 < this-call.lock_limit }
+{
+    if r == s || !worth(parts, out.len(), COST_ARITH, 8) {
+        return led1(up, ends, us, vs, r, s, out);
+    }
+    let from = ends[r];
+    let share = out.len() / parts as usize;
+    // A run of more than one share goes to all the threads.
+    if ends[r + 1] - from > share {
+        let hi = ends[r + 1];
+        let t = top(up, vs, from, hi, parts);
+        let (front, back) = out.split_at_mut(hi - from);
+        against(up, us, t, from, front, parts);
+        return led(up, ends, us, vs, r + 1, s, back, parts);
+    }
+    let mid = r + before(ends, r + 1, s - r - 1, from + share + 1).max(1);
+    let (front, back) = out.split_at_mut(ends[mid] - from);
+    let rest = parts - 1;
+    thread::join(
+        move ||
+            requires { specs.Leading ends.now us.now vs.now r mid (length front.old) }
+            ensures { specs.Led up us.now vs.now ends.now r mid front.new × (length front.new ≡ length front.old) }
+        { led1(up, ends, us, vs, r, mid, front) },
+        move ||
+            requires { specs.Leading ends.now us.now vs.now mid s (length back.old) }
+            ensures { specs.Led up us.now vs.now ends.now mid s back.new × (length back.new ≡ length back.old) }
+            total_if { 2 < this-call.lock_limit }
+        { led(up, ends, us, vs, mid, s, back, rest) },
+    );
+}
+
+/// The members of each list that `q` relates to every other member of it, for the orders of numbers.
+pub fn est(q: &Tm, xs: &Col, threads: u32) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now }
+    ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (raw.run (raw.est q.now)) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let up = match q {
+        Tm::Geq => true,
+        // Members that are the same don't have to be less.
+        Tm::Lt => false,
+        _ => return None,
+    };
+    if let Col::List(ends, c) = xs {
+        if let Col::Long(ks) = &**c {
+            let ks = ks.stored(threads);
+            let at = ends.whole();
+            let mut mask = vec![false; ks.len()];
+            led(up, &at, &ks, &ks, 0, at.len() - 1, &mut mask, threads);
+            let (inner, ys) = keep(&mask, c, threads);
+            return Some((nested(ends, &inner), ys));
+        }
+    }
+    None
+}
