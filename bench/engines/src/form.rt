@@ -1,0 +1,217 @@
+//! The columns of this tree's engine, plain and in rel's column files (relk::own).
+//! engine_run DATA plain writes DATA/plain from rel's files. engine_run hash FILE.. prints the hash of an answer of rel, whose
+//! files are its columns or one CSV, as the runs print it.
+use crate::{fail, hash, put_words, say, words, Source};
+use rel::Tm;
+use relcol::col::Col;
+use relcol::nums::{Nums, Stored};
+use relcol::reads::{reads, Need};
+use relk::blocks::Blocks;
+use relk::own;
+use relk::sink::{Enc, Sink};
+use std::sync::Arc;
+use std::time::Instant;
+
+pub fn other(args: &Vec<String>) -> bool {
+    if args.len() == 3 && args[2] == "plain" {
+        for f in &["tick/time", "tick/sym", "tick/price", "tick/size", "ref/sym", "ref/sector"] {
+            let xs = encoded(format!("{}/{}", args[1], f).as_str(), 1, &mut 0);
+            put_words(format!("{}/plain/{}", args[1], f).as_str(), &xs.whole());
+        }
+        return true;
+    }
+    if args.len() > 2 && args[1] == "hash" {
+        let mut all = Vec::new();
+        for path in &args[2..] {
+            if path.ends_with(".csv") {
+                csv(path.as_str(), &mut all);
+            } else {
+                all.push(encoded(path.as_str(), 1, &mut 0).whole().to_vec());
+            }
+        }
+        let rows = all[0].len();
+        // rel's files leave out the keys, which are the row numbers. An answer of one row for the unit has none.
+        if !args[2].ends_with(".chk.csv") {
+            let mut keys = Vec::with_capacity(rows);
+            for i in 0..rows {
+                keys.push(i as i64);
+            }
+            all.insert(0, keys);
+        }
+        println!("{}\t{}", rows, hash(&all));
+        return true;
+    }
+    false
+}
+
+/// The columns of a CSV of integers with a header.
+fn csv(path: &str, out: &mut Vec<Vec<i64>>) {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => say(path, e),
+    };
+    let first = out.len();
+    let mut lines = text.lines();
+    for _ in lines.next().unwrap_or("").split(',') {
+        out.push(Vec::new());
+    }
+    for line in lines {
+        let mut at = first;
+        for field in line.split(',') {
+            match field.parse::<i64>() {
+                Ok(n) if at < out.len() => out[at].push(n),
+                _ => fail(format!("{}: {} is no row of it", path, line)),
+            }
+            at += 1;
+        }
+        if at != out.len() {
+            fail(format!("{}: {} is no row of it", path, line));
+        }
+    }
+}
+
+/// A column file, checked. The time of the data pass, `check_ends`, goes to `check`, in microseconds.
+fn encoded(path: &str, threads: u32, check: &mut u128) -> Nums {
+    let m = match own::read_long(path) {
+        Ok(m) => m,
+        Err(e) => fail(format!("{}: {:?}", path, e)),
+    };
+    let start = Instant::now();
+    let c = match own::check_long(threads, m, path) {
+        Ok(c) => c,
+        Err(e) => fail(format!("{}: {:?}", path, e)),
+    };
+    *check += start.elapsed().as_micros();
+    Nums::Stored(Stored::For(Arc::new(c)))
+}
+
+/// Each table with the columns that the program reads. Of the others nothing is read, and the row numbers stand for them.
+pub fn tables(
+    t: &Tm, sources: &Vec<Source>, data: &str, is_coc: bool, threads: u32, check: &mut u128,
+) -> Vec<(Tm, Col)> {
+    let needs = reads(t);
+    let whole = Need::Whole;
+    let mut out = Vec::new();
+    for s in sources {
+        let mut need = &whole;
+        for (v, n) in &needs {
+            if Arc::ptr_eq(v, &s.at) {
+                need = match n {
+                    Need::Both(_, q) => &**q,
+                    _ => n,
+                };
+            }
+        }
+        let keys = Col::Long(Nums::Stored(Stored::Pos(s.rows)));
+        let c = attach(data, &s.files, need, is_coc, s.rows, threads, check);
+        out.push((Tm::Tab(s.at.clone()), Col::Pair(Box::new(keys), Box::new(c))));
+    }
+    out
+}
+
+/// The table of `t`, whose tables are `held`.
+pub fn table(t: &Tm, held: &Vec<(Tm, Col)>) -> Option<Col> {
+    let mut known = Vec::new();
+    for (s, c) in held {
+        known.push((s, relcol::col::copy(c)));
+    }
+    relcol::leaves::leaves(t, &mut known);
+    relcol::evaluate::table(t, &known)
+}
+
+fn attach(data: &str, files: &[&str], n: &Need, is_coc: bool, rows: usize, threads: u32, check: &mut u128) -> Col {
+    let last = files.len() - 1;
+    if last > 0 {
+        let (p, q) = match n {
+            Need::Both(p, q) => (&**p, &**q),
+            _ => (n, n),
+        };
+        let a = attach(data, &files[..last], p, is_coc, rows, threads, check);
+        return Col::Pair(Box::new(a), Box::new(attach(data, &files[last..], q, is_coc, rows, threads, check)));
+    }
+    Col::Long(match n {
+        Need::Whole if is_coc => encoded(format!("{}/{}", data, files[0]).as_str(), threads, check),
+        Need::Whole => Nums::of(words(format!("{}/plain/{}", data, files[0]).as_str())),
+        _ => Nums::Stored(Stored::Pos(rows)),
+    })
+}
+
+/// The answer with every column stored.
+pub fn made(c: Col) -> Col {
+    match c {
+        Col::Long(xs) => Col::Long(Nums::Stored(xs.stored())),
+        Col::Pair(a, b) => Col::Pair(Box::new(made(*a)), Box::new(made(*b))),
+        Col::List(ends, c) => Col::List(ends, Box::new(made(*c))),
+        c => c,
+    }
+}
+
+fn packed(xs: &Stored) -> Enc {
+    let b: Blocks<i64> = xs.blocks();
+    match Sink::new(b.g.n) {
+        Ok(s) => match s.answer::<i64, Blocks<i64>>(&b) {
+            Ok(c) => c,
+            Err(_) => fail(String::from("the column has no compressed form")),
+        },
+        Err(_) => fail(String::from("the column is too long")),
+    }
+}
+
+fn put_encoded(path: &str, c: &Enc) {
+    if let Err(e) = own::write_long(path, c) {
+        fail(format!("{}: {:?}", path, e));
+    }
+}
+
+fn put_nums(xs: &Nums, out: &str, is_coc: bool, files: &mut usize) {
+    let path = format!("{}/{}", out, *files);
+    *files += 1;
+    if !is_coc {
+        put_words(path.as_str(), &xs.whole());
+        return;
+    }
+    match xs.stored() {
+        Stored::For(c) => put_encoded(path.as_str(), &c),
+        xs => put_encoded(path.as_str(), &packed(&xs)),
+    }
+}
+
+pub fn put(c: &Col, out: &str, is_coc: bool, files: &mut usize) {
+    match c {
+        Col::One(_) => {}
+        Col::Long(xs) => put_nums(xs, out, is_coc, files),
+        Col::Pair(a, b) => {
+            put(a, out, is_coc, files);
+            put(b, out, is_coc, files);
+        }
+        Col::List(ends, c) => {
+            put_nums(&Nums::of(places(&ends.whole())), out, is_coc, files);
+            put(c, out, is_coc, files);
+        }
+        Col::Mixed(_, _, _, _) => fail(String::from("a mixed answer has no file here")),
+    }
+}
+
+fn places(ends: &[usize]) -> Vec<i64> {
+    let mut xs = Vec::with_capacity(ends.len());
+    for e in ends {
+        xs.push(*e as i64);
+    }
+    xs
+}
+
+pub fn numbers(c: Col, out: &mut Vec<Vec<i64>>) {
+    match c {
+        Col::One(_) => {}
+        Col::Long(xs) => out.push(xs.whole().to_vec()),
+        Col::Pair(a, b) => {
+            numbers(*a, out);
+            numbers(*b, out);
+        }
+        Col::List(ends, c) => {
+            out.push(places(&ends.whole()));
+            numbers(*c, out);
+        }
+        Col::Mixed(_, _, _, _) => fail(String::from("a mixed answer has no hash here")),
+    }
+}

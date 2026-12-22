@@ -1,0 +1,179 @@
+//! Runs `scan::kscan` on the crate's cases (scan_demo THREADS cases) or on the tick table (scan_demo THREADS DIR REPS
+//! [NAME]). The lines of `cases` are the same at each number of threads, and the same as the crate's.
+
+#![dialect(Rust)]
+
+mod cases;
+
+use relk::blocks::{Blocks, Src};
+use relk::coc::Coc;
+use relk::own::{self, Mapped};
+use relk::scan::{kscan, Answer, ScanErr};
+use relk::sink::{Enc, Sink, SinkErr};
+use std::hint::black_box;
+use std::time::Instant;
+
+pub enum Column {
+    Made(Enc),
+    Read(Mapped),
+}
+
+fn coc(c: &Column) -> Coc {
+    match c {
+        Column::Made(e) => e.coc(),
+        Column::Read(m) => match m.coc() {
+            Ok(c) => c,
+            Err(_) => panic!("no column"),
+        },
+    }
+}
+
+fn threads() -> u32 {
+    std::env::args().nth(1).unwrap().parse().unwrap()
+}
+
+macro_rules! narrow { ($v:ident, $nul:ident, $t:ty) => {{
+    let mut o: Vec<$t> = Vec::with_capacity($v.len());
+    for x in $v {
+        o.push(*x as $t);
+    }
+    Sink::new(o.len()).ok().unwrap().answer_nul(&Blocks::<$t>::dense(&o), $nul)
+}}; }
+
+pub fn enc(v: &[u64], w: usize, nul: &[u8]) -> Column {
+    let e = match w {
+        1 => narrow!(v, nul, u8),
+        2 => narrow!(v, nul, i16),
+        4 => narrow!(v, nul, i32),
+        _ => narrow!(v, nul, i64),
+    };
+    Column::Made(e.ok().unwrap())
+}
+
+pub fn load(path: &str) -> (Column, u8) {
+    let t = own::head_at(path).unwrap().0.unwrap();
+    (Column::Read(own::map_at(path, t, false).unwrap()), t)
+}
+
+pub fn words(c: &Column) -> Vec<u64> {
+    let c = coc(c);
+    let mut o = Vec::with_capacity(c.meta.n);
+    let mut x = [0i64; 1024];
+    for b in 0..c.meta.nblk {
+        let nb = (c.meta.n - b * 1024).min(1024);
+        c.decode_blk(b, nb, &mut x);
+        for j in 0..nb {
+            o.push(x[j] as u64);
+        }
+    }
+    o
+}
+
+fn why(e: ScanErr, stream: bool) -> String {
+    match e {
+        ScanErr::Fails => String::from(
+            "kscan: the op is rdiv or rmod, or a chain step fails at some word (div, mod, or rdiv/rmod by 0)",
+        ),
+        ScanErr::Op(o) => format!("op {o}"),
+        ScanErr::Raw(n) => format!("kscan: a column holds 0 raw elements, not {n}"),
+        ScanErr::Rows(n) => {
+            if stream {
+                format!("kscan: the sources do not hold n = {n} rows in all")
+            } else {
+                format!("kscan: a source holds a row count other than n = {n}")
+            }
+        }
+        ScanErr::Null(k) => format!("kscan: row {k} is null, and a null names no row"),
+        ScanErr::Cols(_) => String::from("kscan: es is empty; its first column is the seed"),
+        ScanErr::Zero(m) => String::from(m),
+        ScanErr::Width(_) => String::from("kscan: the answer type has no fixed width"),
+        ScanErr::Sink(SinkErr::Row(h)) => {
+            format!("kscan: row {} holds the word 2^63, which a nullable column reads as null", h.row)
+        }
+        ScanErr::Sink(_) => String::from("sink"),
+    }
+}
+
+fn hash(r: &Result<(Answer, Option<u64>), ScanErr>, stream: bool) -> u64 {
+    match r {
+        Ok((a, last)) => {
+            let c = match a {
+                Answer::Written(e) => e.coc(),
+                Answer::Shared(s) => s.coc(),
+            };
+            let m = c.meta;
+            cases::column_hash(m.n, m.nblk, m.step, m.base, m.maxv, m.off, m.bsum, m.width, c.pack, *last)
+        }
+        Err(e) => cases::text_hash(&why(*e, stream)),
+    }
+}
+
+fn sources<'a>(es: &[&'a Column]) -> Vec<(usize, Src<'a, u64>)> {
+    let mut o = Vec::new();
+    for e in es {
+        let c = coc(*e);
+        o.push((c.meta.n, Src::For(c)));
+    }
+    o
+}
+
+pub fn digest(
+    op: u8,
+    rev: bool,
+    s: u8,
+    t: u8,
+    n: usize,
+    g: Option<&Column>,
+    es: &[&Column],
+    pre: &[(u8, u64)],
+    post: &[(u8, u64)],
+    ends: bool,
+    no_min: bool,
+) -> u64 {
+    let g = match g {
+        Some(g) => Some(Src::For(coc(g))),
+        None => None,
+    };
+    hash(&kscan(op, rev, s, t, n, g, &sources(es), pre, post, ends, no_min, threads()), es.len() > 1 && op == 18)
+}
+
+/// The least time of `reps` runs in us, and the digest of the answer.
+pub fn time(
+    reps: usize,
+    op: u8,
+    rev: bool,
+    s: u8,
+    t: u8,
+    n: usize,
+    g: Option<&Column>,
+    es: &[&Column],
+    pre: &[(u8, u64)],
+    post: &[(u8, u64)],
+    ends: bool,
+    no_min: bool,
+) -> (u64, u64) {
+    let g = match g {
+        Some(g) => Some(Src::For(coc(g))),
+        None => None,
+    };
+    let (es, k) = (sources(es), threads());
+    let (mut least, mut h) = (u64::MAX, 0);
+    for i in 0..reps {
+        let at = Instant::now();
+        let r = black_box(kscan(op, rev, s, t, n, g, &es, pre, post, ends, no_min, k));
+        least = least.min(at.elapsed().as_nanos() as u64 / 1000);
+        if i == 0 {
+            h = hash(&r, false);
+        }
+    }
+    (least, h)
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    if a[2] == "cases" {
+        cases::all();
+    } else {
+        cases::timed(&a[2], a[3].parse().unwrap(), a.get(4));
+    }
+}

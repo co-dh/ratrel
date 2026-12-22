@@ -1,0 +1,469 @@
+//! Some of the rows of a column, a bit for each, and the comparisons that choose them.
+use crate::calc::repeated;
+use crate::nums::{Nums, Stored};
+use relk::bitblk::live;
+use relk::blocks::Blocks;
+use relk::codec::{blk_cmp, mask_blk, mask_fill};
+use relk::cocops::{GE, LT};
+use relk::BLK;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from Rattle.relk.specs use Masked, ceil };
+ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
+ghost { from native.Bits use test_bit };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use Bool, false, true, ◌&&◌ };
+ghost { from std.List use List, map };
+ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.Path use ◌≡◌ };
+
+/// The rows of `n` whose bit is set: bit `i % 64` of word `i / 64`. Where all are picked, `words` may be empty.
+#[derive(Drop)]
+pub struct Picks {
+    pub n: usize,
+    pub words: Vec<u64>,
+    pub count: usize,
+    ghost counted: { count ≡ length (specs.picks (specs.on n count words) 0 n) },
+    ghost worded: { specs.Worded n count words },
+}
+
+impl Picks {
+    pub fn all(n: usize) -> Picks
+        ensures { (result.n ≡ n) × (result.count ≡ n) }
+    {
+        Picks { n, words: Vec::new(), count: n }
+    }
+
+    pub fn of(n: usize, words: Vec<u64>) -> Picks
+        requires { (length words ≡ ceil n 6) × specs.Clear n words }
+        ensures { (result.n ≡ n) × ((i : ℕ) → i < n → specs.pick result i ≡ specs.bit words i) }
+    {
+        let mut count = 0;
+        let mut j = 0;
+        while j < words.len() {
+            count += words[j].count_ones() as usize;
+            j += 1;
+        }
+        Picks { n, words, count }
+    }
+
+    pub fn full(&self) -> bool
+        ensures { result ≡ specs.full self.now }
+    {
+        self.count == self.n
+    }
+
+    /// Word `j`, which exists where a row does.
+    #[inline(always)]
+    fn word(&self, j: usize) -> u64
+        requires { 64 * j < self.now.n }
+        ensures { (i : ℕ) → i < 64 → test_bit result i ≡ specs.live self.now (64 * j + i) }
+    {
+        if self.full() { live(self.n, j) } else { self.words[j] }
+    }
+
+    pub fn has(&self, i: usize) -> bool
+        requires { i < self.now.n }
+        ensures { result ≡ specs.pick self.now i }
+    {
+        self.full() || self.words[i / 64] >> (i % 64) & 1 == 1
+    }
+
+    pub fn same(&self, b: &Picks) -> bool
+        ensures { result ≡ true → (self.now.n ≡ b.now.n) × (self.now.count ≡ b.now.count) × ((i : ℕ) → specs.pick self.now i ≡ specs.pick b.now i) }
+    {
+        self.n == b.n && self.count == b.count && (self.full() || self.words.as_slice() == b.words.as_slice())
+    }
+}
+
+/// The numbers of the rows that are picked.
+pub fn places_of(p: &Picks) -> Vec<usize>
+    ensures { result ≡ specs.places p.now }
+{
+    let mut out = Vec::with_capacity(p.count);
+    let mut j = 0;
+    while j < p.n.div_ceil(64) {
+        let mut w = p.word(j);
+        while w != 0 {
+            let t = w.trailing_zeros();
+            out.push(j * 64 + t as usize);
+            w ^= 1 << t;
+        }
+        j += 1;
+    }
+    out
+}
+
+/// The rows of `xs` that are picked.
+pub fn packed(xs: &Blocks<i64>, p: &Picks) -> Vec<i64>
+    requires { p.now.n ≡ length (specs.elements xs.now) }
+    ensures { result ≡ map (specs.num (specs.elements xs.now)) (specs.places p.now) }
+{
+    let mut out: Vec<i64> = Vec::with_capacity(p.count);
+    let mut buf = [0i64; BLK];
+    let mut k = 0;
+    while k < p.n.div_ceil(BLK) {
+        let nb = (p.n - k * BLK).min(BLK);
+        let x = xs.range(k * BLK, nb, buf.as_mut_slice());
+        let mut j = 0;
+        while j < nb.div_ceil(64) {
+            let mut w = p.word(k * 16 + j);
+            while w != 0 {
+                let t = w.trailing_zeros();
+                out.push(x[j * 64 + t as usize]);
+                w ^= 1 << t;
+            }
+            j += 1;
+        }
+        k += 1;
+    }
+    out
+}
+
+/// The end of each row of `p`'s run, which has a place where `r` picks the row.
+pub fn ends_of(p: &Picks, r: &Picks) -> Vec<usize>
+    requires { specs.Among p.now r.now }
+    ensures { result ≡ specs.cuts (specs.stays p.now r.now) p.now.count }
+{
+    let mut out = Vec::with_capacity(p.count.saturating_add(1));
+    out.push(0);
+    let mut at = 0;
+    let mut j = 0;
+    while j < p.n.div_ceil(64) {
+        let (mut w, s) = (p.word(j), r.word(j));
+        while w != 0 {
+            let t = w.trailing_zeros();
+            at += (s >> t & 1) as usize;
+            out.push(at);
+            w ^= 1 << t;
+        }
+        j += 1;
+    }
+    out
+}
+
+/// The rows with a true.
+pub fn marked(mask: &[bool]) -> Picks
+    ensures { (result.n ≡ length mask.now) × ((i : ℕ) → i < length mask.now → specs.pick result i ≡ get_or mask.now i false) }
+{
+    let mut words = vec![0u64; mask.len().div_ceil(64)];
+    let mut i = 0;
+    while i < mask.len() {
+        if mask[i] {
+            words[i / 64] |= 1 << (i % 64);
+        }
+        i += 1;
+    }
+    Picks::of(mask.len(), words)
+}
+
+/// The rows of `r`, which are some of `p`'s, numbered as `p` picks them.
+pub fn narrowed(p: &Picks, r: &Arc<Picks>) -> Arc<Picks>
+    requires { specs.Among p.now r.now }
+    ensures { (result.n ≡ p.now.count) × ((i : ℕ) → i < p.now.count → specs.pick result i ≡ specs.stays p.now r.now i) }
+{
+    if p.full() {
+        return r.clone();
+    }
+    let r: &Picks = r;
+    let mut words = vec![0u64; p.count.div_ceil(64)];
+    let mut at = 0;
+    let mut j = 0;
+    while j < p.n.div_ceil(64) {
+        let (mut w, s) = (p.word(j), r.word(j));
+        while w != 0 {
+            let t = w.trailing_zeros();
+            words[at / 64] |= (s >> t & 1) << (at % 64);
+            at += 1;
+            w ^= 1 << t;
+        }
+        j += 1;
+    }
+    Arc::new(Picks::of(p.count, words))
+}
+
+/// The rows of `r`, which are numbered as `p` picks them, by their numbers under `p`.
+pub fn widened(p: &Arc<Picks>, r: &Arc<Picks>) -> Arc<Picks>
+    requires { r.now.n ≡ p.now.count }
+    ensures { specs.Among p.now result × ((i : ℕ) → i < p.now.count → specs.stays p.now result i ≡ specs.pick r.now i) }
+{
+    if p.full() {
+        return r.clone();
+    }
+    if r.full() {
+        return p.clone();
+    }
+    let (p, r): (&Picks, &Picks) = (p, r);
+    let mut words = vec![0u64; p.n.div_ceil(64)];
+    let mut at = 0;
+    let mut j = 0;
+    while j < p.n.div_ceil(64) {
+        let mut w = p.word(j);
+        while w != 0 {
+            let t = w.trailing_zeros();
+            words[j] |= (r.words[at / 64] >> (at % 64) & 1) << t;
+            at += 1;
+            w ^= 1 << t;
+        }
+        j += 1;
+    }
+    Arc::new(Picks::of(p.n, words))
+}
+
+/// Two numbers that block `b`'s rows lie between, where the metadata says so.
+fn ends(xs: &Stored, b: usize, nb: usize) -> Option<(i64, i64)>
+    requires { (0 < nb) × (nb ≤ 1024) × (1024 * b + nb ≤ length xs.now) }
+    ensures {
+        (lo hi : ℤ) → result ≡ Some (lo, hi) → (j : ℕ) → j < nb
+          → (lo ≤ℤ specs.num xs.now (1024 * b + j)) × (specs.num xs.now (1024 * b + j) ≤ℤ hi)
+    }
+{
+    match xs {
+        Stored::For(c) => if !c.u && c.width[b] < 128 { Some((c.base[b], c.maxv[b])) } else { None },
+        Stored::Pos(n) if *n <= i64::MAX as usize => Some(((b * BLK) as i64, (b * BLK + nb - 1) as i64)),
+        _ => None,
+    }
+}
+
+/// The one number that every row is, where the metadata says so.
+pub fn constant(xs: &Stored) -> Option<i64>
+    ensures { (v : ℤ) → result ≡ Some v → (i : ℕ) → i < length xs.now → specs.num xs.now i ≡ v }
+{
+    let n = xs.len();
+    if n == 0 {
+        return None;
+    }
+    let (v, _) = ends(xs, 0, n.min(BLK))?;
+    let mut b = 0;
+    while b < n.div_ceil(BLK) {
+        let (lo, hi) = ends(xs, b, (n - b * BLK).min(BLK))?;
+        if lo != v || hi != v {
+            return None;
+        }
+        b += 1;
+    }
+    Some(v)
+}
+
+/// Bit `j` is `xs[j] < ys[j]`, or without `less` that it isn't.
+fn pairs(less: bool, xs: &[i64], ys: &[i64], out: &mut [u64])
+    requires { (length xs.now ≤ length ys.now) × (ceil (length xs.now) 6 ≤ length out.old) }
+    ensures { Masked (λ j. specs.than less (specs.num xs.now j) (specs.num ys.now j)) (length xs.now) out.old out.new }
+{
+    let mut k = 0;
+    while k < xs.len().div_ceil(64) {
+        let m = (xs.len() - k * 64).min(64);
+        let (p, q) = (&xs[k * 64..k * 64 + m], &ys[k * 64..k * 64 + m]);
+        let mut w = 0u64;
+        for j in 0..m {
+            w |= ((p[j] < q[j]) as u64) << j;
+        }
+        out[k] = if less { w } else { (w ^ !0) & live(xs.len(), k) };
+        k += 1;
+    }
+}
+
+/// What `compared` reads by: the two columns, a number that stands for the second, and room for a block of each.
+#[derive(Drop)]
+struct Reads<'a> {
+    a: &'a Stored,
+    v: Option<i64>,
+    b: &'a Stored,
+    x: Blocks<'a, i64>,
+    y: Blocks<'a, i64>,
+}
+
+/// Block `k`'s answers: by its ends, or else by its residuals, or else by its values. `r` holds `v`, where there is one.
+fn decided(less: bool, c: &Reads, k: usize, nb: usize, out: &mut [u64], l: &mut [i64], r: &mut [i64], scratch: &mut [u8])
+    requires reads { specs.Sides c.now.a.now c.now.b.now c.now.x c.now.y }
+    requires rows { (0 < nb) × (nb ≤ 1024) × (1024 * k + nb ≤ length c.now.a.now) × (length c.now.b.now ≡ length c.now.a.now) }
+    requires room { (ceil nb 6 ≤ length out.old) × (length l.old ≡ 1024) × (length r.old ≡ 1024) × (length scratch.old ≡ 8192) }
+    requires zeroed { (j : ℕ) → j < ceil nb 6 → get_or out.old j 0 ≡ 0 }
+    requires number { (v : ℤ) → c.now.v ≡ Some v → (j : ℕ) → j < 1024 → specs.num r.old j ≡ v }
+    ensures bits {
+        Masked (λ j. specs.than less (specs.num c.now.a.now (1024 * k + j)) (specs.against c.now.v c.now.b.now (1024 * k + j))) nb out.old out.new
+    }
+    ensures number { (v : ℤ) → c.now.v ≡ Some v → r.new ≡ r.old }
+{
+    let op = if less { LT } else { GE };
+    let other = match c.v {
+        Some(v) => Some((v, v)),
+        None => ends(c.b, k, nb),
+    };
+    if let (Some((al, ah)), Some((bl, bh))) = (ends(c.a, k, nb), other) {
+        let by = blk_cmp(op, al, ah, bl, bh);
+        if by == 0 {
+            return;
+        }
+        if by == 1 {
+            return mask_fill(out, nb);
+        }
+    }
+    if let (Stored::For(e), Some(v)) = (c.a, c.v) {
+        if !e.u && e.step == 1 && e.width[k] < 128 {
+            return mask_blk(&e.coc(), k, nb, op, v, out, scratch);
+        }
+    }
+    let x = c.x.range(k * BLK, nb, l);
+    if c.v.is_some() {
+        pairs(less, x, r, out)
+    } else {
+        pairs(less, x, c.y.range(k * BLK, nb, r), out)
+    }
+}
+
+/// No bit is set.
+fn none(ws: &[u64]) -> bool
+    ensures { result ≡ true → (j : ℕ) → j < length ws.now → get_or ws.now j 0 ≡ 0 }
+{
+    let mut j = 0;
+    while j < ws.len() {
+        if ws[j] != 0 {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+fn meet(out: &mut [u64], ws: &[u64])
+    requires { length ws.now ≡ length out.old }
+    ensures { (length out.new ≡ length out.old) × ((j : ℕ) → j < length out.old → get_or out.new j 0 ≡ bit_and (get_or out.old j 0) (get_or ws.now j 0)) }
+{
+    let mut j = 0;
+    while j < out.len() {
+        out[j] &= ws[j];
+        j += 1;
+    }
+}
+
+/// The rows of `among` where `a < b`, or without `less` where it isn't. `v`, where given, stands for each row of `b`.
+pub fn compared(less: bool, a: &Stored, v: Option<i64>, b: &Stored, among: &Picks) -> Picks
+    requires { (length a.now ≡ among.now.n) × (length b.now ≡ among.now.n) }
+    ensures {
+        (result.n ≡ among.now.n) × ((i : ℕ) → i < among.now.n
+          → specs.pick result i ≡ (specs.pick among.now i && specs.than less (specs.num a.now i) (specs.against v b.now i)))
+    }
+{
+    let n = among.n;
+    let mut words = vec![0u64; n.div_ceil(64)];
+    let (mut l, mut r, mut scratch) = ([0i64; BLK], [v.unwrap_or(0); BLK], [0u8; 8192]);
+    let c = Reads { a, v, b, x: a.blocks(), y: b.blocks() };
+    let mut k = 0;
+    while k < n.div_ceil(BLK) {
+        let nb = (n - k * BLK).min(BLK);
+        let (at, m) = (k * 16, nb.div_ceil(64));
+        if among.full() {
+            decided(less, &c, k, nb, &mut words[at..at + m], &mut l, &mut r, &mut scratch);
+        } else if !none(&among.words[at..at + m]) {
+            decided(less, &c, k, nb, &mut words[at..at + m], &mut l, &mut r, &mut scratch);
+            meet(&mut words[at..at + m], &among.words[at..at + m]);
+        }
+        k += 1;
+    }
+    Picks::of(n, words)
+}
+
+/// `compared`, with a number for a column that holds only one.
+fn among(less: bool, a: &Stored, b: &Stored, p: &Picks) -> Picks
+    requires { (length a.now ≡ p.now.n) × (length b.now ≡ p.now.n) }
+    ensures {
+        (result.n ≡ p.now.n) × ((i : ℕ) → i < p.now.n
+          → specs.pick result i ≡ (specs.pick p.now i && specs.than less (specs.num a.now i) (specs.num b.now i)))
+    }
+{
+    let v = constant(b);
+    if v.is_none() {
+        // v < x is that x < v + 1 isn't so.
+        if let Some(v) = constant(a) {
+            if v < i64::MAX {
+                return compared(!less, b, Some(v + 1), b, p);
+            }
+        }
+    }
+    compared(less, a, v, b, p)
+}
+
+/// The rows where `a < b`, or without `less` where it isn't: those there were, and those that stay.
+pub fn chosen(less: bool, a: &Nums, b: &Nums) -> (Arc<Picks>, Arc<Picks>)
+    requires { length b.now ≡ length a.now }
+    ensures { specs.Among result.0 result.1 × (result.0.count ≡ length a.now) }
+    ensures rows { (i : ℕ) → i < length a.now → specs.stays result.0 result.1 i ≡ specs.than less (specs.num a.now i) (specs.num b.now i) }
+{
+    match (a, b) {
+        (Nums::At { xs: c, p }, Nums::At { xs: d, p: q }) => {
+            if p.same(q) {
+                return (p.clone(), Arc::new(among(less, c, d, p)));
+            }
+        }
+        // One number stands beside every row of the whole column too, so no row has to be moved.
+        (Nums::At { xs: c, p }, Nums::Stored(d)) => {
+            if let Some(v) = constant(d) {
+                return (p.clone(), Arc::new(compared(less, c, Some(v), c, p)));
+            }
+        }
+        (Nums::Stored(d), Nums::At { xs: c, p }) => {
+            if let Some(v) = constant(d) {
+                if v < i64::MAX {
+                    return (p.clone(), Arc::new(compared(!less, c, Some(v + 1), c, p)));
+                }
+            }
+        }
+        _ => {}
+    }
+    let all = Picks::all(a.len());
+    let r = among(less, &a.stored(), &b.stored(), &all);
+    (Arc::new(all), Arc::new(r))
+}
+
+/// `r` of the rows that `p` picks, for a column with a row for each of `p`'s.
+pub fn taken(xs: &Nums, p: &Picks, r: &Arc<Picks>) -> Nums
+    requires { specs.Among p.now r.now × (length xs.now ≡ p.now.count) }
+    ensures { result ≡ map (specs.num xs.now) (specs.picks (specs.stays p.now r.now) 0 p.now.count) }
+{
+    match xs {
+        Nums::At { xs: c, p: q } => {
+            let r = if q.same(p) { r.clone() } else { widened(q, &narrowed(p, r)) };
+            Nums::At { xs: c.share(), p: r }
+        }
+        _ => thinned(&xs.stored(), p, r),
+    }
+}
+
+/// `taken` for a column that has all its rows. One number stays one number, whichever rows are taken.
+fn thinned(xs: &Stored, p: &Picks, r: &Arc<Picks>) -> Nums
+    requires { specs.Among p.now r.now × (length xs.now ≡ p.now.count) }
+    ensures { result ≡ map (specs.num xs.now) (specs.picks (specs.stays p.now r.now) 0 p.now.count) }
+{
+    if let Some(v) = constant(xs) {
+        if let Some(ys) = repeated(v, r.count) {
+            return ys;
+        }
+    }
+    Nums::At { xs: xs.share(), p: narrowed(p, r) }
+}
+
+/// The first row picked holds another number than the last word's first. It saves a copy, and claims nothing.
+pub fn apart(xs: &Stored, p: &Picks) -> bool
+    requires { length xs.now ≡ p.now.n }
+{
+    let mut first = None;
+    let mut j = 0;
+    while j < p.n.div_ceil(64) {
+        let w = p.word(j);
+        if w != 0 {
+            first = Some(xs.get(j * 64 + w.trailing_zeros() as usize));
+            break;
+        }
+        j += 1;
+    }
+    let mut j = p.n.div_ceil(64);
+    while j > 0 {
+        j -= 1;
+        let w = p.word(j);
+        if w != 0 {
+            return first != Some(xs.get(j * 64 + w.trailing_zeros() as usize));
+        }
+    }
+    false
+}

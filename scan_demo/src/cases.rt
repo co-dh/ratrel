@@ -1,0 +1,380 @@
+//! The cases of the crate's kscan tests, and more with nulls and with enough rows for threads: one line a case, a
+//! digest of the four answers. The Rust harness compiles this file too, so equal lines are equal columns, byte for byte.
+
+use super::{digest, enc, load, time, words, Column};
+
+const BLK: usize = 1024;
+const BOOLEAN: u8 = 0;
+const LONG: u8 = 6;
+const CAST: u8 = 51;
+const FTO: u8 = CAST + 13 * 13;
+const MIN: u64 = 1 << 63;
+
+pub fn mix(h: u64, v: u64) -> u64 {
+    (h ^ v).wrapping_mul(0x9e3779b97f4a7c15).rotate_left(23)
+}
+
+pub fn text_hash(s: &str) -> u64 {
+    let mut h = 1;
+    for b in s.as_bytes() {
+        h = mix(h, *b as u64);
+    }
+    h
+}
+
+/// Every part of an answer: its column over `nblk` blocks and the fold's last word.
+pub fn column_hash(
+    n: usize,
+    nblk: usize,
+    step: u64,
+    base: &[i64],
+    maxv: &[i64],
+    off: &[u64],
+    bsum: &[i64],
+    width: &[u8],
+    pack: &[u8],
+    last: Option<u64>,
+) -> u64 {
+    let mut h = mix(mix(mix(2, n as u64), nblk as u64), step);
+    for b in 0..nblk {
+        h = mix(mix(mix(mix(mix(h, base[b] as u64), maxv[b] as u64), off[b]), bsum[b] as u64), width[b] as u64);
+    }
+    for b in pack {
+        h = mix(h, *b as u64);
+    }
+    match last {
+        Some(v) => mix(mix(h, 1), v),
+        None => mix(h, 0),
+    }
+}
+
+fn list(n: usize, f: impl Fn(u64) -> u64) -> Vec<u64> {
+    let mut o = Vec::with_capacity(n);
+    for i in 0..n {
+        o.push(f(i as u64));
+    }
+    o
+}
+
+fn check1(
+    op: u8,
+    rev: bool,
+    s: u8,
+    t: u8,
+    n: usize,
+    what: &str,
+    g: Option<&Column>,
+    es: &[&Column],
+    pre: &[(u8, u64)],
+    post: &[(u8, u64)],
+) {
+    let mut h = 0;
+    for (ends, no_min) in [(false, false), (true, false), (false, true), (true, true)] {
+        h = mix(h, digest(op, rev, s, t, n, g, es, pre, post, ends, no_min));
+    }
+    println!("{what} op {op} rev {rev} s {s} t {t} n {n} pre {pre:?} post {post:?}: {h:x}");
+}
+
+/// A smooth run, an outlier every 97th row, negatives, 2^63 every 301st, `0n` every 211th.
+fn column(n: usize, k: u64) -> Vec<u64> {
+    list(n, |i| {
+        if i % 301 == 7 {
+            MIN
+        } else if i % 211 == 11 {
+            0xfff8000000000000
+        } else if i % 97 == 5 {
+            i.wrapping_mul(1000003 * k)
+        } else {
+            (1000 + (i * 7919 * k) % 8000).wrapping_sub(3000)
+        }
+    })
+}
+
+fn all_ones(v: &[u64]) -> bool {
+    for x in v {
+        if *x & 1 == 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Both directions, `seg` at one byte and at eight, as none where every row starts a segment, and under three chains.
+fn check(op: u8, s: u8, t: u8, n: usize, what: &str, seg: &[u64], es: &[&Column]) {
+    let (g1, g8) = (enc(seg, 1, &[]), enc(seg, 8, &[]));
+    for rev in [false, true] {
+        check1(op, rev, s, t, n, what, Some(&g1), es, &[], &[]);
+        check1(op, rev, s, t, n, what, Some(&g8), es, &[], &[]);
+        if all_ones(seg) {
+            check1(op, rev, s, t, n, what, None, es, &[], &[]);
+        }
+        check1(op, rev, s, t, n, what, Some(&g1), es, &[(46, 0)], &[(10, 1 << 63)]);
+        check1(op, rev, s, t, n, what, Some(&g1), es, &[(7, 0), (0, 3)], &[(29, 0), (FTO + 6, 0)]);
+        check1(op, rev, s, t, n, what, Some(&g1), es, &[(47, 3)], &[(48, 5), (47, 2)]);
+    }
+}
+
+fn cut(v: Vec<u64>, w: usize) -> Vec<u64> {
+    list(v.len(), |i| if w == 8 { v[i as usize] } else { v[i as usize] & ((1 << (8 * w)) - 1) })
+}
+
+fn agrees() {
+    for n in [0usize, 1, 1000, 1024, 2500] {
+        let segs = [vec![1u64; n], vec![0; n], list(n, |i| (i % 1000 == 0 || i % 37 == 3) as u64)];
+        for (s, w) in [(LONG, 8usize), (5, 4), (2, 2)] {
+            let c = column(n.max(3), 3)[2];
+            let x = enc(&cut(column(n, 3), w), w, &[]);
+            let y = enc(&cut(column(n, 5), w), w, &[]);
+            let c = enc(&cut(vec![c; n], w), w, &[]);
+            for op in [0u8, 1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 18, 19, 20, 25, 40, 42, 46] {
+                for g in &segs {
+                    for t in [BOOLEAN, LONG] {
+                        check(op, s, t, n, "agrees cx", g, &[&c, &x]);
+                        check(op, s, t, n, "agrees xc", g, &[&x, &c]);
+                    }
+                    check(op, s, LONG, n, "agrees yx", g, &[&y, &x]);
+                    check(op, s, 5, n, "agrees yx", g, &[&y, &x]);
+                    check(op, s, LONG, n, "agrees x", g, &[&x]);
+                }
+            }
+            check(0, s, LONG, n, "no column", &segs[0], &[]);
+            check(0, s, 12, n, "no width", &segs[0], &[&x]);
+        }
+        let z = enc(&list(n, |i| (i != n as u64 / 2) as u64 * 7), 8, &[]);
+        check(3, LONG, LONG, n, "by zero", &segs[0], &[&z, &z]);
+        let (a, b) = (list(n, |i| i % 3 & 1), list(n, |i| i % 5 & 1));
+        let q = list(n, |i| i % 4);
+        let (a1, a8, b1) = (enc(&a, 1, &[]), enc(&a, 8, &[]), enc(&b, 1, &[]));
+        let (q1, q8) = (enc(&q, 1, &[]), enc(&q, 8, &[]));
+        for op in [15u8, 16, 0, 9, 11] {
+            check(op, BOOLEAN, BOOLEAN, n, "bits", &segs[2], &[&a1, &b1]);
+            check(op, BOOLEAN, BOOLEAN, n, "low bit", &segs[2], &[&a8, &q8]);
+            check(op, BOOLEAN, LONG, n, "low bit", &segs[1], &[&q1, &b1]);
+        }
+        for (s, w) in [(LONG, 8usize), (3, 4), (2, 2), (8, 1)] {
+            spans(n, s, w);
+        }
+    }
+}
+
+fn carries() {
+    let n = 5 * BLK + 5;
+    let b = BLK as u64;
+    let seg = list(n, |i| (i == b + 500 || i == 2 * b || (i >= 3 * b && i < 4 * b)) as u64);
+    let (x, y, z) = (enc(&column(n, 3), 8, &[]), enc(&column(n, 5), 8, &[]), enc(&column(n, 7), 8, &[]));
+    let p = enc(&list(n, |i| 1000 + i * 7919 % 8000), 8, &[]);
+    for op in [0u8, 1, 2, 5, 6, 15, 16, 18] {
+        check(op, LONG, LONG, n, "carries pp", &seg, &[&p, &p]);
+        check(op, LONG, LONG, n, "carries x", &seg, &[&x]);
+        check(op, LONG, LONG, n, "carries xy", &seg, &[&x, &y]);
+        check(op, LONG, LONG, n, "carries xyz", &seg, &[&x, &y, &z]);
+    }
+}
+
+/// The paths that block metadata answer.
+fn spans(n: usize, s: u8, w: usize) {
+    let k = |v: i64| v as u64;
+    let min = i64::MIN >> (64 - 8 * w);
+    let col = |f: &dyn Fn(i64) -> i64| enc(&list(n, |i| f(i as i64) as u64 & (!0u64 >> (64 - 8 * w))), w, &[]);
+    let cols = [
+        col(&|i| 5000000 + i * 17 % 500),
+        col(&|i| -1000 - i * 17 % 500),
+        col(&|i| i * 7 % 11 - 5),
+        col(&|i| i % 3 & 1),
+        col(&|i| -(i % 2)),
+        col(&|_| -1),
+        col(&|i| if i % 97 == 5 { min } else { i % 50 }),
+        col(&|_| min),
+        col(&|i| i64::MAX - i % 50),
+        col(&|i| min + i % 50),
+        col(&|i| min + 5 + i % 50),
+        col(&|_| 7),
+    ];
+    let zeros = enc(&vec![0; n], 1, &[]);
+    let mut chains: Vec<Vec<(u8, u64)>> = Vec::new();
+    let steps: [(u8, &[i64]); 17] = [
+        (0, &[0, 1, 7, -5, i64::MAX, i64::MIN]),
+        (1, &[0, 7, i64::MIN]),
+        (2, &[0, 1, -1, 3, -3]),
+        (47, &[1, -1, 7, -7]),
+        (48, &[1 << 20, -(1 << 20), 64, -1]),
+        (5, &[0, -1, 5000200, 1 << 30]),
+        (6, &[0, -1, 5000200, -1200]),
+        (9, &[0, -1, 7, 5000000, 5000200]),
+        (10, &[0, 7, 5000000]),
+        (11, &[0, 5000200]),
+        (12, &[0, -1200]),
+        (13, &[0, 5000200]),
+        (14, &[0]),
+        (15, &[-1, 0, 1]),
+        (16, &[0, 1]),
+        (18, &[5]),
+        (19, &[5]),
+    ];
+    for (op, ks) in steps {
+        for v in ks {
+            chains.push(vec![(op, k(*v))]);
+        }
+    }
+    for op in [7u8, 8, 17, 46, CAST + 55, CAST + 54, CAST + 30, CAST + 53, CAST + 108] {
+        chains.push(vec![(op, 0)]);
+    }
+    chains.push(vec![(0, k(-1000)), (2, 3), (47, 1000)]);
+    chains.push(vec![(0, 5), (13, 5000200)]);
+    chains.push(vec![(48, 1 << 20), (0, 3)]);
+    chains.push(vec![(7, 0), (7, 0)]);
+    let pres: [&[(u8, u64)]; 28] = [
+        &[], &[(0, 0)], &[(0, 7)], &[(0, k(-5))], &[(0, k(i64::MAX))], &[(0, MIN)], &[(1, 7)], &[(2, 1)], &[(2, 3)],
+        &[(2, k(-3))], &[(2, 0)], &[(2, k(i64::MAX))], &[(7, 0)], &[(8, 0)], &[(47, 7)], &[(47, k(-7))], &[(5, 0)],
+        &[(6, 0)], &[(11, 0)], &[(9, 7)], &[(48, 64)], &[(46, 0)], &[(0, k(-1000)), (2, 3), (47, 1000)], &[(7, 0), (0, 3)],
+        &[(2, 3), (0, 5)], &[(48, 64), (2, 0)], &[(9, 7), (17, 0)], &[(18, 5)],
+    ];
+    for rev in [false, true] {
+        for i in 0..12 {
+            let x = &cols[i];
+            let what = format!("spans {i}");
+            for c in &chains {
+                check1(18, rev, s, LONG, n, &what, None, &[x], c, &[]);
+                check1(18, rev, s, LONG, n, &what, None, &[x], &[], c);
+            }
+            if i < 8 {
+                for v in [0i64, 1, -1, 5, 5000200] {
+                    let c = col(&|_| v);
+                    for op in [0u8, 1, 2, 3, 4, 5, 6, 9, 11, 13, 15, 16, 18, 19] {
+                        check1(op, rev, s, LONG, n, &what, None, &[x, &c], &[], &[]);
+                        check1(op, rev, s, LONG, n, &what, None, &[&c, x], &[], &[]);
+                    }
+                }
+                for op in [0u8, 2, 5, 6, 15, 16] {
+                    for pre in [&[][..], &[(5u8, 0u64)], &[(2, 0)], &[(9, 999)], &[(48, 1 << 20)]] {
+                        check1(op, rev, s, LONG, n, &what, Some(&zeros), &[&cols[11], x], pre, &[]);
+                    }
+                }
+            }
+            for op in [0u8, 1, 5, 6, 18] {
+                for pre in pres {
+                    check1(op, rev, s, LONG, n, &what, Some(&zeros), &[&cols[11], x], pre, &[]);
+                    check1(op, rev, s, LONG, n, &what, Some(&zeros), &[&cols[11], x, &cols[(i + 1) % 12]], pre, &[]);
+                }
+            }
+        }
+    }
+}
+
+/// The bitmap of the rows that `f` marks.
+fn marks(n: usize, f: impl Fn(u64) -> bool) -> Vec<u8> {
+    let mut o = vec![0u8; n.div_ceil(8)];
+    for i in 0..n {
+        if f(i as u64) {
+            o[i >> 3] |= 1 << (i & 7);
+        }
+    }
+    o
+}
+
+/// Nulls: at the rows of 2^63, at every third row, over a whole block, nowhere. The crate's own cases have none.
+fn nulls() {
+    for n in [1usize, 1000, 2500, 5 * BLK + 5] {
+        let x = list(n, |i| 1000 + i * 7919 % 8000);
+        let cols = [
+            enc(&column(n, 3), 8, &marks(n, |i| i % 301 == 7)),
+            enc(&x, 8, &marks(n, |i| i % 3 == 1)),
+            enc(&x, 8, &marks(n, |i| i >> 10 == 1 || i == 0)),
+            enc(&x, 8, &[]),
+        ];
+        let segs = [vec![0u64; n], list(n, |i| (i % 1000 == 0 || i % 37 == 3) as u64), vec![1; n]];
+        for i in 0..4 {
+            let what = format!("nulls {i}");
+            for g in &segs {
+                for op in [0u8, 5, 6, 18, 50] {
+                    check(op, LONG, LONG, n, &what, g, &[&cols[i]]);
+                    check(op, LONG, LONG, n, &what, g, &[&cols[i], &cols[(i + 1) % 4]]);
+                }
+            }
+            // several sources joined into one
+            for g in [enc(&list(2 * n, |i| (i % 700 == 9) as u64), 1, &[]), enc(&vec![1; 2 * n], 1, &[])] {
+                for rev in [false, true] {
+                    check1(18, rev, LONG, LONG, 2 * n, &what, Some(&g), &[&cols[i], &cols[(i + 1) % 4]], &[], &[]);
+                }
+            }
+        }
+    }
+}
+
+/// Enough rows for a pass on several threads.
+fn wide() {
+    let n = 300000;
+    let x = enc(&column(n, 3), 8, &[]);
+    let y = enc(&list(n, |i| 1000 + i * 7919 % 8000), 8, &[]);
+    let z = enc(&column(n, 5), 8, &marks(n, |i| i % 301 == 7));
+    let segs = [
+        vec![0u64; n],
+        list(n, |i| (i % 5000 == 77) as u64),
+        list(n, |i| (i >> 10 & 7 == 3 || i % 37 == 3 && i >> 10 & 7 == 5) as u64),
+        vec![1; n],
+    ];
+    for g in &segs {
+        for op in [0u8, 1, 2, 5, 6, 11, 15, 16, 18, 19] {
+            check(op, LONG, LONG, n, "wide y", g, &[&y]);
+            check(op, LONG, LONG, n, "wide yx", g, &[&y, &x]);
+            check(op, LONG, LONG, n, "wide z", g, &[&z]);
+        }
+    }
+}
+
+pub fn all() {
+    agrees();
+    carries();
+    nulls();
+    wide();
+}
+
+/// The tick table's own files, each kernel on whole columns. The columns with nulls are `price` where `sym` says so.
+/// `only` keeps the one so named, for a profile.
+pub fn timed(dir: &str, reps: usize, only: Option<&String>) {
+    let (price, s) = load(&format!("{dir}/price"));
+    let (size, _) = load(&format!("{dir}/size"));
+    let (at, _) = load(&format!("{dir}/time"));
+    let (sym, _) = load(&format!("{dir}/sym"));
+    let (px, tm, sy) = (words(&price), words(&at), words(&sym));
+    let n = px.len();
+    // times are in the unit of the file: a segment is about a thousandth of the day, so tens of blocks
+    let unit = ((tm[n - 1] - tm[0]) / 1000).max(1);
+    let bars = enc(&list(n, |i| (i == 0 || tm[i as usize] / unit != tm[i as usize - 1] / unit) as u64), 1, &[]);
+    let runs = enc(&list(n, |i| (i == 0 || sy[i as usize] != sy[i as usize - 1]) as u64), 1, &[]);
+    let one = enc(&vec![0; n], 1, &[]);
+    let zero = enc(&vec![0; n], 8, &[]);
+    let few = enc(&px, 8, &marks(n, |i| sy[i as usize] == sy[0]));
+    let most = enc(&px, 8, &marks(n, |i| sy[i as usize] != sy[0]));
+    let mid = px[n / 2];
+    let mut nulls = 0;
+    for v in &sy {
+        nulls += (*v == sy[0]) as usize;
+    }
+    println!("n {n}, type {s}, null in few {nulls}, in most {}", n - nulls);
+    let go = |name: &str, op: u8, t: u8, g: Option<&Column>, es: &[&Column], pre: &[(u8, u64)], ends: bool| {
+        if let Some(o) = only {
+            if o.as_str() != name {
+                return;
+            }
+        }
+        let (us, h) = time(reps, op, false, s, t, n, g, es, pre, &[], ends, false);
+        println!("time {name} {us} {h:x}");
+    };
+    go("price*size", 2, s, None, &[&price, &size], &[], false);
+    go("price+5", 18, s, None, &[&price], &[(0, 5)], false);
+    go("price*100", 18, s, None, &[&price], &[(2, 100)], false);
+    go("price>mid", 18, BOOLEAN, None, &[&price], &[(11, mid)], false);
+    go("price|size", 6, s, None, &[&price, &size], &[], false);
+    go("sums size", 0, s, Some(&one), &[&zero, &size], &[], false);
+    go("maxs price", 6, s, Some(&one), &[&price], &[], false);
+    go("maxs2 price", 6, s, Some(&one), &[&zero, &price], &[], false);
+    go("sums size by bar", 0, s, Some(&bars), &[&zero, &size], &[], false);
+    go("sum size by bar", 0, s, Some(&bars), &[&zero, &size], &[], true);
+    go("sum price*3 by run", 0, s, Some(&runs), &[&zero, &price], &[(2, 3)], true);
+    go("maxs few nulls", 6, s, Some(&one), &[&zero, &few], &[], false);
+    go("maxs most nulls", 6, s, Some(&one), &[&zero, &most], &[], false);
+    go("max size few nulls", 6, s, None, &[&size, &few], &[], false);
+    go("max size most nulls", 6, s, None, &[&size, &most], &[], false);
+    go("null few", 50, s, None, &[&few], &[], false);
+}

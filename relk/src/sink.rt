@@ -1,17 +1,21 @@
 //! The writer of one answer column: the `Sink` of the crate's ffi.rs, without Lean's objects.
 //!
-//! One thread writes the blocks in order, so where a block's residuals go is known when its metadata is, and they are packed in
-//! place. So the staged rooms, the arena, `each`, `staged`, `lay` and `direct` have no counterpart. Nor has `bools`: it is a
+//! Each thread writes its blocks in order as a column of its own, so where a block's residuals go is known when its metadata is,
+//! and they are packed in place; the columns are then joined. So the staged rooms, the arena, `each`, `staged`, `lay` and
+//! `direct` have no counterpart. Nor has `bools`: it is a
 //! write of a producer whose `bits` answers every block. The answer is always the column (`enc`), and `T` is its element.
 
 use crate::blocks::Grid;
 use crate::coc::{Coc, Meta};
 use crate::enc::{move_blk, width_of, EncMeta, Fault, Order, Producer};
 use crate::pod::{Elt, NoRoom, Scr};
+use crate::pool::{cut, run_map, worth, Fill, COST_ARITH, SPLIT};
 use crate::{BLK, DEFAULT_LG};
+use core::marker::PhantomData;
 
 ghost { from Rattle.core.specs.Numbers.Int use unsigned };
 ghost { from native.List use length };
+ghost { from std.List use map };
 
 /// A stored column that owns its parts.
 #[derive(Drop)]
@@ -24,8 +28,11 @@ pub struct Enc {
     pub step: u64,
     pub n: usize,
     pub pack: Vec<u8>,
+    /// The order that base and maxv are the ends in: unsigned, or else signed.
+    pub u: bool,
     ghost shape: { specs.Shape (specs.col base maxv off bsum width step 10 n (length base) (length base) []) },
     ghost inside: { specs.AllInside (specs.col base maxv off bsum width step 10 n (length base) (length base) pack) },
+    ghost ends: { (b : ℕ) → b < length base → specs.Ends u (specs.col base maxv off bsum width step 10 n (length base) (length base) pack) b },
 }
 
 impl Enc {
@@ -79,6 +86,8 @@ pub struct Sink {
     pub step: u64,
     pub no_min: Option<&'static str>,
     pub ord: Order,
+    /// The most threads that a write may use.
+    pub threads: u32,
     ghost rows: { n ≤ 2 ^ 64 - 1024 },
     ghost steps: { (0 < step) × (step < 2 ^ 63) },
 }
@@ -86,18 +95,37 @@ pub struct Sink {
 /// What a column's metadata takes for each block: base, maxv, off, bsum and width.
 const META: usize = 33;
 
+/// The blocks that `computed` asks for a constant.
+const PROBES: usize = 16;
+
+/// Whether at least a quarter of the blocks probed across the column has rows to compute: a column of constants is written
+/// before the threads for it have started.
+fn computed<T: Elt, P: Producer<T>>(p: &P, nblk: usize) -> bool
+    requires { (b : ℕ) → b < nblk → b * 1024 < length (P-Producer.rows p.now) }
+{
+    let mut rows = 0u32;
+    for i in 0..PROBES {
+        let b = i.wrapping_mul(nblk.div_ceil(PROBES));
+        if b < nblk && p.konst(b).is_none() {
+            rows = rows.wrapping_add(1);
+        }
+    }
+    rows as usize >= PROBES / 4
+}
+
 impl Sink {
     pub fn new(n: usize) -> Result<Sink, SinkErr>
         ensures made {
             (s : types.sink-Sink) → result ≡ Ok s
               → (s.n ≡ n) × (s.step ≡ 1) × (s.no_min ≡ None) × (s.ord.u ≡ false) × (unsigned 64 s.ord.z ≡ 2 ^ 63)
         }
+        ensures alone { (s : types.sink-Sink) → result ≡ Ok s → s.threads ≡ 1 }
         ensures refused { (e : types.sink-SinkErr) → result ≡ Err e → (e ≡ types.Rows n) × (2 ^ 64 - 1024 < n) }
     {
         if n > usize::MAX - (BLK - 1) {
             return Err(SinkErr::Rows(n));
         }
-        Ok(Sink { n, step: 1, no_min: None, ord: Order::SIGNED })
+        Ok(Sink { n, step: 1, no_min: None, ord: Order::SIGNED, threads: 1 })
     }
 
     /// The column's step `k`: its residuals are `(key - base) / k`.
@@ -123,6 +151,13 @@ impl Sink {
         ensures { result ≡ record self { ord = o } }
     {
         Sink { ord: o, ..self }
+    }
+
+    /// A write on up to `threads` threads; on one by default.
+    pub fn on(self, threads: u32) -> Sink
+        ensures { result ≡ record self { threads = threads } }
+    {
+        Sink { threads, ..self }
     }
 
     /// The column that `p` denotes, its null rows the set bits of `nul` (empty: none). With `shrinks`, `None` where the encoded
@@ -162,6 +197,36 @@ impl Sink {
                 × specs.FirstWith nul.now h.word 0 (specs.words T-Elt.int_of (P-Producer.rows p.now)) h.row
         }
         ensures refused { result ≡ Err types.Producer → P-Producer.refused p.now }
+        spec {
+            λ run. total_if (λ call self _ _ _. ((self.threads ≤ 1) ⊎ (2 < call.lock_limit)) × ((c : _) → bounds-end c))
+                (λ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+        }
+    {
+        let nblk = self.n.div_ceil(BLK);
+        if worth(self.threads, nblk, COST_ARITH, 8 * BLK) && computed(p, nblk) {
+            self.joined(p, shrinks, nul)
+        } else {
+            self.some(p, shrinks, nul, 0, nblk)
+        }
+    }
+
+    /// The blocks `b0` to `b1` of `write_nul`'s column, as a column of their own. The size test is of the whole column.
+    fn some<T: Elt, P: Producer<T>>(self, p: &P, shrinks: bool, nul: &[u8], b0: usize, b1: usize) -> Result<Option<Enc>, SinkErr>
+        requires rows { length (P-Producer.rows p.now) ≡ self.n }
+        requires step {
+            (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b
+              → specs.OnStep self.ord.u self.step nul.now (b * 1024)
+                (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows p.now) b))
+        }
+        requires part { (b0 ≤ b1) × (b1 ≤ specs.ceil self.n 10) }
+        ensures wrote {
+            specs.Wrote self nul.now (specs.words T-Elt.int_of (P-Producer.rows p.now)) (P-Producer.held p.now) (P-Producer.refused p.now)
+              shrinks b0 b1 result
+        }
+        ensures small {
+            (c : types.sink-Enc) → result ≡ Ok (Some c) → shrinks ≡ true
+              → 33 * specs.ceil self.n 10 + length c.pack < self.n * T-Elt.W
+        }
     {
         let g = Grid { n: self.n, lg: DEFAULT_LG };
         let nblk = g.nblk();
@@ -174,17 +239,18 @@ impl Sink {
         let floors = bounded(p, nblk);
         let (mut base, mut maxv, mut off) = (Vec::<i64>::new(), Vec::<i64>::new(), Vec::<u64>::new());
         let (mut bsum, mut width, mut pack) = (Vec::<i64>::new(), Vec::<u8>::new(), Vec::<u8>::new());
-        if base.try_reserve(nblk).is_err()
-            || maxv.try_reserve(nblk).is_err()
-            || off.try_reserve(nblk).is_err()
-            || bsum.try_reserve(nblk).is_err()
-            || width.try_reserve(nblk).is_err()
+        if base.try_reserve(b1 - b0).is_err()
+            || maxv.try_reserve(b1 - b0).is_err()
+            || off.try_reserve(b1 - b0).is_err()
+            || bsum.try_reserve(b1 - b0).is_err()
+            || width.try_reserve(b1 - b0).is_err()
         {
             return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the metadata", n: nblk }));
         }
         let mut st = Scr::<T>::new();
         let buf = st.uninit(BLK);
-        for b in 0..nblk {
+        for k in 0..b1 - b0 {
+            let b = b0 + k;
             let (lo, nb) = g.span(b);
             let floor = if floors { floor_of(p, b, self.step) } else { 0 };
             let mut m = EncMeta { b, base: 0, maxv: 0, width: 0, bsum: 0, step: self.step, floor };
@@ -206,11 +272,83 @@ impl Sink {
             if fixed + pack.len() as u128 >= below {
                 return Ok(None);
             }
-            if !foresee(&mut pack, b, nblk) {
+            if !foresee(&mut pack, k, b1 - b0) {
                 return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the residuals", n: nblk }));
             }
         }
-        Ok(Some(Enc { base, maxv, off, bsum, width, step: self.step, n: self.n, pack }))
+        let n = self.n.min(b1 * BLK) - self.n.min(b0 * BLK);
+        Ok(Some(Enc { base, maxv, off, bsum, width, step: self.step, n, pack, u: self.ord.u }))
+    }
+
+    /// `some` of all the blocks, each thread writing a part of them, and the parts then joined.
+    fn joined<T: Elt, P: Producer<T>>(self, p: &P, shrinks: bool, nul: &[u8]) -> Result<Option<Enc>, SinkErr>
+        requires rows { length (P-Producer.rows p.now) ≡ self.n }
+        requires step {
+            (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b
+              → specs.OnStep self.ord.u self.step nul.now (b * 1024)
+                (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows p.now) b))
+        }
+        requires threads { 1 < self.threads }
+        ensures wrote {
+            specs.Wrote self nul.now (specs.words T-Elt.int_of (P-Producer.rows p.now)) (P-Producer.held p.now) (P-Producer.refused p.now)
+              shrinks 0 (specs.ceil self.n 10) result
+        }
+        ensures small {
+            (c : types.sink-Enc) → result ≡ Ok (Some c) → shrinks ≡ true
+              → 33 * specs.ceil self.n 10 + length c.pack < self.n * T-Elt.W
+        }
+        spec {
+            λ run. total_if (λ call _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
+                (λ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+        }
+    {
+        let (nblk, t) = (self.n.div_ceil(BLK), self.threads as usize);
+        let mut parts = Vec::<Result<Option<Enc>, SinkErr>>::new();
+        if parts.try_reserve(t).is_err() {
+            return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the threads' parts", n: t }));
+        }
+        while parts.len() < t {
+            parts.push(Ok(None));
+        }
+        let f = Parts { s: self, p, nul, shrinks, nblk, of: PhantomData };
+        run_map(self.threads, &mut parts, t, 1, COST_ARITH, SPLIT, &f);
+        let below = if shrinks { self.n as u128 * T::W as u128 } else { u128::MAX };
+        let fixed = META as u128 * nblk as u128;
+        let mut size = 0usize;
+        for k in 0..t {
+            if let Ok(Some(e)) = &parts[k] {
+                size = size.saturating_add(e.pack.len());
+            }
+        }
+        let (mut base, mut maxv, mut off) = (Vec::<i64>::new(), Vec::<i64>::new(), Vec::<u64>::new());
+        let (mut bsum, mut width, mut pack) = (Vec::<i64>::new(), Vec::<u8>::new(), Vec::<u8>::new());
+        if base.try_reserve(nblk).is_err()
+            || maxv.try_reserve(nblk).is_err()
+            || off.try_reserve(nblk).is_err()
+            || bsum.try_reserve(nblk).is_err()
+            || width.try_reserve(nblk).is_err()
+            || pack.try_reserve(size).is_err()
+        {
+            return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the joined parts", n: nblk }));
+        }
+        for k in 0..t {
+            let e = match &parts[k] {
+                Ok(Some(e)) => e,
+                Ok(None) => return Ok(None),
+                Err(e) => return Err(*e),
+            };
+            let at = pack.len();
+            base.extend_from_copies(&e.base);
+            maxv.extend_from_copies(&e.maxv);
+            bsum.extend_from_copies(&e.bsum);
+            width.extend_from_copies(&e.width);
+            pack.extend_from_copies(&e.pack);
+            shifted(&mut off, &e.off, at as u64);
+            if fixed + pack.len() as u128 >= below {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Enc { base, maxv, off, bsum, width, step: self.step, n: self.n, pack, u: self.ord.u }))
     }
 
     /// `write_nul` with no size test and no null: the answer of a kernel whose form is decided.
@@ -240,6 +378,10 @@ impl Sink {
                 × specs.FirstWith [] h.word 0 (specs.words T-Elt.int_of (P-Producer.rows p.now)) h.row
         }
         ensures refused { result ≡ Err types.Producer → P-Producer.refused p.now }
+        spec {
+            λ run. total_if (λ call self _. ((self.threads ≤ 1) ⊎ (2 < call.lock_limit)) × ((c : _) → bounds-end c))
+                (λ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+        }
     {
         self.answer_nul(p, &[])
     }
@@ -273,12 +415,63 @@ impl Sink {
                 × specs.FirstWith nul.now h.word 0 (specs.words T-Elt.int_of (P-Producer.rows p.now)) h.row
         }
         ensures refused { result ≡ Err types.Producer → P-Producer.refused p.now }
+        spec {
+            λ run. total_if (λ call self _ _. ((self.threads ≤ 1) ⊎ (2 < call.lock_limit)) × ((c : _) → bounds-end c))
+                (λ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+        }
     {
         match self.write_nul(p, false, nul) {
             Ok(Some(c)) => Ok(c),
             Ok(None) => unreachable!(),
             Err(e) => Err(e),
         }
+    }
+}
+
+/// `Sink::joined`'s parts, one for each thread.
+struct Parts<'a, T, P> {
+    s: Sink,
+    p: &'a P,
+    nul: &'a [u8],
+    shrinks: bool,
+    nblk: usize,
+    of: PhantomData<T>,
+}
+
+impl<'a, T, P> Drop for Parts<'a, T, P> {
+    fn drop(&mut self);
+}
+
+impl<'a, T: Elt, P: Producer<T>> Fill<Result<Option<Enc>, SinkErr>> for Parts<'a, T, P> {
+    ghost len = { λ it. it.s.threads };
+    ghost units = { λ it. it.s.threads };
+    ghost start = { λ it k. k };
+    ghost ready = {
+        λ it. (length (P-Producer.rows it.p.now) ≡ it.s.n) × (it.nblk ≡ specs.ceil it.s.n 10)
+          × ((b : ℕ) → b * 1024 < it.s.n → P-Producer.held it.p.now b
+            → specs.OnStep it.s.ord.u it.s.step it.nul.now (b * 1024)
+              (specs.words T-Elt.int_of (specs.blockOf (P-Producer.rows it.p.now) b)))
+    };
+    ghost done = {
+        λ it k r. specs.Wrote it.s it.nul.now (specs.words T-Elt.int_of (P-Producer.rows it.p.now)) (P-Producer.held it.p.now)
+          (P-Producer.refused it.p.now) it.shrinks (specs.sliceStart it.nblk it.s.threads k) (specs.sliceStart it.nblk it.s.threads (k + 1)) r
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Result<Option<Enc>, SinkErr>]) {
+        for k in lo..hi {
+            let (b0, b1) = cut(self.nblk, self.s.threads, k as u32);
+            out[k - lo] = self.s.some(self.p, self.shrinks, self.nul, b0, b1);
+        }
+    }
+}
+
+/// `more` after `off`, each more by `at`.
+fn shifted(off: &mut Vec<u64>, more: &[u64], at: u64)
+    requires { (k : ℕ) → k < length more.now → at + specs.nth 0 more.now k < 2 ^ 64 }
+    ensures { off.new ≡ off.old ++ map (λ o. at + o) more.now }
+{
+    for k in 0..more.len() {
+        off.push(at + more[k]);
     }
 }
 
