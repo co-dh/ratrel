@@ -70,7 +70,7 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | Prog.lplusTypeFunctor, lamLplusDom                    | lplusRelator.map R                                        | toList ≫ mapL R ≫ toNonEmpty                                          |
 | Lang.bagify_perm, ListFix.transDen, Detab.hCorefl     | an equation or iff of relations                           | the same at elements, or as ≤ 𝟙                                       |
 | SymId                                                 | a UInt64, ordered as Int64                                | an i64: the ids are below 2^63                                        |
-| Lang.castDen                                          | at f64 ⟶ f64 no image of an infinity                      | the identity; f32 follows rel. At u8, i8, i16, i32 none               |
+| Lang.castDen                                          | a null of an integer has no image                         | the least number is an element, so it has one                         |
 | `<`, `≤`, `asc` at sym                                | the front end asks for `dictionary D` and puts in rank(D) | geqAt, ltAt have no instance; a program names rank D; asc numbers ids |
 
 ## Our counterpart states less: the general law is absent, its use is proved directly
