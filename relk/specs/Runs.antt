@@ -1,0 +1,441 @@
+-- Whether an encoded column's keys are in order, read off the residuals and the metadata.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Int use signed, unsigned, wrapped
+from Rattle.relk.specs.Cols use Col, Ends, Filed, baseAt, ceil, foRBits, isNul, keyed, maxvAt, nulAt, resOf, word, wordAt
+from Rattle.relk.specs.Tallies use SortedBy, sort-key
+from Rattle.relk.specs.Enc use countAt
+from Rattle.relk.specs.Kwin use
+    OfKind, SortKind, Sortable, between-keys, block-below, clear-low, dense-bits, ends-order, high-end, kept-sortable, key-flip, low-end, negative, one-key, row-split, side, signed-cases,
+    word-key, word-key-of
+from Rattle.relk.specs.Sort use Graded, Stable, run-row
+from Rattle.relk.types use sort-Ends
+from RattleGenerated.Prelude use eqb, leb, ltb
+from RattleIntegers.Integer use negsuc, pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Bits use bit_xor-lt-two-pow, bit_xor-zero, two-pow-pos
+from native.List use get_or, set, get_or-set-ne, get_or-set_same, length
+from native.Nat use div-add-mod, mod-eq_of_lt, mod-le, mod-lt, mul-le-mul_left, mul_comm, suc-mul
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List
+from std.Option use Option, none, some, some_inj
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌≡◌, ◌∙◌
+
+-- The key `a` just before the key `b` breaks the order asked for.
+abbrev pub bad-pair : (desc strict : Bool) (a b : ℕ) → Bool
+bad-pair desc strict a b = cond desc (cond strict (leb a b) (ltb a b)) (cond strict (leb b a) (ltb b a))
+
+-- No neighbours among the first `n` keys break the order, and some do.
+abbrev pub Linked : (desc strict : Bool) (key : ℕ → ℕ) (n : ℕ) → Type 0
+Linked desc strict key n = (j : ℕ) → suc j < n → bad-pair desc strict (key j) (key (suc j)) ≡ false
+
+abbrev pub Break : (desc strict : Bool) (key : ℕ → ℕ) (n : ℕ) → Type 0
+Break desc strict key n = (j : ℕ) × (suc j < n) × (bad-pair desc strict (key j) (key (suc j)) ≡ true)
+
+pub unbroken : (desc strict : Bool) (a b c : ℕ) → bad-pair desc strict a b ≡ false → bad-pair desc strict b c ≡ false
+    → bad-pair desc strict a c ≡ false
+unbroken true true a b c h k = grind (h, k)
+unbroken true false a b c h k = grind (h, k)
+unbroken false true a b c h k = grind (h, k)
+unbroken false false a b c h k = grind (h, k)
+
+either : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+either true = inl refl
+either false = inr refl
+
+-- Two keys out of order have neighbours out of order between them.
+pub broken-between : (desc strict : Bool) (key : ℕ → ℕ) (n i d k : ℕ) → k ≡ suc (i + d) → k < n
+    → bad-pair desc strict (key i) (key k) ≡ true → Break desc strict key n
+broken-between desc strict key n i zero k e lt is =
+    (i, omega (e, lt), subst (λ k. bad-pair desc strict (key i) (key k) ≡ true) {x = k} {y = suc i} (omega e) is)
+broken-between desc strict key n i (suc d) k e lt is =
+    let m = suc (i + d) in
+    let next : k ≡ suc m = omega e in
+    elim (either (bad-pair desc strict (key i) (key m))) [
+      | inl low ↦ broken-between desc strict key n i d m refl (omega (next, lt)) low
+      | inr fine ↦
+          elim (either (bad-pair desc strict (key m) (key k))) [
+            | inl high ↦ (m, omega (next, lt), subst (λ k. bad-pair desc strict (key m) (key k) ≡ true) next high)
+            | inr good ↦ absurd (grind (unbroken desc strict (key i) (key m) (key k) fine good, is))
+          ]
+    ]
+
+pub chain-far : (desc strict : Bool) (key : ℕ → ℕ) (n i j : ℕ) → Linked desc strict key n → i < j → j < n
+    → bad-pair desc strict (key i) (key j) ≡ false
+chain-far desc strict key n i j chain up lt =
+    elim (either (bad-pair desc strict (key i) (key j))) [
+      | inl is ↦
+          (let (k, inside, broken) = broken-between desc strict key n i (j - suc i) j (omega up) lt is in
+          absurd (grind (chain k inside, broken)))
+      | inr fine ↦ fine
+    ]
+
+pub chain-by : (desc strict : Bool) (f g : ℕ → ℕ) (n : ℕ)
+    → ((j : ℕ) → suc j < n → bad-pair desc strict (f j) (f (suc j)) ≡ bad-pair desc strict (g j) (g (suc j)))
+    → (Linked desc strict f n → Linked desc strict g n) × (Break desc strict f n → Break desc strict g n)
+chain-by desc strict f g n same = (λ chain j lt. sym (same j lt) ∙ chain j lt, λ (j, lt, is). (j, lt, sym (same j lt) ∙ is))
+
+-- Numbers that compare the same break an order the same.
+bad-same : (desc strict : Bool) (a b c d : ℕ) → (a < b → c < d) → (a ≡ b → c ≡ d) → (b < a → d < c)
+    → bad-pair desc strict a b ≡ bad-pair desc strict c d
+bad-same desc strict a b c d less same more =
+    let cases : (a < b) ⊎ (a ≡ b) ⊎ (b < a) = omega in
+    elim cases [
+      | inl h ↦ one desc strict (inl (h, less h))
+      | inr (inl h) ↦ one desc strict (inr (inl (h, same h)))
+      | inr (inr h) ↦ one desc strict (inr (inr (h, more h)))
+    ]
+  where
+    one : (desc strict : Bool) → ((a < b) × (c < d)) ⊎ ((a ≡ b) × (c ≡ d)) ⊎ ((b < a) × (d < c))
+        → bad-pair desc strict a b ≡ bad-pair desc strict c d
+    one true true h = grind (h)
+    one true false h = grind (h)
+    one false true h = grind (h)
+    one false false h = grind (h)
+
+-- ---- what the writer's metadata has to be
+
+-- Block `b`'s rows are `base + step * residual` in the column's order, without wrap (`Unwrapped` for either order).
+abbrev pub Steady : (u : Bool) → Col → ℕ → Type 0
+Steady u c b = (j : ℕ) → Filed c b j → keyed u (wordAt c b j) ≡ keyed u (unsigned 64 (baseAt c b)) +ℤ pos (c.step * resOf c b j)
+
+-- The column's order at `kind` can be read off its metadata and residuals. Nothing checks it: the writer makes it so.
+abbrev pub Exact : (kind : ℕ) → Col → Type 0
+Exact kind c =
+    SortKind kind
+      × ((u : Bool) × (u ≡ true → key-flip kind ≡ 0)
+          × ((b : ℕ) → b < ceil c.n c.lg → (nulAt c b ≡ false) × Ends u c b × Steady u c b))
+      × ((i : ℕ) → i < c.n → OfKind kind (word c i))
+
+pub exact-sortable : (kind : ℕ) (c : Col) → Exact kind c → Sortable kind c
+exact-sortable kind c (k, (u, agree, blocks), words) = kept-sortable u kind c k agree (λ b h. ((blocks b h).0, (blocks b h).1)) words
+
+-- ---- a block's keys
+
+abbrev pub block-key : (kind : ℕ) → Col → (b j : ℕ) → ℕ
+block-key kind c b j = word-key-of kind (wordAt c b j)
+
+abbrev pub row-key : (kind : ℕ) → Col → ℕ → ℕ
+row-key kind c i = word-key-of kind (word c i)
+
+-- What a walk compares: the residual, or the word that it stands for.
+abbrev pub seen : (words : Bool) (base step r : ℕ) → ℕ
+seen words base step r = cond words (foRBits base step r) r
+
+pub filed : (c : Col) (b j : ℕ) → nulAt c b ≡ false → j < countAt c b → Filed c b j
+filed c b j plain h = (omega h, omega h, grind (plain))
+
+pub kind-word : (kind : ℕ) (c : Col) (b j : ℕ) → Exact kind c → j < countAt c b → OfKind kind (wordAt c b j)
+kind-word kind c b j (_, _, words) h =
+    let (d, m) = row-split b j c.lg (omega h) in
+    subst (λ b. OfKind kind (wordAt c b j)) d
+      (subst (λ m. OfKind kind (wordAt c ((b * 2 ^ c.lg + j) / 2 ^ c.lg) m)) m (words (b * 2 ^ c.lg + j) (omega h)))
+
+-- Where the metadata bounds an unsigned block, its rows are on one side of 2^63.
+abbrev pub InWord64 : ℤ → Type 0
+InWord64 v = (negsuc (2 ^ 63 - 1) ≤ℤ v) × (v ≤ℤ pos (2 ^ 63 - 1))
+
+one-side : (u : Bool) (lo hi : ℤ) (x : ℕ) → InWord64 lo → InWord64 hi → negative lo ≡ negative hi → x < 2 ^ 64
+    → keyed u (unsigned 64 lo) ≤ℤ keyed u x → keyed u x ≤ℤ keyed u (unsigned 64 hi)
+    → ((negative lo ≡ false) × (x < 2 ^ 63)) ⊎ ((negative lo ≡ true) × (2 ^ 63 ≤ x))
+one-side true lo hi x wl wh same small low high =
+    let sl = side lo wl.0 wl.1 in
+    let sh = side hi wh.0 wh.1 in
+    let under : unsigned 64 lo ≤ x = grind only (low) in
+    let over : x ≤ unsigned 64 hi = grind only (high) in
+    elim sl [
+      | inl (p, a) ↦ elim sh [ inl (_, b) ↦ inl (p, omega (over, b)) | inr (q, _) ↦ absurd (grind (p, q, same)) ]
+      | inr (p, a) ↦ inr (p, omega (under, a))
+    ]
+one-side false lo hi x wl wh same small low high =
+    let sl = side lo wl.0 wl.1 in
+    let sh = side hi wh.0 wh.1 in
+    let below : (v : ℤ) → unsigned 64 v < 2 ^ 64 = λ v. grind (integers) in
+    let a = signed-cases (unsigned 64 lo) x (below lo) small low in
+    let b = signed-cases x (unsigned 64 hi) small (below hi) high in
+    elim sl [
+      | inl (p, l) ↦ elim sh [ inl (_, h) ↦ inl (p, omega only (a, b, l, h)) | inr (q, _) ↦ absurd (grind (p, q, same)) ]
+      | inr (p, l) ↦ elim sh [ inl (q, _) ↦ absurd (grind (p, q, same)) | inr (_, h) ↦ inr (p, omega only (a, b, l, h)) ]
+    ]
+
+add-up : (a : ℤ) (m n : ℕ) → m ≤ n → a +ℤ pos m ≤ℤ a +ℤ pos n
+add-up a m n h = grind (integers, h)
+
+add-one : (a : ℤ) (m n : ℕ) → a +ℤ pos m ≡ a +ℤ pos n → m ≡ n
+add-one a m n h = grind (integers, h)
+
+-- Rows of a block order as their residuals.
+pub residual-order : (kind : ℕ) (c : Col) (b j k : ℕ) → 0 < c.step → Exact kind c → b < ceil c.n c.lg
+    → InWord64 (high-end c b) → ends-order kind (low-end c b) (high-end c b) ≡ true → j < countAt c b → k < countAt c b
+    → resOf c b j ≤ resOf c b k
+    → (block-key kind c b j ≤ block-key kind c b k) × (resOf c b j < resOf c b k → block-key kind c b j < block-key kind c b k)
+residual-order kind c b j k moves exact inside top sides hj hk le =
+    let (sorts, (u, agree, blocks), words) = exact in
+    let (plain, ends, steady) = blocks b inside in
+    let x = wordAt c b j in
+    let y = wordAt c b k in
+    let base = keyed u (unsigned 64 (baseAt c b)) in
+    let fj = filed c b j plain hj in
+    let fk = filed c b k plain hk in
+    let hx = kind-word kind c b j exact hj in
+    let hy = kind-word kind c b k exact hk in
+    let size = two-pow-pos 64 in
+    let up : keyed u x ≤ℤ keyed u y =
+      subst (λ v. v ≤ℤ keyed u y) (sym (steady j fj))
+        (subst (λ v. base +ℤ pos (c.step * resOf c b j) ≤ℤ v) (sym (steady k fk)) (add-up base _ _ (mul-le-mul_left c.step le))) in
+    let place : (i : ℕ) → Filed c b i → kind ≡ 9
+        → ((negative (low-end c b) ≡ false) × (wordAt c b i < 2 ^ 63)) ⊎ ((negative (low-end c b) ≡ true) × (2 ^ 63 ≤ wordAt c b i)) =
+      λ i f nine.
+        one-side u (low-end c b) (high-end c b) (wordAt c b i) (grind (integers), grind (integers)) top (grind (sides, nine)) (mod-lt _ size)
+          (subst (λ v. keyed u v ≤ℤ keyed u (wordAt c b i)) (sym (clear-low c b plain)) (ends.1 (inl plain) i f)) (ends.0 i f) in
+    let both : kind ≡ 9 → ((x < 2 ^ 63) × (y < 2 ^ 63)) ⊎ ((2 ^ 63 ≤ x) × (2 ^ 63 ≤ y)) =
+      λ nine. elim (place j fj nine) [
+        | inl (p, a) ↦ elim (place k fk nine) [ inl (_, b) ↦ inl (a, b) | inr (q, _) ↦ absurd (grind (p, q)) ]
+        | inr (p, a) ↦ elim (place k fk nine) [ inl (q, _) ↦ absurd (grind (p, q)) | inr (_, b) ↦ inr (a, b) ]
+      ] in
+    let most = (between-keys kind u x y x sorts agree hx hy hx both (grind (integers)) up).1 in
+    (most, λ lt.
+      (let apart : c.step * suc (resOf c b j) ≤ c.step * resOf c b k = mul-le-mul_left c.step lt in
+      let split : (block-key kind c b j < block-key kind c b k) ⊎ (block-key kind c b j ≡ block-key kind c b k) = omega most in
+      elim split [
+        | inl less ↦ less
+        | inr same ↦
+            (let one = add-one base _ _ (sym (steady j fj) ∙ ap (keyed u) (one-key kind x y sorts hx hy same) ∙ steady k fk) in
+            absurd (grind (apart, one, moves)))
+      ]))
+
+-- What the walk of a block compares orders as its keys do.
+pub pair-seen : (desc strict words : Bool) (kind : ℕ) (c : Col) (b j k : ℕ) → 0 < c.step → Exact kind c → b < ceil c.n c.lg
+    → InWord64 (high-end c b) → ends-order kind (low-end c b) (high-end c b) ≡ not words → j < countAt c b → k < countAt c b
+    → bad-pair desc strict (seen words (unsigned 64 (baseAt c b)) c.step (resOf c b j)) (seen words (unsigned 64 (baseAt c b)) c.step (resOf c b k))
+      ≡ bad-pair desc strict (block-key kind c b j) (block-key kind c b k)
+pair-seen desc strict true kind c b j k moves exact inside top is hj hk =
+    let nine : kind ≡ 9 = grind (is) in
+    let plain : (i : ℕ) → wordAt c b i ≡ block-key kind c b i =
+      λ i. sym (ap (λ k. word-key-of k (wordAt c b i)) nine ∙ bit_xor-zero _ ∙ mod-eq_of_lt (mod-lt _ (two-pow-pos 64))) in
+    ap₂ (bad-pair desc strict) (plain j) (plain k)
+pair-seen desc strict false kind c b j k moves exact inside top is hj hk =
+    let order = λ (j k : ℕ) (hj : j < countAt c b) (hk : k < countAt c b).
+      residual-order kind c b j k moves exact inside top is hj hk in
+    bad-same desc strict (resOf c b j) (resOf c b k) (block-key kind c b j) (block-key kind c b k)
+      (λ lt. (order j k hj hk (omega lt)).1 lt)
+      (λ e. omega ((order j k hj hk (omega e)).0, (order k j hk hj (omega e)).0))
+      (λ lt. (order k j hk hj (omega lt)).1 lt)
+
+-- ---- the blocks together
+
+pub row-key-in : (kind : ℕ) (c : Col) (b j i : ℕ) → j < 2 ^ c.lg → i ≡ b * 2 ^ c.lg + j → row-key kind c i ≡ block-key kind c b j
+row-key-in kind c b j i h e =
+    let (d, m) = row-split b j c.lg h in
+    ap (row-key kind c) e ∙ ap₂ (block-key kind c) d m
+
+pub break-up : (desc strict : Bool) (kind : ℕ) (c : Col) (b : ℕ) → Break desc strict (block-key kind c b) (countAt c b)
+    → Break desc strict (row-key kind c) c.n
+break-up desc strict kind c b (j, lt, is) =
+    (b * 2 ^ c.lg + j, omega lt,
+      ap₂ (bad-pair desc strict) (row-key-in kind c b j _ (omega lt) refl) (row-key-in kind c b (suc j) _ (omega lt) (omega)) ∙ is)
+
+-- The column is in order when each block is and each last key stands well before the next block's first.
+pub chain-up : (desc strict : Bool) (kind : ℕ) (c : Col)
+    → ((b : ℕ) → b < ceil c.n c.lg → Linked desc strict (block-key kind c b) (countAt c b))
+    → ((b : ℕ) → suc b < ceil c.n c.lg → bad-pair desc strict (block-key kind c b (countAt c b - 1)) (block-key kind c (suc b) 0) ≡ false)
+    → Linked desc strict (row-key kind c) c.n
+chain-up desc strict kind c blocks joints i lt =
+    let s = 2 ^ c.lg in
+    let some : 0 < s = two-pow-pos c.lg in
+    let b = i / s in
+    let j = i % s in
+    let parts : i ≡ b * s + j = omega (div-add-mod i s, mul_comm s b) in
+    let here = mod-lt i some in
+    let cases : (suc j < s) ⊎ (suc j ≡ s) = omega here in
+    elim cases [
+      | inl in-block ↦
+          ap₂ (bad-pair desc strict) (row-key-in kind c b j i here parts) (row-key-in kind c b (suc j) (suc i) in-block (omega parts))
+            ∙ blocks b (block-below i c.n c.lg (omega lt)) j (omega (in-block, parts, lt))
+      | inr last ↦
+          (let start : suc i ≡ suc b * s + 0 = omega (parts, last, suc-mul b s) in
+          let next : suc b < ceil c.n c.lg = subst (λ q. q < ceil c.n c.lg) (ap (λ i. i / s) start ∙ (row-split (suc b) 0 c.lg some).0) (block-below (suc i) c.n c.lg lt) in
+          let full : countAt c b - 1 ≡ j = omega (parts, last, lt) in
+          ap₂ (bad-pair desc strict) (row-key-in kind c b j i here parts) (row-key-in kind c (suc b) 0 (suc i) some start)
+            ∙ ap (λ j. bad-pair desc strict (block-key kind c b j) (block-key kind c (suc b) 0)) (sym full) ∙ joints b next)
+    ]
+
+-- The metadata's ends are keys of rows.
+pub ends-met : (kind : ℕ) (c : Col) (b : ℕ) → Exact kind c → b < ceil c.n c.lg
+    → ((j : ℕ) × (j < countAt c b) × (block-key kind c b j ≡ word-key kind (low-end c b)))
+      × ((j : ℕ) × (j < countAt c b) × (block-key kind c b j ≡ word-key kind (high-end c b)))
+ends-met kind c b (_, (u, _, blocks), _) inside =
+    let (plain, (_, _, least-is, most-is), _) = blocks b inside in
+    let (jl, fl, el) = least-is plain in
+    let (jh, fh, eh) = most-is plain in
+    ((jl, omega (fl.0, fl.1), ap (word-key-of kind) (el ∙ sym (clear-low c b plain))), (jh, omega (fh.0, fh.1), ap (word-key-of kind) eh))
+
+-- A key of one block and a key of the next that break the order show that the column does.
+pub blocks-apart : (desc strict : Bool) (kind : ℕ) (c : Col) (b j k x y : ℕ) → j < countAt c b → k < countAt c (suc b)
+    → block-key kind c b j ≡ x → block-key kind c (suc b) k ≡ y → bad-pair desc strict x y ≡ true → Break desc strict (row-key kind c) c.n
+blocks-apart desc strict kind c b j k x y hj hk ex ey bad =
+    let s = 2 ^ c.lg in
+    let next = suc-mul b s in
+    let at : (suc b * s + k) ≡ suc ((b * s + j) + (s + k - suc j)) = omega (next, hj) in
+    broken-between desc strict (row-key kind c) c.n (b * s + j) (s + k - suc j) (suc b * s + k) at (omega hk)
+      (ap₂ (bad-pair desc strict) (row-key-in kind c b j _ (omega hj) refl ∙ ex) (row-key-in kind c (suc b) k _ (omega hk) refl ∙ ey) ∙ bad)
+
+-- ---- a block's walk
+
+pub walked : (desc strict : Bool) (key : ℕ → ℕ) (j j' : ℕ) (b p b' : Bool) → 1 ≤ j → j' ≡ j + 1 → b' ≡ b || p
+    → p ≡ bad-pair desc strict (key (j - 1)) (key j)
+    → (b ≡ false → Linked desc strict key j) → (b ≡ true → Break desc strict key j)
+    → (b' ≡ false → Linked desc strict key j') × (b' ≡ true → Break desc strict key j')
+walked desc strict key j j' b p b' begun next is pair fine broken =
+    let last : suc (j - 1) ≡ j = omega begun in
+    let pair-is : p ≡ bad-pair desc strict (key (j - 1)) (key (suc (j - 1))) = pair ∙ ap (λ k. bad-pair desc strict (key (j - 1)) (key k)) (sym last) in
+    ( λ no i lt.
+        (let cases : (suc i < j) ⊎ (i ≡ j - 1) = omega (lt, next) in
+        elim cases [
+          | inl old ↦ fine (grind (is, no)) i old
+          | inr new ↦ ap (λ i. bad-pair desc strict (key i) (key (suc i))) new ∙ sym pair-is ∙ grind (is, no)
+        ])
+    , λ yes.
+        elim (either b) [
+          | inl was ↦ (let (i, lt, h) = broken was in (i, omega (lt, next), h))
+          | inr off ↦ (j - 1, omega (begun, next), sym pair-is ∙ grind (is, yes, off))
+        ])
+
+-- What a block's walk found of the values that it compared, it found of the block's keys.
+pub block-walked : (desc strict words : Bool) (kind : ℕ) (c : Col) (b base : ℕ) (lane : ℕ → ℕ) → 0 < c.step → Exact kind c → b < ceil c.n c.lg
+    → InWord64 (high-end c b) → ends-order kind (low-end c b) (high-end c b) ≡ not words → base ≡ unsigned 64 (baseAt c b)
+    → ((j : ℕ) → j < countAt c b → lane j ≡ resOf c b j)
+    → (Linked desc strict (λ j. seen words base c.step (lane j)) (countAt c b) → Linked desc strict (block-key kind c b) (countAt c b))
+      × (Break desc strict (λ j. seen words base c.step (lane j)) (countAt c b) → Break desc strict (block-key kind c b) (countAt c b))
+block-walked desc strict words kind c b base lane moves exact inside top is from same =
+    let value : (j : ℕ) → j < countAt c b → seen words base c.step (lane j) ≡ seen words (unsigned 64 (baseAt c b)) c.step (resOf c b j) =
+      λ j h. ap₂ (λ s r. seen words s c.step r) from (same j h) in
+    chain-by desc strict (λ j. seen words base c.step (lane j)) (block-key kind c b) (countAt c b) (λ j lt.
+      ap₂ (bad-pair desc strict) (value j (omega lt)) (value (suc j) lt)
+        ∙ pair-seen desc strict words kind c b j (suc j) moves exact inside top is (omega lt) lt)
+
+pub equal-breaks : (desc : Bool) (a b : ℕ) → a ≡ b → bad-pair desc true a b ≡ true
+equal-breaks true a b e = grind (e)
+equal-breaks false a b e = grind (e)
+
+pub there-back : (w : ℕ) → w < 2 ^ 64 → unsigned 64 (signed 64 w) ≡ w
+there-back w h = grind (integers, h)
+
+-- What a block's walk reports: its ends and that it is in order, or that the column is not.
+abbrev pub Block-ends : (desc strict : Bool) (kind : ℕ) (c : Col) (b : ℕ) (e : sort-Ends) → Type 0
+Block-ends desc strict kind c b e =
+    (e.ok ≡ true → (word-key kind e.fst ≡ block-key kind c b 0) × (word-key kind e.lst ≡ block-key kind c b (countAt c b - 1))
+        × Linked desc strict (block-key kind c b) (countAt c b))
+      × (e.ok ≡ false → Break desc strict (row-key kind c) c.n)
+
+-- Rows of a block have the two keys of `v`.
+abbrev pub Met : (kind : ℕ) (c : Col) (b : ℕ) (v : ℕ × ℕ) → Type 0
+Met kind c b v = ((j : ℕ) × (j < countAt c b) × (block-key kind c b j ≡ v.0)) × ((j : ℕ) × (j < countAt c b) × (block-key kind c b j ≡ v.1))
+
+shown : (o : Bool) (p v : ℕ × ℕ) → cond o (some p) none ≡ some v → p ≡ v
+shown true p v e = some_inj.0 e
+shown false p v e = absurd (grind (e))
+
+pub ends-shown : (kind : ℕ) (c : Col) (b : ℕ) (got : Option (ℕ × ℕ)) (v : ℕ × ℕ) → Exact kind c → b < ceil c.n c.lg
+    → got ≡ cond (ends-order kind (low-end c b) (high-end c b)) (some (word-key kind (low-end c b), word-key kind (high-end c b))) none
+    → got ≡ some v → Met kind c b v
+ends-shown kind c b got v exact inside is at = subst (Met kind c b) (shown _ _ v (sym is ∙ at)) (ends-met kind c b exact inside)
+
+pub ends-apart : (desc strict : Bool) (kind : ℕ) (c : Col) (b : ℕ) (v w : ℕ × ℕ) → Met kind c b v → Met kind c (suc b) w
+    → bad-pair desc strict (cond desc v.0 v.1) (cond desc w.1 w.0) ≡ true → Break desc strict (row-key kind c) c.n
+ends-apart true strict kind c b v w ((j, hj, ej), _) (_, (k, hk, ek)) bad = blocks-apart true strict kind c b j k _ _ hj hk ej ek bad
+ends-apart false strict kind c b v w (_, (j, hj, ej)) ((k, hk, ek), _) bad = blocks-apart false strict kind c b j k _ _ hj hk ej ek bad
+
+-- The slots before `k` hold what their blocks' walks report, and a walk that stopped had cause.
+abbrev pub Reported : (desc strict : Bool) (kind : ℕ) (c : Col) (lo k : ℕ) (live : Bool) (out : List sort-Ends) → Type 0
+Reported desc strict kind c lo k live out =
+    ((d : sort-Ends) (j : ℕ) → j < k → Block-ends desc strict kind c (suc (lo + j)) (get_or out j d))
+      × (live ≡ false → Break desc strict (row-key kind c) c.n)
+
+pub reported-next : (desc strict : Bool) (kind : ℕ) (c : Col) (lo k k' : ℕ) (live live' : Bool) (out out' : List sort-Ends) (e : sort-Ends)
+    → k < length out → k' ≡ suc k → out' ≡ set out k e → (live ≡ true → Block-ends desc strict kind c (suc (lo + k)) e)
+    → (live ≡ false → e.ok ≡ false) → (live' ≡ false → (live ≡ false) ⊎ (e.ok ≡ false))
+    → Reported desc strict kind c lo k live out → Reported desc strict kind c lo k' live' out'
+reported-next desc strict kind c lo k k' live live' out out' e room next is walk dead stop (before, cause) =
+    (λ d j lt. subst (λ l. Block-ends desc strict kind c (suc (lo + j)) (get_or l j d)) (sym is)
+        (let cases : (j ≡ k) ⊎ (j < k) = omega (lt, next) in
+        elim cases [
+          | inl here ↦
+              subst (λ j. Block-ends desc strict kind c (suc (lo + j)) (get_or (set out k e) j d)) (sym here)
+                (subst (Block-ends desc strict kind c (suc (lo + k))) (sym (get_or-set_same out k e d room)) this)
+          | inr old ↦ subst (Block-ends desc strict kind c (suc (lo + j))) (sym (get_or-set-ne out k j e d (omega old))) (before d j old)
+        ])
+    , λ off. elim (stop off) [ inl was ↦ cause was | inr bad ↦ this.1 bad ])
+  where
+    this : Block-ends desc strict kind c (suc (lo + k)) e
+    this = elim (either live) [
+        | inl on ↦ walk on
+        | inr off ↦ (λ ok. absurd (grind (ok, dead off)), λ _. cause off)
+      ]
+
+-- Blocks `0 ..= b` are in order, and so are the pairs between them.
+abbrev pub Run-to : (desc strict : Bool) (kind : ℕ) (c : Col) (b : ℕ) → Type 0
+Run-to desc strict kind c b =
+    ((a : ℕ) → a ≤ b → Linked desc strict (block-key kind c a) (countAt c a))
+      × ((a : ℕ) → suc a ≤ b → bad-pair desc strict (block-key kind c a (countAt c a - 1)) (block-key kind c (suc a) 0) ≡ false)
+
+pub run-to-first : (desc strict : Bool) (kind : ℕ) (c : Col) → Linked desc strict (block-key kind c 0) (countAt c 0) → Run-to desc strict kind c 0
+run-to-first desc strict kind c chain =
+    (λ a h. subst (λ a. Linked desc strict (block-key kind c a) (countAt c a)) {x = 0} {y = a} (omega h) chain, λ a h. absurd (omega h))
+
+pub run-to-next : (desc strict : Bool) (kind : ℕ) (c : Col) (b b' : ℕ) → b' ≡ suc b → Run-to desc strict kind c b
+    → Linked desc strict (block-key kind c (suc b)) (countAt c (suc b))
+    → bad-pair desc strict (block-key kind c b (countAt c b - 1)) (block-key kind c (suc b) 0) ≡ false → Run-to desc strict kind c b'
+run-to-next desc strict kind c b b' is (chains, joints) chain joint =
+    (λ a h. (let cases : (suc b ≡ a) ⊎ (a ≤ b) = omega (h, is) in
+      elim cases [ inl e ↦ subst (λ a. Linked desc strict (block-key kind c a) (countAt c a)) e chain | inr le ↦ chains a le ])
+    , λ a h. (let cases : (b ≡ a) ⊎ (suc a ≤ b) = omega (h, is) in
+      elim cases [
+        | inl e ↦ subst (λ a. bad-pair desc strict (block-key kind c a (countAt c a - 1)) (block-key kind c (suc a) 0) ≡ false) e joint
+        | inr le ↦ joints a le
+      ]))
+
+pub run-to-all : (desc strict : Bool) (kind : ℕ) (c : Col) (b : ℕ) → ceil c.n c.lg ≤ suc b → Run-to desc strict kind c b
+    → Linked desc strict (row-key kind c) c.n
+run-to-all desc strict kind c b all (chains, joints) =
+    chain-up desc strict kind c (λ a h. chains a (omega (h, all))) (λ a h. joints a (omega (h, all)))
+
+-- ---- the grade of a column that is one run
+
+cond-lt : (o : Bool) (x y m : ℕ) → x < m → y < m → cond o x y < m
+cond-lt true x y m a b = a
+cond-lt false x y m a b = b
+
+pub row-key-word : (kind : ℕ) (c : Col) (i : ℕ) → row-key kind c i < 2 ^ 64
+row-key-word kind c i =
+    let small : word c i < 2 ^ 64 = mod-lt _ (two-pow-pos 64) in
+    bit_xor-lt-two-pow 64 (word c i % 2 ^ dense-bits kind) (key-flip kind) (omega (small, mod-le (word c i) (2 ^ dense-bits kind)))
+      (cond-lt (eqb kind 8) 128 _ (2 ^ 64) omega (cond-lt (eqb kind 2) (2 ^ 15) _ (2 ^ 64) omega
+        (cond-lt (eqb kind 3) (2 ^ 31) _ (2 ^ 64) omega (cond-lt (eqb kind 4) (2 ^ 63) 0 (2 ^ 64) omega omega))))
+
+up-key : (desc : Bool) (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → bad-pair desc false a b ≡ false
+    → (cond desc (2 ^ 64 - 1 - a) a < cond desc (2 ^ 64 - 1 - b) b) ⊎ (cond desc (2 ^ 64 - 1 - a) a ≡ cond desc (2 ^ 64 - 1 - b) b)
+up-key true a b ha hb h = let le : b ≤ a = grind (h) in omega (le, ha, hb)
+up-key false a b ha hb h = let le : a ≤ b = grind (h) in omega le
+
+down-key : (desc : Bool) (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → bad-pair (not desc) true a b ≡ false
+    → cond desc (2 ^ 64 - 1 - b) b < cond desc (2 ^ 64 - 1 - a) a
+down-key true a b ha hb h = let lt : a < b = grind (h) in omega (lt, ha, hb)
+down-key false a b ha hb h = let lt : b < a = grind (h) in omega lt
+
+pub run-sorted : (desc back rank : Bool) (key : ℕ → ℕ) (n : ℕ) (out : List ℤ) → ((i : ℕ) → key i < 2 ^ 64)
+    → (back ≡ false → Linked desc false key n) → (back ≡ true → Linked (not desc) true key n)
+    → ((p : ℕ) → p < n → get_or out p (pos 0) ≡ pos (run-row back n p)) → SortedBy (sort-key desc key) n rank out
+run-sorted desc false rank key n out word fine _ rows =
+    let stable : Stable (sort-key desc key) n (λ p. p) =
+      (λ p h. h, λ p q lt h.
+        (elim (up-key desc (key p) (key q) (word p) (word q) (chain-far desc false key n p q (fine refl) lt h)) [ inl less ↦ inl less | inr e ↦ inr (e, lt) ])) in
+    (λ _. (λ p. p, stable, rows), λ _. (λ p. p, stable, rows))
+run-sorted desc true rank key n out word _ fine rows =
+    let stable : Stable (sort-key desc key) n (λ p. n - 1 - p) =
+      (λ p h. omega h, λ p q lt h.
+        inl (down-key desc (key (n - 1 - q)) (key (n - 1 - p)) (word _) (word _)
+          (chain-far (not desc) true key n (n - 1 - q) (n - 1 - p) (fine refl) (omega (lt, h)) (omega h)))) in
+    (λ _. (λ p. n - 1 - p, stable, λ p h. rows (n - 1 - p) (omega h) ∙ ap pos {x = n - 1 - (n - 1 - p)} {y = p} (omega h))
+      , λ _. (λ p. n - 1 - p, stable, rows))

@@ -1,24 +1,733 @@
 //! Reading a column at computed positions.
 
-use crate::old_coc::Coc;
+use crate::blocks::{Blocks, Src};
+use crate::coc;
+use crate::pod::{zeros, Elt, NoRoom, Scr};
+use core::slice::copy_chunk_at;
+use crate::pool::{run_map, Fill, COST_ARITH};
+use crate::sink::{Enc, Sink, SinkErr};
+use crate::enc::{decode, is_nul, movable, Producer};
+use crate::structural::{all_below, enc as structural_enc};
+use crate::DEFAULT_LG;
 ghost { from native.List use get_elem?, get_or };
 ghost { from RattleIntegers.Integer use pos };
+ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
 ghost { from std.List use map };
 ghost { from std.Option use some };
+ghost { from RattleGenerated.Prelude use Err, Ok };
+/// The most blocks of `e` an index block may span and still read `e` through one decode of them: 4 blocks of 1024 words is
+/// a 32 KiB scratch, where a wider span (a random index) reads the packed residuals instead.
+pub const LOCAL: usize = 4;
 
-/// `out[i] = e[ix[i]]`.
-pub fn enc(ix: &[usize], e: &Coc) -> Vec<i64>
-    requires whole { specs.Whole e.now.meta.base e.now.meta.off e.now.meta.width e.now.pack e.now.meta.n }
-    requires inside { (k i : ℕ) → get_elem? ix.now k ≡ some i → i < e.now.meta.n }
-    ensures { result ≡ map (specs.elem e.now.meta.base e.now.meta.off e.now.meta.width e.now.pack) ix.now }
+/// The bytes of a block of 5-byte residuals: twelve to a line of 64, `1024.div_ceil(12)` lines.
+pub const STRIDE: usize = 86 * 64;
+
+/// Each element's residual, block by block, at the width the variant names.
+#[derive(Drop)]
+pub enum Pack {
+    W2(Vec<u16>),
+    W4(Vec<u32>),
+    W5(Vec<u8>),
+    W8(Vec<u64>),
+}
+
+/// A single frame sized by the full residual ranges, including the step. Twelve 40-bit fields per cache line leave room
+/// for a word load even at offset 55. The narrow cases use aligned loads of the residual itself.
+#[derive(Drop)]
+pub struct Frame {
+    pub base: u64,
+    pub pack: Pack,
+}
+
+/// Residuals of 2, 4 or 8 bytes, a block a unit.
+#[derive(Drop)]
+struct Framing<'a, 'b> {
+    e: &'b coc::Coc<'a>,
+    base: u64,
+}
+
+impl<T: Elt + Send> Fill<T> for Framing<'_, '_> {
+    ghost len = { λ it. it.e.now.meta.nblk * 2 ^ it.e.now.meta.lg };
+    ghost units = { λ it. it.e.now.meta.nblk };
+    ghost start = { λ it k. k * 2 ^ it.e.now.meta.lg };
+    ghost ready = { λ it. it.e.now.meta.nblk ≡ specs.ceil it.e.now.meta.n it.e.now.meta.lg };
+    ghost done = { λ it i x. x ≡ T-Elt.elt (specs.residue (specs.of it.e.now) it.base i) };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [T]) {
+        let (m, blk) = (&self.e.meta, self.e.meta.blk());
+        let mut b = lo;
+        while b < hi {
+            let at = (b - lo) * blk;
+            let p = &mut out[at..at + blk];
+            let n = blk.min(m.n - b * blk);
+            let bias = m.base[b].cast_unsigned().wrapping_sub(self.base);
+            self.e.unpack_blk(b, n, bias, m.step, p);
+            // the crate fills first: `fill` of a generic element says only that it clones
+            let mut i = n;
+            while i < blk {
+                p[i] = T::wrap(0);
+                i += 1;
+            }
+            b += 1;
+        }
+    }
+}
+
+/// Residuals of 5 bytes, a block a unit.
+#[derive(Drop)]
+struct Packing<'a, 'b> {
+    e: &'b coc::Coc<'a>,
+    base: u64,
+}
+
+impl Fill<u8> for Packing<'_, '_> {
+    ghost len = { λ it. it.e.now.meta.nblk * 5504 };
+    ghost units = { λ it. it.e.now.meta.nblk };
+    ghost start = { λ _ k. k * 5504 };
+    ghost ready = { λ it. (it.e.now.meta.lg ≡ 10) × (it.e.now.meta.nblk ≡ specs.ceil it.e.now.meta.n 10) };
+    ghost done = { λ it i x. x ≡ specs.byte5 (specs.of it.e.now) it.base i };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [u8]) {
+        let (m, blk) = (&self.e.meta, self.e.meta.blk());
+        let mut st = Scr::<u64>::new();
+        let mut b = lo;
+        while b < hi {
+            let at = (b - lo) * STRIDE;
+            let p = &mut out[at..at + STRIDE];
+            let n = blk.min(m.n - b * blk);
+            let bias = m.base[b].cast_unsigned().wrapping_sub(self.base);
+            let r = st.uninit(n);
+            self.e.unpack_blk(b, n, bias, m.step, r);
+            let mut j = 0;
+            while j < n / 12 * 12 {
+                line5(&mut p[j / 12 * 64..][..64], &r[j..j + 12]);
+                j += 12;
+            }
+            if j < n {
+                line5(&mut p[j / 12 * 64..][..64], &r[j..n]);
+            }
+            // the lines past the rows
+            let mut i = n.div_ceil(12) * 64;
+            while i < STRIDE {
+                p[i] = 0;
+                i += 1;
+            }
+            b += 1;
+        }
+    }
+}
+
+/// A line of a 5-byte pack: the low 5 bytes of each of `xs`, then zeros.
+fn line5(line: &mut [u8], xs: &[u64])
+    requires line { length line.old ≡ 64 }
+    requires few { length xs.now ≤ 12 }
+    ensures { line.new ≡ specs.lineOf xs.now }
 {
-    let mut out = Vec::with_capacity(ix.len());
+    let mut j = 0;
+    while j < xs.len() {
+        line[j * 5..][..5].copy_from_slice(&xs[j].to_le_bytes()[..5]);
+        j += 1;
+    }
+    let mut i = xs.len() * 5;
+    while i < 64 {
+        line[i] = 0;
+        i += 1;
+    }
+}
+
+/// What a row of a gather's answer reads: the word for its index.
+pub trait Rd<X: Copy> {
+    ghost at: { Self → X → ℕ };
+
+    fn rd(&self, x: X) -> u64
+        ensures { result ≡ at self.now x };
+}
+
+/// `o[j] = rd(x[j])`, the low 8 bytes. The crate passes `j` to `rd` for a prefetch, which has no counterpart.
+pub fn put<X: Copy, R: Rd<X>>(o: &mut [i64], x: &[X], rd: &R)
+    requires room { length o.old ≡ length x.now }
+    ensures same { length o.new ≡ length o.old }
+    ensures each {
+        (k : ℕ) (i : X) → get_elem? x.now k ≡ some i → get_elem? o.new k ≡ some (signed 64 (R-Rd.at rd.now i))
+    }
+{
+    let mut j = 0;
+    while j < x.len() {
+        o[j] = rd.rd(x[j]).cast_signed();
+        j += 1;
+    }
+}
+
+/// The source's rows from `at` on, decoded into a scratch: offset `i` reads word `i & (len - 1)`, in bounds by its mask, so
+/// the loop has no panic edge; a row past `n` reads some word, which nothing sees since the block is then refused.
+#[derive(Drop)]
+pub struct Local<'a> { pub d: &'a [i64], pub at: usize }
+
+impl<'a> Rd<i32> for Local<'a> {
+    ghost at = { λ s x. specs.localWord s.d.now (unsigned 32 x) };
+
+    fn rd(&self, x: i32) -> u64 {
+        let k = (x.cast_unsigned() as usize) & self.d.len().wrapping_sub(1);
+        if k < self.d.len() { self.d[k].cast_unsigned() } else { 0 }
+    }
+}
+
+impl<'a> Rd<i64> for Local<'a> {
+    ghost at = { λ s x. specs.localWord s.d.now ((unsigned 64 x + 2 ^ 64 - s.at) % 2 ^ 64) };
+
+    fn rd(&self, x: i64) -> u64 {
+        let k = (x.cast_unsigned() as usize).wrapping_sub(self.at) & self.d.len().wrapping_sub(1);
+        if k < self.d.len() { self.d[k].cast_unsigned() } else { 0 }
+    }
+}
+
+/// Blocks `p0 .. p1` of `e` decoded into a scratch of a power of two words, zero past the rows.
+pub fn local_e<'s, 'c>(e: &coc::Coc<'c>, p0: usize, p1: usize, s: &'s mut Scr<i64, 4096>) -> Local<'s>
+    requires order { p0 < p1 }
+    requires few { p1 ≤ p0 + 4 }
+    requires inside { p1 ≤ specs.ceil e.now.meta.n e.now.meta.lg }
+    ensures at { result.at ≡ p0 * 2 ^ e.now.meta.lg }
+    ensures holds {
+        (i : ℕ) → p0 * 2 ^ e.now.meta.lg ≤ i → i < p1 * 2 ^ e.now.meta.lg → i < e.now.meta.n
+          → specs.localWord result.d.now (i - result.at) ≡ specs.word (specs.of e.now) i
+    }
+{
+    let at = p0 << e.meta.lg;
+    let m = ((p1 - p0) << e.meta.lg).next_power_of_two();
+    let k = e.meta.n.min(p1 << e.meta.lg) - at;
+    let d = s.uninit(m);
+    let (head, tail) = d.split_at_mut(k);
+    decode(&e.blocks(p0, p1), head);
+    let mut j = 0;
+    while j < tail.len() {
+        tail[j] = 0;
+        j += 1;
+    }
+    Local { d, at }
+}
+
+/// A pack of whole-byte residuals read at a row: its residual over `base`, 0 past the pack.
+#[derive(Drop)]
+struct Stored<'a, T> {
+    d: &'a [T],
+    base: u64,
+}
+
+impl<'a, T: Elt> Rd<u32> for Stored<'a, T> {
+    ghost at = { λ s i. specs.stored s.base (map T-Elt.bits_of s.d.now) i };
+
+    fn rd(&self, x: u32) -> u64 {
+        let i = x as usize;
+        if i < self.d.len() { self.base.wrapping_add(self.d[i].bits()) } else { 0 }
+    }
+}
+
+impl Frame {
+    /// `e`'s elements over `base`, in the least width that holds their `bits`.
+    pub fn new<'a>(threads: u32, e: &coc::Coc<'a>, base: u64, bits: u32) -> Result<Frame, NoRoom>
+        requires lg { e.now.meta.lg ≡ 10 }
+        // a column's shape says only `n ≤ nblk * 2 ^ lg`: a unit past `ceil n lg` would have no rows to read
+        requires grid { e.now.meta.nblk ≡ specs.ceil e.now.meta.n e.now.meta.lg }
+        requires near { specs.Near (specs.of e.now) base bits }
+        ensures made { (f : types.gather-Frame) → result ≡ Ok f → (f.base ≡ base) × specs.FramePacked (specs.of e.now) base f.pack }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let (m, blk) = (&e.meta, e.meta.blk());
+        let wide = 8 * blk;
+        let pack = if bits <= 16 {
+            let mut v = zeros::<u16>("gather", "byte-aligned residuals", m.nblk * blk)?;
+            run_map(threads, &mut v, m.nblk, blk, COST_ARITH, wide, &Framing { e, base });
+            Pack::W2(v)
+        } else if bits <= 32 {
+            let mut v = zeros::<u32>("gather", "byte-aligned residuals", m.nblk * blk)?;
+            run_map(threads, &mut v, m.nblk, blk, COST_ARITH, wide, &Framing { e, base });
+            Pack::W4(v)
+        } else if bits <= 40 && m.nblk <= u32::MAX as usize / STRIDE {
+            let mut v = zeros::<u8>("gather", "byte-aligned residuals", m.nblk * STRIDE)?;
+            run_map(threads, &mut v, m.nblk, STRIDE, COST_ARITH, wide, &Packing { e, base });
+            Pack::W5(v)
+        } else {
+            let mut v = zeros::<u64>("gather", "byte-aligned residuals", m.nblk * blk)?;
+            run_map(threads, &mut v, m.nblk, blk, COST_ARITH, wide, &Framing { e, base });
+            Pack::W8(v)
+        };
+        Ok(Frame { base, pack })
+    }
+
+    /// `o[j]` = the element at row `x[j]`, from a pack `d` of whole-byte residuals.
+    pub fn read<'a, T: Elt>(&'a self, d: &'a [T], o: &mut [i64], x: &[u32])
+        requires room { length o.old ≡ length x.now }
+        ensures same { length o.new ≡ length o.old }
+        ensures row {
+            (c : specs.Col) → map T-Elt.bits_of d.now ≡ specs.span (specs.residue c self.now.base) 0 (c.nblk * 1024)
+              → c.n ≤ c.nblk * 1024
+              → (k i : ℕ) → get_elem? x.now k ≡ some i → i < c.n → get_elem? o.new k ≡ some (signed 64 (specs.word c i))
+        }
+    {
+        put(o, x, &Stored { d, base: self.base });
+    }
+
+    /// `read` for the 5-byte pack: each row in `x` becomes its field's byte offset, then 8 bytes are loaded there.
+    pub fn wide(&self, d: &[u8], o: &mut [i64], x: &mut [u32])
+        requires room { length o.old ≡ length x.old }
+        requires inside { (k i : ℕ) → get_elem? x.old k ≡ some i → i < 780335 * 1024 }
+        ensures same { length o.new ≡ length o.old }
+        ensures row {
+            (c : specs.Col) → d.now ≡ specs.span (specs.byte5 c self.now.base) 0 (c.nblk * 5504)
+              → specs.Near c self.now.base 40 → c.n ≤ c.nblk * 1024
+              → (k i : ℕ) → get_elem? x.old k ≡ some i → i < c.n → get_elem? o.new k ≡ some (signed 64 (specs.word c i))
+        }
+    {
+        let mut k = 0;
+        while k < x.len() {
+            let j = x[k] & 1023;
+            x[k] = (x[k] >> 10) * STRIDE as u32 + j * 5 + (j / 12) * 4;
+            k += 1;
+        }
+        let mut k = 0;
+        while k < x.len() {
+            let i = x[k] as usize;
+            let v = if d.len() >= 8 && i <= d.len() - 8 { u64::from_le_bytes(copy_chunk_at(d, i)) } else { 0 };
+            o[k] = self.base.wrapping_add(v & ((1 << 40) - 1)).cast_signed();
+            k += 1;
+        }
+    }
+}
+
+/// Every row in block `p` of `e`: that block decoded, the rows' offsets in it as 4-byte words.
+fn one_block<'a, 'c>(e: &coc::Coc<'a>, c: &coc::Coc<'c>, p: usize, b: usize, nb: usize, o: &mut [i64])
+    requires block { b < c.now.meta.mblk }
+    requires rows { nb ≤ 1024 }
+    requires grid { (c.now.meta.lg ≡ 10) × (e.now.meta.lg ≡ 10) }
+    requires source { p < specs.ceil e.now.meta.n 10 }
+    requires room { length o.old ≡ nb }
+    requires inside {
+        (k : ℕ) → k < nb → (p * 1024 ≤ specs.word (specs.of c.now) (b * 1024 + k))
+          × (specs.word (specs.of c.now) (b * 1024 + k) < min e.now.meta.n (p * 1024 + 1024))
+    }
+    ensures same { length o.new ≡ nb }
+    ensures each {
+        (k : ℕ) → k < nb
+          → get_elem? o.new k ≡ some (signed 64 (specs.word (specs.of e.now) (specs.word (specs.of c.now) (b * 1024 + k))))
+    }
+{
+    let at = p * 1024;
+    let rows = (e.meta.n - at).min(1024);
+    let mut d = [0i64; 1024];
+    e.decode_blk(p, rows, &mut d);
+    let mut r = vec![0u32; nb];
+    c.unpack_blk(b, nb, c.meta.base[b].cast_unsigned().wrapping_sub(at as u64), c.meta.step, &mut r);
     let mut k = 0;
-    while k < ix.len() {
-        out.push(e.get(ix[k]));
+    while k < nb {
+        o[k] = d[r[k] as usize & 1023];
         k += 1;
     }
-    out
+}
+
+/// Rows within `LOCAL` blocks of `e`: their residuals unpacked straight to 4-byte offsets into the decoded scratch.
+fn near<'a, 'c>(e: &coc::Coc<'a>, c: &coc::Coc<'c>, p0: usize, p1: usize, b: usize, nb: usize, o: &mut [i64])
+    requires block { b < c.now.meta.mblk }
+    requires rows { nb ≤ 1024 }
+    requires grid { c.now.meta.lg ≡ 10 }
+    requires span { (p0 < p1) × (p1 ≤ p0 + 4) × (p1 ≤ specs.ceil e.now.meta.n e.now.meta.lg) }
+    requires room { length o.old ≡ nb }
+    requires inside {
+        (k : ℕ) → k < nb → (p0 * 2 ^ e.now.meta.lg ≤ specs.word (specs.of c.now) (b * 1024 + k))
+          × (specs.word (specs.of c.now) (b * 1024 + k) < min e.now.meta.n (p1 * 2 ^ e.now.meta.lg))
+    }
+    ensures same { length o.new ≡ nb }
+    ensures each {
+        (k : ℕ) → k < nb
+          → get_elem? o.new k ≡ some (signed 64 (specs.word (specs.of e.now) (specs.word (specs.of c.now) (b * 1024 + k))))
+    }
+{
+    let mut sc = Scr::<i64, 4096>::new();
+    let rd = local_e(e, p0, p1, &mut sc);
+    let mut r = vec![0i32; nb];
+    c.unpack_blk(b, nb, c.meta.base[b].cast_unsigned().wrapping_sub(rd.at as u64), c.meta.step, &mut r);
+    put(o, &r, &rd);
+}
+
+/// The producer of a gather's answer, a block of `ix` at a time.
+#[derive(Drop)]
+pub struct Take<'a> {
+    pub ix: Blocks<'a, i64>,
+    pub e: coc::Coc<'a>,
+    /// `e`'s one width, 255 where `structural::enc` reads each block by its own.
+    pub sw: u8,
+    pub d: Option<Frame>,
+    // `ix`'s `maxv` and `e`'s metadata are checked by nothing, so the answer's dependence on them is stated
+    ghost ok: { specs.Takes ix e sw d },
+}
+
+impl<'a> Take<'a> {
+    /// Row `j` of `o` is the source's element at row `lo + j` of the index. `false`: a row of the block is past the source.
+    fn fill(&self, b: usize, lo: usize, nb: usize, o: &mut [i64]) -> bool
+        requires at { lo ≡ b * 1024 }
+        requires inside { lo < self.now.ix.g.n }
+        requires count { nb ≡ min (self.now.ix.g.n - lo) 1024 }
+        requires room { length o.old ≡ nb }
+        ensures same { length o.new ≡ nb }
+        ensures done {
+            result ≡ true → (k : ℕ) → k < nb
+              → (specs.rowWord self.now.ix (lo + k) < self.now.e.meta.n)
+                × (get_elem? o.new k
+                  ≡ some (signed 64 (specs.word (specs.of self.now.e) (specs.rowWord self.now.ix (lo + k)))))
+        }
+        ensures past {
+            result ≡ false → (k : ℕ) × (k < self.now.ix.g.n) × (self.now.e.meta.n ≤ specs.rowWord self.now.ix k)
+        }
+    {
+        let n = self.e.meta.n;
+        let same_grid = self.ix.g.lg == DEFAULT_LG;
+        // `reach`, not `bounds`: that a row needs no test rests on what `attach` checked
+        let below = same_grid && match self.ix.reach(b) {
+            Some((_, hi)) => hi < n as u64,
+            None => false,
+        };
+        let span = if same_grid { local(&self.ix, &self.e, b) } else { None };
+        if let Src::For(c) = self.ix.src {
+            if below {
+                match span {
+                    Some((p, end)) => {
+                        if end == p + 1 && self.e.meta.lg == DEFAULT_LG {
+                            one_block(&self.e, &c, p, b, nb, o);
+                        } else {
+                            near(&self.e, &c, p, end, b, nb, o);
+                        }
+                        return true;
+                    }
+                    None => {}
+                }
+            }
+            if same_grid && self.e.meta.lg == DEFAULT_LG {
+                if let Some(d) = &self.d {
+                    let w = c.meta.w(b);
+                    // a negative base is a huge word, which the sum refuses
+                    if w <= 32 && c.meta.step == 1 && c.meta.base[b].cast_unsigned() as u128 + (1u128 << w) <= 1 << 32 {
+                        return framed(d, &self.e, &c, b, nb, o);
+                    }
+                }
+            }
+        }
+        let mut st = Scr::<i64>::new();
+        let x = match self.ix.block(b, lo, nb, st.uninit(1024)) {
+            Some(x) => x,
+            None => unreachable!(),
+        };
+        if !below && !all_below(n, x) {
+            return false;
+        }
+        match span {
+            Some((p0, p1)) => {
+                let mut sc = Scr::<i64, 4096>::new();
+                let rd = local_e(&self.e, p0, p1, &mut sc);
+                put(o, x, &rd);
+            }
+            None => {
+                let mut bytes = vec![0u8; nb * 8];
+                structural_enc(8, &self.e, self.sw, 0, x, &mut bytes);
+                let mut k = 0;
+                while k < nb {
+                    o[k] = i64::from_le_bytes(copy_chunk_at(&bytes, 8 * k));
+                    k += 1;
+                }
+            }
+        }
+        true
+    }
+}
+
+impl<'a> Producer<i64> for Take<'a> {
+    ghost rows = { λ s. specs.takenRows (specs.of s.e) s.ix };
+    ghost refused = { λ s. (k : ℕ) × (k < s.ix.g.n) × (s.e.meta.n ≤ specs.rowWord s.ix k) };
+    ghost held = { λ s b. (k : ℕ) → k < min (s.ix.g.n - b * 1024) 1024 → specs.rowWord s.ix (b * 1024 + k) < s.e.meta.n };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let o = buf.split_at_mut(nb).0;
+        if self.fill(b, lo, nb, o) { Some(o) } else { None }
+    }
+
+    /// An index block reading one whole block of `e` in order, `i0 .. i0 + nb` from a block start: that block. A `For`
+    /// index block is decoded only where its metadata already say so (ends `nb - 1` apart, the sum of a run).
+    fn take<'s>(&'s self, b: usize) -> Option<(coc::Coc<'s>, usize)> {
+        // before `span`: at another `lg`, `b` may be no block of the index
+        if self.ix.g.lg != DEFAULT_LG {
+            return None;
+        }
+        let (lo, nb) = self.ix.g.span(b);
+        let i0 = match self.ix.src {
+            Src::Pos => lo,
+            Src::For(c) => match run_start(&self.ix, &c, b, lo, nb) {
+                Some(i) => i,
+                None => return None,
+            },
+            Src::Dense(_) => return None,
+        };
+        let pb = i0 >> DEFAULT_LG;
+        if i0 & 1023 == 0 && movable::<i64>(&self.e, pb, b, self.ix.g.n) { Some((self.e, pb)) } else { None }
+    }
+}
+
+/// The row where index block `b` starts a run of `nb` rows in order, tested on every row.
+fn run_start<'a>(ix: &Blocks<'a, i64>, c: &coc::Coc<'a>, b: usize, lo: usize, nb: usize) -> Option<usize>
+    requires src { ix.now.src ≡ types.For c.now }
+    requires grid { ix.now.g.lg ≡ 10 }
+    requires block { b < specs.ceil ix.now.g.n ix.now.g.lg }
+    requires at { lo ≡ b * 1024 }
+    requires count { nb ≡ min (ix.now.g.n - lo) 1024 }
+    ensures run { (i : ℕ) → result ≡ Some i → (k : ℕ) → k < nb → specs.rowWord ix.now (lo + k) ≡ i + k }
+{
+    let (base, maxv, sum) = (c.meta.base[b], c.meta.maxv[b], c.meta.bsum[b]);
+    let m = nb as i64;
+    // wrapping: metadata is not checked, and a wrong sum only sends the block to the copying path
+    let run = m.wrapping_mul(base).wrapping_add(m * (m - 1) / 2);
+    if c.meta.nul(b) || base < 0 || maxv.wrapping_sub(base) != m - 1 || sum != run || base.cast_unsigned() & 1023 != 0 {
+        return None;
+    }
+    let mut buf = vec![0i64; ix.g.blk()];
+    let x = ix.view(b, &mut buf);
+    let mut k = 0;
+    while k < nb {
+        if x[k] != base.wrapping_add(k as i64) {
+            return None;
+        }
+        k += 1;
+    }
+    Some(base.cast_unsigned() as usize)
+}
+
+
+/// Row `k` of `ix` as a word.
+/// Rows whose residuals fit 4 bytes as they are: every one is tested here, then read through the frame. `false`: a row
+/// is past the source.
+fn framed<'a, 'c>(d: &Frame, e: &coc::Coc<'a>, c: &coc::Coc<'c>, b: usize, nb: usize, o: &mut [i64]) -> bool
+    requires block { b < c.now.meta.mblk }
+    requires rows { nb ≤ 1024 }
+    requires grid { (c.now.meta.lg ≡ 10) × (e.now.meta.lg ≡ 10) }
+    requires narrow {
+        (specs.widthAt (specs.of c.now) b ≤ 32) × (c.now.meta.step ≡ 1)
+          × (unsigned 64 (specs.baseAt (specs.of c.now) b) + 2 ^ specs.widthAt (specs.of c.now) b ≤ 2 ^ 32)
+    }
+    requires frame { specs.FramePacked (specs.of e.now) d.now.base d.now.pack }
+    requires room { length o.old ≡ nb }
+    ensures same { length o.new ≡ nb }
+    ensures done {
+        result ≡ true → (k : ℕ) → k < nb
+          → (specs.word (specs.of c.now) (b * 1024 + k) < e.now.meta.n)
+            × (get_elem? o.new k ≡ some (signed 64 (specs.word (specs.of e.now) (specs.word (specs.of c.now) (b * 1024 + k)))))
+    }
+    ensures past { result ≡ false → (k : ℕ) × (k < nb) × (e.now.meta.n ≤ specs.word (specs.of c.now) (b * 1024 + k)) }
+{
+    let n = e.meta.n;
+    let mut r = vec![0u32; nb];
+    c.decode_blk(b, nb, &mut r);
+    let mut k = 0;
+    while k < nb {
+        if r[k] as usize >= n {
+            return false;
+        }
+        k += 1;
+    }
+    match &d.pack {
+        Pack::W2(v) => d.read(v, o, &r),
+        Pack::W4(v) => d.read(v, o, &r),
+        Pack::W5(v) => d.wide(v, o, &mut r),
+        Pack::W8(v) => d.read(v, o, &r),
+    }
+    true
+}
+
+pub fn row<'a>(ix: &Blocks<'a, i64>, k: usize) -> u64
+    requires inside { k < ix.now.g.n }
+    ensures { result ≡ specs.rowWord ix.now k }
+{
+    let mut b = [0i64];
+    ix.range(k, 1, &mut b)[0].cast_unsigned()
+}
+
+/// The blocks `p0 .. p1` of `e` that index block `b` reads, from `ix`'s metadata alone (a `For` block with no null and a
+/// least index not negative bounds its rows), where they are at most `LOCAL`; a row past `n` reads none.
+pub fn local<'a, 'c>(ix: &Blocks<'a, i64>, e: &coc::Coc<'c>, b: usize) -> Option<(usize, usize)>
+    requires block { b < specs.ceil ix.now.g.n ix.now.g.lg }
+    ensures few {
+        (p0 p1 : ℕ) → result ≡ Some (p0, p1)
+          → (p0 < p1) × (p1 ≤ p0 + 4) × (p1 ≤ specs.ceil e.now.meta.n e.now.meta.lg)
+    }
+    ensures covers {
+        (p0 p1 : ℕ) → result ≡ Some (p0, p1) → specs.Covers ix.now e.now.meta.n e.now.meta.lg b p0 p1
+    }
+{
+    match ix.src {
+        Src::For(c) => {
+            let (base, maxv, n) = (c.meta.base[b], c.meta.maxv[b], e.meta.n as u64);
+            if c.meta.nul(b) || base < 0 || base.cast_unsigned() >= n || maxv < base {
+                return None;
+            }
+            // as words: `base <= maxv` are not negative here, and `e.meta.n` need not fit an `i64`
+            let (lo, hi) = (base.cast_unsigned(), maxv.cast_unsigned());
+            let top = if hi < n { hi } else { n - 1 };
+            let (p0, p1) = ((lo >> e.meta.lg) as usize, ((top >> e.meta.lg) + 1) as usize);
+            if p1 - p0 <= LOCAL { Some((p0, p1)) } else { None }
+        }
+        _ => None,
+    }
+}
+
+/// Why a gather has no answer.
+#[derive(Clone, Copy)]
+pub enum GatherErr {
+    /// The first index not below the source's length: the index, then its row.
+    Past(u64, usize),
+    Write(SinkErr),
+}
+
+/// The first index not below `n`, with its row.
+fn first_past<'a>(ix: &Blocks<'a, i64>, n: usize) -> Option<(u64, usize)>
+    ensures none { result ≡ None → specs.RowsBelow ix.now n ix.now.g.n }
+    ensures some {
+        (w k : ℕ) → result ≡ Some (w, k)
+          → (k < ix.now.g.n) × (w ≡ specs.rowWord ix.now k) × (n ≤ w) × specs.RowsBelow ix.now n k
+    }
+{
+    let (nblk, mut buf) = (ix.g.nblk(), vec![0i64; ix.g.blk()]);
+    let mut b = 0;
+    while b < nblk {
+        let lo = ix.g.span(b).0;
+        let x = ix.view(b, &mut buf);
+        let mut k = 0;
+        while k < x.len() {
+            let w = x[k].cast_unsigned();
+            if w >= n as u64 {
+                return Some((w, lo + k));
+            }
+            k += 1;
+        }
+        b += 1;
+    }
+    None
+}
+
+/// `e`'s null bits `en` gathered by the index: bit `k` is set where row `k` names a null of `e`.
+fn nul_bits<'a>(ix: &Blocks<'a, i64>, en: &[u8], n: usize, o: &mut [u8])
+    requires room { length o.old ≡ specs.ceil ix.now.g.n 3 }
+    requires zero { (j : ℕ) → specs.bitIn o.old j ≡ false }
+    ensures bits { (k : ℕ) → k < ix.now.g.n → specs.bitIn o.new k ≡ specs.nulTaken en.now n (specs.rowWord ix.now k) }
+{
+    let (nblk, mut buf) = (ix.g.nblk(), vec![0i64; ix.g.blk()]);
+    let mut b = 0;
+    while b < nblk {
+        let lo = ix.g.span(b).0;
+        let x = ix.view(b, &mut buf);
+        let mut k = 0;
+        while k < x.len() {
+            let u = x[k].cast_unsigned();
+            if u < n as u64 && is_nul(en, u as usize) {
+                let p = lo + k;
+                o[p >> 3] |= 1u8 << (p & 7);
+            }
+            k += 1;
+        }
+        b += 1;
+    }
+}
+
+/// Whether some index block reads `e` outside a few blocks of its own.
+fn scattered<'a>(ix: &Blocks<'a, i64>, e: &coc::Coc<'a>) -> bool {
+    let nblk = ix.g.nblk();
+    let mut b = 0;
+    while b < nblk {
+        if local(ix, e, b).is_none() {
+            return true;
+        }
+        b += 1;
+    }
+    false
+}
+
+/// `enc` where the source is the positions `0 .. n`: `e[ix[i]] = ix[i]`, so the answer is `ix` written again once every
+/// index is found below `n`.
+pub fn of_pos<'a>(ix: &Blocks<'a, i64>, n: usize) -> Result<Enc, GatherErr>
+    ensures answer {
+        (c : types.sink-Enc) → result ≡ Ok c
+          → specs.RowsBelow ix.now n ix.now.g.n × ((j : ℕ) → j < ix.now.g.n → specs.get_or (specs.raw (specs.ofEnc c)) j 0 ≡ specs.rowWord ix.now j)
+    }
+    ensures past {
+        (w k : ℕ) → result ≡ Err (types.Past w k)
+          → (k < ix.now.g.n) × (w ≡ specs.rowWord ix.now k) × (n ≤ w) × specs.RowsBelow ix.now n k
+    }
+    ensures write { (e : types.sink-SinkErr) → result ≡ Err (types.Write e) → specs.RowsBelow ix.now n ix.now.g.n }
+{
+    if let Some((w, k)) = first_past(ix, n) {
+        return Err(GatherErr::Past(w, k));
+    }
+    match Sink::new(ix.g.n) {
+        Err(e) => Err(GatherErr::Write(e)),
+        Ok(s) => match s.answer(ix) {
+            Ok(c) => Ok(c),
+            Err(e) => Err(GatherErr::Write(e)),
+        },
+    }
+}
+
+/// `out[k] = e[ix[k]]`, encoded; a null of `e` keeps its bit. The first index not below `e`'s length is the error.
+pub fn enc<'a>(threads: u32, ix: &Blocks<'a, i64>, e: &coc::Coc<'a>) -> Result<Enc, GatherErr>
+    // `attach` checks no block's ends or sum: a moved or bounded block is only as right as these
+    requires ends { specs.IndexEnds ix.now }
+    requires kept { specs.KeptBlocks e.now }
+    // one width is not yet one lane: `structural::enc` also reads block `b` at `b * 2^lg * sw` bits
+    requires flat {
+        (sw : ℕ) → sw ≢ 255 → ((b : ℕ) → b < e.now.meta.nblk → specs.widthAt (specs.of e.now) b ≡ sw)
+          → specs.Flat (specs.of e.now) sw × (e.now.meta.n * sw < 2 ^ 64)
+    }
+    // a column's shape says only `n ≤ nblk * 2 ^ lg`
+    requires grid { e.now.meta.nblk ≡ specs.ceil e.now.meta.n e.now.meta.lg }
+    ensures answer { (c : types.sink-Enc) → result ≡ Ok c → specs.GatherOf ix.now (specs.of e.now) (specs.ofEnc c) }
+    ensures past {
+        (w k : ℕ) → result ≡ Err (types.Past w k)
+          → (k < ix.now.g.n) × (w ≡ specs.rowWord ix.now k) × (e.now.meta.n ≤ w) × specs.RowsBelow ix.now e.now.meta.n k
+    }
+    ensures write { (x : types.sink-SinkErr) → result ≡ Err (types.Write x) → x ≢ types.Producer }
+    total_if { 2 < this-call.lock_limit }
+{
+    let sw = e.one_width();
+    let m = &e.meta;
+    let mut d = None;
+    if m.lg == DEFAULT_LG && ix.g.lg == DEFAULT_LG && ix.g.n >= m.n && sw == 255 {
+        if let Src::For(_) = ix.src {
+            if scattered(ix, e) {
+                let all: Blocks<'a, i64> = Blocks::from(*e);
+                if let Some((base, bits)) = all.word_span() {
+                    match Frame::new(threads, e, base, bits) {
+                        Ok(f) => d = Some(f),
+                        Err(x) => return Err(GatherErr::Write(SinkErr::Room(x))),
+                    }
+                }
+            }
+        }
+    }
+    let mut nul = Vec::new();
+    if let Some(en) = e.nuls() {
+        match zeros::<u8>("gather", "the answer's null bits", ix.g.n.div_ceil(8)) {
+            Ok(o) => nul = o,
+            Err(x) => return Err(GatherErr::Write(SinkErr::Room(x))),
+        }
+        nul_bits(ix, &en, m.n, &mut nul);
+    }
+    let s = match Sink::new(ix.g.n) {
+        Ok(s) => s,
+        Err(x) => return Err(GatherErr::Write(x)),
+    };
+    let t = Take { ix: *ix, e: *e, sw, d };
+    match s.answer_nul(&t, &nul) {
+        Ok(c) => Ok(c),
+        // the producer only says that it refused: the row is found by a second pass, on this path alone
+        Err(SinkErr::Producer) => match first_past(ix, m.n) {
+            Some((w, k)) => Err(GatherErr::Past(w, k)),
+            None => Err(GatherErr::Write(SinkErr::Producer)),
+        },
+        Err(x) => Err(GatherErr::Write(x)),
+    }
 }
 
 /// `out[p] = xs[ix[p]]`.
