@@ -10,18 +10,12 @@ use relk::blocks::Blocks;
 use relk::own;
 use relk::sink::{Enc, Sink};
 use std::sync::Arc;
-
-/// `long` in relk::own's table of atom types, and the q type code and the kind of its files.
-const LONG: u8 = 4;
-const CODE: u8 = 7;
-const FOR: u8 = 2;
-/// The rows of a block, as a power of 2, that the engine's kernels take.
-const LG: u32 = 10;
+use std::time::Instant;
 
 pub fn other(args: &Vec<String>) -> bool {
     if args.len() == 3 && args[2] == "plain" {
         for f in &["tick/time", "tick/sym", "tick/price", "tick/size", "ref/sym", "ref/sector"] {
-            let xs = encoded(format!("{}/{}", args[1], f).as_str());
+            let xs = encoded(format!("{}/{}", args[1], f).as_str(), 1, &mut 0);
             put_words(format!("{}/plain/{}", args[1], f).as_str(), &xs.whole());
         }
         return true;
@@ -32,7 +26,7 @@ pub fn other(args: &Vec<String>) -> bool {
             if path.ends_with(".csv") {
                 csv(path.as_str(), &mut all);
             } else {
-                all.push(encoded(path.as_str()).whole().to_vec());
+                all.push(encoded(path.as_str(), 1, &mut 0).whole().to_vec());
             }
         }
         let rows = all[0].len();
@@ -76,20 +70,25 @@ fn csv(path: &str, out: &mut Vec<Vec<i64>>) {
     }
 }
 
-fn encoded(path: &str) -> Nums {
-    let m = match own::map_at(path, LONG, false) {
+/// A column file, checked. The time of the data pass, `check_ends`, goes to `check`, in microseconds.
+fn encoded(path: &str, threads: u32, check: &mut u128) -> Nums {
+    let m = match own::read_long(path) {
         Ok(m) => m,
         Err(e) => fail(format!("{}: {:?}", path, e)),
     };
-    if m.lg != LG {
-        fail(format!("{}: blocks of 2^{} rows, not 2^{}", path, m.lg, LG));
-    }
-    let own::Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
-    Nums::Stored(Stored::For(Arc::new(Enc { base, maxv, off, bsum, width, step, n, pack })))
+    let start = Instant::now();
+    let c = match own::check_long(threads, m, path) {
+        Ok(c) => c,
+        Err(e) => fail(format!("{}: {:?}", path, e)),
+    };
+    *check += start.elapsed().as_micros();
+    Nums::Stored(Stored::For(Arc::new(c.enc)))
 }
 
 /// Each table with the columns that the program reads. Of the others nothing is read, and the row numbers stand for them.
-pub fn tables(t: &Tm, sources: &Vec<Source>, data: &str, is_coc: bool) -> Vec<(Arc<Value>, Col)> {
+pub fn tables(
+    t: &Tm, sources: &Vec<Source>, data: &str, is_coc: bool, threads: u32, check: &mut u128,
+) -> Vec<(Arc<Value>, Col)> {
     let needs = reads(t);
     let whole = Need::Whole;
     let mut out = Vec::new();
@@ -104,23 +103,24 @@ pub fn tables(t: &Tm, sources: &Vec<Source>, data: &str, is_coc: bool) -> Vec<(A
             }
         }
         let keys = Col::Long(Nums::Stored(Stored::Pos(s.rows)));
-        out.push((s.at.clone(), Col::Pair(Box::new(keys), Box::new(attach(data, &s.files, need, is_coc, s.rows)))));
+        let c = attach(data, &s.files, need, is_coc, s.rows, threads, check);
+        out.push((s.at.clone(), Col::Pair(Box::new(keys), Box::new(c))));
     }
     out
 }
 
-fn attach(data: &str, files: &[&str], n: &Need, is_coc: bool, rows: usize) -> Col {
+fn attach(data: &str, files: &[&str], n: &Need, is_coc: bool, rows: usize, threads: u32, check: &mut u128) -> Col {
     let last = files.len() - 1;
     if last > 0 {
         let (p, q) = match n {
             Need::Both(p, q) => (&**p, &**q),
             _ => (n, n),
         };
-        let a = attach(data, &files[..last], p, is_coc, rows);
-        return Col::Pair(Box::new(a), Box::new(attach(data, &files[last..], q, is_coc, rows)));
+        let a = attach(data, &files[..last], p, is_coc, rows, threads, check);
+        return Col::Pair(Box::new(a), Box::new(attach(data, &files[last..], q, is_coc, rows, threads, check)));
     }
     Col::Long(match n {
-        Need::Whole if is_coc => encoded(format!("{}/{}", data, files[0]).as_str()),
+        Need::Whole if is_coc => encoded(format!("{}/{}", data, files[0]).as_str(), threads, check),
         Need::Whole => Nums::of(words(format!("{}/plain/{}", data, files[0]).as_str())),
         _ => Nums::Stored(Stored::Pos(rows)),
     })
@@ -148,13 +148,7 @@ fn packed(xs: &Stored) -> Enc {
 }
 
 fn put_encoded(path: &str, c: &Enc) {
-    let c = c.coc();
-    let meta = match own::metadata(&c, c.meta.n, 8) {
-        Ok(m) => m,
-        Err(e) => fail(format!("{}: {:?}", path, e)),
-    };
-    let parts: [&[u8]; 2] = [meta.as_slice(), c.pack];
-    if let Err(e) = own::write(path, CODE, FOR, c.meta.n as u64, &parts) {
+    if let Err(e) = own::write_long(path, c) {
         fail(format!("{}: {:?}", path, e));
     }
 }

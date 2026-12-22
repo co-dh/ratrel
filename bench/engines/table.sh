@@ -20,6 +20,8 @@ one=${CPU:-2} eight=${CPUS:-0-7}
 bytes=8589934592 lean_bytes=25165824000
 limit=${CELL_TIMEOUT:-3600}
 old_tree=$work/old-${OLD:0:7}/ratrel
+# What rel's own session reported on 17 December for 1e7 rows, in ms.
+reported="proj=0 where=23.5 notional=14.5 last=2 bysym=22 distinct=2 join=11"
 
 die() { echo "table.sh: $*" >&2; exit 1; }
 
@@ -101,8 +103,8 @@ lean() { # THREADS CPUS QUERY REPS, in the directory of the tables
         "$lean_bin" "$rel/Bench/TickRun.lean" --setup "$rel/.lake/build/ir/Bench/TickRun.setup.json" < /dev/null
 }
 
-ours() { # BINARY ARGUMENT..
-    (ulimit -s unlimited && exec taskset -c "$one" prlimit --as="$bytes" timeout "$limit" "$work/bin/$1" "${@:2}" < /dev/null)
+ours() { # BINARY ARGUMENT.., on the CPUs of on, or else on one
+    (ulimit -s unlimited && exec taskset -c "${on:-$one}" prlimit --as="$bytes" timeout "$limit" "$work/bin/$1" "${@:2}" < /dev/null)
 }
 
 data() {
@@ -126,11 +128,11 @@ gate() {
     done
 }
 
-# Appends to cells.tsv: ENGINE THREADS QUERY REP READ_US RUN_US WRITE_US ROWS HASH. rel's hash is that of its last run's files.
-cell_ours() { # ENGINE FORM QUERY
-    ours "$([[ $1 == old ]] && echo old || echo new)" "$dir" "$dir/answer" "$2" "$3" "$reps" > "$dir/cell.out" 2> "$dir/cell.err" ||
+# Appends to cells.tsv: ENGINE THREADS QUERY REP READ_US CHECK_US RUN_US WRITE_US ROWS HASH. rel's hash is that of its last run's files.
+cell_ours() { # ENGINE FORM QUERY THREADS
+    ours "$([[ $1 == old ]] && echo old || echo new)" "$dir" "$dir/answer" "$2" "$3" "$reps" "$4" > "$dir/cell.out" 2> "$dir/cell.err" ||
         { cat "$dir/cell.err" >&2; die "$1 failed on $3"; }
-    awk -v OFS='\t' -v e="$1" '{ print e, 1, $0 }' "$dir/cell.out" >> "$cells"
+    awk -v OFS='\t' -v e="$1" -v t="$4" '{ print e, t, $0 }' "$dir/cell.out" >> "$cells"
 }
 
 cell_lean() { # THREADS CPUS QUERY FILES
@@ -141,7 +143,7 @@ cell_lean() { # THREADS CPUS QUERY FILES
     answer=$(ours new hash ${4//,/ })
     awk -v OFS='\t' -v t="$1" -v q="$3" -v a="$answer" '
         /^TICK / { split("", v); for (i = 2; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
-                   print "lean", t, q, v["rep"], v["read_us"], v["run_us"], v["write_us"], a; n++ }
+                   print "lean", t, q, v["rep"], v["read_us"], "-", v["run_us"], v["write_us"], a; n++ }
         END { if (!n) exit 1 }' "$dir/cell.out" >> "$cells" || die "rel printed no time for $3: $(cat "$dir/cell.out")"
 }
 
@@ -152,21 +154,23 @@ measure() {
     while read -r q op files; do
         [[ $mode == check ]] || gate 600
         echo "$q" >&2
-        cell_ours old plain "$q"
-        cell_ours plain plain "$q"
-        cell_ours coc coc "$q"
+        cell_ours old plain "$q" 1
+        cell_ours plain plain "$q" 1
+        cell_ours coc coc "$q" 1
         # rel has one query for the four totals, and marks no phase in it.
         case $files in - | *.chk.csv) ;; *) cell_lean 1 "$one" "$q" "$files" ;; esac
     done < <(queries)
     for t in 1 8; do
         [[ $t == 1 ]] && cpus=$one || cpus=$eight
         while read -r q op files; do
+            # Of our engines only the check of the columns takes the threads.
+            ((t == 1)) || on=$cpus cell_ours coc coc "$q" "$t"
             case $files in
                 -) ;;
                 *.chk.csv)
                     # one run of rel's check writes all four
                     [[ $q != cproj ]] || lean "$t" "$cpus" check 1 > "$dir/cell.out" 2>&1 || { cat "$dir/cell.out" >&2; die "rel failed on check"; }
-                    printf 'lean\t%s\t%s\t-\t-\t-\t-\t%s\n' "$t" "$q" "$(ours new hash "$files")" >> "$cells" ;;
+                    printf 'lean\t%s\t%s\t-\t-\t-\t-\t-\t%s\n' "$t" "$q" "$(ours new hash "$files")" >> "$cells" ;;
                 *) ((t == 1)) || cell_lean "$t" "$cpus" "$q" "$files" ;;
             esac
         done < <(queries)
@@ -176,36 +180,41 @@ measure() {
 # Prints every query whose answers differ; fails if there is one, or if a cell has no answer.
 agree() {
     awk -F'\t' -v want="$(queries | wc -l)" '
-        { a = $8 " rows, hash " $9; if (!($3 in first)) { first[$3] = a; by[$3] = $1; n++ }
+        { a = $9 " rows, hash " $10; if (!($3 in first)) { first[$3] = a; by[$3] = $1; n++ }
           else if (first[$3] != a) { print $3 ": " $1 " with " $2 " threads has " a ", but " by[$3] " has " first[$3]; bad = 1 } }
         END { if (n != want) { print n " queries have an answer, not " want; bad = 1 }; exit bad }' "$cells"
 }
 
-render() { # TITLE, then the first and the last of READ RUN WRITE that count
+render() { # TITLE, the columns of cells.tsv whose sum is the time, rel's reported times
+    local more=
+    [[ -z $3 ]] || more=" Lean, 17 Dec (reported by rel's own session, 1 thread, not measured here) |"
     echo
     echo "$1"
     echo
-    echo "| query | operator | rows | old | plain | coc | Lean, 1 thread | Lean, 8 threads |"
-    echo "|---|---|---|---|---|---|---|---|"
-    queries | gawk -F'\t' -v from="$2" -v to="$3" '
+    echo "| query | operator | rows | old | plain | coc | check, 1 thread | check, 8 threads | Lean, 1 thread | Lean, 8 threads |$more"
+    echo "|---|---|---|---|---|---|---|---|---|---|${3:+---|}"
+    queries | gawk -F'\t' -v parts="$2" -v reported="$3" '
         function ms(us) { return us < 100000 ? sprintf("%.2f", us / 1000) : sprintf("%.0f", us / 1000) }
-        function cell(e, t, q,    k, n, xs) {
+        function cell(e, t, q, what,    k, n, xs) {
             k = e SUBSEP t SUBSEP q
             if (!(k in count)) return "no Lean bench"
             if (!count[k]) return "not timed alone"
             split("", xs)
-            for (n = 1; n <= count[k]; n++) xs[n] = time[k, n]
+            for (n = 1; n <= count[k]; n++) xs[n] = time[what, k, n]
             n = asort(xs, xs, "@val_num_asc")
             return ms(xs[1]) " / " ms(n % 2 ? xs[(n + 1) / 2] : (xs[n / 2] + xs[n / 2 + 1]) / 2)
         }
+        BEGIN { m = split(parts, at, " "); n = split(reported, xs, " "); for (i = 1; i <= n; i++) { split(xs[i], kv, "="); said[kv[1]] = kv[2] } }
         FILENAME != "-" {
-            k = $1 SUBSEP $2 SUBSEP $3; count[k] += 0; rows[$3] = $8
-            if ($5 != "-") { s = 0; for (i = from; i <= to; i++) s += $i; time[k, ++count[k]] = s }
+            k = $1 SUBSEP $2 SUBSEP $3; count[k] += 0; rows[$3] = $9
+            if ($5 != "-") { s = 0; for (i = 1; i <= m; i++) s += $(at[i]); time["all", k, ++count[k]] = s; time["check", k, count[k]] = $6 }
             next
         }
         { split($0, w, " "); q = w[1]
-          print "| " q " | " w[2] " | " rows[q] " | " cell("old", 1, q) " | " cell("plain", 1, q) " | " cell("coc", 1, q) \
-                " | " cell("lean", 1, q) " | " cell("lean", 8, q) " |" }' "$cells" -
+          print "| " q " | " w[2] " | " rows[q] " | " cell("old", 1, q, "all") " | " cell("plain", 1, q, "all") \
+                " | " cell("coc", 1, q, "all") " | " cell("coc", 1, q, "check") " | " cell("coc", 8, q, "check") \
+                " | " cell("lean", 1, q, "all") " | " cell("lean", 8, q, "all") " |" \
+                (reported ? " " (q in said ? said[q] : "not reported") " |" : "") }' "$cells" -
 }
 
 report() {
@@ -213,11 +222,14 @@ report() {
     echo
     echo "- old: the engine of commit $(cat "$work/bin/old.commit"). plain and coc: commit $(cat "$work/bin/new.commit"), from plain columns and from rel's compressed files. Lean: rel at $(git -C "$rel" rev-parse --short=7 HEAD)."
     echo "- The programs that call our engines have no verdict of their own; the engines below them, relcol and relk, are built with their proofs."
-    echo "- Our engines evaluate on 1 thread and take no thread count, so they have no cell for 8 threads. CPU $one for 1 thread, $eight for 8."
+    echo "- check: check_long of relk, the pass over a query's compressed columns that finds a wrong bound in a file. It is in no other cell: a coc run on files needs coc and check."
+    echo "- Our engines evaluate on 1 thread and take no thread count, so only their check has a cell for 8 threads. CPU $one for 1 thread, $eight for 8."
+    ((rows != 10000000)) || echo "- The reported times of rel are one number each; whether they include the files' reading and writing isn't recorded."
     echo "- Every file is in the page cache. Lean maps its tables, so it reads their pages in the query; ours are in memory by then."
     echo "- The answers of each row have the same hash on every engine that has a cell."
-    render "## Query only" 6 6
-    render "## From the tables' files to the answer's file" 5 7
+    # The reported times are of 1e7 rows, so they stand beside no other size.
+    render "## Query only" 7 "$( ((rows != 10000000)) || echo "$reported")"
+    render "## From the tables' files to the answer's file" "5 7 8" ""
     echo
     if [[ -s $dir/lean.said ]]; then
         echo "What Lean said of its plans:"
