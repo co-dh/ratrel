@@ -378,93 +378,6 @@ fn fixed_all<'a>(
     }
 }
 
-/// Blocks `lo .. hi` of `bit_rows_fixed`'s first pass: each one's segment length into `ks`, false at one not proven.
-fn cut_blocks<'a>(ends: &Blocks<'a, i64>, ni: usize, lo: usize, hi: usize, ks: &mut [u8]) -> bool
-    requires order { lo ≤ hi }
-    requires within { hi ≤ specs.ceil ends.now.g.n ends.now.g.lg }
-    requires fits { length ks.old ≡ hi - lo }
-    ensures length { length ks.new ≡ length ks.old }
-    ensures cuts {
-        result ≡ true → (c v : ℕ) → c < hi - lo → get_elem? ks.new c ≡ Some v
-          → (specs.PowerUpTo v 6) × (specs.Cut ends.now (lo + c) ni v)
-    }
-    ensures walk { result ≡ true → lo < hi → specs.Walked ends.now.src }
-{
-    let mut pat = (0, 0, Vec::new());
-    for b in lo..hi {
-        match fixed_block(ends, &mut pat, b, ni) {
-            Some(k) => ks[b - lo] = k as u8,
-            None => return false,
-        }
-    }
-    true
-}
-
-/// The blocks from slice `k` on of the `nblk`, a thread each; `ks` holds their lengths.
-fn cut_split<'a>(ends: &Blocks<'a, i64>, ni: usize, parts: u32, k: u32, nblk: usize, ks: &mut [u8]) -> bool
-    requires part { k < parts }
-    requires begun { (specs.sliceStart nblk parts k < nblk) ⊎ (k ≡ 0) }
-    requires all_blocks { nblk ≡ specs.ceil ends.now.g.n ends.now.g.lg }
-    requires rest { length ks.old + specs.sliceStart nblk parts k ≡ nblk }
-    ensures length { length ks.new ≡ length ks.old }
-    ensures cuts {
-        result ≡ true → (c v : ℕ) → c < length ks.old → get_elem? ks.new c ≡ Some v
-          → (specs.PowerUpTo v 6) × (specs.Cut ends.now (specs.sliceStart nblk parts k + c) ni v)
-    }
-    ensures walk { result ≡ true → specs.sliceStart nblk parts k < nblk → specs.Walked ends.now.src }
-    total_if { 2 < this-call.lock_limit }
-{
-    let (lo, hi) = cut(nblk, parts, k);
-    if hi == nblk {
-        return cut_blocks(ends, ni, lo, hi, ks);
-    }
-    let (front, back) = ks.split_at_mut(hi - lo);
-    let (a, b) = thread::join(
-        move ||
-            requires {
-                (lo ≤ hi) × (hi ≤ specs.ceil ends.now.g.n ends.now.g.lg) × (length front.old ≡ hi - lo)
-            }
-            ensures {
-                (length front.new ≡ length front.old)
-                  × (result ≡ true → (c v : ℕ) → c < hi - lo → get_elem? front.new c ≡ Some v
-                      → (specs.PowerUpTo v 6) × (specs.Cut ends.now (lo + c) ni v))
-                  × (result ≡ true → lo < hi → specs.Walked ends.now.src)
-            }
-        { cut_blocks(ends, ni, lo, hi, front) },
-        move ||
-            requires {
-                (k + 1 < parts) × ((specs.sliceStart nblk parts (k + 1) < nblk) ⊎ (k + 1 ≡ 0))
-                  × (nblk ≡ specs.ceil ends.now.g.n ends.now.g.lg)
-                  × (length back.old + specs.sliceStart nblk parts (k + 1) ≡ nblk)
-            }
-            ensures {
-                (length back.new ≡ length back.old)
-                  × (result ≡ true → (c v : ℕ) → c < length back.old → get_elem? back.new c ≡ Some v
-                      → (specs.PowerUpTo v 6) × (specs.Cut ends.now (specs.sliceStart nblk parts (k + 1) + c) ni v))
-                  × (result ≡ true → specs.sliceStart nblk parts (k + 1) < nblk → specs.Walked ends.now.src)
-            }
-            total_if { 2 < this-call.lock_limit }
-        { cut_split(ends, ni, parts, k + 1, nblk, back) },
-    );
-    a && b
-}
-
-/// The first pass of `bit_rows_fixed`: on the threads where it is worth them.
-fn cut_all<'a>(threads: u32, ends: &Blocks<'a, i64>, ni: usize, nblk: usize, ks: &mut [u8]) -> bool
-    requires all_blocks { nblk ≡ specs.ceil ends.now.g.n ends.now.g.lg }
-    requires fits { length ks.old ≡ nblk }
-    ensures length { length ks.new ≡ length ks.old }
-    ensures cuts { result ≡ true → specs.Cuts ends.now ni ks.new }
-    ensures walk { result ≡ true → 0 < nblk → specs.Walked ends.now.src }
-    total_if { 2 < this-call.lock_limit }
-{
-    if worth(threads, nblk, COST_MATH, 8usize << ends.g.lg) {
-        cut_split(ends, ni, threads, 0, nblk, ks)
-    } else {
-        cut_blocks(ends, ni, 0, nblk, ks)
-    }
-}
-
 /// `bit_rows` over positions at `w = 1` when every `ends` block is proven (`fixed_block`) to cut segments of one
 /// length: no block is decoded, the answers come from whole words of `m` (`fixed`).
 pub fn bit_rows_fixed<'a>(threads: u32, all: bool, ends: &Blocks<'a, i64>, ni: usize, m: &[u8]) -> Option<Vec<u8>>
@@ -477,8 +390,13 @@ pub fn bit_rows_fixed<'a>(threads: u32, all: bool, ends: &Blocks<'a, i64>, ni: u
     let nblk = ends.g.nblk();
     let mut ks = Vec::new();
     ks.resize_with_copies(nblk, 0u8);
-    if !cut_all(threads, ends, ni, nblk, ks.as_mut_slice()) {
-        return None;
+    // on one thread, unlike the crate: threads started for each pass cost more than this pass takes
+    let mut pat = (0, 0, Vec::new());
+    for b in 0..nblk {
+        match fixed_block(ends, &mut pat, b, ni) {
+            Some(k) => ks[b] = k as u8,
+            None => return None,
+        }
     }
     let mut out = Vec::new();
     out.resize_with_copies(units * 8, 0u8);
