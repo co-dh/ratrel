@@ -1,0 +1,336 @@
+//! The fold of the lists of a column by a function of two numbers: from the left or the right, from any start, and where
+//! the step says so over nulls. The members are read once: a fold from the right takes those of a list from its end.
+use crate::calc::word;
+use crate::col::{gather, room, size, words, Col};
+use crate::equal::owner;
+use crate::failed::{missing, Failed};
+use crate::nums::{Nums, Reader, Stored};
+use crate::runs::{is_steps, Runs};
+use crate::tab::Tm;
+use crate::verbs;
+use rel::{said, Op, Verb};
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { use Rattle.rel.specs.Values as values };
+ghost { use Rattle.rel.specs.Words as tags };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use true };
+ghost { from std.List use List, [], ◌∷◌ };
+ghost { from std.Option use none, some };
+
+/// The step of a fold: a function of two numbers, whether it takes nulls beside them, and whether a number wins against a null.
+#[derive(Drop)]
+struct Step {
+    op: Op,
+    nul: bool,
+    wins: bool,
+}
+
+/// The function of two numbers that `t` is.
+fn verb(t: &Tm) -> Option<Op>
+    ensures { (k : tags.Op) → result ≡ Some k → specs.Worker (raw.run t.now) k }
+{
+    match t {
+        Tm::Plus => Some(Op::Verb(Verb::Add)),
+        Tm::Minus => Some(Op::Verb(Verb::Sub)),
+        Tm::Op(k) => if verbs::paired(k) { Some(k.clone()) } else { None },
+        _ => None,
+    }
+}
+
+/// Which side of a pair `t` takes, and under which tag.
+fn untags(t: &Tm) -> Option<(bool, bool)>
+    ensures { (at : Bool × Bool) → result ≡ Some at → t.now ≡ raw.comp (specs.side at.0) (specs.under-tag at.1) }
+{
+    if let Tm::Comp(side, tag) = t {
+        let second = match &**side {
+            Tm::Outl => false,
+            Tm::Outr => true,
+            _ => return None,
+        };
+        return match &**tag {
+            Tm::Op(Op::Unl) => Some((second, false)),
+            Tm::Op(Op::Unr) => Some((second, true)),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// Whether `t` gives the other side where this one is null, or where it gives a null.
+fn null_side(t: &Tm, second: bool) -> Option<bool>
+    ensures { (wins : Bool) → result ≡ Some wins → t.now ≡ specs.null-side second wins }
+{
+    if let Tm::Comp(first, last) = t {
+        if let (Tm::Pair(null, other), Tm::Outr) = (&**first, &**last) {
+            if let Some((s, false)) = untags(null) {
+                let across = match &**other {
+                    Tm::Outl => second,
+                    Tm::Outr => !second,
+                    _ => false,
+                };
+                return if s == second && across { Some(true) } else { None };
+            }
+            return None;
+        }
+        if let Tm::Op(Op::Inl) = &**last {
+            if let Some((s, false)) = untags(first) {
+                return if s == second { Some(false) } else { None };
+            }
+        }
+    }
+    None
+}
+
+/// The function that `t` puts under the tag of the numbers.
+fn both_there(t: &Tm) -> Option<Op>
+    ensures {
+        (k : tags.Op) → result ≡ Some k
+          → (r : raw.Tm) × specs.Worker (raw.run r) k
+            × (t.now ≡ raw.comp (raw.pair (raw.comp raw.outl (raw.op tags.Op.unr)) (raw.comp raw.outr (raw.op tags.Op.unr))) (raw.comp r (raw.op tags.Op.inr)))
+    }
+{
+    if let Tm::Comp(numbers, rest) = t {
+        if let (Tm::Pair(a, b), Tm::Comp(r, last)) = (&**numbers, &**rest) {
+            if let (Some((false, true)), Some((true, true)), Tm::Op(Op::Inr)) = (untags(a), untags(b), &**last) {
+                return verb(r);
+            }
+        }
+    }
+    None
+}
+
+fn acting(t: &Tm) -> Option<Step>
+    ensures { (s : types.reduce-Step) → result ≡ Some s → specs.Acts (raw.run t.now) s.op s.nul s.wins }
+{
+    if let Tm::Join(nulls, numbers) = t {
+        if let Tm::Join(left, right) = &**nulls {
+            let a = null_side(left, false)?;
+            let b = null_side(right, true)?;
+            if a != b {
+                return None;
+            }
+            let op = both_there(numbers)?;
+            return Some(Step { op, nul: true, wins: a });
+        }
+        return None;
+    }
+    let op = verb(t)?;
+    Some(Step { op, nul: false, wins: false })
+}
+
+/// The column as numbers and nulls: the runs that say which rows have a number, and the numbers. Without nulls there are no runs.
+fn cells(nul: bool, c: &Col, threads: u32) -> Result<(Vec<usize>, Stored), Failed>
+    requires { specs.Fine c.now }
+    ensures { (at : List ℕ × List ℤ) → result ≡ Ok at → specs.Cell-rows nul at.0 at.1 c.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    if !nul {
+        return match c {
+            Col::Long(xs) => Ok((Vec::new(), xs.stored(threads))),
+            _ => Err(missing("fold", c)),
+        };
+    }
+    if size(c) >= 4611686018427387904 {
+        return Err(Failed::Memory);
+    }
+    let (has, vs) = verbs::op(&Op::Unr, c, threads)?;
+    let (gone, us) = verbs::op(&Op::Unl, c, threads)?;
+    if !units(&us) || !level(&has.whole(), &gone.whole()) {
+        return Err(Failed::Missing { operator: "fold", case: "members that are neither a number nor a null" });
+    }
+    let xs = match &vs {
+        Col::Long(xs) => xs.stored(threads),
+        _ => if size(&vs) == 0 { Nums::of(Vec::new()).stored(threads) } else { return Err(missing("fold", &vs)) },
+    };
+    Ok((has.whole().to_vec(), xs))
+}
+
+fn cell(nul: bool, has: &[usize], xs: &Stored, q: usize) -> Option<i64>
+    requires { specs.Known-row nul has.now xs.now q }
+    ensures { result ≡ specs.cell nul has.now xs.now q }
+{
+    if !nul {
+        return Some(xs.get(q));
+    }
+    if has[q] < has[q + 1] { Some(xs.get(has[q])) } else { None }
+}
+
+/// Whether every row is the unit.
+fn units(c: &Col) -> bool
+    requires { specs.Fine c.now }
+    ensures { result ≡ true → (p : ℕ) → p < specs.size c.now → specs.at c.now p ≡ values.one }
+{
+    matches!(c, Col::One(_)) || size(c) == 0
+}
+
+/// Whether each row has one place in one of the two.
+fn level(a: &[usize], b: &[usize]) -> bool
+    ensures { result ≡ true → (q : ℕ) → q < length a.now → get_or a.now q 0 + get_or b.now q 0 ≡ q }
+{
+    if b.len() < a.len() {
+        return false;
+    }
+    let mut q = 0;
+    while q < a.len() {
+        if a[q] > q || b[q] != q - a[q] {
+            return false;
+        }
+        q += 1;
+    }
+    true
+}
+
+/// What the step makes of `u` and `x`, and how many times. Two nulls give the null twice, one for each.
+fn met(s: &Step, u: Option<i64>, x: Option<i64>) -> Result<(Option<i64>, usize), Failed>
+    ensures { (at : Option ℤ × ℕ) → result ≡ Ok at → specs.Stepped s.now.op s.now.nul s.now.wins u x at.0 at.1 × (at.1 ≤ 2) }
+{
+    match (u, x) {
+        (Some(m), Some(n)) => match word(&s.op, m, n) {
+            Some(c) => Ok((Some(c), 1)),
+            // No answer at all is no image. One that no i64 holds is a failure.
+            None => if said(&s.op, m, n).is_none() { Ok((u, 0)) } else { Err(Failed::Overflow) },
+        },
+        _ if !s.nul => Err(Failed::Missing { operator: "fold", case: "a null that the step doesn't take" }),
+        (None, None) => Ok((None, 2)),
+        (Some(m), None) => Ok((if s.wins { Some(m) } else { None }, 1)),
+        (None, Some(m)) => Ok((if s.wins { Some(m) } else { None }, 1)),
+    }
+}
+
+/// The member of `lo..hi` that a fold takes at `q`.
+fn turn(back: bool, lo: usize, hi: usize, q: usize) -> usize
+    requires { (lo ≤ q) × (q < hi) }
+    ensures inside { result < hi }
+    ensures value { result ≡ specs.taking back lo hi (q - lo) }
+{
+    if back { lo + (hi - 1 - q) } else { q }
+}
+
+/// Each list folded, and the runs that say how many images it has.
+fn reduce(back: bool, s: &Step, start: Option<i64>, ends: &[usize], has: &[usize], xs: &Stored) -> Result<(Vec<Option<i64>>, Vec<usize>), Failed>
+    requires {
+        (m : ℕ) × specs.Cuts ends.now m × ((q : ℕ) → q < m → specs.Known-row s.now.nul has.now xs.now q)
+    }
+    ensures {
+        (at : List (Option ℤ) × List ℕ) (m : ℕ) → result ≡ Ok at → specs.Cuts ends.now m
+          → specs.Reduced back s.now.op s.now.nul s.now.wins start has.now xs.now m ends.now at.0 at.1 (length ends.now - 1)
+            × (get_or at.1 (length ends.now - 1) 0 < 4611686018427387904)
+    }
+{
+    let mut read = Reader::of(xs);
+    let mut us = Vec::new();
+    let mut new = vec![0];
+    let mut sum = 0;
+    let mut i = 0;
+    while i < ends.len() - 1 {
+        let mut u = start;
+        let mut t = 1;
+        let mut q = ends[i];
+        while q < ends[i + 1] {
+            if t > 0 {
+                let p = turn(back, ends[i], ends[i + 1], q);
+                let x = if !s.nul {
+                    Some(read.at(p))
+                } else if has[p] < has[p + 1] {
+                    Some(read.at(has[p]))
+                } else {
+                    None
+                };
+                let (a, b) = if back { (x, u) } else { (u, x) };
+                let (v, times) = met(s, a, b)?;
+                u = v;
+                t *= times;
+                if t >= 2305843009213693952 {
+                    return Err(Failed::Memory);
+                }
+            }
+            q += 1;
+        }
+        us.push(u);
+        sum += t;
+        if sum >= 4611686018427387904 {
+            return Err(Failed::Memory);
+        }
+        new.push(sum);
+        i += 1;
+    }
+    Ok((us, new))
+}
+
+/// The values as a column: numbers, or with `nul` numbers and nulls.
+fn column(nul: bool, us: &[Option<i64>]) -> Option<Col>
+    ensures {
+        (c : specs.Col) → result ≡ Some c
+          → specs.Fine c × (specs.size c ≡ length us.now) × ((i : ℕ) → i < length us.now → specs.at c i ≡ specs.shown nul (get_or us.now i none))
+    }
+{
+    let mut side = Vec::with_capacity(us.len());
+    let mut ix = Vec::with_capacity(us.len());
+    let mut tags = Vec::with_capacity(us.len());
+    let mut xs = Vec::with_capacity(us.len());
+    let mut i = 0;
+    while i < us.len() {
+        let there = us[i].is_some();
+        if !there && !nul {
+            return None;
+        }
+        side.push(there);
+        ix.push(i);
+        tags.push(if there { 1 } else { 0 });
+        xs.push(us[i].unwrap_or(0));
+        i += 1;
+    }
+    let xs = Col::Long(Nums::of(xs));
+    if !nul {
+        return Some(xs);
+    }
+    let sides = Col::Mixed(side, ix, Box::new(Col::One(us.len())), Box::new(xs));
+    Some(Col::Pair(Box::new(Col::Long(Nums::of(tags))), Box::new(sides)))
+}
+
+/// Whether no row has a member: the lists of a frame without rows.
+pub fn bare(xs: &Col) -> bool
+    requires { specs.Fine xs.now }
+    ensures { result ≡ true → specs.Bare xs.now }
+{
+    if let Col::List(_, c) = xs {
+        return size(c) == 0;
+    }
+    size(xs) == 0
+}
+
+/// The fold of each list from the one image that `s` has.
+pub fn reduced(back: bool, step: &Tm, begins: &Runs, s: &Col, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
+    requires fine { specs.Fine xs.now × specs.Fine s.now }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) (start : raw.Tm) → result ≡ Ok at → specs.Answers (raw.run start) (specs.one 1) begins.now s.now
+          → specs.Answers (raw.run (specs.folding-term back start step.now)) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Col::List(ends, c) = xs else {
+        return Err(missing("fold", xs));
+    };
+    let Some(step) = acting(step) else {
+        return Err(Failed::Missing { operator: "fold", case: "a step that isn't a function of two numbers, with or without nulls" });
+    };
+    if !is_steps(begins) || size(s) != 1 {
+        return Err(Failed::Missing { operator: "fold", case: "a start that isn't one value" });
+    }
+    let (first, one) = cells(step.nul, s, threads)?;
+    let start = cell(step.nul, &first, &one, 0);
+    let (has, ks) = cells(step.nul, c, threads)?;
+    let (us, new) = reduce(back, &step, start, &ends.whole(), &has, &ks)?;
+    let Some(base) = column(step.nul, &us) else {
+        return Err(Failed::Missing { operator: "fold", case: "a null that the step doesn't take" });
+    };
+    // The number of its list for each image, beside the image.
+    if !room(new[new.len() - 1], words(&base).saturating_add(1)) {
+        return Err(Failed::Memory);
+    }
+    let ys = gather(&base, &owner(&new), threads);
+    Ok((Runs::of(new), ys))
+}
