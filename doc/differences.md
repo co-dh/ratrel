@@ -1,12 +1,20 @@
-# Differences between rel's statements and ours: the programs and Aop
+# Differences between rel and this port
 
-Each theorem of rel with a counterpart of the same name, and each definition of the programs, was compared by reading both. A name that is not
-here is the same up to notation. The library (Core, Lang, Run, Programs/Prelude) is in differences-library.md.
-Two bodies differ in spelling only and are not listed one by one: `X-U` for `X.U`, `est ◌<◌` for `est (· ≤ ·)` (est adds 𝟙 to its order
-in both), `◌<◌ ⊔ 𝟙` for `· ≤ ·`. The index gives Bench/{Blocks,Chess,Quicksort}.lean for those three programs; ours follow Rel/Programs, whose data is smaller.
+- First the statements of the programs and of Aop. The library's are in differences-library.md.
+- Then what rel runs and this port does not, and what the column engine refuses. The kernels one by one are in
+  kernels.md.
 
-Why a `Decided` hypothesis is there: an element of `P A` is a finite list and `mu` ranges over tested relations, so `Λ R` holds at a point only
-when the set there can be listed, and a relation enters `mu` only when it can be tested. rel gets both from choice; we use none.
+# The statements of the programs and Aop
+
+Each theorem of rel with a counterpart of the same name, and each definition of the programs, was compared by reading
+both. A name that is not here is the same up to notation. The library (Core, Lang, Run, Programs/Prelude) is in
+differences-library.md. Two bodies differ in spelling only and are not listed one by one: `X-U` for `X.U`, `est ◌<◌` for
+`est (· ≤ ·)` (est adds 𝟙 to its order in both), `◌<◌ ⊔ 𝟙` for `· ≤ ·`. The index gives
+Bench/{Blocks,Chess,Quicksort}.lean for those three programs; ours follow Rel/Programs, whose data is smaller.
+
+Why a `Decided` hypothesis is there: an element of `P A` is a finite list and `mu` ranges over tested relations, so
+`Λ R` holds at a point only when the set there can be listed, and a relation enters `mu` only when it can be tested. rel
+gets both from choice; we use none.
 
 ## Weaker, with that reason
 
@@ -50,9 +58,9 @@ when the set there can be listed, and a relation enters `mu` only when it can be
 
 ## Answers for names of rel with no counterpart of the same name
 
-1010 obligations have no declaration of the same name: 490 name another declaration of ours, 520 give a reason.
-Each named answer was read against rel's statement. Reasons with one cause were judged as a group; each that says "only" or "nothing uses it"
-was checked against rel's use sites from the index. The table has the answers found wrong or missing.
+1010 obligations have no declaration of the same name: 490 name another declaration of ours, 520 give a reason. Each
+named answer was read against rel's statement. Reasons with one cause were judged as a group; each that says "only" or
+"nothing uses it" was checked against rel's use sites from the index. The table has the answers found wrong or missing.
 
 | names                                                                      | wrong or missing                                                        | state                                                           |
 |----------------------------------------------------------------------------|-------------------------------------------------------------------------|-----------------------------------------------------------------|
@@ -68,3 +76,87 @@ was checked against rel's use sites from the index. The table has the answers fo
 | Obj.set, Prog.L (Domino, ListFixCalc, Selsort)                             | no line                                                                 | fixed: P, mapL                                                  |
 | 727 names that only A7-A10 of Aop use                                      | 390 of them had no answer in any file                                   | fixed: Aop-library.txt                                          |
 | Aop.partySet, Aop.cMax                                                     | the declarations are missing                                            | fixed                                                           |
+
+# What rel runs and this port does not
+
+## The CSV reader
+
+- rel reads a CSV or TSV file straight into encoded columns: `Db.csvRead`, by `crate/src/csv.rs`.
+- Here no function opens a CSV file or answers a table from one. `relk_csv` has the parts below, and no program uses it.
+
+| step of rel's reader                              | here                                                         |
+|---------------------------------------------------|--------------------------------------------------------------|
+| map the file                                      | missing                                                      |
+| split the records, count, find the blocks (`lex`) | `lex`, proved                                                |
+| check the separator, the schema and the header    | `dialect`, `schema`, `header` in specs/Csv.antt, no code     |
+| read a field as an atom's word                    | `cell`, proved                                               |
+| fill a column's parts, by threads (`fill`)        | `fill_split`: the first part only, no text column, no caller |
+| the first refusal in order (`refusal`)            | missing                                                      |
+| intern the symbol columns                         | missing                                                      |
+
+## The CSV writer
+
+`relk_csv::csv::csv_text` answers the text of rel's model `csvText`, or the model's refusal, and is proved. `write` puts
+the same rows into a file and differs from rel's `write` in this:
+
+| what                       | rel                                        | ours                                              |
+|----------------------------|--------------------------------------------|---------------------------------------------------|
+| the target                 | a path; the missing directories are made   | a file that the caller has opened                 |
+| a refusal                  | the old file stays: a temporary is renamed | after `check`, the rows before it are in the file |
+| lengths and positions      | checked in `write`                         | checked by `check`, which `write` requires        |
+| separator, schema          | checked before the write                   | not checked                                       |
+| number of parts            | checked before the write                   | required by the contract; `arity` has no caller   |
+| no memory                  | the program stops                          | `Why::Room` with its `NoRoom`                     |
+| what is proved of the file | nothing; tests run it beside the model     | nothing: `std::fs` has no contract                |
+
+## Columns of row numbers
+
+- Both compute such a column from the loop index and store nothing.
+- rel's `Enc.pos` is `0 … n-1` only. rel writes no file for it.
+- Ours is a line from any number, up or down: row `i` is `from + i` or `from - i`.
+
+# What the column engine refuses
+
+relcol answers a column or a reason (`relcol/src/failed.rt`). No refusal falls back to the lists of the proofs.
+
+| reason     | text                                                                      | whose limit   |
+|------------|---------------------------------------------------------------------------|---------------|
+| `Overflow` | overflow: no i64 holds a number of the answer                             | the program's |
+| `Infinite` | infinite: a relation without a finite table is read backwards or numbered | the program's |
+| `Memory`   | memory: no room for a column of the answer                                | the engine's  |
+| `Missing`  | missing: OPERATOR on CASE                                                 | the engine's  |
+
+`Memory` is also the answer where a column would pass the number of rows that the engine counts.
+
+`Missing` by the shape of the column. CASE is one of: a column of units, a column of numbers, a column of pairs whose
+sides have other shapes, a column of lists, a column of several shapes. The operators that can answer it:
+
+| kind          | operators                                                                                  |
+|---------------|--------------------------------------------------------------------------------------------|
+| relations     | converse, dom, composition, pair, div, est, nu, asc                                        |
+| pairs, sums   | outl, outr, "back from a sum"                                                              |
+| lists         | cons, app, reverse, mem, last, at, splitAt, splits, look                                   |
+| folds         | fold, foldl, foldr, loop, loopr                                                            |
+| numbers       | plus, minus, lt, geq, add, sub, mul, divide, lesser, greater, idiv, imod, mix, power, cast |
+| other scalars | "a verb on floats", "a function of a float", "a function of values", ymd                   |
+
+`Missing` by another cause:
+
+| operator      | case                                                               |
+|---------------|--------------------------------------------------------------------|
+| fold          | a step that isn't a function of two numbers, with or without nulls |
+| fold          | a start that isn't one value                                       |
+| fold          | a null that the step doesn't take                                  |
+| fold          | members that are neither a number nor a null                       |
+| foldl         | a start other than 0                                               |
+| foldl         | a step other than the sum, the count and the reverse               |
+| foldr         | a member without just one image                                    |
+| div, matching | ranks that lie far apart                                           |
+| sort          | a column whose groups do not show                                  |
+| keys          | lists whose least member has the least number as its key           |
+| keys          | members of several shapes                                          |
+| cons          | a second part that is no list                                      |
+| distinct      | no rows                                                            |
+| a literal     | a list that does not end in nil                                    |
+
+A shortcut's own failure is not an answer: the general way runs next and meets every reason that counts.
