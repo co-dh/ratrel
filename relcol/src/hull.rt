@@ -1,7 +1,9 @@
-//! What the images of a column's rows lie within, as the numbers of its blocks tell it: no row is read. That each row has an image
-//! is all that the sources of a relation ask, so its right ends need not be made.
+//! What the images of a column's rows lie within, as the numbers of its blocks tell it: rows are read only where a column is short,
+//! or is an order's key without such numbers. That each row has an image is all that the sources of a relation ask, so its right ends
+//! need not be made.
 use crate::col::{copy, size, Col};
-use crate::evaluate::{batch, table};
+use crate::evaluate::{batch, table, tabled};
+use crate::grade::bounds;
 use crate::leaves::{find, noted, Known};
 use crate::nodes;
 use crate::nums::{Nums, Stored};
@@ -74,6 +76,11 @@ pub fn of(c: &Col) -> Option<Hull>
 {
     match c {
         Col::One(_) => Some(Hull::One),
+        // A short column is read, as the count that one row holds has no metadata.
+        Col::Long(xs) if xs.len() <= BLK => {
+            let (lo, hi) = bounds(&Stored::Dense(xs.whole(1)));
+            Some(Hull::Long(lo, hi))
+        }
         Col::Long(Nums::Stored(xs)) => {
             let (lo, hi) = within(xs);
             Some(Hull::Long(lo, hi))
@@ -130,6 +137,16 @@ fn summed(plus: bool, h: &Hull) -> Option<Told>
 fn cased(t: &Tm, known: &Known) -> Option<bool>
     requires { specs.AllFine known.now.made }
 {
+    if let Some(is_row) = cased_parts(t, known) {
+        return Some(is_row);
+    }
+    if tabled(t) && (noted(known, t).is_some() || find(known, t).is_some()) { Some(false) } else { None }
+}
+
+/// `cased` from the parts of the program.
+fn cased_parts(t: &Tm, known: &Known) -> Option<bool>
+    requires { specs.AllFine known.now.made }
+{
     match t {
         Tm::Id | Tm::Outl | Tm::Outr | Tm::Plus | Tm::Minus => Some(false),
         Tm::Lit(_) => Some(true),
@@ -141,12 +158,6 @@ fn cased(t: &Tm, known: &Known) -> Option<bool>
         }
         Tm::Dom(r) => {
             cased(r, known)?;
-            Some(false)
-        }
-        Tm::Tab(_) | Tm::Conv(_, _) | Tm::Asc(_, _) => {
-            if noted(known, t).is_none() {
-                find(known, t)?;
-            }
             Some(false)
         }
         _ => None,
@@ -180,50 +191,62 @@ fn told(t: &Tm, xs: Told, known: &Known) -> Option<Told>
         }
         Told::In(h) => h,
     };
+    if let Some(g) = told_parts(t, &h, known) {
+        return Some(g);
+    }
+    if tabled(t) {
+        if let Some(o) = noted(known, t) {
+            if let Hull::Long(lo, hi) = &h {
+                if 0 <= *lo && *hi < o.n as i64 {
+                    return Some(Told::In(o.hull()));
+                }
+            }
+        }
+        if let Some(Col::Pair(k, c)) = find(known, t) {
+            if let (Col::Long(Nums::Stored(Stored::Pos(n))), Hull::Long(lo, hi)) = (&**k, &h) {
+                if *n < 4611686018427387904 && 0 <= *lo && *hi < *n as i64 {
+                    return Some(Told::In(of(c)?));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `told` from the parts of the program.
+fn told_parts(t: &Tm, h: &Hull, known: &Known) -> Option<Told>
+    requires { specs.AllFine known.now.made }
+    ensures sound { (g : specs.Told) → result ≡ Some g → specs.Sound g }
+    ensures value { (g : specs.Told) → result ≡ Some g → specs.Converted known.now.made → specs.Single (raw.run t.now) (specs.told-in h.now) g }
+    total_if { 2 < this-call.lock_limit }
+{
     match t {
-        Tm::Id => return Some(Told::In(h)),
+        Tm::Id => return Some(Told::In(same(h))),
         Tm::Lit(v) => return Some(Told::Row(nodes::constant(v, 1, 1)?)),
         Tm::Outl => {
             if let Hull::Pair(a, _) = h {
-                return Some(Told::In(*a));
+                return Some(Told::In(same(a)));
             }
         }
         Tm::Outr => {
             if let Hull::Pair(_, b) = h {
-                return Some(Told::In(*b));
+                return Some(Told::In(same(b)));
             }
         }
-        Tm::Plus => return summed(true, &h),
-        Tm::Minus => return summed(false, &h),
+        Tm::Plus => return summed(true, h),
+        Tm::Minus => return summed(false, h),
         Tm::Comp(r, s) => {
-            let m = told(r, Told::In(h), known)?;
+            let m = told(r, Told::In(same(h)), known)?;
             return told(s, m, known);
         }
         Tm::Pair(r, s) => {
-            let a = told(r, Told::In(same(&h)), known)?;
-            let b = told(s, Told::In(h), known)?;
+            let a = told(r, Told::In(same(h)), known)?;
+            let b = told(s, Told::In(same(h)), known)?;
             return Some(Told::In(Hull::Pair(Box::new(whole(a)?), Box::new(whole(b)?))));
         }
         Tm::Dom(r) => {
-            told(r, Told::In(same(&h)), known)?;
-            return Some(Told::In(h));
-        }
-        Tm::Tab(_) | Tm::Conv(_, _) | Tm::Asc(_, _) => {
-            if let Some(o) = noted(known, t) {
-                if let Hull::Long(lo, hi) = &h {
-                    if 0 <= *lo && *hi < o.n as i64 {
-                        return Some(Told::In(o.hull()));
-                    }
-                }
-                return None;
-            }
-            if let Some(Col::Pair(k, c)) = find(known, t) {
-                if let (Col::Long(Nums::Stored(Stored::Pos(n))), Hull::Long(lo, hi)) = (&**k, &h) {
-                    if *n < 4611686018427387904 && 0 <= *lo && *hi < *n as i64 {
-                        return Some(Told::In(of(c)?));
-                    }
-                }
-            }
+            told(r, Told::In(same(h)), known)?;
+            return Some(Told::In(same(h)));
         }
         _ => {}
     }
