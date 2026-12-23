@@ -76,7 +76,7 @@ function that nobody calls.
 | structural.rs enc, flat, runs | a column read at computed places   | col.rt: its own take           |
 | join.rs join1                 | match on keys, one side distinct   | matching.rt, look.rt           |
 | reduce.rs bit_rows            | composition, division of bits      | no such operator               |
-| ew.rs floor64, round_even     | floor, round of f64 (verbs.rt)     | not written for columns        |
+| ew.rs floor64, round_even     | floor, round of a float column     | reals.rt, core's own two       |
 
 An ascending key column is not in the list: `look::groups` and `look::climbing` group it in one pass without a sort or a
 hash, where rel calls `seen` (`Tab.runsOf`). They give each group's start, not a group number for every row, which is
