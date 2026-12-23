@@ -17,6 +17,8 @@ could meet, and correct one that turns out wrong.
 - Give each step, a loop included, its own small function with one contract that names one spec abbreviation, because a
   long function gives every goal the facts of the whole path. A fast path is then one `if` between two functions with
   one contract.
+- A result that is worked out once behind a `&` is a `KeyedOnce` whose key is the input (`relcol::tab::Shelf`), because a
+  contract sees its key, and so says what it holds, where it sees nothing of a `OnceCell`.
 - An answer that may be missing is an `Option` with `ensures { (at : _) → result ≡ Some at → … }`, because `None`
   claims nothing and the caller falls back to the function that is proved for all.
 - A helper's `requires` carries the row equality its loop reads, not a summary of it, because a loop invariant can't
