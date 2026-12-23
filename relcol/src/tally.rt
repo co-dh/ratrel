@@ -6,12 +6,13 @@ use crate::nums::{Nums, Stored};
 use crate::through::{through, By};
 use relk::enc::Producer;
 use relk::op::Op;
+use relk::pod::{self, NoRoom};
 use relk::pool::{run_map, Fill, COST_ARITH};
 use relk_agg::scatter::scatter;
 use relk::BLK;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
-ghost { from native.List use get_or, length };
+ghost { from native.List use get_or, length, replicate };
 ghost { from std.Bool use false, true };
 ghost { from std.List use List };
 ghost { from std.Logic use ◌⊎◌ };
@@ -79,15 +80,24 @@ struct Rows<'a> {
     ghost whole: { (m ≤ units * per * 1024) × (units * per * 1024 < 2 ^ 64) },
 }
 
+/// The cells of no rows.
+fn blank(n: usize) -> Result<Cells, NoRoom>
+    ensures { (c : _) → result ≡ Ok c → (c.at ≡ replicate n (pos 0)) × (c.on ≡ replicate n false) × (c.room ≡ 0) }
+{
+    Ok(Cells { at: pod::zeroed("tally", "the sums of the keys", n)?, on: pod::vec_of("tally", "the marks of the keys", n, false)?, room: 0 })
+}
+
 impl Rows<'_> {
-    /// Rows `from .. to`, which start with a block or are none.
-    fn cells(&self, from: usize, to: usize) -> Option<Cells>
-        requires { (from ≤ to) × (to ≤ self.now.m) × (((b : ℕ) × (from ≡ b * 1024)) ⊎ (from ≡ to)) }
+    /// Rows `from .. to`, which start with a block or are none, in the blank cells `c`.
+    fn cells(&self, from: usize, to: usize, mut c: Cells) -> Option<Cells>
+        requires {
+            (from ≤ to) × (to ≤ self.now.m) × (((b : ℕ) × (from ≡ b * 1024)) ⊎ (from ≡ to))
+              × (c.at ≡ replicate self.now.n (pos 0)) × (c.on ≡ replicate self.now.n false) × (c.room ≡ 0)
+        }
         ensures {
             (c : _) → result ≡ Some c → specs.Celled self.now.ks.now self.now.vs.now self.now.lo self.now.n from (to - from) c
         }
     {
-        let mut c = Cells { at: vec![0; self.n], on: vec![false; self.n], room: 0 };
         let (mut r0, mut r1, mut at) = ([0i64; BLK], [0i64; BLK], [0usize; BLK]);
         let mut row = from;
         while row < to {
@@ -106,20 +116,26 @@ impl Rows<'_> {
     }
 }
 
-impl Fill<Option<Cells>> for Rows<'_> {
+/// The cells of a unit: none where the sums may pass an `i64`.
+type Unit = Result<Option<Cells>, NoRoom>;
+
+impl Fill<Unit> for Rows<'_> {
     ghost len = { λ s. s.units };
     ghost units = { λ s. s.units };
     ghost start = { λ _ j. j };
     ghost ready = { λ _. ⊤ };
     ghost done = {
-        λ s u o. (c : _) → o ≡ Some c
+        λ s u o. (c : _) → o ≡ Ok (Some c)
           → specs.Celled-unit s.ks.now s.vs.now s.lo s.n s.per s.m u c
     };
 
-    fn fill(&self, lo: usize, hi: usize, out: &mut [Option<Cells>]) {
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Unit]) {
         for u in lo..hi {
             let size = self.per * BLK;
-            out[u - lo] = self.cells((u * size).min(self.m), ((u + 1) * size).min(self.m));
+            out[u - lo] = match blank(self.n) {
+                Ok(c) => Ok(self.cells((u * size).min(self.m), ((u + 1) * size).min(self.m), c)),
+                Err(why) => Err(why),
+            };
         }
     }
 }
@@ -145,9 +161,9 @@ fn join(c: &mut Cells, d: &Cells) -> bool
 }
 
 /// The sums of all rows. None where a key has no cell, or the sums may pass an `i64`.
-fn summed(ks: &Nums, vs: &Nums, lo: i64, n: usize, threads: u32) -> Option<Cells>
+fn summed(ks: &Nums, vs: &Nums, lo: i64, n: usize, threads: u32) -> Result<Option<Cells>, NoRoom>
     requires { (length vs.now ≡ length ks.now) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) × (length ks.now < 4611686018427387904) }
-    ensures { (c : _) → result ≡ Some c → specs.Celled ks.now vs.now lo n 0 (length ks.now) c }
+    ensures { (c : _) → result ≡ Ok (Some c) → specs.Celled ks.now vs.now lo n 0 (length ks.now) c }
     total_if { 2 < this-call.lock_limit }
 {
     let m = ks.len();
@@ -155,17 +171,23 @@ fn summed(ks: &Nums, vs: &Nums, lo: i64, n: usize, threads: u32) -> Option<Cells
     // Each unit has cells of its own, which are added up behind: fewer units where the rows are few beside the cells.
     let units = (threads as usize).min(m / n.max(1)).max(1);
     let per = blocks.div_ceil(units);
-    let mut parts: Vec<Option<Cells>> = vec![None; units];
+    let mut parts: Vec<Unit> = vec![Ok(None); units];
     run_map(threads, &mut parts, units, 1, COST_ARITH, per * BLK, &Rows { ks, vs, m, lo, n, per, units });
-    let mut all = Cells { at: vec![0; n], on: vec![false; n], room: 0 };
+    let mut all = blank(n)?;
     let mut u = 0;
     while u < parts.len() {
-        if !join(&mut all, parts[u].as_ref()?) {
-            return None;
+        match &parts[u] {
+            Err(why) => return Err(*why),
+            Ok(None) => return Ok(None),
+            Ok(Some(d)) => {
+                if !join(&mut all, d) {
+                    return Ok(None);
+                }
+            }
         }
         u += 1;
     }
-    Some(all)
+    Ok(Some(all))
 }
 
 /// The sum of a key's rows in the table of `ks` and `vs`. A key without a row is refused.
@@ -197,7 +219,7 @@ pub fn tallied(ks: &Nums, vs: &Nums, qs: &Stored, lo: i64, n: usize, threads: u3
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let Some(all) = summed(ks, vs, lo, n, threads) else {
+    let Some(all) = summed(ks, vs, lo, n, threads)? else {
         return Ok(None);
     };
     through(&Nums::Stored(qs.share()), Cell { lo, of: &all, ks, vs }, threads)
