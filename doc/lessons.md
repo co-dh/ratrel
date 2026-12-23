@@ -1,38 +1,71 @@
 # Lessons: writing rel in AnTT and Rattle
 
-From MonoStack, the four pilots (Quicksort, Sudoku, FrameGroup, `relk`) and the lanes that ported the rest. Each entry
-was met in a run. Search for the error text. Add an entry when you solve something that another file could meet;
-correct one that turns out wrong.
+Each entry was met in a run. A rule stands with its reason; search for the error text. What `skills/rattle` and
+`skills/antt` of the Rattle repository say is not repeated here. Add an entry when you solve something that another file
+could meet, and correct one that turns out wrong.
 
-## What the pilots settled
+- [Specs and loop invariants](#specs-and-loop-invariants)
+- [Proofs](#proofs)
+- [Build and tools](#build-and-tools)
+- [Fast code](#fast-code)
+- [Measuring](#measuring)
+- [Working beside other lanes](#working-beside-other-lanes)
 
-| Question                                         | Answer                                                          |
-|--------------------------------------------------|-----------------------------------------------------------------|
-| Can `fix F` be data in `Obj` and a type in AnTT? | Yes: `Obj` and `PF` in one `mutual` block, elements `std.Mu.Mu` |
-| Do fold laws hold for every `F`?                 | Yes: `initial F`, with uniqueness and fusion, without `Decided` |
-| Do `μ` and `ν` need choice?                      | No, but one half of each law asks `Decided`                     |
-| Do table programs fit the evaluator?             | Yes, with `table` (a finite relation's pairs) and `settle`      |
-| Is the list evaluator fast enough?               | No for tables: `ag` 37 ms on 1000 rows, 3.4 s on 10000          |
-| Do columns help?                                 | Yes: `ag` on 10000 rows, 2888 ms to 11.7 ms, same theorem       |
-| Can the Rust kernels be ported with proofs?      | Yes: 1 line of code to 3.8 lines of specs and proofs            |
-| How fast are they against Rust (10^7 numbers)?   | slower: encode 1.5x, gather 1.2x, decode 3.4x (new `Vec`)       |
+## Specs and loop invariants
 
-Times are measured on synthetic data, one thread. The evaluator spends its time in insertion sort, linear lookup and
-copying values. Sorting, joining and sharing a `let` come first when the columns replace it.
+### Contracts in `.rt` files
+- Give each step, a loop included, its own small function with one contract that names one spec abbreviation, because a
+  long function gives every goal the facts of the whole path. A fast path is then one `if` between two functions with
+  one contract.
+- An answer that may be missing is an `Option` with `ensures { (at : _) → result ≡ Some at → … }`, because `None`
+  claims nothing and the caller falls back to the function that is proved for all.
+- A helper's `requires` carries the row equality its loop reads, not a summary of it, because a loop invariant can't
+  recover it. A method called in a loop needs its `requires` from facts in scope, not from another `ensures`.
+- State facts about rows that a probe loop needs as a `requires` of insert and find, and derive it from the table spec
+  by one lemma at each caller.
+- A loop that rewrites a slice (`for x in v.iter_mut()`) has `left.new ≡ map word left.old → whole.new ≡ map word
+  whole.old` with `left = now.x-iterator.rest` and `whole = now.x-iterator-initial.rest`; `grind_qf` proves it.
+- Write row bounds in `relk` as `j < 65536` or `nb ≤ 65536`, because a block has up to 65536 rows (`MAX_LG` is 16).
+- A proof about a float after a rounding needs `canonicalize result ≡ canonicalize x` in the contract, because equal
+  ranks lose the sign of zero. Widening an `f32` is `RattleFloats.Proofs.Narrowing.widened`.
+- A generic function on threads states its totals for every call, because the default is at `this-call` and
+  `run_map-allowed` or `-ends` stays open: `total_if { .. × ((call : _) (g : _) (k : ℕ) → F-Tr.m-total_if call g k) }`,
+  or `spec { λ run. total_if (λ call .. ) .. panics_only_if .. requires run ensures }` (`relk/src/sink.rt`).
+- A written `panics_only_if` needs every clause the inferred one has, `bounds-panic` included, or each callee leaves an
+  open `-allowed` goal. `p.zz` prints the inferred sum, with `Lift ⊥` last.
+- A `total_if` on a generic function loses "bound methods end" and a trait method can't carry one: quantify the method
+  as above. Recursive closures need it too, with `panics_only_if { ⊤ }`.
+- A closure takes no `spec`, `#[partial]` or `bounds-end`: to call a trait's methods inside `thread::join`, put the work
+  behind a trait of one method (`relk/src/sink.rt` `Lay`), and the closure's totals name that method alone.
+- A kernel that uses `thread::join` has `total_if { 2 < this-call.lock_limit }`, and so has every caller. Only the
+  second closure may recurse, because the first runs with `lock_limit - 1`: write a threaded recursion as a chain, where
+  one closure does one share and the other recurses (`relcol/src/power.rt` `led`).
+- A pass with two outputs or an answer recurses over `pool::cut` and `thread::join`, because `Fill` has one output.
+  State each part relative to its first row and add one append lemma (`relk/src/scatter.rt` `count_from`).
+- Start every crate root with `#![targets("x86_64-linux")]`, or each goal has to hold for a 32-bit `usize` too.
 
-## Before you call something done
-- `antt check` on the specs is not the verdict. The pilots passed it while `bazel build //rel` failed on the contracts
-  in `rel/src`. An unproved build says nothing about a proof. Run `bazel build` before you hand in.
-- Check with `--no-cache` at the end: results from the cache are taken on trust.
-- State which theorem ties the typed program to the relation of the same name, or say that there is none.
-- Guards are not enough. The ties found typed programs that were wrong although every guard passed: Detab for columns
-  above 27, Cylinder for members without a sum, `rsplit` for lists that an i64 can't count.
-- Compare statements, not names: a definition may have the name of rel's theorem.
-- After a change to a published spec, build the packages that use it. Only bazel reports a proof that no longer
-  erases.
+### Rust that Rattle reads differently
+- Write `(x & 0xff) as u8`, because a cast that truncates in Rust leaves a fit goal. Write `if b { 1 } else { 0 }` for
+  `b as u8`, which leaves a `converted` term that no import names.
+- Rust's saturating `x as i64` of an `f64` is `core::num::casts::FloatCast::cast(x)`, because `as` asks for a whole
+  value.
+- Wrap both sides of an operator that can give a NaN, `MaybeNan::new(a) - MaybeNan::new(b)`. It also gives deterministic
+  bits (`to_bits`), which the `f64` operators do not.
+- Pointer casts for wide loads and stores are `core::slice::copy_chunk_at` and `chunk_at_mut` with
+  `from_le_bytes`/`to_le_bytes`.
+- Const generics work (`fn f<const W: usize>`), so a macro per width can stay a generic. A trait's clause needs a
+  `ghost` member, and an impl can't add one.
+- A trait over element types is a record to the proof: answer its `wrap`, `bits` and `load` goals with
+  `record { is = e; low = e' }` (`relk/src/pod.rt`).
+- A generic function's contract reads a bool const generic as
+  `bool_parameter {𝓁} generics.REM (RattleGenerated.Logic.Constants)`.
+- An enum that holds a slice of itself has no transparent constructors: give each level its own type. Keep a type's
+  methods in one `impl` block, because a second one renames every goal of the first.
+- Macro rules match tokens, not `expr`: an inner rule can't match an expression again.
 
-## Names
-- Keep rel's paths, names, order and operators. Where AnTT forbids one, use the replacement below, never a second one.
+### Names
+
+Keep rel's paths, names, order and operators. Where AnTT forbids one, use one replacement, never a second one.
 
 | rel                | here                    | Reason                                                           |
 |--------------------|-------------------------|------------------------------------------------------------------|
@@ -45,21 +78,136 @@ copying values. Sorting, joining and sharing a `let` come first when the columns
 | `PF.one`           | `oneF`                  | constructors of one `mutual` block need distinct names           |
 | `Sum.LiftRel`      | `liftRel`               |                                                                  |
 
-- A function and a constructor of one module can't share a name. Constructors of different types can.
+- A function and a constructor of one module can't share a name; constructors of different types can.
 - A binder can't have the name of a constructor in scope (`P`, `L`, `at`, `last`): rename it, or import fewer
   constructors.
-- For a prefix function named `<`, rename the infix one: `use ◌<◌ as below`. For `⊥` beside the relation: `use ⊥ as
-  none`.
-- `final` is a keyword of Rattle: a typed program can't have that name.
-- `≫`, `⊓` and `⊔` have one precedence, left to right: parenthesize every right operand that is a composite. The wrong
-  reading still type checks in some places.
-- A notation with several names needs a fixity line, `infixl 95 ◌⟪◌⟫`. `use ◌+◌ as other` loses the fixity.
+- `final` is a keyword of Rattle, so a typed program can't have that name. For a prefix function named `<`, rename the
+  infix one (`use ◌<◌ as below`); for `⊥` beside the relation, `use ⊥ as none`.
+- A spec file or module can't have the name of a `pub mod` of `specs/Lib.antt`, of a name that a `use *` there brings,
+  or of a definition in it that `Lib.antt` also exports. A module hides a spec of its name.
+- A spec named like an enum variant anywhere in the crate breaks contracts, with "must list named fields in order" at
+  the function. It can show only after a merge: prefix helper names with their module.
+- Two enum variants of one name in a crate can't both be named in a contract: `types.Cell` is one of them.
+- A constructor applied to an argument is named by `pattern abbrev pub long = atom i64`, because a plain `abbrev` in a
+  pattern binds a variable. `t.name` is a projection where a local `t` hides the module.
+- All `from` lines of an `.antt` file stand above every declaration: move the imports of an appended invariant up.
 
-## Laws over any allegory (`Core/Allegory`)
-- A structure is a record over the hom family (`Core/Allegory/Structures`), and a parameter of the file that proves its
-  laws, which has the same name (`Core/Allegory/Basic/Allegory`). It is not an instance argument: AnTT can't read it
-  back from `≤`. The richer ones are records over one `𝒜`:
-  `DistributiveAllegory 𝒜`, `DivisionAllegory 𝒜`, `PowerObjects 𝒜`, `PowerAllegory 𝒜`.
+### AnTT syntax and types
+- `≫`, `⊓` and `⊔` have one precedence, left to right (all `infixl 50`, unlike Lean): parenthesize every right operand
+  that is a composite, because the wrong reading still type checks in some places.
+- A notation with several names needs a fixity line, `infixl 95 ◌⟪◌⟫`. `use ◌+◌ as other` loses the fixity.
+- "expected a λ binder" at an arrow is a lambda written with `→` (it is `λ x y. e`); at a name it is a reserved word
+  (`unit`).
+- A pattern doesn't fit a product behind an abbreviation: nest it, `(_, (_, cuts, len))`, with one name for every part,
+  because there is no "rest". A parenthesised group stays one component: `A × ((c : B) × P c)` is `(a, (c, p))`.
+- A clause can't quantify over predicates in `Type 0`: state it on data, and quantify in a lemma in specs. A quantifier
+  over relations lives in `Type 1`; in `Type 0`, quantify over tests `El A → El B → Bool`.
+- `{X Y : _} → …` inside a type is refused; write `(X Y : _) → …`.
+- `InRange` and `EachItem` in a type want a level: use `Word v` of `specs/MetaLoops.antt`.
+- AnTT has no numeral patterns, so a match on op codes in a spec is a table, `pick op default ((3, ..) ∷ ..)`
+  (`specs/Eval.antt`). It computes at a literal code, and a numeral in a clause is written `zero` and `suc`.
+- A `pub` recursive spec doesn't unfold outside its module: write `unfolding NAME` under the signature, and
+  `elim (f x) [` with the scrutinee in parentheses.
+- `absurd` takes `Prim.⊥`; a value of `Empty` goes by `elim e [ ]`. The interval has no reversal: `sym p i`, not
+  `p (~ i)`.
+- std's `count` is in `std.Nat.ℕ` and Run's `occurs` in the native `ℕ`: the map `native` joins them.
+- `Perm` needs `from std.List use Perm` and, on its own line, `use std.List.Perm` for `.refl .symm .trans .cons`.
+- "NoModule" or `import cycle` on a new file: it lacks its `pub mod` line in the parent. A lemma that needs two modules
+  goes into the later one, and the cycle error names the chain.
+- A hypothesis inside a signature has explicit binders only: `(T : O) (f g : T ⟶ A) → …`.
+- A `where` definition gets its own signature with the objects written out, takes no `abbrev`, `unfolding` or `_` in a
+  type, and is elaborated before the side that uses it.
+
+### Programs for the evaluator
+- `run` gives the images of one value and `table` lists the pairs of a finite relation, for `°`, `dom`, `ran`, `asc`
+  and `-`.
+- A new constructor of `Tm` needs a clause in `den`, `run`, `exact`, `tabled`, `settle` and `settle-is`, one in `Typed`
+  and `has`, and the same in `rel/src`.
+- "`table()` is `None`": `⟨ R │ S ⟩` and `R ≫ S` are listed from their first part, so put the part with finitely many
+  left ends first, `⟨ dom c │ c ⟩`. `⊤` can't be listed: test the other side's values.
+- `est lt` is the least member and `est geq` the greatest: `est Q` tests the pair with the member first.
+- rel's word for every number object is an `abbrev` by cases, `sum {N = long} = …`, `sum {N = f64} = …`.
+- Families of rel (`W⟪mem⟫`): a relation that depends on `E` is a program `E ⊗ A ⟶ B` (`◌⨾◌ fib fam starₑ`).
+- A typed program uses only verbs that `tools/programs.sh` imports. A long literal needs `max_macro_depth` and
+  `max_macro_steps` (values in `unproved.sh`).
+- "no rule matches" at a constructor in `program!`: two imported modules bring the name; import it from one.
+
+## Proofs
+
+### Reading a goal
+- Probe a known fact with `let z : ℕ = known.X in ?h`, which prints its type. Ask for all you need in one trial.
+- A proof that is left out of `proofs/Lib.antt` prints the same facts with their types, and the goal.
+- Binding a call with `let` renames its record (`fill_of` becomes `fill_of-fill`), a `return` added in a branch renames
+  every goal below it, and a generic goal name moves with them: split the old body into its own function instead.
+- Two derefs of one `Box` are two results in `known` (`deref-c`, `deref-c-in-Long`): `subst` along the one the goal
+  names.
+- A borrow's final value is linked per match branch (`way.end-value`, `way.end-o`), not at top level. The write back of
+  `v.as_mut_slice().split_at_mut(at).1` is `as_mut_slice.ensures.after ∙ end-value-2 ∙
+  split_at_mut.ensures.writes_back`, then `ap₂ ◌++◌`; a second value of a kind is `value-2`.
+- For a `Vec` inside an enum, bind it first (`Col::Long(_xs)`): `known.ranges-_xs._xs-facts.1` bounds its elements.
+- A later goal gets the invariant of a struct built earlier by applying that proof,
+  `F-invariant_of-s known.at-invariant_of-s`. Two goals of one function may have different `known-N`: state their shared
+  lemma on the common `known.before`.
+- A result `&'static str` is a reference: `elim result [ | Ok v ↦ .. | Err e ↦ .. e.now .. ]`, its text `bytes ".."`.
+
+### Steps that do not go through
+- `omega` does not compute and takes a product as opaque: `ap pos omega` for `pos (0 + m) ≡ pos m`;
+  `ap (λ i. i * w) h` or `mul-le-mul_right w h`; `mod-eq_of_lt` for `b + 1 ≡ (b + 1) % address_space t`.
+- `grind (integers, range)` proves `wrapped 64 v ≡ v`. Bit operations are opaque to `grind`, so its counterexamples are
+  spurious: `elim` on the branch record instead, and give an `elim` in a `let` its type.
+- `omega` doesn't read `ltb a b ≡ false` after a jump: put `(ltb-eq-false_iff _ _).0 h` in a `let`. Bound a loop counter
+  below 2^64 by a `requires` on the rows.
+- `suc k` computes and `0 + c` with an open `c` doesn't: `omega`. `some_inj` is an iff (`some_inj.0 e`); `Err_inj` and
+  `Ok_inj` don't exist, so take the field by `ap` of an `elim`.
+- `zip_with` stays closed: add `unfolding zip_with` under the signature.
+- "the numeral `0` takes its meaning from the type expected here": `length-replicate {A = ℕ} n 0`. "no instance in scope
+  fits" for `OfNat0 long`: name it on the `use` line, `use long_zero`.
+- The level of a lemma over `converted {𝓁}` is never inferred: write `as-size {𝓁} ..`.
+- A goal at a concrete `T = i64` keeps `int_of` as a member of the trait impl, and `unfolding` is refused: state the
+  list with that member (import from `..contracts`) and prove `(x) → int_of x ≡ x = λ x. refl`.
+- A `_` left open makes `grind` wait: bind its facts in a `let` before it.
+- A `-size` in `Invariants.antt` takes the generics and each trait's members first, a closure's one more.
+- In a `thread::join` proof a closure's pre is `record { lower = (tuple) }` and its ensures are `joined.0.lower`.
+- A loop that reads blocks gives the read one helper with `length` and `rows` clauses (`relcol/src/prefix.rt` `read`),
+  so each number is one `seen` step. `specs.Scatter.at-bound` turns `get_elem? xs i ≡ some x` into `i < length xs`.
+- Packed bits: treat the bytes as one large number (`relk/specs/Stream.antt`, `Pack.antt`).
+- Floats by value: `HasValue x s a c` with `add-is`, `mul-is`, `div-is`, `lt-is`, `eq-is` of
+  `relk/specs/WholeFloats.antt` turns an operation into `round` of a fraction or a test on ℕ; `round_exact` and
+  `round_whole` give the value back. `bits-back` and `add-canonical` of `specs/Eval.antt` drop a canonicalize.
+- An `asm fn` has the goal `<module>-<fn>-asm-by_hand` and its named requires come as one record; after `cmp` the state
+  differs by its flags, so rebuild the progress record field by field. One asm serves every width if it computes its
+  shuffle indices, shifts and mask from the width at entry (`relk/src/simd512.rt`). The model has no
+  `vpmultishiftqb` and no `vpshrdvq`.
+- A fixed array loaded to lanes rejoins the list by a `Spelled l j s` helper (`relk/proofs/Scan.antt`).
+
+### Recursion and unfolding
+- `mutual` unfolds as a whole: `abbrev mutual`, or one `unfolding` line first inside the block. A `where` helper can't
+  have its own: put it under the signature of the enclosing declaration.
+- `unfoldable` definitions stay closed until `unfolding NAMES`, and a record written with `unfolding f` stays shut where
+  `f` is closed ("ExpectedRecord"): prove the fields as lemmas and build the record without the line.
+- An `abbrev` with an `unfolding` line unfolds only where all that the line names does: give record fields types that
+  match without one.
+- "NestedRecursion": put both types in one `mutual` block. "NotStructural": name the step without recursion and use it
+  in both places. "NotExactSplit": every clause takes the same number of patterns.
+- "elim needs its type here": a `where` helper by clauses. "no clause covers the case `f b [] x'`": add
+  `f b [] h = absurd h`.
+- Mutual recursion on one value takes sizes `3 * depth t + 2`, `+ 1` and `3 * depth t` for three functions.
+- `sup a r ≡ sup b s`: `path_j` on `a ≡ b`, with `s` and its equation inside the motive (`tree_inj`).
+- `dec-eq` and `dec-in` do not unfold: a side condition that `refl` must settle is a `Bool` function on `ltb_ℤ`.
+
+### Implicit arguments
+- Implicit binders stand in the leading telescope only. Give one by name, `f {A = A}`, because `f {A}` is read as a
+  level. A pattern `{P = P}` passes `antt check` and Bazel refuses it: use another name.
+- `≤`, `Decided` and `El` compute, so AnTT can't read `R`, `S` or the object back ("implicit argument … was not
+  determined"): give `{R = …} {S = …}`, or prove the inclusion at a point, `thm R p t h = at-same e p t (step p t h)`
+  with each `step : R ≤ S` typed in a `where`.
+- An object that signatures use is an `abbrev`. A law with no `{A}` in its type stands outside `mod _ {A : Obj}`.
+- Fold `simple R` or `Decided R` into a record (`Once`) when a lemma has to infer `R` from it.
+
+### Laws over any allegory (`rel/specs/Core/Allegory`)
+- A structure is a record over the hom family, passed to the file that proves its laws as a parameter, not an instance
+  argument, because AnTT can't read it back from `≤`. `DistributiveAllegory 𝒜`, `DivisionAllegory 𝒜`, `PowerObjects 𝒜`
+  and `PowerAllegory 𝒜` are records over one `𝒜`.
 
 ```
 from Rattle.rel.specs.Core.Allegory.Structures use Allegory
@@ -72,185 +220,134 @@ open 𝒜 use …                   -- ⊓ ° and their axioms
 from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of_eq, ◌=⟨◌⟩◌, ◌■, ◌≤⟨◌⟩◌
 ```
 
-- Bazel refuses a named module with a body inside another file ("this module needs a file of its own"), which `antt check`
-  accepts. So such a block is a file: `mod NAME PARAMS where` below the imports, then the declarations at column 0, and
-  `pub mod NAME` in the parent file. Its path is that of the block. `mod _ PARAMS where` may stay in a file.
-- A child file may not have the name of a record that its parent declares or takes by `use`: keep the record elsewhere.
-- A law in the module of a record (`Tabulates.swap_eq`) is no field: `from …Tabulates use swap_eq`, then `swap_eq 𝒜 h`.
-- A hypothesis inside a signature has explicit binders only: `(T : O) (f g : T ⟶ A) → …`.
-- To use the laws at our relations, change nothing: the header of `Core/Allegory` passes the block on at `relations El`,
-  `pub from Rattle.rel.specs.Core.Allegory.Basic.Allegory (Rattle.rel.specs.Core.Allegory.Model.Relations.relations El)
-  use …`, a definition by `unfoldable pub from … use dom`. Add the name of a new law to that list. There is one text of
-  each law. `≫`, `°`, `≤` are the operators of `Core/Rel` there, without a conversion.
-- A chain of inclusions is `calc R ≤⟨ h ⟩ S =⟨ e ⟩ T ■`, over a structure and at our relations. An equality step is
-  `simp (assoc, recip_comp, …)`, a monotone step `comp_mono h (le_refl _)`. A `ruleset` can't hold names that `open`
-  brings in: list them in the call.
-- The path of a block is written in full: `Ordered 𝒜.ordered` alone, or a block in a `use` list, is refused. `open` of a
+- Bazel refuses a named module with a body inside another file ("this module needs a file of its own"), which
+  `antt check` accepts. Put `mod NAME PARAMS where` in its own file and `pub mod NAME` in the parent; `mod _ PARAMS
+  where` may stay. A child file may not have the name of a record that its parent declares or takes by `use`.
+- A law in the module of a record is no field: `from …Tabulates use swap_eq`, then `swap_eq 𝒜 h`.
+- There is one text of each law. `Core/Allegory` passes the block on at `relations El` (`pub from … use …`, a definition
+  by `unfoldable pub from … use dom`): add the name of a new law to that list.
+- A chain of inclusions is `calc R ≤⟨ h ⟩ S =⟨ e ⟩ T ■`: an equality step is `simp (assoc, recip_comp, …)`, a monotone
+  step `comp_mono h (le_refl _)`. A `ruleset` can't hold names that `open` brings in: list them in the call.
+- The path of a block is written in full (`Ordered 𝒜.ordered` alone, or in a `use` list, is refused). `open` of a
   parameter needs the block or an enclosing `mod _`; inside a record it stands directly under the field that it opens.
-- `where` takes no `abbrev`, no `unfolding` and no `_` in a type: unfold on the enclosing signature.
 - An implicit is named as in the law's own signature, and the abstract laws use rel's `X Y Z`: `recip_id {X = C}`.
-- lean's `≫` binds tighter than `⊓` and `⊔`; ours are all `infixl 50`: put the parentheses in.
-- At `Obj`, `P` holds finite sets. `PowerObjects` holds there (`Λ R` simple, unique, `Λ R ≫ ∋ ≡ dom (Λ R) ≫ R`).
-  `PowerAllegory` asks also that `Λ R` is entire, which fails for an `R` with an infinite image: state such a law over
-  `PowerObjects` with `𝟙 ≤ Λ R ≫ Λ R °` as a hypothesis. A law that rel proves from `Tabular` through `P(𝟙) = 𝟙` or
-  `P(R S) = P(R) P(S)` takes these two as its hypotheses: `Core/Power` proves them for the finite sets.
-- An `abbrev` with an `unfolding` line unfolds only where all that the line names does. Give `powerObjects` and the like
-  fields whose types match without one. `Core/Allegory/Model` has the full `PowerAllegory` for the
-  relations between all types, given small propositions (`SmallProp`).
+- At `Obj`, `P` holds finite sets: `PowerObjects` holds, `PowerAllegory` does not, because `Λ R` is not entire for an
+  `R` with an infinite image. State such a law over `PowerObjects` with `𝟙 ≤ Λ R ≫ Λ R °` as a hypothesis, and one that
+  rel proves through `P(𝟙) = 𝟙` or `P(R S) = P(R) P(S)` with those two as hypotheses. `Core/Allegory/Model` has the full
+  `PowerAllegory` for relations between all types, given `SmallProp`.
 
-## Implicit arguments
-- Implicit binders stand in the leading telescope only. Give one by name, `f {A = A}`: `f {A}` is read as a level.
-- An object that signatures use is an `abbrev`. A law that has no `{A}` in its type stands outside `mod _ {A : Obj}`.
-- Fold `simple R` or `Decided R` into a record (`Once` in Prelude/MeantSimple) when a lemma has to infer `R` from it.
-- A pattern `{P = P}` passes `antt check` and bazel refuses it: use another name.
-- `≤`, `Decided` and `El` compute, so AnTT can't read `R`, `S` or the object back from them ("implicit argument … was
-  not determined"). Give `{R = …} {S = …}`, `lit {A = one} {B = one} (tt, tt)`, `settled {A = L A} e`.
-- Or prove an inclusion at a point: `thm R p t h = at-same e p t (step p t h)`, with each `step : R ≤ S` typed in a
-  `where`.
-- "the numeral `0` takes its meaning from the type expected here": `length-replicate {A = ℕ} n 0`.
-- "no instance in scope fits" for `OfNat0 long`: name the instance on the `use` line, `use long_zero`.
-- `{X Y : _} → …` inside a type is refused; write `(X Y : _) → …`.
+### Relations and ties (`core typed.X ≡ rel.X`)
+- A word made of `π₁ π₂ ⟨│⟩ cons cat` and guards: prove `word ≡ graph f` with `maps_comp`, `maps_pair`, each guard
+  `≡ corefl P` with `dom_comp_cor`, then reason about lists. This replaces a lemma for each guard and word.
+- One lemma `X-iff` for each relation, `(X.rel a b).0 ↔ ∥ what it says on lists ∥₁`, then rel's equation from two of
+  them by `ext` (`Lang/Laws/Count.antt`). Equations on paths are `≡⟨ ⟩ ∎` from `std.Path`.
+- rel is classical: where its proof splits on a relation or chooses, take `Decided R` as a hypothesis; `mu` ranges over
+  tests, so a law with a relation below a `mu` needs it too. `Λ R ≫ est Q` needs `Λ R` entire: `lamFlatEntire` with a
+  `Decided R`, or `lamListedEntire` for a `Listed R`.
+- A sum of 0/1 marks is a tally in ℕ (`sum_marks`); a chain of lax steps is a nest of `lax-past`; vectors are in
+  `Lang/Laws/Vec`; laws on bags go through `bagify_iff` and `bcons_iff`, both about `Perm`.
+- `means` and `tied` (`Lemmas/Meant`) hold for every program, so only one path for each word remains. Give the program
+  rel's own text, which costs one line a word; another text costs a proof about lists.
+- State a word's tie for a list of any length and every parameter, because a bound `U` needs `core U ≤ 𝟙`. One tie for
+  every size is `mod _ (z : typed.Size) (fair : Fair z.game) where`, where `Fair` holds as `Bool` functions what the
+  proof reads off the data. With a parameter such as a board, work on its fibre.
+- A list whose length is a parameter doesn't unfold: `subst` along the theorem of its size. A guard on small data can
+  be a theorem by `refl`. Don't unfold down to `rel` to make two sides agree, because the check stops at its step limit:
+  use the word's equation, `unfolding spec.f Row.times stepOn`.
+- Fields that other modules read are `pub` in the record (`pub side : ℕ`).
+- `Λ R` has a value when `R` is finite (`fin-comp`, `fin-pair`, `fin-join`). A bounded fold equals rel's `star` or `mu`
+  when no chain has as many steps as rounds (`MeantWalks`, `Laws/Rounds`).
+- `fix F` can be data in `Obj` and a type in AnTT (`Obj` and `PF` in one `mutual` block, elements `std.Mu.Mu`): use
+  `initial F` of `Lang/Laws/Lambek`, which needs no `Decided`. One half of each `μ`/`ν` law asks `Decided`. `cata` is
+  recursion on the tree, not a least fixed point.
+- `Bag A` is the ordered list of its members, so equal bags are equal; `lt_sorted_unique` gives equality of lists.
 
-## Recursion and unfolding
-- `mutual` unfolds as a whole: `abbrev mutual`, or one `unfolding` line first inside the block. A `where` helper can't
-  have its own `unfolding` line: put it under the signature of the enclosing declaration.
-- `unfoldable` definitions stay closed until `unfolding NAMES`. A record value written with `unfolding f` stays shut
-  where `f` is closed ("ExpectedRecord"): prove the fields as lemmas, and build the record without the line.
-- "NestedRecursion": put both types in one `mutual` block.
-- "NotStructural", as `run (meet r s)` from `table (meet r s)`: name the step without recursion and use it in both.
-- "NotExactSplit": every clause of a function takes the same number of patterns.
-- A `where` helper can't call the enclosing function: `let ih = f … in …` in the clause, and pass `ih`.
-- "elim needs its type here": a `where` helper by clauses.
-- "no clause covers the case `f b [] x'`": add `f b [] h = absurd h`. A numeral is no pattern: write `zero`.
-
-- A `where` definition gets its own signature with the objects written out; it is elaborated before the side that uses
-  it.
-
-## Types and syntax
-- Tuples and `×` are flat: `A × B × C` is matched by `(a, b, c)`.
-- `absurd` takes `Prim.⊥`; a value of `Empty` goes by `elim e [ ]`. The interval has no reversal: `sym p i`, not `p (~
-  i)`.
-- `omega` proves goals of ℕ and doesn't compute: `ap pos omega` for `pos (0 + m) ≡ pos m`. For ℤ use `grind (integers,
-  h)`.
-- std's `count` is in `std.Nat.ℕ` and Run's `occurs` in the native `ℕ`: the map `native` joins them.
-- A quantifier over relations lives in `Type 1`. For a proposition in `Type 0`, quantify over tests `El A → El B →
-  Bool`.
-- `(ShK F).0.Shape`, with no space before the field. `∥ ((c : A) × P c) ∥₁`: parenthesize the Σ type.
-- `A × ((c : B) × P c)` is `(a, (c, p))`; `A × (c : B) × P c` is `(a, c, p)`.
-- `suc k` computes and `k + 1` doesn't, nor does `0 + k`: `ap (λ n. …) {x = suc k} {y = k + 1} omega`, or `subst`.
-- `sup a r ≡ sup b s`: `path_j` on `a ≡ b`, with `s` and its equation inside the motive (`tree_inj` in Run/Order).
-- `Perm`: `from std.List use Perm`, and `use std.List.Perm` on its own line for `Perm.refl .symm .trans .cons`.
-- "NoModule" on a new file: name it with `pub mod` in its parent file.
-
-## Proof patterns
-- A word made of `π₁ π₂ ⟨│⟩ cons cat` and guards: prove `word ≡ graph f` with `maps_comp`, `maps_pair`, each guard `≡
-  corefl P` with `dom_comp_cor`, then reason about lists. The theorem's statement stays rel's. This replaces a lemma
-  for each guard and word.
-- Equations: `≡⟨ ⟩ ∎` from `std.Path`.
-- One lemma `X-iff` for each relation, `(X.rel a b).0 ↔ ∥ what it says on lists ∥₁`; prove rel's equation from two of
-  them with `ext`. RemoveDupLetters and Domino need none of the greedy or tabulation laws this way. See
-  `Lang/Laws/Count.antt`.
-- rel is classical. Where its proof splits on a relation or chooses, take `Decided R` as a hypothesis. `mu` ranges
-  over tests, so a law with a relation below a `mu` needs it too.
-- `Λ R ≫ est Q` needs `Λ R` entire: `lamFlatEntire` with a `Decided R`, or `lamListedEntire` for a `Listed R` without
-  one.
-- A sum of 0/1 marks is a tally in ℕ (`sum_marks`). A chain of lax steps is a nest of `lax-past`. Vectors:
-  `Lang/Laws/Vec`.
-- Laws on bags go through `bagify_iff` and `bcons_iff`, both about `Perm`.
-
-## Ties: `core typed.X ≡ rel.X`
-- `means` and `tied` (Lemmas/Meant) hold for every program. What remains is one path for each word, in
-  `Prelude/Meant*`.
-- Give the program rel's own text: then a word costs one line. Another text costs a proof about lists; keep it only
-  where the evaluator can't list rel's.
-- State a word's tie for a list of any length and for every parameter. A bound `U` needs `core U ≤ 𝟙`.
-- One tie for every size of a program: `mod _ (z : typed.Size) (fair : Fair z.game) where`, with the size's `-means`
-  after it. `Fair` holds what the proof reads off the data, as `Bool` functions that `refl` settles for each size.
-- The fields of a record that other modules read are `pub` in its declaration (`pub side : ℕ`).
-- A list whose length is a parameter doesn't unfold: rewrite by `subst` along the theorem of its size
-  (`counting-size` in `Prelude/MeantRounds.antt`).
-- A guard on small data can be a theorem: `run (erase typed.X) (key A x) ≡ …` by `refl` (`edit/programs/specs/Guards.antt`).
-- With a parameter such as a board, fix it and work on its fibre: one combinator for each operator
-  (`Prelude/MeantFam`).
-- `Λ R` has a value when `R` is finite: `fin-comp`, `fin-pair`, `fin-join` follow the program's shape
-  (`Prelude/MeantFinite`).
-- A bounded fold equals rel's `star` or `mu` when no chain has as many steps as rounds (`MeantWalks`, `Laws/Rounds`).
-- Don't unfold down to `rel` to make two sides agree: the check stops at its step limit. Use the word's equation.
-- Name both sides on the line: `unfolding spec.f Row.times stepOn`.
-- `fix F`: use `initial F` (Lang/Laws/Lambek). `cata` is recursion on the tree, not a least fixed point.
-- `Bag A` is the ordered list of its members, so equal bags are equal. `lt_sorted_unique` (AscOrder) gives equality of
-  lists.
-
-## The evaluator
-- `run` gives the images of one value; `table` lists the pairs of a finite relation, for `°`, `dom`, `ran`, `asc` and
-  `-`.
-- A new constructor of `Tm` needs a clause in `den`, `run`, `exact`, `tabled`, `settle` and `settle-is`, one in
-  `Typed` and `has`, and the same in `rel/src`.
-- Without `settle`, a finite relation is listed again for each row. A `let` is still expanded, so shared parts run
-  again.
-- "`table()` is `None`": `⟨ R │ S ⟩` and `R ≫ S` are listed from their first part. Put the part with finitely many
-  left ends first: `⟨ dom c │ c ⟩`. `⊤` can't be listed: test the other side's values.
-- A left fold steps every value it reached, so a search grows as 2^rounds. Fold on one set, with `Λ (…)` as the step.
-- A set that a program reads often: pair it with the input once and read it with `app`. Quicksort: minutes to 0.3 s.
-- Arithmetic is a verb, not a fold over a list: Tex `shortest` went from 1432 ms to 14.6 ms.
-- An argument that a word names n times is written out n times. "`X_term` has goals that its tactic doesn't prove" at
-  29000 nodes, and passed at 5600: make the argument the parameter of a `NAME/frame` program.
-- A closed table is written out at each use: `succ U` made the Chess crate 15 MB, `plus` and `minus` 0.25 MB.
-- Families of rel (`W⟪mem⟫`): a relation that depends on `E` is a program `E ⊗ A ⟶ B`, with the words `◌⨾◌ fib fam
-  starₑ`.
-- rel's word for every number object is an `abbrev` by cases, `sum {N = long} = …`, `sum {N = f64} = …`.
-- `est lt` is the least member and `est geq` the greatest: `est Q` tests the pair with the member first.
-- A typed program uses only verbs that `tools/programs.sh` imports.
-- A long literal needs `max_macro_depth` and `max_macro_steps` (values in `unproved.sh`).
-- "no rule matches" at a constructor in `program!`: two imported modules bring the name; import it from one.
-
-## Rattle proofs (relk)
-- `omega` proves ℕ goals, and `i * w` is opaque to it: pass `ap (λ i. i * w) h` or `mul-le-mul_right w h`. For ℤ use
-  `grind`, and `grind (integers, range)` for `wrapped 64 v ≡ v`.
-- `++` groups to the left: `append_assoc` first. List lemmas: `Rattle.core.specs.Lemmas.Unsafe.Elements`.
-- Names used in a contract come in by `ghost { from std.List use map };`, one block each, above the item.
-- A spec can't have the name of a `pub mod` of specs/Lib.antt.
-- Packed bits: treat the bytes as one large number (`relk/specs/Stream.antt`, `Pack.antt`).
-- A new 80 MB `Vec` costs more than filling it (page faults): write kernels with `out: &mut [i64]`.
-- "a value that can't be dropped is lost here": bound `A: Object + Drop`, and take `?` before the value to be lost is
-  made.
-
-- One small function for each step, with one contract that names one spec abbreviation. A long function gives every
-  goal the facts of the whole path, and its branches repeat proofs.
-- An answer that may be missing: `Option` with `ensures { (at : _) → result ≡ Some at → … }`. `None` claims nothing,
-  and the caller falls back to the function that is proved for all.
-- Mutual recursion on one value: sizes `3 * depth t + 2`, `+ 1` and `3 * depth t` for the three functions.
-- Bind the `Vec` inside an enum (`Col::Long(_xs)`): `known.ranges-_xs._xs-facts.1` says that each element is an i64.
-- A specs module can't have the name of a definition or type in it once Lib.antt exports both.
-- Macro rules match tokens, not `expr`: an inner rule can't match an expression again.
-- `Simd` compiles to AVX2. AVX-512 is only in proved `asm fn`s. Shuffles of 64-bit lanes are slow on AVX2.
-- `thread::join` takes two closures. A kernel that uses it has the clause `total_if { 2 < this-call.lock_limit }`, and
-  so has every caller. The size is `2 * threads`, and `2 * it.threads - 1` in the closure.
-- A program can be quadratic although each kernel is linear: `tk` counted the whole table once for each row, 14.5 s
-  for 10^4 rows. Running a repeated row once (`relcol/src/shared.rt`) gives 13 ms.
-- SIGTRAP on a long list: a function on lists calls itself for each member. No function in `rel/src` does: walk a list
-  or a set by `Rest`, or take its `members`. A match on `Value::Cons` alone compiles and misses every `Value::Set`.
-
-## Tools and working together
-- Develop in a private copy and publish once it builds. Delete the old binary before `unproved.sh`: an old one ran and
-  printed success.
-- Bazel builds for AVX-512 (`tools/processor.bzl`), and a proved program then stops with SIGILL on a machine without vbmi2,
-  vnni and vpopcntdq: build it there with `--define=processor=x86-64-v3`. Only a program with its verdict runs the code of
-  an `asm fn`: `unproved.sh`, its demos and every `proved = False` binary run the Rattle bodies on any machine.
-- `antt check DIR` checks a whole library: 1112 declarations without the cache in 1.3 s.
-- With `CAP_JOB=X`, `cap` writes to `/data/tmp/job/X.log` itself, and the redirected file may stay empty.
-- Several bazel commands at once: `flock -o LOCK bazel build …`. Two servers on one output base break each other's
-  builds, and without `-o` the server keeps the lock after the build.
+## Build and tools
+- `antt check` on the specs is not the verdict: specs passed it while `bazel build //rel` failed on the contracts of
+  `rel/src`, and an unproved build says nothing about a proof. Run `bazel build` before you hand in.
+- Check with `--no-cache` at the end, because cached results are taken on trust. After a change to a published spec,
+  build the packages that use it: only Bazel reports a proof that no longer erases.
+- State which theorem ties a typed program to the relation of the same name, or that none does. Passing guards are not
+  enough: ties found wrong programs that passed every guard. Compare statements, not names.
+- After a goal list ends with rc 0 sooner than expected, falsify one argument in an `ensures` and check again: the run
+  must name the goal. A trial limited to some goals does not report the unproved ones.
+- A dev run lists goals only once every proof file elaborates; before that it shows one syntax error a file.
+- Build a package's `.dev` target once and then run its binary with `--only PREFIX`, which takes seconds without Bazel.
+  Build again after adding or removing a file.
+- Bazel reads the tree while it builds: draft the next step in a copy of the specs with its own `antt-project.json`, and
+  copy it in when the build ends. To check specs alone, a folder with `antt-project.json` whose `src` links to them and
+  `antt check --allow-holes src/X.antt` takes seconds.
+- `antt` is not on `PATH`: it is `build/cargo/release/antt` of the Rattle repository. `antt fmt` sorts and wraps
+  imports, but needs an `antt-project.json` above the file.
+- `bazel` is bazelisk: run it only under a `.bazelversion`, even for `--version` or `shutdown`, because elsewhere it
+  fetches the newest release from the network.
+- Several Bazel commands at once: `flock -o LOCK bazel build …`, because two servers on one output base break each
+  other's builds and without `-o` the server keeps the lock.
 - "exceeds maximum size of --experimental_ui_max_stdouterr_bytes": add that flag with 50000000, and write to a file.
-- `tools/programs.sh` outside bazel: copy the specs with `rsync -aL` to a folder that no antt-project.json stands
+- Delete the old binary before `unproved.sh`, because an old one ran and printed success.
+- `tools/programs.sh` outside Bazel: copy the specs with `rsync -aL` to a folder that no `antt-project.json` stands
   above.
-- Before you publish a shared file, compare it with the version you started from: whole-file copies undid others'
-  lemmas. Then check the whole tree with the newest files merged in: two lanes that add one name each check alone.
-- One copy of each shared declaration: look first, then claim it, publish as soon as it checks, definitions before
-  laws.
-- Two edits of one shared file: `git merge-file mine base theirs`, with a copy from before both as base.
-- Lemmas live in `rel/specs/Lemmas`, one folder for `antt` and `bazel`: with `lemmas/` beside it, `tools/programs.sh`
-  missed them.
-- One text for several boards: a file module `mod Name (c d : ℕ) (table : …) where`. A client re-exports it with arguments
-  (`pub from Name 80 9 units use …`) only in its header, so its tables stand in a child module.
-- `dec-eq` and `dec-in` do not unfold: a side condition that `refl` must settle is a `Bool` function on `ltb_ℤ`.
+- Bazel builds for AVX-512 (`tools/processor.bzl`), and a proved program then stops with SIGILL on a machine without
+  vbmi2, vnni and vpopcntdq: build there with `--define=processor=x86-64-v3`.
+
+## Fast code
+- Derive what the query must read and in what order before trimming a profile, because a program can be quadratic with
+  every kernel linear: `tk` counted the whole table once for each row, 14.5 s for 10^4 rows, and 13 ms when a repeated
+  row ran once (`relcol/src/shared.rt`).
+- A kernel fills `out: &mut [T]`, because a new 80 MB `Vec` costs more in page faults than filling it. After a parallel
+  scatter, hand each chunk its own `&mut` pieces of the output instead of joining temporary buffers.
+- Read a filtered or picked column in place, block by block, and don't decode it whole: at 10^7 rows (three queries, 1
+  and 8 threads) in place missed the cache 19-59% less and wrote no 80 MB column, at more instructions and between 10%
+  less and 11% more cycles. Where the places are random and many (`Among`, `pick`, list columns) keep `whole()`: reading
+  in place there cost 9-25% more cycles.
+- Copy kept rows by runs, not one by one: in a filter of 10^7 rows, 707503 kept rows stood in 6925 runs.
+- AVX-512 comparison (`vcmp16`, `32`, `64`) is not ported, and the portable `res_vcmp` stays: over the 886 straddling
+  blocks of a time column it took 3522 cycles a block against 2752 for the native crate (1 thread), and comparing was
+  15-20% of that query, so a port could gain about 3% of it (derived). Measure a kernel's share before writing its asm.
+- In `est q`, a member still unbeaten may be dropped only after it has faced every member of its list, the beaten ones
+  included, because `q` need not be transitive: a member that is already dropped can be the only one that beats a
+  survivor. So rounds are sound only if each faces the next members of the whole list, never of the survivors.
+  Rounds also avoid building all m*m pairs of a list at once.
+- A left fold steps every value it reached, so a search grows as 2^rounds: fold on one set, with `Λ (…)` as the step.
+- A set that a program reads often is paired with the input once and read by `app`: Quicksort went from minutes to 0.3
+  s. Arithmetic is a verb, not a fold over a list: one Tex program went from 1432 ms to 14.6 ms.
+- An argument that a word names n times is written out n times, and a closed table at each use (one made a crate 15 MB
+  instead of 0.25 MB): make it the parameter of a `NAME/frame` program. A goal left unproved in `X_term` at 29000 nodes
+  passed at 5600.
+- `Simd` compiles to AVX2 and its shuffles of 64-bit lanes are slow: AVX-512 is only in proved `asm fn`s.
+- With scattered writes, keep each `&mut [T]` whole in a `Vec` and count in a `Vec<usize>` beside it
+  (`to[v][c[v]] = x`), because cutting a slice for every row stores four words more.
+- `vec![0; n]` gives new 4 KiB pages: good for threads that fill it once, bad for one thread or many random passes (page
+  table misses). Measure both.
+- A `Vec` or `Box` that gets no memory stops the program with SIGTRAP (rc 133) and no message, so a step that multiplies
+  rows asks first with `std::slot::Slots::try_with_capacity`, which touches no page. It sees `ulimit -v`, not the
+  kernel's overcommit.
+- SIGTRAP on a long list is also a function on lists that calls itself for each member: walk a list or a set by `Rest`,
+  or take its `members`. A match on `Value::Cons` alone compiles and misses every `Value::Set`.
+
+## Measuring
+- Time an `asm fn` only in a proved `rattle_binary` (`bench/decode`, `bench/engines`), because `unproved.sh`, its demos
+  and every `proved = False` binary run the Rattle bodies.
+- An unproved program is timed with `-O3 --whole-program` (`unproved.sh` passes it): at the default level a hash join
+  ran 1.7-2.2 times slower, because nothing is inlined across crates.
+- Time against the Rust crate built with `-C target-cpu=native`: the generic build is 2 to 4 times slower where blocks
+  are packed or unpacked. Set both sides to the same number of threads.
+- Count only the query: `perf stat --delay=-1 --control=fifo:CTL,ACK` as `bench/engines/table.sh` does, because
+  `engine_run` loads, checks, writes and hashes in each repetition.
+- Read cache misses and instructions beside cycles on a loaded machine: unchanged code differed by up to 25% in cycles
+  between two runs, so only the sign over several interleaved runs says something.
+- Find who allocates a column with `gdb -batch -ex 'rbreak ^std::slice::impl-ToVec' -ex run -ex 'bt 6'` where `perf -g`
+  shows only `0x1`. `perf record -g` may need `-m 32`.
+
+## Working beside other lanes
+- Develop in a private copy and publish once it builds. Before you publish a shared file, compare it with the version
+  you started from, because whole-file copies undid others' lemmas; then check the whole tree with the newest files.
+- Keep one copy of each shared declaration: look first, claim it, publish as soon as it checks, definitions before laws.
+- Merge `proofs/Lib.antt` and `Invariants.antt` by taking main's file and adding only your branch's new `use` names and
+  definitions, because a line merge conflicts on every list. For other files, `git merge-file mine base theirs`.
+- Lemmas live in `rel/specs/Lemmas`, one folder for `antt` and Bazel: a second folder beside it was missed by
+  `tools/programs.sh`.
+- One text for several boards is a file module `mod Name (c d : ℕ) (table : …) where`; a client re-exports it with
+  arguments only in its header, so its tables stand in a child module.
+- A second checkout needs its own Bazel output base, where a script names it after a directory both share, or it stops
+  the first one's build.
