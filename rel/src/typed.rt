@@ -1,5 +1,6 @@
 //! Programs and values with objects as Rattle types, so an ill-typed run doesn't compile.
 
+use crate::atom::{self, QAtomicType};
 use crate::floats;
 use crate::value::{collect, cons, copy, pair, Value};
 use crate::{eval, settle, table, Failed, Tm};
@@ -7,12 +8,13 @@ use core::marker::{Model, PhantomData};
 use std::sync::Arc;
 
 ghost { from Rattle.pilot.specs use In };
-ghost { from Rattle.rel.specs.Typed use Obj, L, P, Typed, has, f64, long, one, ◌⊕◌, ◌⊗◌ };
+ghost { from Rattle.rel.specs.Typed use Obj, L, P, Typed, atom, char, date, f32, f64, has, long, one, ◌⊕◌, ◌⊗◌ };
 ghost { use Rattle.rel.specs.Kernel.Op as verbs };
 ghost { use Rattle.rel.specs.Words as words };
 ghost { from std.List use [], ◌∷◌ };
+ghost { from RattleIeee.Float use binary32, binary64 };
 ghost { from RattleIntegers.Integer use pos, ℤ };
-ghost { from std.Bool use true };
+ghost { from std.Bool use cond, false, true };
 ghost { from std.Logic use ◌↔◌ };
 
 /// An object of rel, as a type. `Kind` is only there because `keyed_by` asks for an associated type.
@@ -21,12 +23,19 @@ pub trait Object {
     ghost obj: { Obj };
 }
 
+/// The object when the program runs, for a value from outside. It is no part of `Object`, whose users would then have to
+/// show that it ends.
+pub trait Described: Object {
+    fn object() -> crate::Obj
+        ensures { result ≡ Self-Object.obj };
+}
+
 #[derive(Drop)]
 pub struct Unit;
 #[derive(Drop)]
-pub struct Long;
-#[derive(Drop)]
 pub struct Float;
+#[derive(Drop)]
+pub struct Float32;
 #[derive(Drop)]
 pub struct Pair<A, B>(PhantomData<A>, PhantomData<B>);
 #[derive(Drop)]
@@ -43,14 +52,14 @@ impl Object for Unit {
     ghost obj = { one };
 }
 
-impl Object for Long {
-    type Kind = ();
-    ghost obj = { long };
-}
-
 impl Object for Float {
     type Kind = ();
     ghost obj = { f64 };
+}
+
+impl Object for Float32 {
+    type Kind = ();
+    ghost obj = { f32 };
 }
 
 impl<A: Object, B: Object> Object for Pair<A, B> {
@@ -78,6 +87,38 @@ impl<A: Object> Object for NonEmpty<A> {
     ghost obj = { specs.typed.L⁺ A-Object.obj };
 }
 
+impl Described for Unit {
+    fn object() -> crate::Obj { crate::Obj::One }
+}
+
+impl Described for Float {
+    fn object() -> crate::Obj { crate::Obj::Atom(QAtomicType::F64) }
+}
+
+impl Described for Float32 {
+    fn object() -> crate::Obj { crate::Obj::Atom(QAtomicType::F32) }
+}
+
+impl<A: Described, B: Described> Described for Pair<A, B> {
+    fn object() -> crate::Obj { crate::Obj::Prod(Box::new(A::object()), Box::new(B::object())) }
+}
+
+impl<A: Described> Described for List<A> {
+    fn object() -> crate::Obj { crate::Obj::List(Box::new(A::object())) }
+}
+
+impl<A: Described> Described for Set<A> {
+    fn object() -> crate::Obj { crate::Obj::Set(Box::new(A::object())) }
+}
+
+impl<A: Described, B: Described> Described for Sum<A, B> {
+    fn object() -> crate::Obj { crate::Obj::Sum(Box::new(A::object()), Box::new(B::object())) }
+}
+
+impl<A: Described> Described for NonEmpty<A> {
+    fn object() -> crate::Obj { crate::Obj::NonEmpty(Box::new(A::object())) }
+}
+
 /// A value of `A`.
 #[derive(Drop)]
 #[keyed_by(Object)]
@@ -99,6 +140,15 @@ fn element<A: Object>(value: Value) -> Element<A>
     Element { value, object: PhantomData }
 }
 
+impl<A: Described> Element<A> {
+    /// The value as one of `A`, None where it is none.
+    pub fn checked(value: Value) -> Option<Element<A>>
+        ensures { result ≡ cond (has A-Object.obj value) (Some value) None }
+    {
+        if crate::has(&A::object(), &value) { Some(element(value)) } else { None }
+    }
+}
+
 impl Element<Unit> {
     pub fn unit() -> Element<Unit>
         ensures { result ≡ specs.one }
@@ -107,20 +157,85 @@ impl Element<Unit> {
     }
 }
 
+/// An atom whose elements are the values of one type of Rattle.
+pub trait Atom: Object {
+    type Number;
+    ghost code: { Self-Number → ℤ };
+
+    fn to(x: Self::Number) -> Value
+        ensures is { result ≡ specs.int (code x) }
+        ensures has { has Self-Object.obj result ≡ true };
+
+    fn from(v: &Value) -> Self::Number
+        requires { has Self-Object.obj v.now ≡ true }
+        ensures { specs.int (code result) ≡ v.now };
+}
+
+/// The rows: a type, its atom twice, the numbers it holds, how each is stored, and the way back.
+macro_rules! atoms { ($($(#[$about:meta])* $name:ident $t:ident $row:path, $number:ident $code:path, $n:ident => $back:expr;)*) => {$(
+    $(#[$about])*
+    #[derive(Drop)]
+    pub struct $name;
+
+    impl Object for $name {
+        type Kind = ();
+        ghost obj = { $row };
+    }
+
+    impl Described for $name {
+        fn object() -> crate::Obj { crate::Obj::Atom(QAtomicType::$t) }
+    }
+
+    impl Atom for $name {
+        type Number = $number;
+        ghost code = { $code };
+
+        fn to(x: $number) -> Value { Value::Int(x as i64) }
+
+        fn from(v: &Value) -> $number {
+            if let Value::Int(n) = v {
+                let $n = *n;
+                return $back;
+            }
+            unreachable!()
+        }
+    }
+)*} }
+atoms! {
+    U1 U1 specs::Run::Core::u1, bool specs::Kernel::Value::bit, n => n != 0;
+    U8 U8 specs::Run::Core::u8, u8 specs::Kernel::Value::natural, n => n as u8;
+    I8 I8 specs::Run::Core::i8, i8 specs::Kernel::Value::itself, n => n as i8;
+    I16 I16 specs::Run::Core::i16, i16 specs::Kernel::Value::itself, n => n as i16;
+    I32 I32 specs::Run::Core::i32, i32 specs::Kernel::Value::itself, n => n as i32;
+    Long I64 specs::Run::Core::long, i64 specs::Kernel::Value::itself, n => n;
+    Char Char specs::Run::Core::char, u8 specs::Kernel::Value::natural, n => n as u8;
+    /// A symbol: its id in a dictionary, which is a table of its own from the ids to the texts.
+    Sym Sym specs::Run::Core::sym, i64 specs::Kernel::Value::itself, n => n;
+    /// The days since 1970-01-01.
+    Date Date specs::Run::Core::date, i32 specs::Kernel::Value::itself, n => n as i32;
+    /// The nanoseconds since 1970-01-01.
+    Datetime Datetime specs::Run::Core::datetime, i64 specs::Kernel::Value::itself, n => n;
+}
+
+impl<A: Atom> Element<A> {
+    pub fn of(x: A::Number) -> Element<A>
+        ensures { result ≡ specs.int (A-Atom.code x) }
+    {
+        element(A::to(x))
+    }
+
+    pub fn number(&self) -> A::Number
+        ensures { specs.int (A-Atom.code result) ≡ self.now }
+    {
+        A::from(&self.value)
+    }
+}
+
 impl Element<Long> {
     pub fn long(n: i64) -> Element<Long>
         ensures { result ≡ specs.int n }
     {
-        element(Value::Int(n))
-    }
-
-    pub fn number(&self) -> i64
-        ensures { specs.int result ≡ self.now }
-    {
-        if let Value::Int(n) = &self.value {
-            return *n;
-        }
-        unreachable!()
+        Element::of(n)
     }
 }
 
@@ -128,7 +243,7 @@ impl Element<Float> {
     /// None of a NaN. Both zeros are one element.
     pub fn float(x: f64) -> Option<Element<Float>>
         ensures {
-            result ≡ elim (words.ranks (verbs.rank x)) [
+            result ≡ elim (words.ranks binary64 (verbs.rank x)) [
                 | [] ↦ None
                 | e ∷ _ ↦ Some e
             ]
@@ -147,6 +262,34 @@ impl Element<Float> {
     {
         if let Value::Int(r) = &self.value {
             return floats::plain(*r);
+        }
+        unreachable!()
+    }
+}
+
+impl Element<Float32> {
+    /// None of a NaN. Both zeros are one element.
+    pub fn float32(x: f32) -> Option<Element<Float32>>
+        ensures {
+            result ≡ elim (words.ranks binary32 (verbs.rankIn binary32 x)) [
+                | [] ↦ None
+                | e ∷ _ ↦ Some e
+            ]
+        }
+    {
+        if let Some(r) = floats::rank32(x) {
+            if atom::fits(QAtomicType::F32, r) {
+                return Some(element(Value::Int(r)));
+            }
+        }
+        None
+    }
+
+    pub fn real32(&self) -> f32
+        ensures { (r : ℤ) × (specs.int r ≡ self.now) × (result ≡ verbs.fvalAt binary32 r) }
+    {
+        if let Value::Int(r) = &self.value {
+            return floats::plain32(*r);
         }
         unreachable!()
     }
@@ -362,13 +505,23 @@ impl<A: Object, B: Object> Program<A, B> {
     }
 }
 
-/// The type of an object that `tools/programs.sh` wrote, as in `object!(List (Pair Long Unit))`.
+/// The type of an object that `tools/programs.sh` wrote, as in `object!(List (Pair (Atom i64) Unit))`.
 #[macro_export]
 macro_rules! object {
     (($($t:tt)+)) => { $crate::object!($($t)+) };
     (Unit) => { $crate::Unit };
-    (Long) => { $crate::Long };
-    (Float) => { $crate::Float };
+    (Atom u1) => { $crate::U1 };
+    (Atom u8) => { $crate::U8 };
+    (Atom i8) => { $crate::I8 };
+    (Atom i16) => { $crate::I16 };
+    (Atom i32) => { $crate::I32 };
+    (Atom i64) => { $crate::Long };
+    (Atom f32) => { $crate::Float32 };
+    (Atom f64) => { $crate::Float };
+    (Atom char) => { $crate::Char };
+    (Atom sym) => { $crate::Sym };
+    (Atom date) => { $crate::Date };
+    (Atom datetime) => { $crate::Datetime };
     (Pair $a:tt $b:tt) => { $crate::Pair<$crate::object!($a), $crate::object!($b)> };
     (List $a:tt) => { $crate::List<$crate::object!($a)> };
     (Set $a:tt) => { $crate::Set<$crate::object!($a)> };

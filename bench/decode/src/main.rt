@@ -1,0 +1,120 @@
+//! Times one kernel, `decode TASK REPS file PATH [THREADS]` on a stored column or `decode TASK REPS width W ROWS [THREADS]` on
+//! rows of `W` random bits. TASK is `column` (the whole column into one slice), `blocks` (each block into one scratch) or
+//! `scan` (`kscan` of the rows' squares, which metadata can't answer). Prints the least time in ns and a hash of what the task gave.
+
+use relk::blocks::{Blocks, Src};
+use relk::coc::Coc;
+use relk::enc;
+use relk::own;
+use relk::scan::{kscan, Answer};
+use relk::sink::Sink;
+use std::env;
+use std::time::Instant;
+
+fn mix(hash: u64, x: i64) -> u64 {
+    (hash.rotate_left(5) ^ x.cast_unsigned()).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+fn rows_of(c: &Coc) -> Vec<i64> {
+    let mut out: Vec<i64> = Vec::zeroed(c.meta.n);
+    assert!(out.len() == c.meta.n);
+    enc::decode(c, &mut out);
+    out
+}
+
+fn hash_of(c: &Coc) -> u64 {
+    let mut hash = 0;
+    for x in rows_of(c).iter() {
+        hash = mix(hash, *x);
+    }
+    hash
+}
+
+#[unconfined]
+fn column(c: &Coc, reps: usize) -> u128 {
+    let mut out: Vec<i64> = Vec::zeroed(c.meta.n);
+    let mut least = u128::MAX;
+    for _ in 0..reps {
+        assert!(out.len() == c.meta.n);
+        let start = Instant::now();
+        enc::decode(c, &mut out);
+        least = least.min(start.elapsed().as_nanos());
+    }
+    least
+}
+
+/// The hash is of each block's last row: one that read every row would be most of the time.
+#[unconfined]
+fn blocks(c: &Coc, reps: usize) -> (u128, u64) {
+    let (mut least, mut hash) = (u128::MAX, 0);
+    for _ in 0..reps {
+        let mut x = [0i64; 1024];
+        hash = 0;
+        let start = Instant::now();
+        for b in 0..c.meta.nblk {
+            let nb = c.meta.n.saturating_sub(b.saturating_mul(1024)).min(1024);
+            assert!(b < c.meta.mblk && nb <= c.meta.blk() && nb > 0);
+            c.decode_blk(b, nb, &mut x);
+            hash = mix(hash, x[nb - 1]);
+        }
+        least = least.min(start.elapsed().as_nanos());
+    }
+    (least, hash)
+}
+
+#[unconfined]
+fn main() {
+    let mut arguments = env::args().skip(1);
+    let task = arguments.next().unwrap();
+    let reps: usize = arguments.next().unwrap().parse().unwrap();
+    let rows: Vec<i64> = if arguments.next().unwrap() == "file" {
+        let path = arguments.next().unwrap();
+        let t = own::head_at(&path).ok().unwrap().0.unwrap();
+        rows_of(&own::map_at(&path, t, false).ok().unwrap().coc().ok().unwrap())
+    } else {
+        let w: u32 = arguments.next().unwrap().parse().unwrap();
+        let n: usize = arguments.next().unwrap().parse().unwrap();
+        let mut rows = Vec::with_capacity(n);
+        let mut x = 88172645463325252u64;
+        for _ in 0..n {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            rows.push((x >> 1 & (1u64 << (w & 63)).wrapping_sub(1)).cast_signed());
+        }
+        rows
+    };
+    let threads: u32 = match arguments.next() {
+        Some(t) => t.parse().unwrap(),
+        None => 1,
+    };
+    let n = rows.len();
+    let Ok(s) = Sink::new(n) else { panic!("no sink of {n} rows") };
+    let Ok(e) = s.answer_nul(&Blocks::<i64>::dense(&rows), &[]) else { panic!("{n} rows are refused") };
+    assert!(e.n == n);
+    let c = e.coc();
+    if task == "column" {
+        println!("{} {}", column(&c, reps), hash_of(&c));
+    } else if task == "blocks" {
+        let (least, hash) = blocks(&c, reps);
+        println!("{least} {hash}");
+    } else {
+        let es = [(n, Src::For(c)), (n, Src::For(c))];
+        let mut least = u128::MAX;
+        let mut hash = 0;
+        for i in 0..reps {
+            let start = Instant::now();
+            let r = kscan(2, false, 4, 4, n, None, &es, &[], &[], false, false, threads);
+            least = least.min(start.elapsed().as_nanos());
+            // of the last answer alone, so that a profile is of the scan
+            if i + 1 < reps {
+                continue;
+            }
+            hash = match r.ok().unwrap().0 {
+                Answer::Written(e) => hash_of(&e.coc()),
+                Answer::Shared(s) => hash_of(&s.coc()),
+            };
+        }
+        println!("{least} {hash}");
+    }
+}

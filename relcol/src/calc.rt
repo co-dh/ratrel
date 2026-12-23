@@ -2,21 +2,25 @@
 use crate::nums::{Due, Nums, Stored};
 use relk::blocks::Blocks;
 use relk::enc::Producer;
+use relk::pool::{cut, worth, COST_ARITH};
 use relk::sink::Sink;
 use relk::BLK;
 use rel::{answer, Verb};
 use std::sync::Arc;
+use std::thread;
 use core::simd::cmp::SimdPartialEq;
 use core::simd::{i64x4, mask64x4};
 use core::slice::{chunk_at_mut, copy_chunk_at};
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌/◌, ◌<◌ };
 ghost { use Rattle.core.specs.Numbers.Simd as simd };
 ghost { use Rattle.rel.specs.Words as words };
+ghost { use Rattle.relk.specs.Pool as pool };
 ghost { from Rattle.rel.specs.Values use fits };
 ghost { from RattleIntegers.Integer use ℤ };
 ghost { from native.List use length, replicate };
 ghost { from std.Bool use true };
-ghost { from std.List use List };
+ghost { from std.List use List, ◌++◌ };
+ghost { from std.Logic use ◌⊎◌ };
 ghost { from std.Option use some };
 
 /// The verb's answer, if there is one and an `i64` holds it.
@@ -117,6 +121,25 @@ impl<'a> Producer<i64> for Calc<'a> {
     }
 }
 
+/// The rows of `x`, then those of `y`.
+#[derive(Clone, Copy)]
+struct Joined<'a> {
+    x: Blocks<'a, i64>,
+    y: Blocks<'a, i64>,
+}
+
+impl<'a> Producer<i64> for Joined<'a> {
+    ghost rows = { λ s. specs.elements s.x ++ specs.elements s.y };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let n = self.x.g.n;
+        let m = nb.min(n.saturating_sub(lo));
+        self.x.fill(lo.min(n), m, buf);
+        self.y.fill((lo + m).saturating_sub(n), nb - m, &mut buf[m..nb]);
+        Some(&buf[..nb])
+    }
+}
+
 /// One number in every row.
 #[derive(Clone, Copy)]
 pub struct Repeat {
@@ -137,39 +160,120 @@ impl Producer<i64> for Repeat {
     }
 }
 
+/// Blocks `lo` to `hi` of `p` in `out`, the room for just these. False where it refuses one.
+fn laid<P: Producer<i64>>(p: &P, n: usize, lo: usize, hi: usize, out: &mut [i64]) -> bool
+    requires rows { length (P-Producer.rows p.now) ≡ n }
+    requires part { (lo ≤ hi) × (hi * 1024 < n + 1024) }
+    requires room { length out.old + min (lo * 1024) n ≡ min (hi * 1024) n }
+    ensures yes { result ≡ true → specs.Laid (P-Producer.rows p.now) (P-Producer.held p.now) lo hi out.new }
+    ensures no { result ≡ false → P-Producer.refused p.now }
+    total_if { (call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf }
+    panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
+{
+    let mut buf = [0i64; BLK];
+    let mut b = lo;
+    let mut at = 0;
+    while b < hi {
+        let nb = (out.len() - at).min(BLK);
+        match p.block(b, b * BLK, nb, buf.as_mut_slice()) {
+            Some(x) => out[at..at + nb].copy_from_slice(x),
+            None => return false,
+        }
+        at += nb;
+        b += 1;
+    }
+    true
+}
+
+/// `laid` of the slices from `k` on, each on a thread of its own.
+fn laid_from<P: Producer<i64>>(p: &P, n: usize, units: usize, parts: u32, k: u32, out: &mut [i64]) -> bool
+    requires rows { length (P-Producer.rows p.now) ≡ n }
+    requires part { k < parts }
+    requires units { (n ≤ units * 1024) × (units * 1024 < n + 1024) }
+    requires room { length out.old + min (pool.sliceStart units parts k * 1024) n ≡ n }
+    ensures yes {
+        result ≡ true → specs.Laid (P-Producer.rows p.now) (P-Producer.held p.now) (pool.sliceStart units parts k) units out.new
+    }
+    ensures no { result ≡ false → P-Producer.refused p.now }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf)
+    }
+    panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
+{
+    let (lo, hi) = cut(units, parts, k);
+    if hi == units {
+        return laid(p, n, lo, hi, out);
+    }
+    let (front, back) = out.split_at_mut((hi - lo) * BLK);
+    let (a, b) = thread::join(
+        move ||
+            requires {
+                (length (P-Producer.rows p.now) ≡ n) × (lo ≤ hi) × (hi * 1024 < n + 1024)
+                  × (length front.old + min (lo * 1024) n ≡ min (hi * 1024) n)
+            }
+            ensures {
+                (result ≡ true → specs.Laid (P-Producer.rows p.now) (P-Producer.held p.now) lo hi front.new)
+                  × (result ≡ false → P-Producer.refused p.now)
+            }
+            total_if { (call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf }
+            panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
+        { laid(p, n, lo, hi, front) },
+        move ||
+            requires {
+                (length (P-Producer.rows p.now) ≡ n) × (k + 1 < parts) × (n ≤ units * 1024) × (units * 1024 < n + 1024)
+                  × (length back.old + min (pool.sliceStart units parts (k + 1) * 1024) n ≡ n)
+            }
+            ensures {
+                (result ≡ true
+                  → specs.Laid (P-Producer.rows p.now) (P-Producer.held p.now) (pool.sliceStart units parts (k + 1)) units back.new)
+                  × (result ≡ false → P-Producer.refused p.now)
+            }
+            total_if {
+                (2 < this-call.lock_limit) × ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf)
+            }
+            panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
+        { laid_from(p, n, units, parts, k + 1, back) },
+    );
+    a && b
+}
+
 /// The rows of `p` in memory of their own. None where it refuses a block.
-pub fn rows<P: Producer<i64>>(p: &P, n: usize) -> Option<Vec<i64>>
+pub fn rows<P: Producer<i64>>(p: &P, n: usize, threads: u32) -> Option<Vec<i64>>
     requires { length (P-Producer.rows p.now) ≡ n }
     ensures none { result ≡ None → P-Producer.refused p.now }
     ensures some { (c : List ℤ) → result ≡ Some c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
-{
-    let mut out = Vec::with_capacity(n);
-    let mut buf = [0i64; BLK];
-    let mut b = 0;
-    while out.len() < n {
-        let lo = out.len();
-        out.extend_from_slice(p.block(b, lo, (n - lo).min(BLK), buf.as_mut_slice())?);
-        b += 1;
+    total_if {
+        ((threads ≤ 1) ⊎ (2 < this-call.lock_limit)) × ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf)
     }
-    Some(out)
+    panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
+{
+    let units = n.div_ceil(BLK);
+    let mut out = vec![0i64; n];
+    let ok = if worth(threads, units, COST_ARITH, 8 * BLK) {
+        laid_from(p, n, units, threads, 0, &mut out)
+    } else {
+        laid(p, n, 0, units, &mut out)
+    };
+    if ok { Some(out) } else { None }
 }
 
 /// The rows of `p` as a column, encoded or not. None where it refuses a block, or there is no room.
-pub fn made<P: Producer<i64>>(p: &P, n: usize, coc: bool) -> Option<Stored>
+pub fn made<P: Producer<i64>>(p: &P, n: usize, coc: bool, threads: u32) -> Option<Stored>
     requires rows { length (P-Producer.rows p.now) ≡ n }
     requires fits {
         ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) → (i : ℕ) → i < n → fits (specs.num (P-Producer.rows p.now) i) ≡ true
     }
     ensures { (c : List ℤ) → result ≡ Some c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
     spec {
-        λ run. total_if (λ _ _ _ _. (c : _) → bounds-end c) (λ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+        λ run. total_if (λ call _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
+            (λ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
     }
 {
     if !coc {
-        return Some(Stored::Dense(Arc::new(rows(p, n)?)));
+        return Some(Stored::Dense(Arc::new(rows(p, n, threads)?)));
     }
     match Sink::new(n) {
-        Ok(s) => match s.answer::<i64, P>(p) {
+        Ok(s) => match s.on(threads).answer::<i64, P>(p) {
             Ok(c) => Some(Stored::For(Arc::new(c))),
             Err(_) => None,
         },
@@ -210,23 +314,43 @@ fn sure(k: Verb, x: (i128, i128), y: (i128, i128)) -> bool
 
 /// The verb on each row. Where the blocks' numbers show that every row has an answer, the answers are made when they are read.
 /// None where a row has no answer that an `i64` holds.
-pub fn calc(k: Verb, a: &Nums, b: &Nums) -> Option<Nums>
+pub fn calc(k: Verb, a: &Nums, b: &Nums, threads: u32) -> Option<Nums>
     requires { length b.now ≡ length a.now }
     ensures { (c : List ℤ) → result ≡ Some c → specs.Worked k a.now b.now c }
+    total_if { 2 < this-call.lock_limit }
 {
-    let (a, b) = (a.stored(), b.stored());
+    let (a, b) = (a.stored(threads), b.stored(threads));
     let s = Calc { k, a: a.blocks(), b: b.blocks() };
     if let (Some(x), Some(y)) = (reach(&s.a), reach(&s.b)) {
         if sure(k, x, y) {
             return Some(Nums::Due(Arc::new(Due { k, a: a.share(), b: b.share() })));
         }
     }
-    Some(Nums::Stored(made(&s, a.len(), !a.is_dense() && !b.is_dense())?))
+    Some(Nums::Stored(made(&s, a.len(), !a.is_dense() && !b.is_dense(), threads)?))
 }
 
 /// `n` rows of one number.
-pub fn repeated(v: i64, n: usize) -> Option<Nums>
+pub fn repeated(v: i64, n: usize, threads: u32) -> Option<Nums>
     ensures { (c : List ℤ) → result ≡ Some c → c ≡ replicate n v }
+    total_if { 2 < this-call.lock_limit }
 {
-    Some(Nums::Stored(made(&Repeat { v, n }, n, true)?))
+    Some(Nums::Stored(made(&Repeat { v, n }, n, true, threads)?))
+}
+
+/// The rows of `xs`, then those of `ys`.
+pub fn joined(xs: &Nums, ys: &Nums, threads: u32) -> Nums
+    requires { length xs.now + length ys.now < 9223372036854775808 }
+    ensures { result ≡ xs.now ++ ys.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (xs, ys) = (xs.stored(threads), ys.stored(threads));
+    xs.fits();
+    ys.fits();
+    let by = Joined { x: xs.blocks(), y: ys.blocks() };
+    let n = xs.len() + ys.len();
+    Nums::Stored(match made(&by, n, !xs.is_dense() || !ys.is_dense(), threads) {
+        Some(zs) => zs,
+        // No block is refused, so only the room for the encoded column was missing.
+        None => Stored::Dense(Arc::new(rows(&by, n, threads).unwrap())),
+    })
 }

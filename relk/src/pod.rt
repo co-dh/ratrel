@@ -6,7 +6,9 @@
 //! contract doesn't say how many items it yields.
 use core::num::casts::FloatCast;
 use core::slice::{chunk_at_mut, copy_chunk_at};
-use crate::{unpack, BLK};
+use crate::simd512::{unpack_add, unpack_add_u64};
+use crate::unpack::{Lane, res_unpack_add};
+use crate::BLK;
 ghost { from Prim.Native.Nat use ℕ };
 ghost { from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian };
 ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
@@ -53,19 +55,16 @@ pub trait Elt: Copy + Drop + Send + Sync {
         requires { at + W ≤ length d.old }
         ensures { d.new ≡ take at d.old ++ little_endian W (bits_of self) ++ drop (at + W) d.old };
 
-    /// The first `nb` residuals of the block `p`, each on `base`, in one pass. False, with nothing written, where the element or
-    /// the width has no such pass: then the residuals go through lanes. The crate's `simd::res_unpack_add` takes the width of
+    /// The first `nb` residuals of the block `p`, each on `base`, in one pass. False, with nothing written, where the width
+    /// has no such pass: then the residuals go through lanes. The crate's `simd::res_unpack_add` takes the width of
     /// the element instead and writes bytes.
     fn res_unpack_add(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [Self]) -> bool
         requires { nb ≤ length out.old }
         ensures done { result ≡ true → out.new ≡ map elt (specs.span (λ j. specs.foRBits base 1 (specs.resAt p.now 0 w j)) 0 nb) ++ drop nb out.old }
-        ensures kept { result ≡ false → out.new ≡ out.old }
-    {
-        false
-    }
+        ensures kept { result ≡ false → out.new ≡ out.old };
 }
 
-macro_rules! elt_unsigned { ($($t:ident $bits:literal $bytes:literal;)*) => {$(
+macro_rules! elt_unsigned { ($($t:ident $bits:literal $bytes:literal $pass:path;)*) => {$(
     impl Elt for $t {
         ghost elt = { λ v. v % 2 ^ $bits };
         ghost bits_of = { λ x. x };
@@ -83,9 +82,17 @@ macro_rules! elt_unsigned { ($($t:ident $bits:literal $bytes:literal;)*) => {$(
         fn load(d: &[u8], at: usize) -> $t { $t::from_le_bytes(copy_chunk_at(d, at)) }
         #[inline(always)]
         fn store(self, d: &mut [u8], at: usize) { *chunk_at_mut(d, at) = self.to_le_bytes() }
+        #[inline(always)]
+        fn res_unpack_add(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [$t]) -> bool { $pass(p, w, nb, base, out) }
+    }
+    impl Lane for $t {
+        ghost of = { λ v. v % 2 ^ $bits };
+
+        #[inline(always)]
+        fn put(v: u64) -> $t { <$t as Elt>::wrap(v) }
     }
 )*} }
-elt_unsigned! { u8 8 1; u16 16 2; u32 32 4; u64 64 8; usize 64 8; }
+elt_unsigned! { u8 8 1 plain_pass; u16 16 2 plain_pass; u32 32 4 plain_pass; u64 64 8 one_pass_u64; usize 64 8 plain_pass; }
 
 macro_rules! elt_signed { ($($t:ident $u:ident $bits:literal $bytes:literal $pass:path;)*) => {$(
     impl Elt for $t {
@@ -108,17 +115,41 @@ macro_rules! elt_signed { ($($t:ident $u:ident $bits:literal $bytes:literal $pas
         #[inline(always)]
         fn res_unpack_add(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [$t]) -> bool { $pass(p, w, nb, base, out) }
     }
-)*} }
-elt_signed! { i16 u16 16 2 no_pass; i32 u32 32 4 no_pass; i64 u64 64 8 one_pass; }
+    impl Lane for $t {
+        ghost of = { λ v. signed $bits (v % 2 ^ $bits) };
 
-fn no_pass<T>(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [T]) -> bool
-    ensures refused { result ≡ false }
-    ensures kept { out.new ≡ out.old }
+        #[inline(always)]
+        fn put(v: u64) -> $t { <$t as Elt>::wrap(v) }
+    }
+)*} }
+elt_signed! { i16 u16 16 2 plain_pass; i32 u32 32 4 plain_pass; i64 u64 64 8 one_pass; }
+
+/// `unpack::res_unpack_add` where it `passes`.
+fn plain_pass<T: Lane>(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [T]) -> bool
+    requires { nb ≤ length out.old }
+    ensures done {
+        result ≡ true
+          → out.new ≡ map T-Lane.of (specs.span (λ j. specs.foRBits base 1 (specs.resAt p.now 0 w j)) 0 nb) ++ drop nb out.old
+    }
+    ensures kept { result ≡ false → out.new ≡ out.old }
 {
-    false
+    if !passes(p, w, nb) {
+        return false;
+    }
+    res_unpack_add(p, w, nb, base, out.split_at_mut(nb).0);
+    true
 }
 
-/// `unpack::res_unpack_add` where it is the faster way and stays inside `p`.
+/// Whether one pass is the faster way for the block `p` and stays inside it. A lane of whole bytes needs no shift, and
+/// the pass reads 8 bytes from where a residual begins.
+#[inline(always)]
+fn passes(p: &[u8], w: u8, nb: usize) -> bool
+    ensures { result ≡ true → (0 < w) × (w ≤ 57) × (nb ≤ 1024) × (nb * w + 64 ≤ 8 * length p.now) }
+{
+    !(w == 0 || (w & 7 == 0 && w.is_power_of_two()) || w > 57 || nb > BLK || p.len() < nb * w as usize / 8 + 9)
+}
+
+/// `simd512::unpack_add` where it `passes`.
 fn one_pass(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [i64]) -> bool
     requires { nb ≤ length out.old }
     ensures done {
@@ -127,11 +158,26 @@ fn one_pass(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [i64]) -> bool
     }
     ensures kept { result ≡ false → out.new ≡ out.old }
 {
-    // a width that is a lane needs no shift, and the pass reads 8 bytes from where a residual begins
-    if w == 0 || w.is_power_of_two() || w > 57 || nb > BLK || p.len() < nb * w as usize / 8 + 9 {
+    if !passes(p, w, nb) {
         return false;
     }
-    unpack::res_unpack_add(p, w, nb, base.cast_signed(), out.split_at_mut(nb).0);
+    unpack_add(p, w, base, out.split_at_mut(nb).0);
+    true
+}
+
+/// `one_pass` into words.
+fn one_pass_u64(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [u64]) -> bool
+    requires { nb ≤ length out.old }
+    ensures done {
+        result ≡ true
+          → out.new ≡ map (λ v. v % 2 ^ 64) (specs.span (λ j. specs.foRBits base 1 (specs.resAt p.now 0 w j)) 0 nb) ++ drop nb out.old
+    }
+    ensures kept { result ≡ false → out.new ≡ out.old }
+{
+    if !passes(p, w, nb) {
+        return false;
+    }
+    unpack_add_u64(p, w, base, out.split_at_mut(nb).0);
     true
 }
 
@@ -153,6 +199,14 @@ macro_rules! elt_float { ($($t:ident $u:ident $format:path, $bits:literal $bytes
         fn load(d: &[u8], at: usize) -> $t { $t::from_bits($u::from_le_bytes(copy_chunk_at(d, at))) }
         #[inline(always)]
         fn store(self, d: &mut [u8], at: usize) { *chunk_at_mut(d, at) = self.to_bits().to_le_bytes() }
+        #[inline(always)]
+        fn res_unpack_add(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [$t]) -> bool { plain_pass(p, w, nb, base, out) }
+    }
+    impl Lane for $t {
+        ghost of = { λ v. of_bits $format (v % 2 ^ $bits) };
+
+        #[inline(always)]
+        fn put(v: u64) -> $t { <$t as Elt>::wrap(v) }
     }
 )*} }
 elt_float! { f32 u32 specs::Word::single, 32 4; f64 u64 specs::Word::double, 64 8; }
@@ -218,7 +272,8 @@ pub struct Scr<T, const N: usize = 1024> {
 }
 
 impl<T: Elt, const N: usize> Scr<T, N> {
-    #[inline]
+    // always: called, the inline array is zeroed and then copied out
+    #[inline(always)]
     pub fn new() -> Self {
         Scr { inl: [T::wrap(0); N], heap: Vec::new() }
     }

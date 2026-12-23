@@ -1,8 +1,20 @@
 //! The groups of a sorted key column.
 use crate::enc::Producer;
+use crate::asc::Key;
+use crate::sink::SinkErr;
+use std::thread;
 ghost { from native.List use get_or };
+ghost { from std.Logic use ◌≢◌ };
 ghost { from Prim.Native.Nat use ℕ, min };
 ghost { from RattleIntegers.Integer use pos };
+
+/// Why `kseen` has no answer.
+#[derive(Clone, Copy)]
+pub enum SeenErr {
+    /// The crate's `unsorted`: row `i + 1` sorts before row `i`, and `kseen` takes rows in `kasc` order.
+    Unsorted(usize),
+    Write(SinkErr),
+}
 
 /// Each row's group into `g` and each group's first row into `first`: how many groups, or a row that the next one sorts
 /// before.
@@ -86,6 +98,355 @@ pub fn starts(x: &[u64], out: &mut [u64]) -> Option<usize>
         j += 1;
     }
     None
+}
+
+/// The crate's one-atom path on block `lo .. lo + nb`: `x[0]` holds the code of the row before it, and the codes decide
+/// every comparison, so the run bits are written directly.
+fn one_block(key: &Key, lo: usize, nb: usize, x: &mut [u64], buf: &mut [u64], w: &mut [u64]) -> Option<usize>
+    requires width { (1 ≤ key.now.w) × (key.now.w ≤ 8) }
+    requires inside { lo + nb ≤ (specs.of key.now.c).n }
+    requires rows { (0 < nb) × (nb ≤ 1024) × (lo + nb < 2 ^ 62) }
+    requires room { (length x.old ≡ 1025) × (length buf.old ≡ 2048) × (length w.old ≡ (nb + 63) / 64) }
+    requires zero { specs.Unused w.old 0 }
+    requires prior { get_or x.old 0 0 ≡ specs.prior (specs.key-at-row key.now) lo }
+    ensures kept { (length x.new ≡ 1025) × (length buf.new ≡ 2048) × (length w.new ≡ length w.old) }
+    ensures marked {
+        result ≡ None → specs.GroupsMarked (specs.code-cmp (specs.key-at-row key.now)) lo nb w.new
+            × (get_or x.new 0 0 ≡ specs.prior (specs.key-at-row key.now) (lo + nb))
+    }
+    ensures first { (r : ℕ) → result ≡ Some r → specs.FirstInversion (specs.code-cmp (specs.key-at-row key.now)) lo nb r }
+{
+    if let Some(v) = key.konst(lo, nb) {
+        if v < x[0] {
+            return Some(lo - 1);
+        }
+        w[0] = (lo == 0 || v != x[0]) as u64;
+        x[0] = v;
+    } else {
+        key.codes(lo, &mut x[1..nb + 1], buf);
+        if let Some(j) = starts(&x[..nb + 1], w) {
+            return Some(lo + j - 1);
+        }
+        if lo == 0 {
+            w[0] |= 1;
+        }
+        x[0] = x[nb];
+    }
+    None
+}
+
+/// The one-atom path over blocks `b0 .. b1` of `n` rows into their words `ws`, from the code of the row before them; the
+/// first out-of-order pair stops it.
+fn one_slice(key: &Key, n: usize, b0: usize, b1: usize, ws: &mut [u64]) -> Option<usize>
+    requires width { (1 ≤ key.now.w) × (key.now.w ≤ 8) }
+    requires fits { n ≤ (specs.of key.now.c).n }
+    requires small { n < 2 ^ 62 }
+    requires blocks { (b0 < b1) × ((b1 - 1) * 1024 < n) }
+    requires words { length ws.old ≡ (min (b1 * 1024) n - b0 * 1024 + 63) / 64 }
+    requires zero { specs.Unused ws.old 0 }
+    ensures long { length ws.new ≡ length ws.old }
+    ensures marked {
+        result ≡ None → specs.GroupsMarked (specs.code-cmp (specs.key-at-row key.now)) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) ws.new
+    }
+    ensures first {
+        (r : ℕ) → result ≡ Some r
+            → specs.FirstInversion (specs.code-cmp (specs.key-at-row key.now)) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) r
+    }
+{
+    let mut x = vec![0u64; 1025];
+    let mut buf = vec![0u64; 2048];
+    if b0 > 0 {
+        key.codes(b0 * 1024 - 1, &mut x[..1], &mut buf);
+    }
+    let mut b = b0;
+    while b < b1 {
+        let lo = b * 1024;
+        let nb = if n - lo < 1024 { n - lo } else { 1024 };
+        let s = (b - b0) * 16;
+        let words = &mut ws[s..s + (nb + 63) / 64];
+        if let Some(r) = one_block(key, lo, nb, &mut x, &mut buf, words) {
+            return Some(r);
+        }
+        b += 1;
+    }
+    None
+}
+
+/// One code column of `seen`'s rows: an atom column, the working codes of another, or a `pos` column.
+#[derive(Clone, Copy)]
+pub enum Src<'a> {
+    Code(Key<'a>),
+    Words(&'a [u64]),
+    Til,
+}
+
+/// The one code `k` has over the block, where its metadata shows one.
+fn konst(k: &Src, lo: usize, nb: usize) -> Option<u64>
+    requires fit { specs.src-fit k.now (lo + nb) }
+    requires rows { (0 < nb) × (lo + nb < 2 ^ 62) }
+    ensures same { (v : ℕ) → result ≡ Some v → (i : ℕ) → i < nb → v ≡ specs.src-at k.now (lo + i) }
+    ensures coded { (v : ℕ) → result ≡ Some v → (i c : ℕ) → specs.src-kept k.now i c → c ≡ specs.src-at k.now i }
+{
+    match k {
+        Src::Code(k) => k.konst(lo, nb),
+        _ => None,
+    }
+}
+
+/// Column `k`'s verdicts into the rows still equal: 1 greater than the row before, 2 less. `l` is its code at the row
+/// before the block, and at the block's last row afterwards.
+fn column(k: &Src, lo: usize, nb: usize, st: &mut [u8], l: &mut u64, x: &mut [u64], buf: &mut [u64])
+    requires fit { specs.src-fit k.now (lo + nb) }
+    requires rows { (0 < nb) × (nb ≤ 1024) × (lo + nb < 2 ^ 62) }
+    requires room { (length st.old ≡ 1024) × (length x.old ≡ 1024) × (length buf.old ≡ 2048) }
+    requires last { 0 < lo → specs.src-kept k.now (lo - 1) l.old }
+    ensures kept { (length st.new ≡ 1024) × (length x.new ≡ 1024) × (length buf.new ≡ 2048) }
+    ensures last_row { specs.src-kept k.now (lo + nb - 1) l.new }
+    ensures steps {
+        (i : ℕ) → i < nb → get_or st.new i 0 ≡ specs.column-step (specs.src-at k.now) lo i (get_or st.old i 0)
+    }
+{
+    if let Some(v) = konst(k, lo, nb) {
+        if st[0] == 0 && lo > 0 && v != *l {
+            st[0] = if v > *l { 1 } else { 2 };
+        }
+        *l = v;
+        return;
+    }
+    let x: &[u64] = match k {
+        Src::Code(k) => {
+            k.codes(lo, &mut x[..nb], buf);
+            &x[..nb]
+        }
+        Src::Words(c) => &c[lo..lo + nb],
+        // a `pos` column ascends with no ties: every row after the first is greater
+        Src::Til => {
+            let mut j = 0;
+            while j < nb {
+                if st[j] == 0 && lo + j > 0 {
+                    st[j] = 1;
+                }
+                j += 1;
+            }
+            return;
+        }
+    };
+    let mut j = 0;
+    while j < nb {
+        let p = if j == 0 { *l } else { x[j - 1] };
+        if st[j] == 0 && (lo > 0 || j > 0) && x[j] != p {
+            st[j] = if x[j] > p { 1 } else { 2 };
+        }
+        j += 1;
+    }
+    *l = x[nb - 1];
+}
+
+/// Where the first row of `st` below the row before it is.
+fn fallen(st: &[u8]) -> Option<usize>
+    ensures none { result ≡ None → (i : ℕ) → i < length st.now → get_or st.now i 0 ≢ 2 }
+    ensures first {
+        (j : ℕ) → result ≡ Some j
+          → (j < length st.now) × (get_or st.now j 0 ≡ 2) × ((i : ℕ) → i < j → get_or st.now i 0 ≢ 2)
+    }
+{
+    let mut j = 0;
+    while j < st.len() {
+        if st[j] == 2 {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
+/// The starts of the rows of `st` into the words `w`.
+fn mark(st: &[u8], lo: usize, w: &mut [u64])
+    requires some { 0 < length st.now }
+    requires words { length st.now ≤ 64 * length w.old }
+    requires small { lo + length st.now < 2 ^ 62 }
+    ensures same { length w.new ≡ length w.old }
+    ensures bits { specs.Unused w.old 0 → (i : ℕ) → specs.startBit w.new i ≡ specs.marks lo st.now i }
+{
+    if lo == 0 {
+        w[0] |= 1;
+    }
+    let mut j = 0;
+    while j < st.len() {
+        w[j >> 6] |= ((st[j] == 1) as u64) << (j & 63);
+        j += 1;
+    }
+}
+
+/// The blocks `b0 .. b1` of `n` rows of the columns `src` into `ws`, 16 words a block: the first row out of order, or
+/// none.
+fn any_slice(src: &[Src], n: usize, b0: usize, b1: usize, ws: &mut [u64]) -> Option<usize>
+    requires fit { specs.src-fits src.now n }
+    requires fits { n < 2 ^ 62 }
+    requires blocks { (b0 < b1) × ((b1 - 1) * 1024 < n) }
+    requires words { length ws.old ≡ (min (b1 * 1024) n - b0 * 1024 + 63) / 64 }
+    requires zero { specs.Unused ws.old 0 }
+    ensures long { length ws.new ≡ length ws.old }
+    ensures marked {
+        result ≡ None → specs.GroupsMarked (specs.src-cmp src.now) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) ws.new
+    }
+    ensures first {
+        (r : ℕ) → result ≡ Some r
+          → specs.FirstInversion (specs.src-cmp src.now) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) r
+    }
+{
+    let mut x = vec![0u64; 1024];
+    let mut buf = vec![0u64; 2048];
+    let mut st = vec![0u8; 1024];
+    let mut last = vec![0u64; src.len()];
+    if b0 > 0 {
+        let mut c = 0;
+        while c < src.len() {
+            match &src[c] {
+                Src::Code(k) => {
+                    k.codes(b0 * 1024 - 1, &mut x[..1], &mut buf);
+                    last[c] = x[0];
+                }
+                Src::Words(v) => last[c] = v[b0 * 1024 - 1],
+                Src::Til => {}
+            }
+            c += 1;
+        }
+    }
+    let mut b = b0;
+    while b < b1 {
+        let lo = b * 1024;
+        let nb = if n - lo < 1024 { n - lo } else { 1024 };
+        // where every column is constant over the block, only its first row can differ from the row before
+        let mut c = 0;
+        while c < src.len() && konst(&src[c], lo, nb).is_some() {
+            c += 1;
+        }
+        let m = if c == src.len() { 1 } else { nb };
+        st[..m].fill(0);
+        let mut c = 0;
+        while c < src.len() {
+            column(&src[c], lo, nb, &mut st, &mut last[c], &mut x, &mut buf);
+            c += 1;
+        }
+        if let Some(j) = fallen(&st[..m]) {
+            return Some(lo + j - 1);
+        }
+        let s = (b - b0) * 16;
+        mark(&st[..m], lo, &mut ws[s..s + (nb + 63) / 64]);
+        b += 1;
+    }
+    None
+}
+
+/// One slice on the path its columns allow.
+fn slice(src: &[Src], n: usize, b0: usize, b1: usize, ws: &mut [u64]) -> Option<usize>
+    requires fit { specs.src-fits src.now n }
+    requires fits { n < 2 ^ 62 }
+    requires blocks { (b0 < b1) × ((b1 - 1) * 1024 < n) }
+    requires words { length ws.old ≡ (min (b1 * 1024) n - b0 * 1024 + 63) / 64 }
+    requires zero { specs.Unused ws.old 0 }
+    ensures long { length ws.new ≡ length ws.old }
+    ensures marked {
+        result ≡ None → specs.GroupsMarked (specs.src-cmp src.now) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) ws.new
+    }
+    ensures first {
+        (r : ℕ) → result ≡ Some r
+          → specs.FirstInversion (specs.src-cmp src.now) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) r
+    }
+{
+    if src.len() == 1 {
+        if let Src::Code(k) = &src[0] {
+            return one_slice(k, n, b0, b1, ws);
+        }
+    }
+    any_slice(src, n, b0, b1, ws)
+}
+
+/// The blocks `b0 .. b1` on up to `parts` threads, the last on this one: the earlier slice's out-of-order row comes first.
+fn split(src: &[Src], n: usize, b0: usize, b1: usize, ws: &mut [u64], parts: u32) -> Option<usize>
+    requires fit { specs.src-fits src.now n }
+    requires fits { n < 2 ^ 62 }
+    requires blocks { (b0 < b1) × ((b1 - 1) * 1024 < n) }
+    requires words { length ws.old ≡ (min (b1 * 1024) n - b0 * 1024 + 63) / 64 }
+    requires zero { specs.Unused ws.old 0 }
+    ensures long { length ws.new ≡ length ws.old }
+    ensures marked {
+        result ≡ None → specs.GroupsMarked (specs.src-cmp src.now) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) ws.new
+    }
+    ensures first {
+        (r : ℕ) → result ≡ Some r
+          → specs.FirstInversion (specs.src-cmp src.now) (b0 * 1024) (min (b1 * 1024) n - b0 * 1024) r
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if parts <= 1 || b1 - b0 <= 1 {
+        return slice(src, n, b0, b1, ws);
+    }
+    let k = (b1 - b0) / parts as usize;
+    let mid = b0 + if k > 0 && k < b1 - b0 { k } else { 1 };
+    let (left, right) = ws.split_at_mut((mid - b0) * 16);
+    let (a, b) = thread::join(
+        move ||
+            requires {
+                specs.src-fits src.now n × (n < 2 ^ 62) × (b0 < mid) × ((mid - 1) * 1024 < n)
+                  × (length left.old ≡ (min (mid * 1024) n - b0 * 1024 + 63) / 64) × specs.Unused left.old 0
+            }
+            ensures {
+                (length left.new ≡ length left.old)
+                  × (result ≡ None → specs.GroupsMarked (specs.src-cmp src.now) (b0 * 1024) (min (mid * 1024) n - b0 * 1024) left.new)
+                  × ((r : ℕ) → result ≡ Some r
+                      → specs.FirstInversion (specs.src-cmp src.now) (b0 * 1024) (min (mid * 1024) n - b0 * 1024) r)
+            }
+        { slice(src, n, b0, mid, left) },
+        move ||
+            requires {
+                specs.src-fits src.now n × (n < 2 ^ 62) × (mid < b1) × ((b1 - 1) * 1024 < n)
+                  × (length right.old ≡ (min (b1 * 1024) n - mid * 1024 + 63) / 64) × specs.Unused right.old 0 × (0 < parts)
+            }
+            ensures {
+                (length right.new ≡ length right.old)
+                  × (result ≡ None → specs.GroupsMarked (specs.src-cmp src.now) (mid * 1024) (min (b1 * 1024) n - mid * 1024) right.new)
+                  × ((r : ℕ) → result ≡ Some r
+                      → specs.FirstInversion (specs.src-cmp src.now) (mid * 1024) (min (b1 * 1024) n - mid * 1024) r)
+            }
+            total_if { 2 < this-call.lock_limit }
+        { split(src, n, mid, b1, right, parts - 1) },
+    );
+    if a.is_some() {
+        a
+    } else {
+        b
+    }
+}
+
+/// `at[b]`: the starts before block `b`, off the starts' `bits` of `n` rows.
+fn counts(bits: &[u64], n: usize) -> Vec<usize>
+    requires small { n < 2 ^ 62 }
+    requires words { length bits.now ≡ (n + 63) / 64 }
+    requires unused { specs.Unused bits.now n }
+    ensures long { length result ≡ (n + 1023) / 1024 + 1 }
+    ensures counted { (b : ℕ) → b < length result → get_or result b 0 ≡ specs.startsBefore bits.now (min (b * 1024) n) }
+{
+    let nblk = n.div_ceil(1024);
+    let mut at = vec![0usize; nblk + 1];
+    let mut b = 0;
+    while b < nblk {
+        let lo = b * 16;
+        let mut hi = lo + 16;
+        if hi > bits.len() {
+            hi = bits.len();
+        }
+        let mut c = at[b];
+        let mut j = lo;
+        while j < hi {
+            c += bits[j].count_ones() as usize;
+            j += 1;
+        }
+        at[b + 1] = c;
+        b += 1;
+    }
+    at
 }
 
 /// The group column off the run starts' `bits` and the starts before each block `at`. A block with no start past its

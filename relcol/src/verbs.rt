@@ -2,7 +2,8 @@
 use crate::calc::calc;
 use crate::col::{copy, size, Col};
 use crate::nodes::keep;
-use crate::nums::Nums;
+use crate::nums::{Nums, Reader, Stored};
+use crate::picks::constant;
 use crate::runs::{steps, Runs};
 use rel::{answer, Op, Verb};
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
@@ -16,16 +17,17 @@ ghost { from std.List use List, [], ◌∷◌ };
 ghost { from std.Option use some };
 
 /// A verb's answers, one run for each row: none where it has no answer. None where an `i64` doesn't hold one.
-fn answers(k: Verb, a: &[i64], b: &[i64]) -> Option<(Vec<usize>, Vec<i64>)>
+fn answers(k: Verb, a: &Stored, b: &Stored) -> Option<(Vec<usize>, Vec<i64>)>
     requires { length b.now ≡ length a.now }
     ensures { (at : List ℕ × List ℤ) → result ≡ Some at → specs.Answered k a.now b.now at.0 at.1 (length a.now) }
 {
-    let mut ends = Vec::with_capacity(a.len() + 1);
+    let mut ends = Vec::with_capacity(a.len().saturating_add(1));
     let mut out = Vec::with_capacity(a.len());
     ends.push(0);
+    let (mut x, mut y) = (Reader::of(a), Reader::of(b));
     let mut i = 0;
     while i < a.len() {
-        if let Some(c) = answer(k, a[i], b[i]) {
+        if let Some(c) = answer(k, x.at(i), y.at(i)) {
             if c < i64::MIN as i128 || c > i64::MAX as i128 {
                 return None;
             }
@@ -37,16 +39,17 @@ fn answers(k: Verb, a: &[i64], b: &[i64]) -> Option<(Vec<usize>, Vec<i64>)>
     Some((ends, out))
 }
 
-fn verb(k: Verb, xs: &Col) -> Option<(Runs, Col)>
+fn verb(k: Verb, xs: &Col, threads: u32) -> Option<(Runs, Col)>
     requires { specs.Fine xs.now }
     ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (words.apply (words.Op.verb k)) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
 {
     if let Col::Pair(a, b) = xs {
         if let (Col::Long(a), Col::Long(b)) = (&**a, &**b) {
-            if let Some(c) = calc(k, a, b) {
+            if let Some(c) = calc(k, a, b, threads) {
                 return Some((steps(a.len()), Col::Long(c)));
             }
-            let (ends, out) = answers(k, &a.whole(), &b.whole())?;
+            let (ends, out) = answers(k, &a.stored(threads), &b.stored(threads))?;
             return Some((Runs::of(ends), Col::Long(Nums::of(out))));
         }
     }
@@ -62,41 +65,47 @@ fn tagged(t: i64, xs: &Col) -> (Runs, Col)
     (steps(n), Col::Pair(Box::new(Col::Long(Nums::of(vec![t; n]))), Box::new(copy(xs))))
 }
 
-fn marked(t: i64, tags: &[i64]) -> Vec<bool>
+fn marked(t: i64, tags: &Stored) -> Vec<bool>
     ensures { (length result ≡ length tags.now) × ((i : ℕ) → i < length tags.now → get_or result i false ≡ eqb_ℤ (specs.num tags.now i) t) }
 {
+    if let Some(v) = constant(tags) {
+        return vec![v == t; tags.len()];
+    }
     let mut mask = Vec::with_capacity(tags.len());
+    let mut x = Reader::of(tags);
     let mut i = 0;
     while i < tags.len() {
-        mask.push(tags[i] == t);
+        mask.push(x.at(i) == t);
         i += 1;
     }
     mask
 }
 
 /// The rows under this tag, without it.
-fn under(t: i64, xs: &Col) -> Option<(Runs, Col)>
+fn under(t: i64, xs: &Col, threads: u32) -> Option<(Runs, Col)>
     requires { specs.Fine xs.now }
     ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (λ x. some (specs.untagged t x)) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
 {
     if let Col::Pair(tags, c) = xs {
         if let Col::Long(tags) = &**tags {
-            return Some(keep(&marked(t, &tags.whole()), c));
+            return Some(keep(&marked(t, &tags.stored(threads)), c, threads));
         }
     }
     None
 }
 
-pub fn op(o: &Op, xs: &Col) -> Option<(Runs, Col)>
+pub fn op(o: &Op, xs: &Col, threads: u32) -> Option<(Runs, Col)>
     requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
     ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (raw.run (raw.op o.now)) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
 {
     match o {
         Op::Inl => Some(tagged(0, xs)),
         Op::Inr => Some(tagged(1, xs)),
-        Op::Unl => under(0, xs),
-        Op::Unr => under(1, xs),
-        Op::Verb(k) => verb(*k, xs),
+        Op::Unl => under(0, xs, threads),
+        Op::Unr => under(1, xs, threads),
+        Op::Verb(k) => verb(*k, xs, threads),
         _ => None,
     }
 }
