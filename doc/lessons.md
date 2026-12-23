@@ -334,6 +334,10 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
   kernel's overcommit.
 - `match room(..) { Ok(_) => ..` keeps the probed vector until the arm ends, so the step needs twice the memory: name it
   and drop it first. A test of a refusal asks for more than 2^47 bytes, because a machine without `ulimit` grants 2^35.
+- A column made on read must answer the same questions about its blocks (one constant, bounds) as a stored one. A reader
+  that asks only stored columns falls back to every row in silence: `join` went from 2.4 to 22.9 ms. After a change of what
+  kind of column a verb gives, run all queries, because the gain was in `sd` and the loss in `join`.
+- Where the place gives the row's number, return a shift of the places and not the rows: `sd` went from 135 to 110 ms.
 - A failure returns its reason, also from a shortcut: "does not apply" is `None`, "found no room" is an error, so a
   shortcut answers `Result<Option<_>, _>`. A fallback that hides the reason made programs run on lists unseen.
 - A new form of a column makes every `match` on the old one decline: search all readers of the old constructor before
