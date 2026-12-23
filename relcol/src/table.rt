@@ -1,4 +1,6 @@
 //! A table directory, as rel's Table.lean lays it out: a directory is a table and a file one column.
+use crate::cast::values;
+use crate::failed::Failed;
 use crate::col::{all, append, Col, copy, size, take};
 use crate::lists::plain;
 use crate::nums::{Nums, Reader, Stored};
@@ -78,6 +80,14 @@ pub enum Wrong {
     Many { at: usize },
     /// `has` refuses the side and no row shows why.
     Refused,
+    /// The columns have no answer.
+    Failed(Failed),
+}
+
+impl From<Failed> for Wrong {
+    fn from(why: Failed) -> Wrong {
+        Wrong::Failed(why)
+    }
 }
 
 /// What a list needs beside its members to be an element.
@@ -819,7 +829,7 @@ pub fn laid(a: &Obj, c: &Col, threads: u32) -> Result<Vec<Leaf>, Wrong>
     ensures { (ls : List specs.Leaf) → result ≡ Ok ls → specs.Has a.now c.now × specs.Stores a.now ls c.now [] }
     total_if { 2 < this-call.lock_limit }
 {
-    if !has(a, c) {
+    if !has(a, c, threads)? {
         return Err(Wrong::Refused);
     }
     let mut out = Vec::new();
@@ -836,7 +846,7 @@ pub fn assemble(a: &Obj, ls: &[Leaf], threads: u32) -> Result<Col, Wrong>
     if end < ls.len() {
         return Err(Wrong::Left { at: end });
     }
-    if has(a, &c) {
+    if has(a, &c, threads)? {
         return Ok(c);
     }
     match fault(a, ls, 0, threads) {
@@ -853,7 +863,7 @@ fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
         Obj::One => return Ok(at.saturating_add(1)),
         Obj::Sum(_, _) => {
             let (c, end) = read_vals(a, ls, at, &None, at, threads)?;
-            return match no_element(a, &c) {
+            return match no_element(a, &c, threads)? {
                 Some(row) => Err(Wrong::Sum { at, row }),
                 None => Ok(end),
             };
@@ -864,7 +874,7 @@ fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
         }
         Obj::Atom(t) => {
             let (c, end) = read_vals(a, ls, at, &None, at, threads)?;
-            let Some(row) = no_element(a, &c) else {
+            let Some(row) = no_element(a, &c, threads)? else {
                 return Ok(end);
             };
             let n = if let Value::Int(n) = tables::row(&c, row) { n } else { 0 };
@@ -885,7 +895,7 @@ fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
         }
     };
     let (c, end) = read_vals(a, ls, at, &None, at, threads)?;
-    let Some(row) = no_element(a, &c) else {
+    let Some(row) = no_element(a, &c, threads)? else {
         return Ok(end);
     };
     if let (Some(Leaf::Column(lo)), Some(Leaf::Column(hi))) = (ls.get(at), ls.get(at.saturating_add(1))) {
@@ -897,18 +907,20 @@ fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
 }
 
 /// The first row of `c` that is no element of `a`.
-fn no_element(a: &Obj, c: &Col) -> Option<usize>
+fn no_element(a: &Obj, c: &Col, threads: u32) -> Result<Option<usize>, Failed>
     requires { specs.Fine c.now }
-    ensures { (i : ℕ) → result ≡ Some i → i < specs.size c.now }
+    ensures { (i : ℕ) → result ≡ Ok (Some i) → i < specs.size c.now }
+    total_if { 2 < this-call.lock_limit }
 {
+    let own = values(a, c, threads)?;
     let mut i = 0;
     while i < size(c) {
-        if !rel::has(a, &tables::row(c, i)) {
-            return Some(i);
+        if !own.has(i) {
+            return Ok(Some(i));
         }
         i += 1;
     }
-    None
+    Ok(None)
 }
 
 /// One file of a side: `part` of the side stored under `side`, a column of the atom `holds` or the count of a side of `1`.
@@ -960,6 +972,8 @@ fn cols(a: &Obj, p: &str, nul: bool, out: &mut Vec<File>) {
 pub enum Refused {
     File(TableErr),
     Said(String),
+    /// The engine has no answer for the rows of this directory.
+    Failed(String, Failed),
 }
 
 impl From<TableErr> for Refused {
@@ -974,6 +988,7 @@ impl fmt::Display for Refused {
         match self {
             Refused::File(why) => write!(f, "{}", why),
             Refused::Said(why) => write!(f, "{}", why),
+            Refused::Failed(dir, why) => write!(f, "{}: {}", dir, why),
         }
     }
 }
@@ -1029,6 +1044,7 @@ fn told(why: Wrong, dir: &str, files: &[File]) -> Refused {
         Wrong::Unfit { at } => format!("{}: the rows have another shape than this part of the declared object", name(at)),
         Wrong::Many { at } => format!("{}: 2^63 rows or more are together in this part", name(at)),
         Wrong::Refused => format!("{}: the rows are not all elements of the declared object", dir),
+        Wrong::Failed(why) => return Refused::Failed(String::from(dir), why),
     })
 }
 

@@ -2,21 +2,24 @@
 use crate::failed::{missing, Failed};
 use crate::calc::made;
 use crate::col::{copy, gather, size, Col};
+use crate::keys::keys;
 use crate::nodes::{split, stay};
 use crate::nums::{Nums, Reader, Stored};
 use crate::picks::{compared, marked, Picks};
 use crate::runs::{nested, steps, Runs};
-use crate::tables::{row, settled};
 use rel::{limits, ymd, Obj, QAtomicType};
 use relk::enc::Producer;
+use relk::pod::Scr;
+use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { use Rattle.rel.specs.Typed as typed };
 ghost { use Rattle.rel.specs.Words as words };
 ghost { use Rattle.rel.specs.Kernel.Db.Csv as csv };
-ghost { from native.List use length };
-ghost { from std.Bool use cond, true };
-ghost { from RattleIntegers.Integer use pos };
+ghost { from Rattle.relcol.types use picks-Picks as picks_Picks };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use cond, false, true, ◌&&◌, ◌||◌ };
+ghost { from RattleIntegers.Integer use pos, ◌≤ℤ◌ };
 ghost { from std.List use List, [], ◌++◌, ◌∷◌ };
 ghost { from std.Option use some };
 
@@ -51,6 +54,90 @@ fn through(p: &Picks, lo: usize, hi: usize) -> bool
     true
 }
 
+/// The number `n` in each of the rows of `p` that hold it.
+fn tagged(n: i64, c: &Col, p: &Arc<Picks>) -> Arc<Picks>
+    requires { specs.Fine c.now × (specs.size c.now ≡ p.now.n) × (n ≤ℤ pos 1) }
+    ensures { specs.Where (specs.is-tag n) c.now p.now result }
+{
+    match c {
+        Col::Long(xs) => {
+            let low = compared(false, xs, Some(n), xs, p);
+            Arc::new(compared(true, xs, Some(n + 1), xs, &low))
+        }
+        Col::Mixed(side, ix, x, y) => {
+            let (l, r) = parted(side, ix, size(x), size(y), p);
+            joined(side, ix, &tagged(n, x, &l), &tagged(n, y, &r), p)
+        }
+        Col::One(_) | Col::Pair(_, _) | Col::List(_, _) => nowhere(p.n),
+    }
+}
+
+/// None of `n` rows.
+fn nowhere(n: usize) -> Arc<Picks>
+    ensures { (result.n ≡ n) × ((i : ℕ) → i < n → specs.pick result i ≡ false) }
+{
+    Arc::new(marked(&vec![false; n]))
+}
+
+/// The rows of the two sides, `m` and `k` of them, that the rows of `p` stand for. No other is read.
+fn parted(side: &[bool], ix: &[usize], m: usize, k: usize, p: &Picks) -> (Arc<Picks>, Arc<Picks>)
+    requires {
+        (length side.now ≡ p.now.n) × (length ix.now ≡ p.now.n)
+          × ((i : ℕ) → i < p.now.n → get_or ix.now i 0 < cond (get_or side.now i false) k m)
+    }
+    ensures { specs.Parted-picks side.now ix.now m k p.now result.0 result.1 }
+{
+    let mut l = vec![false; m];
+    let mut r = vec![false; k];
+    let mut i = 0;
+    while i < side.len() {
+        if p.has(i) {
+            if side[i] {
+                r[ix[i]] = true;
+            } else {
+                l[ix[i]] = true;
+            }
+        }
+        i += 1;
+    }
+    (Arc::new(marked(&l)), Arc::new(marked(&r)))
+}
+
+/// The rows of `p` that stand for a row of `l` on the first side, or of `r` on the second.
+fn joined(side: &[bool], ix: &[usize], l: &Picks, r: &Picks, p: &Picks) -> Arc<Picks>
+    requires {
+        (length side.now ≡ p.now.n) × (length ix.now ≡ p.now.n)
+          × ((i : ℕ) → i < p.now.n → get_or ix.now i 0 < cond (get_or side.now i false) r.now.n l.now.n)
+    }
+    ensures {
+        (result.n ≡ p.now.n) × ((i : ℕ) → i < p.now.n
+          → specs.pick result i ≡ (specs.pick p.now i && specs.sided side.now ix.now l.now r.now i))
+    }
+{
+    let mut mask = Vec::with_capacity(side.len());
+    let mut i = 0;
+    while i < side.len() {
+        let part = if side[i] { r } else { l };
+        mask.push(p.has(i) && part.has(ix[i]));
+        i += 1;
+    }
+    Arc::new(marked(&mask))
+}
+
+/// The rows that either has.
+fn united(l: &Picks, r: &Picks) -> Arc<Picks>
+    requires { r.now.n ≡ l.now.n }
+    ensures { (result.n ≡ l.now.n) × ((i : ℕ) → i < l.now.n → specs.pick result i ≡ (specs.pick l.now i || specs.pick r.now i)) }
+{
+    let mut mask = Vec::with_capacity(l.n);
+    let mut i = 0;
+    while i < l.n {
+        mask.push(l.has(i) || r.has(i));
+        i += 1;
+    }
+    Arc::new(marked(&mask))
+}
+
 /// Whether a list with `n` members can be a value of `a`.
 fn long_as(a: &Obj, n: usize) -> bool
     ensures { result ≡ specs.long-in a.now n }
@@ -62,68 +149,129 @@ fn long_as(a: &Obj, n: usize) -> bool
     }
 }
 
-/// The rows of `p` whose lists are values of `a`, where `m` picks the members that are values of its object.
-fn lists(a: &Obj, ends: &[usize], m: &Picks, p: &Picks) -> Vec<bool>
-    requires { specs.Cuts ends.now m.now.n × (length ends.now - 1 ≡ p.now.n) }
-    ensures { specs.Kept-lists a.now ends.now m.now p.now result }
+/// The rows above the one before them.
+fn climbed(ks: &Stored) -> Picks
+    ensures { (result.n ≡ length ks.now) × ((i : ℕ) → suc i < length ks.now → specs.pick result (suc i) ≡ specs.climbs-at ks.now i) }
+{
+    let xs = ks.blocks();
+    let mut room = Scr::<i64>::new();
+    let buf = room.uninit(BLK);
+    let n = ks.len();
+    let mut mask = Vec::with_capacity(n);
+    let mut last = 0;
+    let mut lo = 0;
+    while lo < n {
+        let x = xs.range(lo, (n - lo).min(BLK), buf);
+        let mut j = 0;
+        while j < x.len() {
+            mask.push(last < x[j]);
+            last = x[j];
+            j += 1;
+        }
+        lo += x.len();
+    }
+    marked(&mask)
+}
+
+/// The members that may stand behind the one before them in a value of `a`: in a set the greater ones, whose keys compare as they do.
+fn behind(a: &Obj, m: &Col, threads: u32) -> Result<Picks, Failed>
+    requires { specs.Fine m.now }
+    ensures { (u : picks_Picks) → result ≡ Ok u → specs.Neighbours a.now m.now u }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Obj::Set(_) = a {
+        return Ok(climbed(&keys(m, threads)?.stored(threads)));
+    }
+    Ok(Picks::all(size(m)))
+}
+
+/// The rows of `p` whose lists are values of `a`: `m` picks the members that are values of its object, and `up` those that may stand
+/// behind the one before them.
+fn lists(a: &Obj, ends: &[usize], m: &Picks, up: &Picks, p: &Picks) -> Vec<bool>
+    requires { specs.Cuts ends.now m.now.n × (up.now.n ≡ m.now.n) × (length ends.now - 1 ≡ p.now.n) }
+    ensures { specs.Kept-lists a.now ends.now m.now up.now p.now result }
 {
     let n = ends.len() - 1;
     let mut mask = Vec::with_capacity(n);
     let mut i = 0;
     while i < n {
         let (lo, hi) = (ends[i], ends[i + 1]);
-        mask.push(p.has(i) && long_as(a, hi - lo) && through(m, lo, hi));
+        mask.push(p.has(i) && long_as(a, hi - lo) && through(m, lo, hi) && (lo == hi || through(up, lo + 1, hi)));
         i += 1;
     }
     mask
 }
 
-/// The rows of `p` that are values of `a`, each made a value.
-fn asked(a: &Obj, c: &Col, p: &Picks) -> Vec<bool>
+/// The rows of `p` that are values of `a`. A part is read only at the rows that the parts before it leave.
+fn own(a: &Obj, c: &Col, p: &Arc<Picks>, threads: u32) -> Result<Arc<Picks>, Failed>
     requires { specs.Fine c.now × (specs.size c.now ≡ p.now.n) }
-    ensures { specs.Asked a.now c.now p.now result }
+    ensures { (q : picks_Picks) → result ≡ Ok q → specs.Own a.now c.now p.now q }
+    total_if { 2 < this-call.lock_limit }
 {
-    let whole = settled(c);
-    let n = size(c);
-    let mut mask = Vec::with_capacity(n);
-    let mut i = 0;
-    while i < n {
-        mask.push(p.has(i) && rel::has(a, &row(&whole, i)));
-        i += 1;
+    if p.count == 0 {
+        return Ok(p.clone());
     }
-    mask
-}
-
-/// The rows of `p` that are values of `a`.
-fn own(a: &Obj, c: &Col, p: &Arc<Picks>) -> Arc<Picks>
-    requires { specs.Fine c.now × (specs.size c.now ≡ p.now.n) }
-    ensures { specs.Own a.now c.now p.now result }
-{
-    match (a, c) {
-        (Obj::One, Col::One(_)) => p.clone(),
-        (Obj::Atom(t), Col::Long(xs)) => atoms(*t, xs, p),
-        (Obj::Prod(a, b), Col::Pair(x, y)) => own(b, y, &own(a, x, p)),
-        (Obj::List(b) | Obj::NonEmpty(b) | Obj::Vector(_, b), Col::List(ends, m)) => {
-            let every = own(b, m, &Arc::new(Picks::all(size(m))));
-            Arc::new(marked(&lists(a, &ends.whole(), &every, p)))
+    match c {
+        Col::One(_) => match a {
+            Obj::One => Ok(p.clone()),
+            Obj::Atom(_) | Obj::Prod(_, _) | Obj::Sum(_, _) | Obj::List(_) | Obj::Set(_) | Obj::NonEmpty(_) | Obj::Vector(_, _) => Ok(nowhere(p.n)),
+        },
+        Col::Long(xs) => match a {
+            Obj::Atom(t) => Ok(atoms(*t, xs, p)),
+            Obj::One | Obj::Prod(_, _) | Obj::Sum(_, _) | Obj::List(_) | Obj::Set(_) | Obj::NonEmpty(_) | Obj::Vector(_, _) => Ok(nowhere(p.n)),
+        },
+        Col::Pair(x, y) => match a {
+            Obj::Prod(a, b) => own(b, y, &own(a, x, p, threads)?, threads),
+            Obj::Sum(a, b) => {
+                let l = own(a, y, &tagged(0, x, p), threads)?;
+                Ok(united(&l, &own(b, y, &tagged(1, x, p), threads)?))
+            }
+            Obj::One | Obj::Atom(_) | Obj::List(_) | Obj::Set(_) | Obj::NonEmpty(_) | Obj::Vector(_, _) => Ok(nowhere(p.n)),
+        },
+        Col::List(ends, m) => match a {
+            Obj::List(b) | Obj::Set(b) | Obj::NonEmpty(b) | Obj::Vector(_, b) => {
+                let every = own(b, m, &Arc::new(Picks::all(size(m))), threads)?;
+                if let (Obj::List(_), true) = (a, every.full()) {
+                    return Ok(p.clone());
+                }
+                Ok(Arc::new(marked(&lists(a, &ends.whole(), &every, &behind(a, m, threads)?, p))))
+            }
+            Obj::One | Obj::Atom(_) | Obj::Prod(_, _) | Obj::Sum(_, _) => Ok(nowhere(p.n)),
+        },
+        Col::Mixed(side, ix, x, y) => {
+            let (l, r) = parted(side, ix, size(x), size(y), p);
+            Ok(joined(side, ix, &own(a, x, &l, threads)?, &own(a, y, &r, threads)?, p))
         }
-        _ => Arc::new(marked(&asked(a, c, p))),
     }
+}
+
+/// The rows of `c` that are values of `a`.
+pub fn values(a: &Obj, c: &Col, threads: u32) -> Result<Arc<Picks>, Failed>
+    requires { specs.Fine c.now }
+    ensures {
+        (q : picks_Picks) → result ≡ Ok q
+          → (q.n ≡ specs.size c.now) × ((i : ℕ) → i < specs.size c.now → specs.pick q i ≡ typed.has a.now (specs.at c.now i))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    own(a, c, &Arc::new(Picks::all(size(c))), threads)
 }
 
 /// The rows that are values of `a`.
-pub fn to(a: &Obj, xs: &Col, threads: u32) -> (Runs, Col)
+pub fn to(a: &Obj, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
     requires { specs.Fine xs.now }
-    ensures { specs.Answers (λ x. some (cond (typed.has a.now x) [ x ] [])) xs.now result.0 result.1 }
+    ensures {
+        (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Answers (λ x. some (cond (typed.has a.now x) [ x ] [])) xs.now at.0 at.1
+    }
     total_if { 2 < this-call.lock_limit }
 {
     let n = size(xs);
     let p = Arc::new(Picks::all(n));
-    let r = own(a, xs, &p);
+    let r = own(a, xs, &p, threads)?;
     if r.full() {
-        return (steps(n), copy(xs));
+        return Ok((steps(n), copy(xs)));
     }
-    stay(p, r, xs, threads)
+    Ok(stay(p, r, xs, threads))
 }
 
 /// Appends row `i` once for each place where its `w` members can be cut, and those places.
