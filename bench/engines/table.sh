@@ -57,6 +57,8 @@ fo firstOcc -
 gr group -
 di distinct-rows -
 ag aggregate-sum -
+agz aggregate-sum-unsorted -
+agp aggregate-sum-unsorted -
 vc valueCounts -
 cd countDistinct -
 lo lastOcc -
