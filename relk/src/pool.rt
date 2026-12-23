@@ -2,9 +2,7 @@
 //! them, and the slices are disjoint. The pool that lives on has no counterpart: its threads wait on a `Condvar`, which is
 //! `#[partial]`, and they would get each pass's borrows through raw pointers. So every pass starts its threads by
 //! `thread::join`, the last slice on this one.
-use crate::old_coc::Coc;
-use crate::old_scan::{op_word, reduce as reduce1, Op};
-use crate::{gather, simd, BLK};
+use crate::gather;
 use std::io;
 use std::thread;
 
@@ -273,46 +271,6 @@ pub fn run_map<T: Send, F: Fill<T>>(
     map_at(threads, out, units, &unit, cost, wide, f)
 }
 
-/// The fold of the slices from `k` on, `xs`, onto `init`. `unit` is where each slice but the first starts, so it changes no row.
-fn folded(op: Op, unit: i64, init: i64, xs: &[i64], n: usize, parts: u32, k: u32) -> i64
-    requires swaps { specs.Swaps op unit }
-    requires part { k < parts }
-    requires rest { length xs.now + specs.sliceStart n parts k ≡ n }
-    ensures { result ≡ specs.reduce op init xs.now }
-    total_if { 2 < this-call.lock_limit }
-{
-    let (lo, hi) = cut(n, parts, k);
-    if hi == n {
-        return simd::reduce(op, init, xs);
-    }
-    let (front, back) = xs.split_at(hi - lo);
-    let (a, b) = thread::join(
-        move || ensures { result ≡ specs.reduce op init front.now } { simd::reduce(op, init, front) },
-        move ||
-            requires { specs.Swaps op unit × (k + 1 < parts) × (length back.now + specs.sliceStart n parts (k + 1) ≡ n) }
-            ensures { result ≡ specs.reduce op unit back.now }
-            total_if { 2 < this-call.lock_limit }
-        { folded(op, unit, unit, back, n, parts, k + 1) },
-    );
-    op_word(op, a, b)
-}
-
-/// The fold of every row onto `init`.
-pub fn reduce(op: Op, init: i64, xs: &[i64], threads: u32) -> i64
-    ensures { result ≡ specs.reduce op init xs.now }
-    total_if { 2 < this-call.lock_limit }
-{
-    if !worth(threads, xs.len(), COST_ARITH, 8) {
-        return reduce1(op, init, xs);
-    }
-    match op {
-        Op::Last => reduce1(op, init, xs),
-        Op::Add => folded(op, 0, init, xs, xs.len(), threads, 0),
-        Op::Min => folded(op, i64::MAX, init, xs, xs.len(), threads, 0),
-        Op::Max => folded(op, i64::MIN, init, xs, xs.len(), threads, 0),
-    }
-}
-
 /// `out[p] = xs[ix[p]]`, a row a unit.
 #[derive(Drop)]
 struct Taking<'a> {
@@ -343,53 +301,4 @@ pub fn dense(ix: &[usize], xs: &[i64], out: &mut [i64], threads: u32)
 {
     let f = Taking { ix, xs };
     run_map(threads, out, ix.len(), 1, COST_ARITH, 16, &f);
-}
-
-/// The rows from block `first` on, as many as `out` holds.
-fn blocks(c: &Coc, first: usize, out: &mut [i64])
-    requires whole { specs.Whole c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack c.now.meta.n }
-    requires n { 1024 * first + length out.old ≤ c.now.meta.n }
-    ensures { specs.From c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack first (length out.old) out.new }
-{
-    let mut b = 0;
-    while BLK * b < out.len() {
-        let at = BLK * b;
-        let nb = (out.len() - at).min(BLK);
-        c.decode_blk(first + b, nb, out.split_at_mut(at).1);
-        b += 1;
-    }
-}
-
-/// The column's first `n` rows, a block a unit.
-#[derive(Drop)]
-struct Decoding<'a> {
-    c: &'a Coc,
-    n: usize,
-}
-
-impl Fill<i64> for Decoding<'_> {
-    ghost len = { λ it. it.n };
-    ghost units = { λ it. (it.n + 1023) / 1024 };
-    ghost start = { λ it k. k * 1024 };
-    ghost ready = {
-        λ it. specs.Whole it.c.now.meta.base it.c.now.meta.off it.c.now.meta.width it.c.now.pack it.c.now.meta.n
-          × (it.n ≤ it.c.now.meta.n)
-    };
-    ghost done = { λ it i x. x ≡ specs.elem it.c.now.meta.base it.c.now.meta.off it.c.now.meta.width it.c.now.pack i };
-
-    fn fill(&self, lo: usize, hi: usize, out: &mut [i64]) {
-        blocks(self.c, lo, out);
-    }
-}
-
-/// The rows into `out`, which is `n` long.
-pub fn decode(c: &Coc, out: &mut [i64], threads: u32)
-    requires whole { specs.Whole c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack c.now.meta.n }
-    requires n { length out.old ≡ c.now.meta.n }
-    ensures { specs.Elems c.now.meta.base c.now.meta.off c.now.meta.width c.now.pack c.now.meta.n out.new }
-    total_if { 2 < this-call.lock_limit }
-{
-    let n = out.len();
-    let f = Decoding { c, n };
-    run_map(threads, out, n.div_ceil(BLK), BLK, COST_ARITH, 8 * BLK, &f);
 }
