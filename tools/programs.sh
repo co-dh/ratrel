@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Takes ANTT OUT PROOFS CRATE PROGRAM,.. LIBRARY=SOURCES.., and writes each program of CRATE's specs as a Rattle function,
+# Takes ANTT OUT PROOFS CRATE PROGRAM,.. NATIVE,.. LIBRARY=SOURCES.., and writes each program of CRATE's specs as a Rattle function,
 # with the proof that it has its type.
 # PROGRAM/frame is a program with one parameter, a finite relation, and its function takes the set of that relation's pairs.
 # Each further /frame is one more such parameter.
+# NATIVE is a compiled program of CRATE's specs/Native.antt, `A ⇀ B`, and its type of the same name in `native` runs it on
+# machine values.
 # Nothing here is trusted: each function's contract names the program, so a wrong one is refused when CRATE is proved.
 set -euo pipefail
 antt=$PWD/$1 out=$PWD/$2 proofs=$PWD/$3 crate=$4
 IFS=, read -ra programs <<< "$5"
-shift 5
+IFS=, read -ra natives <<< "$6"
+shift 6
 work=$(mktemp -d "$PWD/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
@@ -40,6 +43,7 @@ mounts=${mounts%, }
 project listing "$work/listed" ""
 
 {
+    ((${#natives[@]} == 0)) || printf 'pub mod Native\n'
     # antt nf prints a name that is imported here without its module, as program! reads it. A name with arguments may keep
     # its module, as the `pair` and `cons` of values do; one without arguments may not, so it is imported from one module.
     printf 'from Rattle.rel.specs.Untyped use\n    Tm, app, asc, at, comp, cons, conv, diff, div, dom, est, foldl, foldr, geq, id, join, lam, last, lit, lt, meet, mem, minus, nu, outl, outr, pair, plus, range, splitAt, tab\nfrom Rattle.rel.specs.Values use Val, int, nil, one\n'
@@ -104,12 +108,54 @@ END
     done
 } > "$work/listed/Lib.antt"
 
+# The words of `⇀` share names with those of `Tm`, so these programs have a file of their own.
+if ((${#natives[@]})); then
+    {
+        printf 'use Rattle.%s.specs.Native as specs\n' "$crate"
+        cat << 'END'
+use Rattle.rel.specs.Native as words
+from Rattle.rel.specs.Native use ◌⇀◌
+from Rattle.rel.specs.Run.Core use Obj, long
+from RattleIntegers.Integer use negsuc, pos, ℤ
+
+-- A program without its objects, which Rattle infers, as native! reads it: the constructors have the names of Rattle's types.
+pub data Native : Type 0 where
+  Id : Native
+  Number : ℤ → Native
+  Outl : Native
+  Outr : Native
+  Plus : Native
+  Comp : Native → Native → Native
+  Both : Native → Native → Native
+  Max : Native → Native → Native
+  Foldr : Native → Native → Native
+  -- A literal that Rattle has no type for: native! has no rule for it, so the crate does not build.
+  NoType : Native
+
+abbrev pub bare : {A B : Obj} → A ⇀ B → Native
+bare words.id = Id
+bare (words.lit {B = long} n _) = Number n
+bare (words.lit _ _) = NoType
+bare words.outl = Outl
+bare words.outr = Outr
+bare words.plus = Plus
+bare (words.comp r s) = Comp (bare r) (bare s)
+bare (words.pair r s) = Both (bare r) (bare s)
+bare (words.max r s) = Max (bare r) (bare s)
+bare (words.foldr s e) = Foldr (bare s) (bare e)
+END
+        for name in "${natives[@]}"; do printf '\nabbrev pub listed-%s : Native\nlisted-%s = bare specs.%s\n' "$name" "$name" "$name"; done
+    } > "$work/listed/Native.antt"
+fi
+
 export ANTT_CACHE_DIR=$work/cache
 cd "$work/listing"
-said=$("$antt" check --process-memory 8GiB "$work/listed/Lib.antt" 2>&1) || { echo "$said" >&2; exit 1; }
+for file in "$work/listed"/*.antt; do
+    said=$("$antt" check --process-memory 8GiB "$file" 2>&1) || { echo "$said" >&2; exit 1; }
+done
 
-shown() {
-    "$antt" nf --process-memory 8GiB --whole "$work/listed/Lib.antt" "$1" 2> "$work/nf.log" || { cat "$work/nf.log" >&2; exit 1; }
+shown() { # NAME [FILE]
+    "$antt" nf --process-memory 8GiB --whole "$work/listed/${2:-Lib}.antt" "$1" 2> "$work/nf.log" || { cat "$work/nf.log" >&2; exit 1; }
 }
 
 {
@@ -137,6 +183,14 @@ shown() {
         printf '\npub fn %s%s(%s) -> Program<object!(%s), object!(%s)%s>\n    ensures { %s }\n{\n    Program::new(%s_term(%s))\n}\n' \
             "$name" "$over" "${shares#, }" "$from" "$to" "${on:+, $on}" "$meant" "$name" "${arguments#, }"
     done
+    if ((${#natives[@]})); then
+        printf '\n/// The compiled programs: `<native::NAME as Code<_>>::run` runs one.\npub mod native {\n'
+        for name in "${natives[@]}"; do
+            term=$(shown "listed-$name" Native)
+            printf '    pub type %s = rel::native!(%s);\n' "$name" "$term"
+        done
+        printf '}\n'
+    fi
 } > "$out"
 
 {

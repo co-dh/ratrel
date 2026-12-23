@@ -16,7 +16,8 @@ def _source_impl(ctx):
     proofs = ctx.actions.declare_file("proofs/Lib.antt")
     ctx.actions.run(
         executable = ctx.executable._script,
-        arguments = [ctx.executable._antt.path, output.path, proofs.path, ctx.attr.crate, ",".join(ctx.attr.programs)] + layout,
+        arguments = [ctx.executable._antt.path, output.path, proofs.path, ctx.attr.crate, ",".join(ctx.attr.programs)]
+                    + [",".join(ctx.attr.natives)] + layout,
         inputs = depset(files, transitive = [logic.sources]),
         tools = [ctx.executable._antt],
         outputs = [output, proofs],
@@ -30,6 +31,7 @@ _source = rule(
     attrs = {
         "crate": attr.string(mandatory = True),
         "crates": attr.label_keyed_string_dict(doc = "The files of each crate whose specs the script reads, with dependencies first."),
+        "natives": attr.string_list(),
         "programs": attr.string_list(mandatory = True),
         # Rattle doesn't export this repository to other modules, so this is its canonical name.
         "_antt": attr.label(default = "@@rattle++antt_src+antt_src//:antt", executable = True, cfg = "target"),
@@ -38,10 +40,11 @@ _source = rule(
     },
 )
 
-def rel_programs(name, programs):
+def rel_programs(name, programs, natives = []):
     """A crate with a function for each of `programs`, which the package's specs/Lib.antt defines.
 
-    The function's contract says that it gives the program of its name.
+    The function's contract says that it gives the program of its name. Each of `natives` is a program `A ⇀ B` of
+    specs/Native.antt, compiled to a type of the module `native`.
     """
     _source(
         name = name + ".source",
@@ -52,6 +55,7 @@ def rel_programs(name, programs):
             "//rel:rel_files": "rel",
             name + "_files": name,
         },
+        natives = natives,
         programs = programs,
     )
     native.filegroup(
