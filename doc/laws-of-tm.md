@@ -923,10 +923,10 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.firstGt_get    | -                                               | no proof of ours uses it: FirstGt read at the places of a list                        |
 | Rel.Prog.nextGt_get     | -                                               | no proof of ours uses it: NextGt read at the places of a list                         |
 | Rel.Prog.nextGt_suffix  | Lang.Laws.NextGreater.nextGt_suffix             | same                                                                                  |
-| Rel.Prog.termCandB_     | Lang.Laws.NextGreater.candB                     | a definition; a local notation in rel                                                 |
-| Rel.Prog.termFirstInB_  | Lang.Laws.NextGreater.firstInB                  | a definition; a local notation in rel                                                 |
-| Rel.Prog.termNextInB_   | Lang.Laws.NextGreater.nextInB                   | a definition; a local notation in rel                                                 |
-| Rel.Prog.termRecsB_     | Lang.Laws.NextGreater.recsB                     | a definition; a local notation in rel                                                 |
+| Rel.Prog.termCandB_     | Lang.Laws.NextGreater.cand                      | a definition; a local notation in rel                                                 |
+| Rel.Prog.termFirstInB_  | Lang.Laws.NextGreater.firstIn                   | a definition; a local notation in rel                                                 |
+| Rel.Prog.termNextInB_   | Lang.Laws.NextGreater.nextIn                    | a definition; a local notation in rel                                                 |
+| Rel.Prog.termRecsB_     | Lang.Laws.NextGreater.recs                      | a definition; a local notation in rel                                                 |
 | Rel.Prog.cand_iff       | Lang.Laws.NextGreater.cand_iff                  | same                                                                                  |
 | Rel.Prog.firstIn_iff    | Lang.Laws.NextGreater.firstIn_iff               | asks for Decided R                                                                    |
 | Rel.Prog.nextIn_iff     | Lang.Laws.NextGreater.nextIn_iff                | asks for Decided R                                                                    |
@@ -1513,7 +1513,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.RemoveDup.nilLam        | Lang.Laws.RemoveDup.Lists.nilLam                          | Listed, a list for each input as data; rel says that there is one    |
 | Rel.Prog.RemoveDup.GstepLam      | Lang.Laws.RemoveDup.Rows.GstepLam                         | Listed, a list for each input as data; rel says that there is one    |
 | Rel.Prog.RemoveDup.foldLam       | Lang.Laws.RemoveDup.Rows.foldLam                          | at a list whose members are the image, in place of lamDen            |
-| Rel.Prog.RemoveDup.supOneIff     | Lang.Laws.NextGreater.or_out, Lang.Laws.NextGreater.or_in | the two directions                                                   |
+| Rel.Prog.RemoveDup.supOneIff     | Lang.Laws.NextGreater.or_one                              | asks for a reading that can be decided                               |
 | Rel.Prog.RemoveDup.estStep       | Lang.Laws.RemoveDup.Rows.estStep                          | same                                                                 |
 | Rel.Prog.RemoveDup.greedyMono    | Lang.Laws.RemoveDup.Rows.greedyMono                       | same                                                                 |
 | Rel.Prog.RemoveDup.foldLeast     | Lang.Laws.RemoveDup.Rows.foldLeast                        | same                                                                 |
