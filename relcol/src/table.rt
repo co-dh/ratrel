@@ -4,10 +4,11 @@ use crate::nums::{Nums, Reader, Stored};
 use crate::prefix::same_obj;
 use crate::places::{counted, extend, Places};
 use crate::runs::{climb, Runs};
+use crate::tab::Tab;
 use crate::tables::{self, has};
 use core::marker::Model;
 use crate::schema::{noColumn, render, symIn, Schema};
-use rel::{collect, fits, floating, Described, Element, Format, Long, Obj, Pair, QAtomicType, Set, Shared, Value};
+use rel::{fits, floating, Described, Format, Long, Obj, Pair, QAtomicType, Set, Shared, Value};
 use relk::blocks::Blocks;
 use relk::own::{self, Fail};
 use relk::sink::{Enc, Sink, SinkErr};
@@ -23,8 +24,7 @@ ghost { use Rattle.rel.specs.Kernel.Value as atoms };
 ghost { use RattleIeee.Bits as bits };
 ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
 ghost { from native.List use drop, get_or, length };
-ghost { from Rattle.rel.specs.Untyped use gather };
-ghost { from Rattle.rel.specs.Values use Val, nil };
+ghost { from Rattle.rel.specs.Values use Val };
 ghost { from std.Bool use true };
 ghost { from std.List use List, [], ◌++◌ };
 ghost { from std.Path use ◌≡◌ };
@@ -709,17 +709,21 @@ pub fn checkDisk(S: &Schema, dir: &str, threads: u32) -> Result<(), Refused> {
     Ok(())
 }
 
-/// The side of schema `S` in `dir`: the columns that `S` names, each at its declared object, all of one count.
+/// The object of schema `S`, once it is known that `dir` declares the same columns.
 #[partial]
 #[unconfined]
-pub fn readSide(S: &Schema, dir: &str, threads: u32) -> Result<Col, Refused>
-    ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c }
-{
+fn declared(S: &Schema, dir: &str, threads: u32) -> Result<Obj, Refused> {
     S.check().map_err(Refused::Said)?;
     checkDisk(S, dir, threads)?;
-    let Some(a) = S.obj() else {
-        return Err(Refused::Said(format!("{}: {}", dir, noColumn)));
-    };
+    S.obj().ok_or_else(|| Refused::Said(format!("{}: {}", dir, noColumn)))
+}
+
+/// The columns of `S`, whose object is `a`.
+#[partial]
+#[unconfined]
+fn columns(S: &Schema, a: &Obj, dir: &str, threads: u32) -> Result<Col, Refused>
+    ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c × specs.Has a.now c }
+{
     let files = files(S, dir)?;
     let mut leaves = Vec::with_capacity(files.len());
     for f in &files {
@@ -735,32 +739,44 @@ pub fn readSide(S: &Schema, dir: &str, threads: u32) -> Result<Col, Refused>
             },
         });
     }
-    match assemble(&a, leaves.as_slice(), threads) {
+    match assemble(a, leaves.as_slice(), threads) {
         Ok(c) => Ok(c),
         Err(why) => Err(told(why, dir, files.as_slice())),
     }
 }
 
-/// The table of schema `S` in `dir`, its key the places of its rows.
+/// The side of schema `S` in `dir`: the columns that `S` names, each at its declared object, all of one count.
 #[partial]
 #[unconfined]
-pub fn read(S: &Schema, dir: &str, threads: u32) -> Result<Col, Refused>
+pub fn readSide(S: &Schema, dir: &str, threads: u32) -> Result<Col, Refused>
     ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c }
 {
-    match frame(Box::new(readSide(S, dir, threads)?)) {
-        Some(t) => Ok(t),
-        None => Err(Refused::Said(format!("{}: too many rows", dir))),
-    }
+    let a = declared(S, dir, threads)?;
+    columns(S, &a, dir, threads)
 }
 
-/// The rows of `t` as a table that a program takes, None where they are none of its object.
-pub fn shared<A: Described>(t: &Col) -> Option<Shared<Set<Pair<Long, A>>>>
-    requires { specs.Fine t.now }
-    ensures { (v : Val) → result ≡ Some v → v ≡ gather (specs.range (specs.at t.now) 0 (specs.size t.now)) nil }
+/// The same side for a program, which fixes the object: in rel the schema gives the type, and here the two have to agree.
+#[partial]
+#[unconfined]
+fn sideOf<A: Described>(S: &Schema, dir: &str, threads: u32) -> Result<Col, Refused>
+    ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c × specs.Has A-Object.obj c }
 {
-    match Element::checked(collect(&tables::rows(t))) {
-        Some(all) => Some(all.share()),
-        None => None,
+    let (a, want) = (declared(S, dir, threads)?, A::object());
+    if !same_obj(&a, &want) {
+        return Err(Refused::Said(format!("{}: a side of {}, read as one of {}", dir, render(&a, false), render(&want, false))));
+    }
+    columns(S, &want, dir, threads)
+}
+
+/// The table of schema `S` in `dir`, its key the places of its rows. The columns are the files': no row is gone through again.
+#[partial]
+#[unconfined]
+pub fn read<A: Described>(S: &Schema, dir: &str, threads: u32) -> Result<Shared<Set<Pair<Long, A>>, Tab>, Refused>
+    ensures { (v : Val) → result ≡ Ok v → (g : specs.Col) × (c : specs.Col) × specs.Counted g c × (v ≡ specs.tabled c) }
+{
+    match frame(Box::new(sideOf::<A>(S, dir, threads)?)) {
+        Some(t) => Ok(Shared::of(Tab::columns(t))),
+        None => Err(Refused::Said(format!("{}: too many rows", dir))),
     }
 }
 
@@ -780,17 +796,18 @@ pub fn writeKeyed(K: &Schema, S: &Schema, dir: &str, t: &Col, threads: u32) -> R
 /// The converse of `writeKeyed`, its rows ascending and each once.
 #[partial]
 #[unconfined]
-pub fn readKeyed(K: &Schema, S: &Schema, dir: &str, threads: u32) -> Result<Col, Refused>
-    ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c }
+pub fn readKeyed<A: Described, B: Described>(
+    K: &Schema, S: &Schema, dir: &str, threads: u32,
+) -> Result<Shared<Set<Pair<A, B>>, Tab>, Refused>
 {
     let (fk, fv) = (format!("{}/key", dir), format!("{}/val", dir));
-    let k = readSide(K, fk.as_str(), threads)?;
-    let v = readSide(S, fv.as_str(), threads)?;
+    let k = sideOf::<A>(K, fk.as_str(), threads)?;
+    let v = sideOf::<B>(S, fv.as_str(), threads)?;
     if size(&v) != size(&k) {
         return Err(Refused::File(TableErr::Count { path: fv, n: size(&v), first: fk, want: size(&k) }));
     }
     match tables::set(&Col::Pair(Box::new(k), Box::new(v)), threads) {
-        Some(t) => Ok(t),
+        Some(t) => Ok(Shared::of(Tab::columns(t))),
         None => Err(Refused::Said(format!("{}: no room to sort the table", dir))),
     }
 }

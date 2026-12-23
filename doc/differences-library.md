@@ -85,7 +85,7 @@ The files are the same, byte for byte.
 | a null in a file                      | refused where the column has none                | the same                                                                         |
 | `write` of rows that are no side      | the type rules it out                            | refused before the first file is written                                         |
 | `rank` of a dictionary                | `writeDict` works it out                         | the caller gives it to `write_dict`, `write_lib` and `writeOwn`                  |
-| `read`                                | a table                                          | a column; `shared` makes it the table of a typed program, whose object it checks |
+| `read`, `readKeyed`                   | the schema gives the table's type                | the program gives it: `read::<A>` refuses a schema of another object             |
 | `intern`, `unenum`, `symAsc`, `ofRun` | there                                            | not ported                                                                       |
 
 ## Our counterpart states less: the general law is absent, its use is proved directly

@@ -253,4 +253,5 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
   missed them.
 - One text for several boards: a file module `mod Name (c d : ℕ) (table : …) where`. A client re-exports it with arguments
   (`pub from Name 80 9 units use …`) only in its header, so its tables stand in a child module.
+- A result worked out once behind a `&` is a `KeyedOnce` whose key is the input: `relcol::tab::Shelf` lists its column so.
 - `dec-eq` and `dec-in` do not unfold: a side condition that `refl` must settle is a `Bool` function on `ltb_ℤ`.
