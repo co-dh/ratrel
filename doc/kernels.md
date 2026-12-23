@@ -873,3 +873,27 @@ misses the cache somewhat less.
 | unpack.rs      | res_unpack_scalar                   | ported     | unpack.rt:res_unpack_scalar, proved      |
 | why.rs         | Why::new                            | replaced   | refusals are enum values                 |
 | why.rs         | Why::say                            | replaced   | refusals are enum values                 |
+
+## Nested lists: ends and items
+
+A list column is stored as the ends of its rows' lists and a column of the items. The items keep the form of their source, coc or
+plain. The ends are a plain `Vec<usize>` (`relcol/src/runs.rt`) or a formula, never coc. `bench/nested`, a proved build, measured
+the four forms: p = plain, c = coc, ends first. Time in ms, median of 21 runs on a Ryzen 9 9900X; scan sums each list.
+
+| data                    | form | MB    | scan, 1 thread | scan, 8 | scan, 24 | 100000 random rows, 1 thread |
+|-------------------------|------|-------|----------------|---------|----------|------------------------------|
+| bytes of each word      | pp   | 768.5 | 116.1          | 15.9    | 13.2     | 9.3                          |
+|                         | cp   | 671.0 | 118.1          | 16.1    | 11.8     | 9.8                          |
+|                         | pc   | 206.1 | 121.5          | 16.6    | 9.0      | 12.8                         |
+|                         | cc   | 108.6 | 123.2          | 16.9    | 9.9      | 12.9                         |
+| word lengths of a line  | pp   | 138.1 | 18.1           | 2.6     | 2.3      | 8.5                          |
+|                         | cp   | 126.2 | 18.2           | 2.5     | 2.1      | 6.4                          |
+|                         | pc   | 27.2  | 19.2           | 2.7     | 1.9      | 11.2                         |
+|                         | cc   | 15.3  | 19.6           | 2.8     | 1.9      | 7.3                          |
+| ids of a parent's items | pp   | 524.2 | 87.8           | 11.7    | 8.5      | 4.5                          |
+|                         | cp   | 382.3 | 89.0           | 11.9    | 7.5      | 7.0                          |
+|                         | pc   | 268.2 | 90.7           | 12.4    | 7.4      | 6.8                          |
+|                         | cc   | 126.3 | 95.0           | 12.8    | 7.8      | 8.7                          |
+
+coc ends halve the bytes of a coc list. They cost 1-5 % of a scan on 1 thread, where the loop over short lists and not the memory
+is the limit.
