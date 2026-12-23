@@ -139,13 +139,13 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | DivisionAllegory.«term_\_»                                                                 | -                                                                | a Lean notation: ours is the operator itself                                                                     |
 | DivisionAllegory.rdiv_mono                                                                 | Core.Allegory.Division.DivisionAllegory.rdiv_mono                | same                                                                                                             |
 | DivisionAllegory.ldiv_mono                                                                 | Core.Allegory.Division.DivisionAllegory.ldiv_mono                | same                                                                                                             |
-| DivisionAllegory.rdiv_comp_le_rdiv                                                         | Core.Allegory.Division.DivisionAllegory.rdiv_comp_le_rdiv        | same                                                                                                             |
-| DivisionAllegory.rdiv_le_rdiv_comp                                                         | Core.Allegory.Division.DivisionAllegory.rdiv_le_rdiv_comp        | same                                                                                                             |
+| DivisionAllegory.rdiv_comp_le_rdiv                                                         | Core.Allegory.Division.DivisionAllegory.rdiv_comp                | one half of the equation                                                                                         |
+| DivisionAllegory.rdiv_le_rdiv_comp                                                         | Core.Allegory.Division.DivisionAllegory.rdiv_comp                | one half of the equation                                                                                         |
 | DivisionAllegory.rdiv_comp                                                                 | Core.Allegory.Division.DivisionAllegory.rdiv_comp                | same                                                                                                             |
 | DivisionAllegory.comp_rdiv_le                                                              | Core.Allegory.Division.DivisionAllegory.comp_rdiv_le             | same                                                                                                             |
 | DivisionAllegory.rdiv_comp_le                                                              | Core.Allegory.Division.DivisionAllegory.rdiv_comp_le             | same                                                                                                             |
-| DivisionAllegory.ldiv_comp_le_ldiv                                                         | Core.Allegory.Division.DivisionAllegory.ldiv_comp_le_ldiv        | same                                                                                                             |
-| DivisionAllegory.ldiv_le_ldiv_comp                                                         | Core.Allegory.Division.DivisionAllegory.ldiv_le_ldiv_comp        | same                                                                                                             |
+| DivisionAllegory.ldiv_comp_le_ldiv                                                         | Core.Allegory.Division.DivisionAllegory.ldiv_comp                | one half of the equation                                                                                         |
+| DivisionAllegory.ldiv_le_ldiv_comp                                                         | Core.Allegory.Division.DivisionAllegory.ldiv_comp                | one half of the equation                                                                                         |
 | DivisionAllegory.ldiv_comp                                                                 | Core.Allegory.Division.DivisionAllegory.ldiv_comp                | same                                                                                                             |
 | DivisionAllegory.rdiv_inf                                                                  | Core.Allegory.Division.DivisionAllegory.rdiv_inf                 | same                                                                                                             |
 | DivisionAllegory.ldiv_inf                                                                  | Core.Allegory.Division.DivisionAllegory.ldiv_inf                 | same                                                                                                             |
@@ -752,8 +752,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |   541 |
-| the statement differs                                        |    80 |
+| same                                                         |   537 |
+| the statement differs                                        |    84 |
 | no counterpart                                               |    64 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  |    23 |
