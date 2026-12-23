@@ -171,7 +171,7 @@ fn field(b: &[u8], p: usize, sep: u8) -> Result<Field, Vec<u8>>
         (x : _) → result ≡ Ok x
             → (p ≤ x.lo) × (x.lo ≤ x.hi) × (x.hi ≤ length b.now) × (x.next ≤ length b.now) × (p ≤ x.next)
                 × (x.end ≡ false → p < x.next) × (p < length b.now → p < x.next)
-                × (x.quoted ≡ true → csv.paired (csv.slice b.now x.lo x.hi) ≡ true)
+                × (x.quoted ≡ true → csv.paired (csv.slice b.now x.lo x.hi) ≡ true) × (x.hi ≤ x.next)
     }
     ensures lexed {
         (x : _) → result ≡ Ok x → (row : _) (st : ℕ) (acc : _) → (p < length b.now) ⊎ (csv.isNil row ≡ false)
@@ -278,7 +278,7 @@ fn record(b: &[u8], p: usize, sep: u8, out: &mut Vec<Field>) -> Result<usize, Ve
     ensures bounds { (n : _) → result ≡ Ok n → (p < n) × (n ≤ length b.now) }
     ensures fields {
         (n : _) → result ≡ Ok n → (i : ℕ) (x : _) → get_elem? out.new i ≡ some x
-            → (x.lo ≤ x.hi) × (x.hi ≤ length b.now)
+            → (p ≤ x.lo) × (x.lo ≤ x.hi) × (x.hi ≤ n)
                 × (x.quoted ≡ true → csv.paired (csv.slice b.now x.lo x.hi) ≡ true)
     }
     ensures refused {
@@ -357,6 +357,44 @@ fn tally(b: &[u8], cols: &[Col], fs: &[Field], i: usize, p: usize, q: usize, tot
     }
 }
 
+/// Row `i`, of the bytes `p .. q`, into what the pass keeps.
+fn data_row(b: &[u8], cols: &[Col], fs: &[Field], i: usize, p: usize, q: usize, lx: &mut Lexed)
+    requires {
+        ((k : ℕ) (x : _) → get_elem? fs.now k ≡ some x
+            → (p ≤ x.lo) × (x.lo ≤ x.hi) × (x.hi ≤ q) × (x.quoted ≡ true → csv.paired (csv.slice b.now x.lo x.hi) ≡ true))
+            × (p ≤ q) × (q ≤ length b.now) × (lx.old.lg < 64)
+            × (length lx.old.base ≡ length cols.now) × (length lx.old.tot ≡ length cols.now)
+            × (length lx.old.nul ≡ length cols.now)
+            × ((k : ℕ) (t : ℕ) → get_elem? lx.old.tot k ≡ some t → t ≤ p)
+    }
+    ensures same { (lx.new.n ≡ lx.old.n) × (lx.new.sep ≡ lx.old.sep) × (lx.new.lg ≡ lx.old.lg) × (lx.new.head ≡ lx.old.head) }
+    ensures widths {
+        (length lx.new.base ≡ length cols.now) × (length lx.new.tot ≡ length cols.now) × (length lx.new.nul ≡ length cols.now)
+    }
+    ensures small { (k : ℕ) (t : ℕ) → get_elem? lx.new.tot k ≡ some t → t ≤ q }
+    ensures kept {
+        (d : List csv.Rec) → length d ≡ i
+            → lx.old.starts ≡ csv.startsFrom (2 ^ lx.old.lg) 0 d
+            → lx.old.short ≡ csv.shortFrom (length cols.now) 0 d
+            → ((k : ℕ) (c : _) → get_elem? cols.now k ≡ some c
+                → (get_elem? lx.old.tot k ≡ some (csv.totAt c.shape k d))
+                    × (get_elem? lx.old.base k ≡ some (csv.basesFrom (2 ^ lx.old.lg) c.shape k 0 0 d))
+                    × (get_elem? lx.old.nul k ≡ some (csv.nulFrom c.shape k 0 [] d)))
+            → (lx.new.starts ≡ csv.startsFrom (2 ^ lx.old.lg) 0 (d ++ ((p, map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) fs.now) ∷ [])))
+                × (lx.new.short ≡ csv.shortFrom (length cols.now) 0 (d ++ ((p, map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) fs.now) ∷ [])))
+                × ((k : ℕ) (c : _) → get_elem? cols.now k ≡ some c
+                    → (get_elem? lx.new.tot k ≡ some (csv.totAt c.shape k (d ++ ((p, map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) fs.now) ∷ []))))
+                        × (get_elem? lx.new.base k ≡ some (csv.basesFrom (2 ^ lx.old.lg) c.shape k 0 0 (d ++ ((p, map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) fs.now) ∷ []))))
+                        × (get_elem? lx.new.nul k ≡ some (csv.nulFrom c.shape k 0 [] (d ++ ((p, map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) fs.now) ∷ [])))))
+    }
+{
+    if i % (1 << lx.lg) == 0 {
+        block_start(p, &mut lx.starts, &mut lx.base, &lx.tot);
+    }
+    tally(b, cols, fs, i, p, q, &mut lx.tot, &mut lx.nul);
+    if fs.len() != cols.len() && lx.short.is_none() { lx.short = Some((i, fs.len(), p)) }
+}
+
 /// The first record's fields as texts.
 fn head_of(b: &[u8], fs: &[Field], head: &mut Vec<Vec<u8>>)
     requires {
@@ -392,6 +430,107 @@ fn block_start(st: usize, starts: &mut Vec<usize>, base: &mut Vec<Vec<usize>>, t
         base[c].push(tot[c]);
         c += 1;
     }
+}
+
+/// The one sequential pass (a quoted field may hold a newline, so no record is found without the ones before it):
+/// every record split once, the structure of the whole file read before anything else is.
+pub fn lex(b: &[u8], cols: &[Col], sep: u8, lg: u32) -> Result<Lexed, Vec<u8>>
+    requires { (lg < 64) × (sep ≢ 34) }
+    ensures lexed {
+        (lx : _) → result ≡ Ok lx → (rs : List csv.Rec) × (csv.records b.now sep ≡ Ok rs)
+            × (lx.n ≡ length (drop 1 rs)) × (lx.sep ≡ sep) × (lx.lg ≡ lg) × (lx.head ≡ csv.headOf rs)
+            × (lx.starts ≡ csv.startsFrom (2 ^ lg) 0 (drop 1 rs)) × (lx.short ≡ csv.shortFrom (length cols.now) 0 (drop 1 rs))
+            × (length lx.tot ≡ length cols.now) × (length lx.base ≡ length cols.now) × (length lx.nul ≡ length cols.now)
+            × ((k : ℕ) (c : _) → get_elem? cols.now k ≡ some c
+                → (get_elem? lx.tot k ≡ some (csv.totAt c.shape k (drop 1 rs)))
+                    × (get_elem? lx.base k ≡ some (csv.basesFrom (2 ^ lg) c.shape k 0 0 (drop 1 rs)))
+                    × (get_elem? lx.nul k ≡ some (csv.nulFrom c.shape k 0 [] (drop 1 rs))))
+            × ((j : ℕ) (r : csv.Rec) → get_elem? rs j ≡ some r → (r.0 ≤ length b.now)
+                × ((acc : List csv.Rec) → csv.lex b.now sep (drop r.0 b.now) csv.plain r.0 [] [] r.0 acc ≡ Ok (acc ++ drop j rs)))
+    }
+    ensures refused { (e : _) → result ≡ Err e → csv.records b.now sep ≡ Err e }
+{
+    let mut lx = Lexed { n: 0, sep, lg, starts: Vec::new(), head: Vec::new(), short: None, base: Vec::new(), tot: Vec::new(), nul: Vec::new() };
+    let mut c = 0;
+    while c < cols.len() {
+        lx.base.push(Vec::new());
+        lx.tot.push(0);
+        lx.nul.push(Vec::new());
+        c += 1;
+    }
+    let (mut p, mut r) = (0, 0usize);
+    let mut fs = Vec::new();
+    while p < b.len() {
+        let st = p;
+        p = record(b, p, sep, &mut fs)?;
+        if r == 0 {
+            head_of(b, &fs, &mut lx.head);
+        } else {
+            data_row(b, cols, &fs, r - 1, st, p, &mut lx);
+        }
+        r += 1;
+    }
+    lx.n = r.saturating_sub(1);
+    Ok(lx)
+}
+
+/// Field `c` of the record at `p` (empty where the record is short, which `refusal` refuses) and the byte after it.
+fn walk<'b>(b: &'b [u8], p: usize, sep: u8, c: usize, fs: &mut Vec<Field>, tmp: &'b mut Vec<u8>) -> Result<(&'b [u8], usize), Vec<u8>>
+    requires { (p < length b.now) × (sep ≢ 34) }
+    ensures visited {
+        (q : csv.Rec) (rest : List csv.Rec) → csv.At b.now sep p (q ∷ rest)
+            → (x : _) × (n : ℕ) × (result ≡ Ok (x, n)) × (p < n) × (n ≤ length b.now) × (x.now ≡ csv.get [] c q.1)
+                × csv.At b.now sep n rest
+    }
+{
+    let n = record(b, p, sep, fs)?;
+    if c < fs.len() { Ok((content(b, &fs[c], tmp), n)) } else { Ok((&b[0..0], n)) }
+}
+
+/// The word a field gives part 0 of an atom, nullable or optional column, and whether it reads.
+fn row_word(col: &Col, x: &[u8]) -> Result<(u64, bool), Vec<u8>>
+    ensures { result ≡ Ok (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t x.now) }
+{
+    let w = if col.shape == SH_NULL {
+        if x.is_empty() { Some(1) } else if cell(col, x)?.is_some() { Some(0) } else { None }
+    } else if col.shape == SH_OPT && x.is_empty() {
+        Some(0)
+    } else {
+        cell(col, x)?
+    };
+    let read = w.is_some();
+    let w = match w { Some(w) => w, None => 0 };
+    Ok((w, read))
+}
+
+/// Part 0 of rows `lo ..` of an atom, nullable or optional column: the block's first row whose field is no text of it,
+/// else `usize::MAX`.
+fn fill_words(b: &[u8], lx: &Lexed, c: usize, col: &Col, lo: usize, out: &mut [u64]) -> Result<usize, Vec<u8>>
+    requires {
+        (lx.now.lg < 64) × (lx.now.sep ≢ 34) × (lo < lx.now.n → lo / 2 ^ lx.now.lg < length lx.now.starts)
+            × (lo + length out.old ≤ lx.now.n)
+    }
+    ensures filled {
+        (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts → lo % 2 ^ lx.now.lg ≡ 0
+            → (result ≡ Ok (csv.firstBad (2 ^ 64 - 1)
+                    (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).1) lo
+                    (take (length out.old) (drop lo d))))
+                × (out.new ≡ map (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).0)
+                    (take (length out.old) (drop lo d)))
+    }
+{
+    let mut p = if lo < lx.n { lx.starts[lo >> lx.lg] } else { b.len() };
+    let (mut i, mut bad) = (0, usize::MAX);
+    let (mut fs, mut tmp) = (Vec::new(), Vec::new());
+    while i < out.len() && p < b.len() {
+        let (x, n) = walk(b, p, lx.sep, c, &mut fs, &mut tmp)?;
+        let (w, read) = row_word(col, x)?;
+        out[i] = w;
+        if !read && bad == usize::MAX { bad = lo + i }
+        p = n;
+        i += 1;
+    }
+    Ok(bad)
 }
 
 fn hexv(c: u8) -> Option<u64>
