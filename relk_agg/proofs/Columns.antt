@@ -1,0 +1,542 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Columns ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.core.specs.Numbers.Unsigned use div_ceil
+from Rattle.relk_agg.crate.needs use
+    scan-impl-Col-a-load-returns-goal, scan-impl-Col-a-load-seg-preserved-goal, scan-impl-Col-a-nuls-returns-goal,
+    scan-impl-Col-a-nuls-seg-preserved-goal, scan-cut-loop-i-preserved-goal, scan-cut-returns-goal,
+    scan-cut-returns-then-keep-goal, scan-impl-Raw-a-nuls-returns-goal, scan-nul_rows-loop-b-init-goal,
+    scan-nul_rows-loop-b-preserved-goal, scan-nul_rows-loop-i-preserved-goal, scan-nul_rows-returns-goal,
+    scan-zero-loop-i-preserved-goal, scan-zero-returns-goal, scan-impl-Raw-a-load-returns-goal,
+    scan-load_blk-loop-i-init-goal, scan-load_blk-loop-i-preserved-goal, scan-load_blk-returns-goal,
+    scan-load_held-copy_from_slice-allowed-goal, scan-load_held-returns-goal, scan-short-returns-goal,
+    scan-widen-loop-i-init-goal, scan-widen-loop-i-preserved-goal, scan-widen-returns-goal,
+    scan-widen_at-loop-i-preserved-goal
+from Rattle.relk.specs.Blocks use refilled
+from Rattle.relk.specs.Blocks use length-vals
+from Rattle.relk.specs.Blocks use part, vals
+from Rattle.relk.specs.Block use nth-is
+from Rattle.relk_agg.specs.Casting use le-or-lt
+from Rattle.relk.specs.Column use nth
+from Rattle.relk.specs.Codec use got
+from Rattle.relk.specs.Of use of
+from Rattle.relk.specs.Cocops use Tested, null-row, row-of
+from Rattle.relk.specs.Written use bit-value
+use Rattle.relk.specs.Cols as Cols
+from Rattle.relk.specs.Cols use ceil-covers, nul, nulAt, length-span, span, span-at, span-same, take-drop-span
+from Rattle.relk.specs.Fields use listed
+from Rattle.relk_agg.specs.Raw use
+    IsBytes, Stream, Tiled, among, among-bit, among-in, among-past, bytes-from, bytes-past, bytesAt, colNul, cut-low,
+    fill-one, filled-all, bit, forNul, low-keep, Marked, mark-all, mark-more, mark-one, nth-lt, padded, part-nth, rawAt,
+    rest-is, rowAt, rowNul, span-from, word64
+from Rattle.relk.specs.Words use nth-past
+from Rattle.relk_agg.types use Blk, Cat, scan-Raw
+from Rattle.relk.types use Dense, blocks-Src
+from RattleLanguage.Target use address_space
+from native.Bool use ltb, ltb-eq-true_iff
+from native.Bits use two-pow-pos, test_bit, bit_and-two-pow-sub-one, zero-bit_and
+from std.Option use some
+from native.List use
+    get_elem?, drop, drop_of_length-le, length, length-drop, length-take_of_le, replicate, set, take, take_of_length-le
+from native.Nat use div-add-mod', div-mul-le_self, lt-div-mul-add, mod-eq_of_lt, mul-le-mul_right, suc-mul, zero-mod
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌≡◌, ◌∙◌
+
+pub at-span : (f : ℕ → ℕ) (lo n i : ℕ) → i < n → nth 0 (span f lo n) i ≡ f (lo + i)
+at-span f lo n i h = nth-is 0 (span f lo n) i (f (lo + i)) (span-at f lo n i h)
+
+-- A counter that starts at lo and stops at the length.
+within : {lo i top n : ℕ} → (lo ≤ i) × ((lo < i) → i ≤ top) → lo ≤ n → top ≡ n → i ≤ n
+within {lo} {i} (from, below) room is = elim (le-or-lt i lo) [ inl at ↦ omega (at, room) | inr past ↦ omega (below past, is) ]
+
+drop-replicate : (n k : ℕ) → drop n (replicate {A = ℕ} k 0) ≡ replicate (k - n) 0
+unfolding replicate
+drop-replicate zero k = ap (λ n. replicate {A = ℕ} n 0) omega
+drop-replicate (suc n) zero = ap (λ n. replicate {A = ℕ} n 0) {x = 0} {y = 0 - suc n} omega
+drop-replicate (suc n) (suc k) = drop-replicate n k ∙ ap (λ n. replicate {A = ℕ} n 0) {x = k - n} {y = suc k - suc n} omega
+
+wide-8 : {w : ℕ} → IsBytes w → ¬ (w ≡ 1) → ¬ (w ≡ 2) → ¬ (w ≡ 4) → w ≡ 8
+wide-8 wide a b c = elim wide [ inl e ↦ absurd (a e) | inr (inl e) ↦ absurd (b e) | inr (inr (inl e)) ↦ absurd (c e) | inr (inr (inr e)) ↦ e ]
+
+-- ---- the loaders
+
+pub scan-cut-loop-i-preserved {𝓁} : scan-cut-loop-i-preserved-goal {𝓁}
+scan-cut-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let old = known.args.out.old in
+    let f = λ (j : ℕ). bit_and (nth 0 old j) known.args.keep in
+    let next : suc i ≡ (i + 1) % address_space known.target = sym (mod-eq_of_lt omega ∙ omega) in
+    let read : known.element-out.value ≡ nth 0 old i =
+      sym (nth-is 0 known.loop-i.out i known.element-out.value known.element-out.is) ∙ rest-is f old known.loop-i.out i known.loop-i.invariant in
+    fill-one f old known.loop-i.out i _ (omega (known.loop-i-test.is, known.len.ensures.value)) known.loop-i.invariant
+      (ap (λ v. bit_and v known.args.keep) read)
+    ∙ ap (λ k. span f 0 k ++ drop k old) next
+
+pub scan-cut-returns {𝓁} : scan-cut-returns-goal {𝓁}
+scan-cut-returns known =
+    known.end-out ∙ filled-all _ known.args.out.old known.loop-i.out known.loop-i.i (omega (known.loop-i-test.is, known.len.ensures.value))
+      (omega (known.loop-i.is-between, known.len.ensures.value)) known.loop-i.invariant
+
+pub scan-cut-returns-then-keep {𝓁} : scan-cut-returns-then-keep-goal {𝓁}
+scan-cut-returns-then-keep known =
+    let old = known.args.out.old in
+    known.end-out ∙ listed 0 old
+    ∙ span-from _ _ 0 (length old) (λ i h.
+        sym (ap (bit_and (nth 0 old i)) known.if-keep.is ∙ bit_and-two-pow-sub-one 64 (nth 0 old i)
+          ∙ mod-eq_of_lt (nth-lt old (2 ^ 64) i omega known.ranges.out-items) ∙ ap (nth 0 old) omega))
+
+pub scan-load_held-copy_from_slice-allowed {𝓁} : scan-load_held-copy_from_slice-allowed-goal {𝓁}
+scan-load_held-copy_from_slice-allowed known apart =
+    let s = known.args.bl.now in
+    let v = vals word64 s in
+    let long : length v ≡ s.g.n = length-vals word64 s.src s.g known.ranges.bl-invariant.fits in
+    let got = known.len-got.result in
+    absurd (apart (sym (ap length known.range.ensures.value ∙ length-take_of_le got (drop known.args.lo v)
+      (omega (length-drop known.args.lo v, long, known.requires.held, known.len-got.ensures.value)) ∙ known.len-got.ensures.value)))
+
+pub scan-load_held-returns {𝓁} : scan-load_held-returns-goal {𝓁}
+scan-load_held-returns known =
+    let s = known.args.bl.now in
+    let v = vals word64 s in
+    let lo = known.args.lo in
+    let w = known.args.w in
+    let m = known.args.m in
+    let n = length known.args.out.old in
+    let got = known.len-got.result in
+    let long : length v ≡ s.g.n = length-vals word64 s.src s.g known.ranges.bl-invariant.fits in
+    let after = known.after-if-lg-eq10 in
+    let count : got ≡ n = known.len-got.ensures.value in
+    let rows : part v lo got ≡ span (nth 0 v) lo n =
+      ap (part v lo) count ∙ part-nth v lo n (omega (long, known.requires.held)) in
+    let read : after.out ≡ span (nth 0 v) lo n =
+      elim after.branch [
+        | inl way ↦
+          let m = 2 ^ s.g.lg in
+          let on : lo % m ≡ 0 = ap (λ k. lo % 2 ^ k) way.if-lg-eq10.is ∙ sym (bit_and-two-pow-sub-one 10 lo) ∙ way.if-lo-eq0.is in
+          let from : lo / m * m ≡ lo = omega (div-add-mod' lo m, on) in
+          way.out-is ∙ way.load.ensures.value
+          ∙ ap (λ l. part v (lo / m * m) got ++ l) (drop_of_length-le known.args.out.old {i = got} (omega count))
+          ∙ append-nil _ ∙ ap (λ a. part v a got) from ∙ rows
+        | inr way ↦ way.out-is ∙ way.copy_from_slice.ensures.value ∙ way.range.ensures.value ∙ rows
+      ] in
+    known.end-out ∙ known.cut.ensures.value ∙ ap (span _ 0) after.out-keeps_length
+    ∙ sym (span-from (rowAt (Blk s w m)) _ lo n λ i h. sym (
+        let x = nth 0 after.out i in
+        let same : x ≡ nth 0 v (lo + i) = ap (λ l. nth 0 l i) read ∙ at-span (nth 0 v) lo n i h in
+        elim known.if-w-eq8.branch [
+          | inl way ↦
+            ap (bit_and x) way.value-is
+            ∙ ap (λ a. bit_and a m) (sym (mod-eq_of_lt (nth-lt after.out (2 ^ 64) i omega known.ranges-after-if-lg-eq10.out-items))
+                ∙ ap (λ k. x % 2 ^ (8 * k)) (sym way.if-w-eq8.is) ∙ ap (λ a. a % 2 ^ (8 * w)) same)
+          | inr way ↦
+            ap (bit_and x) (way.value-is ∙ low-keep m w known.requires.wide way.if-w-eq8.is) ∙ cut-low x m (8 * w)
+            ∙ ap (λ a. bit_and (a % 2 ^ (8 * w)) m) same
+        ]))
+
+pub scan-load_blk-loop-i-init {𝓁} : scan-load_blk-loop-i-init-goal {𝓁}
+scan-load_blk-loop-i-init known =
+    let f = rowAt (Blk known.args.bl.now known.args.w known.args.m) in
+    let lo = known.args.lo in
+    let old = known.args.out.old in
+    let got = known.min-got.result in
+    (elim known.if-got-ne0.branch [
+      | inl way ↦
+        let long : length way.index.result.old ≡ got =
+          ap length way.index.ensures.value.0 ∙ length-take_of_le got old (omega (known.min-got.ensures.value, known.len.ensures.value)) in
+        way.out-is ∙ way.index.ensures.value.1
+        ∙ ap (λ l. l ++ drop got old) (way.end-value ∙ way.load_held.ensures.value ∙ ap (span f lo) long
+            ∙ span-from f (λ j. f (lo + j)) lo got (λ i h. refl))
+      | inr way ↦ way.out-is ∙ sym (ap (λ k. span (λ j. f (lo + j)) 0 k ++ drop k old) way.if-got-ne0.is)
+    ],
+    λ j from h. omega (known.min-got.ensures.value, known.len.ensures.value, known.saturating_sub.ensures.value))
+
+pub scan-load_blk-loop-i-preserved {𝓁} : scan-load_blk-loop-i-preserved-goal {𝓁}
+scan-load_blk-loop-i-preserved known =
+    let s = known.args.bl.now in
+    let v = vals word64 s in
+    let i = known.loop-i.i in
+    let w = known.args.w in
+    let m = known.args.m in
+    let old = known.args.out.old in
+    let f = λ (j : ℕ). rowAt (Blk s w m) (known.args.lo + j) in
+    let next : suc i ≡ (i + 1) % address_space known.target = sym (mod-eq_of_lt omega ∙ omega) in
+    let inside : i < length old = omega (known.loop-i-test.is, known.len-2.ensures.value, known.if-got-ne0.out-keeps_length) in
+    let past : nth 0 v (known.args.lo + i) ≡ 0 = nth-past 0 v (known.args.lo + i)
+      (omega (length-vals word64 s.src s.g known.ranges.bl-invariant.fits, known.loop-i.invariant.1 i omega inside)) in
+    (fill-one f old known.loop-i.out i 0 inside known.loop-i.invariant.0
+        (sym (ap (λ x. bit_and (x % 2 ^ (8 * w)) m) past ∙ ap (λ x. bit_and x m) (zero-mod (2 ^ (8 * w))) ∙ zero-bit_and m))
+      ∙ ap (λ k. span f 0 k ++ drop k old) next,
+    λ j from h. known.loop-i.invariant.1 j (omega (next, from)) h)
+
+pub scan-load_blk-returns {𝓁} : scan-load_blk-returns-goal {𝓁}
+scan-load_blk-returns known =
+    let f = rowAt (Blk known.args.bl.now known.args.w known.args.m) in
+    let old = known.args.out.old in
+    let long = known.len-2.ensures.value ∙ known.if-got-ne0.out-keeps_length in
+    let room : known.min-got.result ≤ length old = omega (known.min-got.ensures.value, known.len.ensures.value) in
+    known.end-out
+    ∙ filled-all _ old known.loop-i.out known.loop-i.i (omega (known.loop-i-test.is, long)) (within known.loop-i.is-between room long) known.loop-i.invariant.0
+    ∙ sym (span-from f (λ j. f (known.args.lo + j)) known.args.lo (length old) (λ i h. refl))
+
+pub scan-widen_at-loop-i-preserved {𝓁} : scan-widen_at-loop-i-preserved-goal {𝓁}
+scan-widen_at-loop-i-preserved generics known =
+    let i = known.loop-i.i in
+    let old = known.args.out.old in
+    let f = bytesAt known.args.x.now generics.T-Elt.W in
+    let next : suc i ≡ (i + 1) % address_space known.target = sym (mod-eq_of_lt omega ∙ omega) in
+    fill-one f old known.loop-i.out i _ (omega (known.loop-i-test.is, known.requires.room)) known.loop-i.invariant
+      (known.bits-out.ensures.is ∙ known.load.ensures.low)
+    ∙ ap (λ k. span f 0 k ++ drop k old) next
+
+pub scan-short-returns {𝓁} : scan-short-returns-goal {𝓁}
+scan-short-returns known =
+    let x = known.args.x.now in
+    let n = known.len.result in
+    known.from_le_bytes.ensures.value.0
+    ∙ ap of_little_endian (known.index.ensures.value.1 ∙ ap (λ l. l ++ drop n (replicate 8 0)) known.copy_from_slice.ensures.value
+        ∙ ap (λ l. x ++ l) (drop-replicate n 8))
+    ∙ padded x (8 - n)
+
+pub scan-widen-loop-i-init {𝓁} : scan-widen-loop-i-init-goal {𝓁}
+scan-widen-loop-i-init known =
+    let x = known.args.x.now in
+    let w = known.args.w in
+    let old = known.args.out.old in
+    let q = known.min-k.result in
+    let f = bytesAt x w in
+    let some-w : 0 < w = elim known.requires [ inl e ↦ omega e | inr (inl e) ↦ omega e | inr (inr (inl e)) ↦ omega e | inr (inr (inr e)) ↦ omega e ] in
+    let read-as = λ (W : ℕ) (e : w ≡ W). sym (ap (λ W. span (bytesAt x W) 0 q ++ drop q old) e) in
+    let whole : known.match-w.out ≡ span f 0 q ++ drop q old =
+      elim known.match-w.branch [
+        | inl way ↦ way.out-is ∙ way.widen_at.ensures.value ∙ read-as 1 way.in_1.is
+        | inr (inl way) ↦ way.out-is ∙ way.widen_at-in_2.ensures.value ∙ read-as 2 way.in_2.is
+        | inr (inr (inl way)) ↦ way.out-is ∙ way.widen_at-in_4.ensures.value ∙ read-as 4 way.in_4.is
+        | inr (inr (inr way)) ↦ way.out-is ∙ way.widen_at-in_default.ensures.value ∙ read-as 8 (wide-8 known.requires grind_qf grind_qf grind_qf)
+      ] in
+    let long : known.len-3.result ≡ length old = known.len-3.ensures.value ∙ known.match-w.out-keeps_length in
+    let least : q ≡ min (length x / w) (length old) = grind_qf in
+    let short : length x < length x / w * w + w = lt-div-mul-add some-w in
+    elim known.if-k-len.branch [
+      | inl way ↦
+        let is-q : q ≡ length x / w = omega (least, way.if-k-len.is, long) in
+        let end : length x < suc q * w = omega (short, suc-mul q w, ap (λ a. a * w) is-q) in
+        let k-is : suc q ≡ known.if-k-len.k = omega (way.k-is, way.k.is) in
+        (way.out-is
+          ∙ fill-one f old known.match-w.out q _ (omega (way.if-k-len.is, long)) whole
+              (way.short-out.ensures.value ∙ ap of_little_endian (way.index.ensures.value
+                ∙ sym (take_of_length-le (drop (q * w) x) {i = w} (omega (length-drop (q * w) x, end, suc-mul q w)))))
+          ∙ ap (λ k. span f 0 k ++ drop k old) k-is,
+        λ j from h.
+          let up : suc q * w ≤ j * w = mul-le-mul_right w (omega (k-is, from)) in
+          omega (end, up))
+      | inr way ↦
+        (way.out-is ∙ whole ∙ ap (λ k. span f 0 k ++ drop k old) (sym way.k-is),
+        λ j from h. absurd (omega (way.k-is, way.if-k-len.is, long, from, h)))
+    ]
+
+pub scan-widen-loop-i-preserved {𝓁} : scan-widen-loop-i-preserved-goal {𝓁}
+scan-widen-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let old = known.args.out.old in
+    let f = bytesAt known.args.x.now known.args.w in
+    let next : suc i ≡ (i + 1) % address_space known.target = sym (mod-eq_of_lt omega ∙ omega) in
+    let inside : i < length old =
+      omega (known.loop-i-test.is, known.len-4.ensures.value, known.if-k-len.out-keeps_length, known.match-w.out-keeps_length) in
+    (fill-one f old known.loop-i.out i 0 inside known.loop-i.invariant.0
+        (sym (bytes-past known.args.x.now known.args.w i (known.loop-i.invariant.1 i omega inside)))
+      ∙ ap (λ k. span f 0 k ++ drop k old) next,
+    λ j from h. known.loop-i.invariant.1 j (omega (next, from)) h)
+
+pub scan-widen-returns {𝓁} : scan-widen-returns-goal {𝓁}
+scan-widen-returns known =
+    let old = known.args.out.old in
+    let long = known.len-4.ensures.value ∙ known.if-k-len.out-keeps_length ∙ known.match-w.out-keeps_length in
+    let room : known.if-k-len.k ≤ length old =
+      elim known.if-k-len.branch [
+        | inl way ↦ omega (way.k-is, way.k.is, way.if-k-len.is, known.len-3.ensures.value, known.match-w.out-keeps_length)
+        | inr way ↦ omega (way.k-is, known.min-k.ensures.value, known.len-2.ensures.value)
+      ] in
+    known.end-out
+    ∙ filled-all _ old known.loop-i.out known.loop-i.i (omega (known.loop-i-test.is, long)) (within known.loop-i.is-between room long) known.loop-i.invariant.0
+
+pub scan-impl-Raw-a-load-returns {𝓁} : scan-impl-Raw-a-load-returns-goal {𝓁}
+scan-impl-Raw-a-load-returns known =
+    let lo = known.args.lo in
+    let n = length known.args.out.old in
+    elim known.match-self.branch [
+      | inl way ↦
+        let p = way.in-Dense.field-0.now in
+        let w = way.in-Dense.field-1 in
+        let at = way.min.result in
+        let least : at ≡ min (min (lo * w) (2 ^ 64 - 1)) (length p) = grind_qf in
+        let where-at : (at ≡ lo * w) ⊎ ((at ≡ length p) × (length p ≤ lo * w)) =
+          elim (le-or-lt (length p) (lo * w)) [
+            | inl past ↦ inr (omega (least, past, way.ranges-p.p-length, known.wide_words.address_space), past)
+            | inr h ↦ inl (omega (least, h, way.ranges-p.p-length, known.wide_words.address_space))
+          ] in
+        known.end-out ∙ way.out-is ∙ way.widen.ensures.value
+        ∙ sym (span-from (rowAt known.args.self.now) _ lo n (λ i h.
+            ap (λ c. rowAt c (lo + i)) way.in-Dense.is ∙ sym (bytes-from p w lo at i where-at)
+            ∙ ap (λ l. bytesAt l w i) (sym way.index.ensures.value)))
+      | inr way ↦
+        known.end-out ∙ way.out-is ∙ way.load_blk.ensures.value ∙ ap (λ c. span (rowAt c) lo n) (sym way.in-Blk.is)
+    ]
+
+-- The words of a stream's rows from lo on, laid as far as its sources end.
+laid : (f : ℕ → ℕ) (old now new : List ℕ) (x y : ℕ) → x ≤ y → y ≤ length old → now ≡ span f 0 x ++ drop x old
+    → new ≡ span f x (y - x) → (take x (take y now) ++ new) ++ drop y now ≡ span f 0 y ++ drop y old
+laid f old now new x y le room is there =
+    let n = length old in
+    let all = span f 0 n in
+    let head : (k : ℕ) → k ≤ n → part all 0 k ≡ span f 0 k = λ k h. take-drop-span f 0 n 0 k omega in
+    refilled all old now new 0 x y le room (omega (length-span f 0 n)) (is ∙ ap (λ l. l ++ drop x old) (sym (head x (omega (le, room)))))
+      (there ∙ sym (take-drop-span f 0 n (0 + x) (y - x) (omega (le, room)) ∙ ap (λ a. span f a (y - x)) omega))
+    ∙ ap (λ l. l ++ drop y old) (head y room)
+
+stream-step : (g : scan-Raw → ℕ → ℕ) (lo : ℕ) (old now out : List ℕ) (segs it rest : List (ℕ × ℕ × scan-Raw)) (a e x y : ℕ) (c : scan-Raw)
+    → Stream g lo old segs it now → it ≡ (a, e, c) ∷ rest → length now ≡ length old → x ≡ a - lo → y ≡ min (length old) (e - lo)
+    → ((x < y) × (new : List ℕ) × (new ≡ span (g c) (lo - a) (y - x)) × (out ≡ (take x (take y now) ++ new) ++ drop y now))
+      ⊎ ((y ≤ x) × (out ≡ now))
+    → Stream g lo old segs rest out
+stream-step g lo old now out segs it rest a e x y c (s, tiled, same, is) took long x-is y-is wrote =
+    let n = length old in
+    let f = λ (j : ℕ). among g 0 segs (lo + j) in
+    let (at, up, wide, tiles) = subst (λ l. Tiled s l (lo + n)) took tiled in
+    let here : (i : ℕ) → s ≤ i → among g 0 segs i ≡ among g 0 ((a, e, c) ∷ rest) i = λ i h. same i h ∙ ap (λ l. among g 0 l i) took in
+    (e, tiles, λ i h. here i (omega (at, up, h)) ∙ among-past g 0 a e i c rest h,
+      elim wrote [
+        | inl (some-row, new, new-is, out-is) ↦
+          let from : min n (s - lo) ≡ x = omega (at, x-is, y-is, some-row) in
+          out-is
+          ∙ laid f old now new x y (omega some-row) (omega y-is) (is ∙ ap (λ k. span f 0 k ++ drop k old) from)
+              (new-is ∙ span-same (g c) f (lo - a) x (y - x) (λ i h.
+                ap (g c) {x = lo - a + i} {y = lo + (x + i) - a} (omega (x-is, y-is, h))
+                ∙ sym (here (lo + (x + i)) (omega (at, x-is)) ∙ among-in g 0 a e (lo + (x + i)) c rest (omega (y-is, h)))))
+          ∙ ap (λ k. span f 0 k ++ drop k old) y-is
+        | inr (no-row, out-is) ↦ out-is ∙ is ∙ ap (λ k. span f 0 k ++ drop k old) (omega (at, up, x-is, y-is, no-row))
+      ])
+
+stream-done : (g : scan-Raw → ℕ → ℕ) (lo : ℕ) (old out : List ℕ) (segs it : List (ℕ × ℕ × scan-Raw))
+    → Stream g lo old segs it out → it ≡ [] → out ≡ span (among g 0 segs) lo (length old)
+stream-done g lo old out segs it (s, tiled, same, is) done =
+    let n = length old in
+    let past : lo + n ≤ s = subst (λ l. Tiled s l (lo + n)) done tiled in
+    filled-all _ old out (min n (s - lo)) (omega past) omega is
+    ∙ sym (span-from (among g 0 segs) (λ j. among g 0 segs (lo + j)) lo n (λ i h. refl))
+
+pub scan-impl-Col-a-load-seg-preserved {𝓁} : scan-impl-Col-a-load-seg-preserved-goal {𝓁}
+scan-impl-Col-a-load-seg-preserved known =
+    let x = known.saturating_sub.result in
+    let y = known.min.result in
+    stream-step rowAt known.args.lo known.args.out.old known.seg.out known.if-x-y.out known.in-Cat.field-0.now known.seg.seg-iterator
+      known.borrow-next.new known.in-Some.field-0.now.0 known.in-Some.field-0.now.1 x y known.in-Some.field-0.now.2
+      known.seg.invariant grind_qf known.seg.out-keeps_length known.saturating_sub.ensures.value
+      (omega (known.min.ensures.value, known.saturating_sub-in-Cat.ensures.value, known.len.ensures.value, known.seg.out-keeps_length))
+      (elim known.if-x-y.branch [
+        | inl way ↦
+          let long : length way.index.result.old ≡ y - x =
+            ap length way.index.ensures.value.0 ∙ length-drop x (take y known.seg.out)
+            ∙ ap (λ k. k - x) (length-take_of_le y known.seg.out (omega (known.min.ensures.value, known.len.ensures.value))) in
+          inl (way.if-x-y.is, way.index.result.new,
+            way.end-value ∙ way.load-then-x-y.ensures.value ∙ ap₂ (span _) way.saturating_sub-then-x-y.ensures.value long,
+            way.out-is ∙ way.index.ensures.value.1)
+        | inr way ↦ inr (way.if-x-y.is, way.out-is)
+      ])
+
+pub scan-impl-Col-a-load-returns {𝓁} : scan-impl-Col-a-load-returns-goal {𝓁}
+scan-impl-Col-a-load-returns known =
+    let lo = known.args.lo in
+    let n = length known.args.out.old in
+    elim known.match-self.branch [
+      | inl way ↦ known.end-out ∙ way.out-is ∙ way.load.ensures.value ∙ ap (λ c. span (rawAt c) lo n) (sym way.in-One.is)
+      | inr way ↦
+        known.end-out ∙ way.out-is
+        ∙ stream-done rowAt lo known.args.out.old way.seg.out way.in-Cat.field-0.now way.seg.seg-iterator way.seg.invariant grind_qf
+        ∙ ap (λ c. span (rawAt c) lo n) (sym way.in-Cat.is)
+    ]
+
+pub scan-impl-Col-a-nuls-seg-preserved {𝓁} : scan-impl-Col-a-nuls-seg-preserved-goal {𝓁}
+scan-impl-Col-a-nuls-seg-preserved known =
+    let x = known.saturating_sub.result in
+    let y = known.min.result in
+    stream-step (λ c i. bit (rowNul c i)) known.args.lo known.args.out.old known.seg.out known.if-x-y.out known.in-Cat.field-0.now known.seg.seg-iterator
+      known.borrow-next.new known.in-Some.field-0.now.0 known.in-Some.field-0.now.1 x y known.in-Some.field-0.now.2
+      known.seg.invariant grind_qf known.seg.out-keeps_length known.saturating_sub.ensures.value
+      (omega (known.min.ensures.value, known.saturating_sub-in-Cat.ensures.value, known.len.ensures.value, known.seg.out-keeps_length))
+      (elim known.if-x-y.branch [
+        | inl way ↦
+          let long : length way.index.result.old ≡ y - x =
+            ap length way.index.ensures.value.0 ∙ length-drop x (take y known.seg.out)
+            ∙ ap (λ k. k - x) (length-take_of_le y known.seg.out (omega (known.min.ensures.value, known.len.ensures.value))) in
+          inl (way.if-x-y.is, way.index.result.new,
+            way.end-value ∙ way.nuls-then-x-y.ensures.value ∙ ap₂ (span _) way.saturating_sub-then-x-y.ensures.value long,
+            way.out-is ∙ way.index.ensures.value.1)
+        | inr way ↦ inr (way.if-x-y.is, way.out-is)
+      ])
+
+pub scan-impl-Col-a-nuls-returns {𝓁} : scan-impl-Col-a-nuls-returns-goal {𝓁}
+scan-impl-Col-a-nuls-returns known =
+    let lo = known.args.lo in
+    let n = length known.args.out.old in
+    elim known.match-self.branch [
+      | inl way ↦ known.end-out ∙ way.out-is ∙ way.nuls.ensures.value ∙ ap (λ c. span (λ i. bit (colNul c i)) lo n) (sym way.in-One.is)
+      | inr way ↦
+        known.end-out ∙ way.out-is
+        ∙ stream-done (λ c i. bit (rowNul c i)) lo known.args.out.old way.seg.out way.in-Cat.field-0.now way.seg.seg-iterator way.seg.invariant grind_qf
+        ∙ span-same _ (λ i. bit (colNul (Cat way.in-Cat.field-0) i)) lo lo n (λ i h. among-bit way.in-Cat.field-0.now (lo + i))
+        ∙ ap (λ c. span (λ i. bit (colNul c i)) lo n) (sym way.in-Cat.is)
+    ]
+
+bit-false : (p r : Bool) → p ≡ false → bit (p && r) ≡ 0
+bit-false p r h = ap (λ p. bit (p && r)) h
+
+pub scan-zero-loop-i-preserved {𝓁} : scan-zero-loop-i-preserved-goal {𝓁}
+scan-zero-loop-i-preserved known =
+    let old = known.args.out.old in
+    let i = known.loop-i.i in
+    let next : suc i ≡ (i + 1) % address_space known.target = sym (mod-eq_of_lt omega ∙ omega) in
+    fill-one (λ _. 0) old known.loop-i.out i 0 (omega (known.loop-i-test, known.len.ensures.value)) known.loop-i.invariant refl
+    ∙ ap (λ k. span (λ _. 0) 0 k ++ drop k old) next
+
+pub scan-zero-returns {𝓁} : scan-zero-returns-goal {𝓁}
+scan-zero-returns known =
+    known.end-out ∙ filled-all (λ _. 0) known.args.out.old known.loop-i.out known.loop-i.i (omega (known.loop-i-test, known.len.ensures.value))
+      (omega (known.loop-i.is-between, known.len.ensures.value)) known.loop-i.invariant
+
+none-in : (c : scan-Raw) (lo n : ℕ) → ((i : ℕ) → rowNul c i ≡ false) → span (λ _. 0) 0 n ≡ span (λ i. bit (rowNul c i)) lo n
+none-in c lo n none = span-same (λ _. 0) (λ i. bit (rowNul c i)) 0 lo n (λ i _. sym (ap bit (none (lo + i))))
+
+pub scan-impl-Raw-a-nuls-returns {𝓁} : scan-impl-Raw-a-nuls-returns-goal {𝓁}
+scan-impl-Raw-a-nuls-returns known =
+    let lo = known.args.lo in
+    let n = length known.args.out.old in
+    let is-self = λ (c : scan-Raw) (h : known.args.self.now ≡ c). ap (λ c. span (λ i. bit (rowNul c i)) lo n) (sym h) in
+    elim known.match-self.branch [
+      | inl way ↦ known.end-out ∙ way.out-is ∙ way.zero.ensures.value
+        ∙ none-in (scan-Raw.Dense way.in-Dense.field-0 way.in-Dense.field-1) lo n (λ i. refl) ∙ is-self _ way.in-Dense.is
+      | inr way ↦
+        let at-src = λ (s : blocks-Src ℕ). Blk (record way.in-Blk.field-0 { src = s }) way.in-Blk.field-1 way.in-Blk.field-2 in
+        elim way.match-src.branch [ 
+        | inl for ↦
+          known.end-out ∙ way.out-is ∙ for.out-is ∙ for.nul_rows.ensures.value
+          ∙ ap (λ s. span (λ i. bit (rowNul (at-src s) i)) lo n) (sym for.in-For.is)
+          ∙ is-self _ way.in-Blk.is
+        | inr other ↦
+          known.end-out ∙ way.out-is ∙ other.out-is ∙ other.zero-in_default.ensures.value
+          ∙ none-in (Blk way.in-Blk.field-0 way.in-Blk.field-1 way.in-Blk.field-2) lo n (λ i. elim other.in_default.is [
+              | inl dense ↦ ap (λ s. rowNul (at-src s) i) dense.is
+              | inr pos ↦ ap (λ s. rowNul (at-src s) i) pos.is
+            ])
+          ∙ is-self _ way.in-Blk.is
+      ]
+    ]
+
+long-as : (new old : List ℕ) → new ≡ span (λ _. 0) 0 (length old) → length new ≡ length old
+long-as new old is = ap length is ∙ length-span (λ _. 0) 0 (length old)
+
+pub scan-nul_rows-loop-b-init {𝓁} : scan-nul_rows-loop-b-init-goal {𝓁}
+scan-nul_rows-loop-b-init known j h =
+    let lo = known.args.lo in
+    let w = 2 ^ known.args.c.now.meta.lg in
+    let long : length known.borrow-zero.new ≡ length known.args.out.old = long-as _ _ known.zero.ensures.value in
+    ap (λ l. nth 0 l j) known.zero.ensures.value ∙ at-span (λ _. 0) 0 (length known.args.out.old) j (omega (h, long))
+    ∙ sym (bit-false (ltb (lo + j) (lo / w * w)) _ (outside (div-mul-le_self lo w)))
+  where
+    outside : {lo j m : ℕ} → m ≤ lo → ltb (lo + j) m ≡ false
+    outside h = grind
+
+-- No row of an unflagged block is null, and none past the column's end.
+pub quiet : (c : Cols.Col) (b i : ℕ) → nulAt c b ≡ false → b * 2 ^ c.lg ≤ i → i < suc b * 2 ^ c.lg → forNul c i ≡ false
+quiet c b i none from to =
+    let w = 2 ^ c.lg in
+    let there : i / w ≡ b = ap (λ i. i / w) {x = i} {y = b * w + (i - b * w)} (omega from)
+      ∙ (row-of c.lg b (i - b * w) (omega (from, to, suc-mul b w))).0 in
+    anded (ltb i c.n) (nulAt c (i / w)) _ (ap (nulAt c) there ∙ none)
+  where
+    anded : (p q r : Bool) → q ≡ false → (p && (q && r)) ≡ false
+    anded p q r h = grind
+
+pub past-end : (c : Cols.Col) (i : ℕ) → c.n ≤ i → forNul c i ≡ false
+past-end c i h = ap (λ b. b && nul c i) {x = ltb i c.n} {y = false} grind
+
+pub item-in : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x → i < length l
+item-in [] i x h = absurd grind
+item-in (y ∷ l) zero x h = omega
+item-in (y ∷ l) (suc i) x h = suc-lt (item-in l i x h)
+  where
+    suc-lt : {a b : ℕ} → a < b → suc a < suc b
+    suc-lt h = omega
+
+nul-bit : (c : Cols.Col) (b r x : ℕ) (ws : List ℕ) → 6 ≤ c.lg → nulAt c b ≡ true → Tested c c.n 0 0 false b ws
+    → r / 64 < length ws → get_elem? ws (r / 64) ≡ some x → bit_and (x / 2 ^ bit_and r 63) 1 ≡ bit (forNul c (b * 2 ^ c.lg + r))
+nul-bit c b r x ws large flagged tested room there =
+    let k = r / 64 in
+    let j = r % 64 in
+    ap (λ m. bit_and (x / 2 ^ m) 1) (bit_and-two-pow-sub-one 6 r) ∙ bit_and-two-pow-sub-one 1 (x / 2 ^ j) ∙ bit-value x j
+    ∙ ap bit (ap (λ x. test_bit x j) (sym (got ws k x there)) ∙ null-row c b k j ws large flagged tested room omega
+        ∙ ap (forNul c) {x = b * 2 ^ c.lg + (64 * k + j)} {y = b * 2 ^ c.lg + r} (omega (div-add-mod' r 64)))
+
+pub scan-nul_rows-loop-i-preserved {𝓁} : scan-nul_rows-loop-i-preserved-goal {𝓁}
+scan-nul_rows-loop-i-preserved known =
+    let c = of known.args.c.now in
+    let i = known.loop-i.i in
+    let r = i - known.tile-at.result.0 in
+    let next : suc i ≡ (i + 1) % address_space known.target = sym (mod-eq_of_lt omega ∙ omega) in
+    let here : known.loop-b.b * 2 ^ c.lg + r ≡ i = omega (known.tile-at.ensures.at, known.tile-at.ensures.from, known.loop-i.is-between) in
+    let v = bit_and (known.element-w.value / 2 ^ bit_and r 63) 1 in
+    subst (λ k. Marked (forNul c) known.args.lo k (set known.loop-i.out (i - known.args.lo) v)) next
+      (mark-one (forNul c) known.args.lo i v known.loop-i.out (omega (known.tile-at.ensures.from, known.loop-i.is-between))
+        (item-in _ _ _ known.element-out.is)
+        (nul-bit c known.loop-b.b r known.element-w.value known.res_words-w.result.now known.ranges.c-meta-invariant.shape.7
+          (sym known.nul.ensures.value ∙ known.if-nul.is)
+          known.res_words-w.ensures.value (item-in _ _ _ known.element-w.is) known.element-w.is ∙ ap (λ i. bit (forNul c i)) here)
+        known.loop-i.invariant)
+
+pub scan-nul_rows-loop-b-preserved {𝓁} : scan-nul_rows-loop-b-preserved-goal {𝓁}
+scan-nul_rows-loop-b-preserved known =
+    let c = of known.args.c.now in
+    let b = known.loop-b.b in
+    let next : suc b ≡ (b + 1) % address_space known.target = sym (mod-eq_of_lt omega ∙ omega) in
+    let step = suc-mul b (2 ^ c.lg) in
+    subst (λ k. Marked (forNul c) known.args.lo (k * 2 ^ c.lg) known.if-nul.out) next (elim known.if-nul.branch [
+      | inl way ↦
+        let lo = known.args.lo in
+        let w = 2 ^ c.lg in
+        let low : lo < suc b * w = omega (lt-div-mul-add {a = lo} {b = w} (two-pow-pos c.lg), mul-le-mul_right w known.loop-b.is-between.0,
+          step) in
+        let long : length way.loop-i.out ≡ length known.args.out.old =
+          omega (way.loop-i.out-keeps_length, known.loop-b.out-keeps_length, long-as _ _ known.zero.ensures.value) in
+        subst (Marked (forNul c) known.args.lo (suc b * 2 ^ c.lg)) (sym way.out-is)
+          (mark-more (forNul c) known.args.lo way.loop-i.i (suc b * 2 ^ c.lg) way.loop-i.out (elim (le-or-lt way.loop-i.i way.tile-at.result.1) [
+              | inl at ↦ omega (at, low, step, way.tile-at.ensures)
+              | inr after ↦ omega (way.loop-i.is-between.1 after, step, way.tile-at.ensures)
+            ])
+            (λ i _ inside past to. past-end c i (omega (inside, past, to, step, long, way.tile-at.ensures, way.loop-i.is-between,
+              known.saturating_add.ensures.value, known.len.ensures.value, known.min-hi.ensures.value, way.loop-i-test, known.wide_words.address_space)))
+            way.loop-i.invariant)
+      | inr way ↦
+        subst (Marked (forNul c) known.args.lo (suc b * 2 ^ c.lg)) (sym way.out-is)
+          (mark-more (forNul c) known.args.lo (b * 2 ^ c.lg) (suc b * 2 ^ c.lg) known.loop-b.out (omega step)
+            (λ i _ _ from to. quiet c b i (sym known.nul.ensures.value ∙ way.if-nul.is) from to) known.loop-b.invariant)
+    ])
+
+pub scan-nul_rows-returns {𝓁} : scan-nul_rows-returns-goal {𝓁}
+scan-nul_rows-returns known =
+    let c = of known.args.c.now in
+    let w = 2 ^ c.lg in
+    let lo = known.args.lo in
+    let long : length known.loop-b.out ≡ length known.args.out.old =
+      omega (known.loop-b.out-keeps_length, long-as _ _ known.zero.ensures.value) in
+    let over : known.div_ceil.result ≤ known.loop-b.b = omega known.loop-b-test in
+    let whole : known.min-hi.result ≤ known.loop-b.b * w = omega (ceil-covers known.min-hi.result w (two-pow-pos c.lg), mul-le-mul_right w over,
+          ap (λ q. q * w) (known.div_ceil.ensures.value ∙ ap (div_ceil known.min-hi.result) known.blk.ensures.is)) in
+    known.end-out
+    ∙ mark-all (forNul c) lo (known.loop-b.b * w) known.loop-b.out (λ i h past. past-end c i
+        (omega (h, past, long, whole, known.saturating_add.ensures.value, known.len.ensures.value, known.min-hi.ensures.value,
+          known.ranges, known.wide_words.address_space)))
+        known.loop-b.invariant
+    ∙ ap (span (λ i. bit (forNul c i)) lo) long

@@ -33,6 +33,8 @@ The choice is in `tools/BUILD.bazel`.
 | `rel`                            | the terms, their typed and untyped meaning, the list evaluator  |
 | `relcol`                         | the evaluator on columns                                        |
 | `relk`                           | the kernels and the compressed columns                          |
+| `relk_sort`                      | the sorts of those columns, their groups and the join           |
+| `relk_agg`                       | their scans and folds, and the files that hold them             |
 | `tick`, `framegroup`, ..         | programs, one directory for each file of rel                    |
 | `bench/engines/table.sh`         | the engines against rel, query by query                         |
 | `doc/lessons.md`                 | what was met while porting; read it before writing a proof here |

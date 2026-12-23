@@ -1,0 +1,348 @@
+//! A text column and the dictionary of a library, after `Rel/Run/Table.lean`. A symbol column on disk is its ids, a
+//! column of the type sym (own.rt). The texts lie once, in the directory that holds the tables: the text column `sym`,
+//! that is the files `sym.lo`, `sym.hi` and `sym.e`, and `sym.rank`, each id's place in text order. rel computes the
+//! rank by a program, so here the caller gives it.
+
+use relk::blocks::Blocks;
+use relk::coc::Coc;
+use relk::enc;
+use crate::own::{self, Fail, QT_I64};
+use relk::pod::{Elt, NoRoom, zeros};
+use relk::sink::{Enc, Sink, SinkErr};
+use std::fmt;
+use std::io::ErrorKind;
+
+ghost { use Rattle.relk.specs as relk };
+ghost { use Rattle.relk.types as relk_types };
+ghost { from Prim.Native.Nat use ℕ };
+ghost { from native.List use length, take };
+ghost { from std.List use List, map };
+
+/// The constructor index of the type of characters.
+pub const QT_CHAR: u8 = 7;
+
+/// A column of texts: cell `i` is the bytes `lo[i] .. hi[i]` of `e`.
+#[derive(Drop)]
+pub struct Text {
+    pub lo: Vec<u64>,
+    pub hi: Vec<u64>,
+    pub e: Vec<u8>,
+    ghost cells: { specs.TextCells lo hi (length e) },
+}
+
+impl Text {
+    pub fn text(&self, i: usize) -> &[u8]
+        requires { i < length self.now.lo }
+        ensures { result.now ≡ specs.textAt self.now.lo self.now.hi self.now.e i }
+    {
+        &self.e[self.lo[i] as usize..self.hi[i] as usize]
+    }
+}
+
+/// Why three stored columns are no text column.
+#[derive(Drop)]
+pub enum NoText {
+    /// The first cell that is no slice of the bytes, and its ends.
+    NoSlice { row: usize, lo: i64, hi: i64 },
+    Room(NoRoom),
+}
+
+/// Why a text column or a dictionary is refused, in rel's words.
+#[derive(Drop)]
+pub enum TableErr {
+    /// A file that own.rt refuses.
+    File { path: String, why: Fail },
+    /// A sound file of another side: a column of the type `holds`, or a side of `1`, read at the type `t`.
+    Other { path: String, holds: Option<u8>, t: u8 },
+    /// Columns of one side with two counts.
+    Count { path: String, n: usize, first: String, want: usize },
+    /// A cell that is no slice of the `m` rows of its texts.
+    Cell { path: String, row: usize, lo: i64, hi: i64, m: usize },
+    /// A dictionary with some of its files missing.
+    Lacks { lib: String, gone: Vec<String> },
+    /// A dictionary that does not begin with the library's.
+    Diverges { lib: String, old: usize, new: usize, at: usize },
+    /// A column that could not be made.
+    Made(SinkErr),
+}
+
+/// The type's name as Lean writes it.
+pub fn named(t: u8) -> &'static str {
+    match t {
+        0 => "u1",
+        1 => "u8",
+        2 => "i16",
+        3 => "i32",
+        4 => "i64",
+        5 => "f32",
+        6 => "f64",
+        7 => "char",
+        8 => "i8",
+        9 => "sym",
+        10 => "date",
+        11 => "datetime",
+        12 => "general",
+        _ => "nat",
+    }
+}
+
+impl fmt::Display for TableErr {
+    #[partial]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TableErr::File { path, why } => match why {
+                // it names the file itself
+                Fail::WrongEnds { .. } => write!(f, "{}", why),
+                _ => write!(f, "{}: {}", path, why),
+            },
+            TableErr::Other { path, holds: Some(u), t } => {
+                write!(f, "{}: a column of Rel.QAtomicType.{}, read as Rel.QAtomicType.{}", path, named(*u), named(*t))
+            }
+            TableErr::Other { path, holds: None, t } => {
+                write!(f, "{}: a side of `1`, read as a column of Rel.QAtomicType.{}", path, named(*t))
+            }
+            TableErr::Count { path, n, first, want } => {
+                write!(f, "{} has {} rows and {} has {}: the columns of one side have one count", path, *n, first, *want)
+            }
+            TableErr::Cell { path, row, lo, hi, m } => write!(
+                f,
+                "{}.lo: row {} is the cell [{}, {}), not a slice of the {} rows of {}.e: a cell [lo, hi) needs 0 ≤ lo ≤ hi ≤ {}",
+                path, *row, *lo, *hi, *m, path, *m
+            ),
+            TableErr::Lacks { lib, gone } => {
+                write!(f, "{}: the library's dictionary lacks the files [{}]", lib, gone.join(", "))
+            }
+            TableErr::Diverges { lib, old, new, at } => write!(
+                f,
+                "{}: the library's dictionary of {} texts and the program's of {} differ at id {}; a dictionary is append-only, so these ids are not of this library",
+                lib, *old, *new, *at
+            ),
+            TableErr::Made(_) => write!(f, "a column of the dictionary: no room, or too many rows"),
+        }
+    }
+}
+
+/// The first cell that is no slice of `m` rows. A negative bound is, as a word, past every `m`.
+pub fn bad_cell(lo: &[u64], hi: &[u64], m: usize) -> Option<usize>
+    requires { length hi.now ≡ length lo.now }
+    ensures none { result ≡ None → specs.TextCells lo.now hi.now m }
+    ensures some {
+        (i : ℕ) → result ≡ Some i
+          → (i < length lo.now) × ¬ (specs.TextCell lo.now hi.now m i)
+            × ((j : ℕ) → j < i → specs.TextCell lo.now hi.now m j)
+    }
+{
+    for i in 0..lo.len() {
+        if lo[i] > hi[i] || hi[i] > m as u64 {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// The texts `ts` as a column, each a cell of its bytes, one after another.
+pub fn text_col(ts: &[&[u8]]) -> Text
+    ensures { specs.textsOf result.lo result.hi result.e ≡ map (λ t. t.now) ts.now }
+{
+    let (mut lo, mut hi, mut e) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..ts.len() {
+        lo.push(e.len() as u64);
+        e.extend_from_slice(ts[i]);
+        hi.push(e.len() as u64);
+    }
+    Text { lo, hi, e }
+}
+
+/// The three columns of `t` as they are stored. They hold its texts, and `specs.dict-back` says that what the files give
+/// back of them does too.
+pub fn columns(t: &Text) -> Result<(Enc, Enc, Enc), SinkErr>
+    ensures held {
+        (lo hi e : relk_types.sink-Enc) → result ≡ Ok (lo, hi, e)
+          → specs.HoldsTexts (specs.textsOf t.now.lo t.now.hi t.now.e) (relk.raw (relk.ofEnc lo)) (relk.raw (relk.ofEnc hi))
+              (relk.raw (relk.ofEnc e))
+    }
+    ensures raw {
+        (lo hi e : relk_types.sink-Enc) → result ≡ Ok (lo, hi, e)
+          → (relk.raw (relk.ofEnc lo) ≡ t.now.lo) × (relk.raw (relk.ofEnc hi) ≡ t.now.hi)
+            × (relk.raw (relk.ofEnc e) ≡ t.now.e)
+    }
+{
+    let (starts, ends) = (Blocks::dense(t.lo.as_slice()), Blocks::dense(t.hi.as_slice()));
+    let bytes = Blocks::dense(t.e.as_slice());
+    let lo = Sink::new(t.lo.len())?.answer(&starts)?;
+    let hi = Sink::new(t.hi.len())?.answer(&ends)?;
+    let e = Sink::new(t.e.len())?.answer(&bytes)?;
+    Ok((lo, hi, e))
+}
+
+fn cells_of<T: Elt>(c: &Coc) -> Result<Vec<T>, NoText>
+    ensures value { (v : List T) → result ≡ Ok v → v ≡ map T-Elt.elt (relk.raw (relk.of c.now)) }
+    ensures room { (row : ℕ) (lo hi : ℤ) → result ≢ Err (types.NoSlice row lo hi) }
+{
+    match zeros::<T>("table", "a column of texts", c.meta.n) {
+        Ok(mut v) => {
+            enc::decode(c, v.as_mut_slice());
+            Ok(v)
+        }
+        Err(e) => Err(NoText::Room(e)),
+    }
+}
+
+/// The converse of `columns`: the texts of three stored columns.
+pub fn texts(lo: &Coc, hi: &Coc, e: &Coc) -> Result<Text, NoText>
+    requires { hi.now.meta.n ≡ lo.now.meta.n }
+    ensures back {
+        (ts : List (List ℕ)) → specs.HoldsTexts ts (relk.raw (relk.of lo.now)) (relk.raw (relk.of hi.now)) (relk.raw (relk.of e.now))
+          → ((t : types.table-Text) → result ≡ Ok t → specs.textsOf t.lo t.hi t.e ≡ ts)
+            × ((row : ℕ) (lo hi : ℤ) → result ≢ Err (types.NoSlice row lo hi))
+    }
+    ensures cells {
+        (t : types.table-Text) → result ≡ Ok t
+          → (t.lo ≡ map (λ w. w % 2 ^ 64) (relk.raw (relk.of lo.now)))
+            × (t.hi ≡ map (λ w. w % 2 ^ 64) (relk.raw (relk.of hi.now)))
+            × (t.e ≡ map (λ w. w % 2 ^ 8) (relk.raw (relk.of e.now)))
+    }
+{
+    let l = cells_of::<u64>(lo)?;
+    let h = cells_of::<u64>(hi)?;
+    let b = cells_of::<u8>(e)?;
+    if let Some(i) = bad_cell(&l, &h, b.len()) {
+        return Err(NoText::NoSlice { row: i, lo: l[i].cast_signed(), hi: h[i].cast_signed() });
+    }
+    Ok(Text { lo: l, hi: h, e: b })
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
+{
+    a == b
+}
+
+/// The first id of `old` whose text `new` does not have at that id: `None` where `new` is `old` with texts after it.
+pub fn first_diff(old: &Text, new: &[&[u8]]) -> Option<usize>
+    ensures none {
+        result ≡ None
+          → (i : ℕ) → i < length old.now.lo → specs.SameText old.now.lo old.now.hi old.now.e (map (λ t. t.now) new.now) i
+    }
+    ensures some {
+        (i : ℕ) → result ≡ Some i
+          → (i < length old.now.lo) × ¬ (specs.SameText old.now.lo old.now.hi old.now.e (map (λ t. t.now) new.now) i)
+            × ((j : ℕ) → j < i → specs.SameText old.now.lo old.now.hi old.now.e (map (λ t. t.now) new.now) j)
+    }
+{
+    for i in 0..old.lo.len() {
+        if i >= new.len() || !same_bytes(old.text(i), new[i]) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// The column of the type `t` in the file `path`. A sound file of another side is refused by the name of that side.
+#[partial]
+#[unconfined]
+pub fn read_enc(threads: u32, t: u8, nul: bool, path: &str) -> Result<Enc, TableErr> {
+    let why = match own::map_at(path, t, nul) {
+        Ok(m) => match own::stored(threads, m, path) {
+            Ok(c) => return Ok(c),
+            Err(why) => why,
+        },
+        Err(why) => match own::head_at(path) {
+            Ok((holds, _)) if holds != Some(t) => return Err(TableErr::Other { path: String::from(path), holds, t }),
+            // where the header is refused too, the refusal of the column is the same one
+            _ => why,
+        },
+    };
+    Err(TableErr::File { path: String::from(path), why })
+}
+
+#[partial]
+#[unconfined]
+fn put(path: String, t: u8, c: &Enc) -> Result<(), TableErr> {
+    match own::own_write(path.as_str(), t, c) {
+        Ok(()) => Ok(()),
+        Err(why) => Err(TableErr::File { path, why }),
+    }
+}
+
+/// The text column `p` of the directory `dir`.
+#[partial]
+#[unconfined]
+pub fn write_texts(dir: &str, p: &str, ts: &[&[u8]]) -> Result<(), TableErr> {
+    let (lo, hi, e) = columns(&text_col(ts)).map_err(TableErr::Made)?;
+    put(format!("{}/{}.lo", dir, p), QT_I64, &lo)?;
+    put(format!("{}/{}.hi", dir, p), QT_I64, &hi)?;
+    put(format!("{}/{}.e", dir, p), QT_CHAR, &e)
+}
+
+/// The converse of `write_texts`.
+#[partial]
+#[unconfined]
+pub fn read_texts(threads: u32, dir: &str, p: &str) -> Result<Text, TableErr> {
+    let path = format!("{}/{}", dir, p);
+    let (first, second) = (format!("{}.lo", path), format!("{}.hi", path));
+    let lo = read_enc(threads, QT_I64, false, first.as_str())?;
+    let hi = read_enc(threads, QT_I64, false, second.as_str())?;
+    if hi.n != lo.n {
+        return Err(TableErr::Count { path: second, n: hi.n, first, want: lo.n });
+    }
+    let e = read_enc(threads, QT_CHAR, false, format!("{}.e", path).as_str())?;
+    match texts(&lo.coc(), &hi.coc(), &e.coc()) {
+        Ok(t) => Ok(t),
+        Err(NoText::NoSlice { row, lo, hi }) => Err(TableErr::Cell { path, row, lo, hi, m: e.n }),
+        Err(NoText::Room(r)) => Err(TableErr::Made(SinkErr::Room(r))),
+    }
+}
+
+/// The dictionary `d` of the library `db`, and its `rank`, a row for each text.
+#[partial]
+#[unconfined]
+pub fn write_dict(db: &str, d: &[&[u8]], rank: &Enc) -> Result<(), TableErr> {
+    let path = format!("{}/sym.rank", db);
+    if rank.n != d.len() {
+        return Err(TableErr::Count { path, n: rank.n, first: format!("{}/sym.lo", db), want: d.len() });
+    }
+    write_texts(db, "sym", d)?;
+    put(path, QT_I64, rank)
+}
+
+/// The converse of `write_dict`: the texts and their `rank` as they lie, the writer having made them.
+#[partial]
+#[unconfined]
+pub fn read_dict(threads: u32, db: &str) -> Result<(Text, Enc), TableErr> {
+    let d = read_texts(threads, db, "sym")?;
+    let rank = read_enc(threads, QT_I64, false, format!("{}/sym.rank", db).as_str())?;
+    Ok((d, rank))
+}
+
+/// The dictionary of the library `lib`, empty where there is none yet; one with some of its files missing is refused.
+#[partial]
+#[unconfined]
+pub fn lib_dict(threads: u32, lib: &str) -> Result<Text, TableErr> {
+    let mut gone = Vec::new();
+    for q in ["lo", "hi", "e"] {
+        let path = format!("{}/sym.{}", lib, q);
+        match std::fs::metadata(path.as_str()) {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => gone.push(path),
+            Err(e) => return Err(TableErr::File { path, why: Fail::Os(e) }),
+        }
+    }
+    match gone.len() {
+        0 => Ok(read_dict(threads, lib)?.0),
+        3 => Ok(text_col(&[])),
+        _ => Err(TableErr::Lacks { lib: String::from(lib), gone }),
+    }
+}
+
+/// `d` as the dictionary of the library `lib`, append-only: the library's must be the first rows of `d`, so no stored id
+/// changes.
+#[partial]
+#[unconfined]
+pub fn write_lib(threads: u32, lib: &str, d: &[&[u8]], rank: &Enc) -> Result<(), TableErr> {
+    let old = lib_dict(threads, lib)?;
+    if let Some(at) = first_diff(&old, d) {
+        return Err(TableErr::Diverges { lib: String::from(lib), old: old.lo.len(), new: d.len(), at });
+    }
+    if old.lo.len() == d.len() { Ok(()) } else { write_dict(lib, d, rank) }
+}

@@ -43,7 +43,7 @@ could meet, and correct one that turns out wrong.
   second closure may recurse, because the first runs with `lock_limit - 1`: write a threaded recursion as a chain, where
   one closure does one share and the other recurses (`relcol/src/power.rt` `led`).
 - A pass with two outputs or an answer recurses over `pool::cut` and `thread::join`, because `Fill` has one output.
-  State each part relative to its first row and add one append lemma (`relk/src/scatter.rt` `count_from`).
+  State each part relative to its first row and add one append lemma (`relk_agg/src/scatter.rt` `count_from`).
 - Start every crate root with `#![targets("x86_64-linux")]`, or each goal has to hold for a 32-bit `usize` too.
 
 ### Rust that Rattle reads differently
@@ -180,7 +180,7 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
   differs by its flags, so rebuild the progress record field by field. One asm serves every width if it computes its
   shuffle indices, shifts and mask from the width at entry (`relk/src/simd512.rt`). The model has no
   `vpmultishiftqb` and no `vpshrdvq`.
-- A fixed array loaded to lanes rejoins the list by a `Spelled l j s` helper (`relk/proofs/Scan.antt`).
+- A fixed array loaded to lanes rejoins the list by a `Spelled l j s` helper (`relk_agg/proofs/Scan.antt`).
 
 ### Recursion and unfolding
 - `mutual` unfolds as a whole: `abbrev mutual`, or one `unfolding` line first inside the block. A `where` helper can't
