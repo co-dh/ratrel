@@ -6,7 +6,7 @@ use crate::picks::{constant, kept, Picks};
 use crate::turned::Turned;
 use core::marker::Model;
 use rel::Op;
-use relk::blocks::Blocks;
+use relk::blocks::{Blocks, Src};
 use relk::enc::Producer;
 use relk::pod::Elt;
 use relk::sink::Enc;
@@ -21,20 +21,31 @@ ghost { from std.List use List, [], map, ◌++◌, ◌∷◌ };
 ghost { from std.Logic use ◌⊎◌ };
 ghost { from std.Path use ◌≡◌ };
 
+/// The least and the greatest of `n` rows of a line from row `lo` on; None where there is no row, or one that is no `i64`.
+pub fn lined(from: i64, down: bool, lo: usize, n: usize) -> Option<(i64, i64)>
+    ensures { (a z : ℤ) → result ≡ Some (a, z) → specs.LineWithin from down lo n a z }
+{
+    if n == 0 || n > i64::MAX as usize || lo > i64::MAX as usize - n {
+        return None;
+    }
+    let (near, far) = (lo as i64, (lo + n - 1) as i64);
+    if down { Some((from.checked_sub(far)?, from.checked_sub(near)?)) } else { Some((from.checked_add(near)?, from.checked_add(far)?)) }
+}
+
 #[derive(Drop)]
 #[total]
 pub enum Stored {
     Dense(Arc<Vec<i64>>),
     For(Arc<Enc>),
-    /// Row `i` is `i`.
-    Pos(usize),
+    /// Row `i` is `from + i`, or `from - i` where it goes `down`.
+    Pos { from: i64, down: bool, n: usize },
 }
 
 impl Model for Stored {
     ghost Value = { List ℤ };
     ghost Dense = { λ xs. xs };
     ghost For = { specs.unpacked };
-    ghost Pos = { specs.positions };
+    ghost Pos = { λ from down n. specs.lined from down n };
 }
 
 /// A function of two columns whose every row has an answer, so a reader that skips rows skips no failure.
@@ -66,6 +77,19 @@ impl Model for Nums {
 }
 
 impl Stored {
+    /// The number of rows of a line that climbs, where each is an `i64`: past that a row wraps, and the line climbs no more.
+    pub fn climbing(&self) -> Option<usize>
+        ensures { (n : ℕ) → result ≡ Some n → (n ≡ length self.now) × (n < 2 ^ 63) × specs.Climbs self.now 0 n }
+    {
+        match self {
+            Stored::Pos { from, down: false, n } => {
+                lined(*from, false, 0, *n)?;
+                Some(*n)
+            }
+            _ => None,
+        }
+    }
+
     /// The same column. It costs a count, not a copy.
     pub fn share(&self) -> Stored
         ensures { result ≡ self.now }
@@ -73,7 +97,7 @@ impl Stored {
         match self {
             Stored::Dense(xs) => Stored::Dense(xs.clone()),
             Stored::For(c) => Stored::For(c.clone()),
-            Stored::Pos(n) => Stored::Pos(*n),
+            Stored::Pos { from, down, n } => Stored::Pos { from: *from, down: *down, n: *n },
         }
     }
 
@@ -83,7 +107,7 @@ impl Stored {
         match self {
             Stored::Dense(xs) => xs.len(),
             Stored::For(c) => c.n,
-            Stored::Pos(n) => *n,
+            Stored::Pos { n, .. } => *n,
         }
     }
 
@@ -94,7 +118,7 @@ impl Stored {
         match (self, xs) {
             (Stored::Dense(a), Stored::Dense(b)) => Arc::ptr_eq(a, b),
             (Stored::For(a), Stored::For(b)) => Arc::ptr_eq(a, b),
-            (Stored::Pos(m), Stored::Pos(n)) => *m == *n,
+            (Stored::Pos { from, down, n }, Stored::Pos { from: f, down: d, n: m }) => *from == *f && *down == *d && *n == *m,
             _ => false,
         }
     }
@@ -114,7 +138,10 @@ impl Stored {
         match self {
             Stored::Dense(xs) => xs[i],
             Stored::For(c) => c.coc().get(i),
-            Stored::Pos(_) => i64::wrap(i as u64),
+            Stored::Pos { from, down, .. } => {
+                let i = i64::wrap(i as u64);
+                if *down { from.wrapping_sub(i) } else { from.wrapping_add(i) }
+            }
         }
     }
 
@@ -134,7 +161,7 @@ impl Stored {
         match self {
             Stored::Dense(xs) => Blocks::dense(xs.as_slice()),
             Stored::For(c) => Blocks::from(c.coc()),
-            Stored::Pos(n) => Blocks::pos(*n),
+            Stored::Pos { from, down, n } => Blocks::new(Src::Pos { from: *from, down: *down }, *n),
         }
     }
 
@@ -225,7 +252,7 @@ impl Nums {
         ensures { self.new ≡ self.old ++ [ k ] }
     {
         let mut xs = self.whole(1);
-        *self = Nums::Stored(Stored::Pos(0));
+        *self = Nums::Stored(Stored::Pos { from: 0, down: false, n: 0 });
         Arc::make_mut(&mut xs).push(k);
         *self = Nums::Stored(Stored::Dense(xs));
     }
@@ -255,6 +282,15 @@ impl Nums {
 
     pub fn is_dense(&self) -> bool {
         matches!(self, Nums::Stored(Stored::Dense(_)))
+    }
+
+    /// Whether a plain column is among those that the rows are made of.
+    pub fn plain(&self) -> bool {
+        match self {
+            Nums::Stored(xs) | Nums::At { xs, .. } => xs.is_dense(),
+            Nums::Due(s) => s.a.is_dense() || s.b.is_dense(),
+            Nums::Turned(t) => t.xs.is_dense(),
+        }
     }
 
     pub fn get(&self, i: usize) -> i64

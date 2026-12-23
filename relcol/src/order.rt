@@ -1,4 +1,5 @@
 //! The ascending set of a column whose rows are distinct, with the sort put off until more than a few of its ranks are read.
+use crate::calc::shift;
 use crate::failed::Failed;
 use crate::col::{copy, size, take, Col};
 use crate::grade::bounds;
@@ -220,10 +221,12 @@ struct Made {
 #[derive(Drop)]
 pub struct Read {
     x: Col,
+    from: i64,
+    down: bool,
     ix: Stored,
     c: Col,
     ghost fine: { specs.Fine x × specs.Fine c },
-    ghost rows: { specs.Rows-at x c ix },
+    ghost rows: { (l : List ℤ) → specs.Offset from down ix l → specs.Rows-at x c l },
 }
 
 /// Distinct rows whose set is not made: a reader asks for some of its ranks.
@@ -278,14 +281,14 @@ fn from_end(ix: &Places, n: usize) -> Vec<usize>
 pub fn keep(read: &[SetOnce<Read>], x: &Col, c: &Col)
     requires { specs.Fine x.now × specs.Fine c.now × specs.Rows-of x.now c.now }
 {
-    let Some(ix) = part(x, c, &Stored::Pos(size(x))) else {
+    let Some((from, down, ix)) = numbers(x, c) else {
         return;
     };
     let mut i = 0;
     while i < read.len() {
         if read[i].get().is_none() {
             // Where another thread was first, its rows stay: they only save a reader work.
-            let _ = read[i].set(Read { x: copy(x), ix, c: copy(c) });
+            let _ = read[i].set(Read { x: copy(x), from, down, ix, c: copy(c) });
             return;
         }
         i += 1;
@@ -309,14 +312,35 @@ fn part(x: &Col, c: &Col, xs: &Stored) -> Option<Stored>
     }
 }
 
+/// The numbers of the rows `c` of `x`, as a shift of a column of `c`: that beside a line of `x`.
+fn numbers(x: &Col, c: &Col) -> Option<(i64, bool, Stored)>
+    requires { specs.Fine x.now × specs.Fine c.now }
+    ensures { (f : ℤ) (down : Bool) (ys : List ℤ) → result ≡ Some (f, down, ys) → specs.Placing f down x.now c.now ys }
+{
+    match (x, c) {
+        // Row `i` of a line is `v` where `i` is `v - from`, or `from - v`.
+        (Col::Long(Nums::Stored(Stored::Pos { from, down, n: _n })), Col::Long(Nums::Stored(ys))) => {
+            Some((if *down { *from } else { 0i64.checked_sub(*from)? }, *down, ys.share()))
+        }
+        (Col::Pair(a, b), Col::Pair(y, z)) => {
+            if let Some(at) = numbers(a, y) {
+                return Some(at);
+            }
+            numbers(b, z)
+        }
+        _ => None,
+    }
+}
+
 /// The rows read already whose numbers are `ix`.
-fn beside<'a>(read: &'a [SetOnce<Read>], ix: &Stored) -> Option<&'a Read>
+fn beside<'a>(read: &'a [SetOnce<Read>], ix: &Nums) -> Option<&'a Read>
     ensures { (r : RefValue _) → result ≡ Some r → specs.Rows-at r.now.x r.now.c ix.now }
 {
+    let (from, down, ix) = shift(ix)?;
     let mut i = 0;
     while i < read.len() {
         if let Some(r) = read[i].get() {
-            if r.ix.is(ix) {
+            if r.from == from && r.down == down && r.ix.is(&ix) {
                 return Some(r);
             }
         }
@@ -326,7 +350,7 @@ fn beside<'a>(read: &'a [SetOnce<Read>], ix: &Stored) -> Option<&'a Read>
 }
 
 /// The rows `ix` of `c`, where `r` has the rows of these numbers: a column that it has is not read again.
-fn reread(r: &Read, c: &Col, ix: &Stored, threads: u32) -> Result<Col, Failed>
+fn reread(r: &Read, c: &Col, ix: &Nums, threads: u32) -> Result<Col, Failed>
     requires beside { specs.Rows-at r.now.x r.now.c ix.now }
     requires fine { specs.Fine c.now }
     requires inside { (p : ℕ) → p < length ix.now → get_or (specs.counted ix.now) p 0 < specs.size c.now }
@@ -375,7 +399,7 @@ pub fn ranked(x: &Col, g: &Col, xs: &Col, read: &[SetOnce<Read>], threads: u32) 
     if size(g) >= 4611686018427387904 {
         return Err(Failed::Memory);
     }
-    let (ends, ix) = matching(&Col::Long(Nums::Stored(Stored::Pos(size(g)))), xs, threads)?;
+    let (ends, ix) = matching(&Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n: size(g) })), xs, threads)?;
     let c = take(g, ix, threads)?;
     keep(read, x, &c);
     Ok((ends, c))
@@ -476,7 +500,7 @@ impl Order {
         }
         total_if { 2 < this-call.lock_limit }
     {
-        let k = Col::Long(Nums::Stored(Stored::Pos(self.n)));
+        let k = Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n: self.n }));
         let (ends, ix) = matching(&k, xs, threads)?;
         let c = self.at(ix, threads)?;
         keep(read, &plain(&self.l[0]), &c);
