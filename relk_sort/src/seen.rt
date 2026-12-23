@@ -5,7 +5,7 @@ use crate::asc::{Col, Key};
 use relk::blocks::Blocks;
 use relk::sink::Sink;
 use relk::sink::Enc;
-use relk::pod::NoRoom;
+use relk::pod::{self, NoRoom};
 use relk::sink::SinkErr;
 use std::thread;
 ghost { use Rattle.relk.specs as relk };
@@ -428,15 +428,17 @@ fn split(src: &[Src], n: usize, b0: usize, b1: usize, ws: &mut [u64], parts: u32
 }
 
 /// `at[b]`: the starts before block `b`, off the starts' `bits` of `n` rows.
-fn counts(bits: &[u64], n: usize) -> Vec<usize>
+fn counts(bits: &[u64], n: usize) -> Result<Vec<usize>, NoRoom>
     requires small { n < 2 ^ 62 }
     requires words { length bits.now ≡ (n + 63) / 64 }
     requires unused { specs.Unused bits.now n }
-    ensures long { length result ≡ (n + 1023) / 1024 + 1 }
-    ensures counted { (b : ℕ) → b < length result → get_or result b 0 ≡ specs.startsBefore bits.now (min (b * 1024) n) }
+    ensures long { (o : _) → result ≡ Ok o → length o ≡ (n + 1023) / 1024 + 1 }
+    ensures counted {
+        (o : _) → result ≡ Ok o → (b : ℕ) → b < length o → get_or o b 0 ≡ specs.startsBefore bits.now (min (b * 1024) n)
+    }
 {
     let nblk = n.div_ceil(1024);
-    let mut at = vec![0usize; nblk + 1];
+    let mut at = pod::zeroed::<usize>("seen", "the starts before each block", nblk + 1)?;
     let mut b = 0;
     while b < nblk {
         let lo = b * 16;
@@ -453,7 +455,7 @@ fn counts(bits: &[u64], n: usize) -> Vec<usize>
         at[b + 1] = c;
         b += 1;
     }
-    at
+    Ok(at)
 }
 
 /// The group column off the run starts' `bits` and the starts before each block `at`. A block with no start past its
@@ -610,7 +612,10 @@ pub fn blocks(threads: u32, ks: &[Col], n: usize, pos: bool) -> Result<(usize, E
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let mut bits = vec![0u64; n.div_ceil(64)];
+    let mut bits = match pod::zeroed::<u64>("seen", "the starts of the runs", n.div_ceil(64)) {
+        Ok(bits) => bits,
+        Err(e) => return Err(SeenErr::Write(SinkErr::Room(e))),
+    };
     let cc = match worked(threads, ks, n) {
         Ok(cc) => cc,
         Err(e) => return Err(SeenErr::Write(SinkErr::Room(e))),
@@ -637,7 +642,10 @@ pub fn blocks(threads: u32, ks: &[Col], n: usize, pos: bool) -> Result<(usize, E
             (Err(e), _) | (_, Err(e)) => Err(SeenErr::Write(e)),
         };
     }
-    let at = counts(&bits, n);
+    let at = match counts(&bits, n) {
+        Ok(at) => at,
+        Err(e) => return Err(SeenErr::Write(SinkErr::Room(e))),
+    };
     let k = at[n.div_ceil(1024)];
     let go = match Sink::new(n) {
         Ok(s) => s.answer(&Groups { bits: &bits, at: &at, blk: 1024, n }),

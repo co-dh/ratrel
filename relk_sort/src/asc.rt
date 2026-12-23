@@ -13,7 +13,7 @@ ghost { from Prim.Native.Nat use min, suc };
 ghost { from native.List use get_or };
 use relk::key::{SK_I64, SK_U64};
 use relk::kwin;
-use relk::pod::NoRoom;
+use relk::pod::{self, NoRoom};
 use crate::sort;
 use core::cmp::Ordering;
 use core::ops::Range;
@@ -109,18 +109,19 @@ fn words(c: &Coc, at: usize, out: &mut [u64], buf: &mut [u64])
 }
 
 /// Every row of `c`, a block at a time.
-fn dense(c: &Coc, m: usize) -> Vec<u64>
+fn dense(c: &Coc, m: usize) -> Result<Vec<u64>, NoRoom>
     requires rows { m ≡ (relk.of c.now).n }
-    ensures { result ≡ relk.span (relk.word (relk.of c.now)) 0 m }
+    ensures { (o : _) → result ≡ Ok o → o ≡ relk.span (relk.word (relk.of c.now)) 0 m }
 {
     let src: Blocks<u64> = Blocks::new(Src::For(*c), c.meta.n);
     let g = src.g;
-    let (mut o, mut buf) = (vec![0u64; m], vec![0u64; 2 * g.blk()]);
+    let mut o = pod::zeroed::<u64>("asc", "a key column's codes", m)?;
+    let mut buf = vec![0u64; 2 * g.blk()];
     for b in 0..g.nblk() {
         let (at, cnt) = g.span(b);
         words(c, at, &mut o[at..at + cnt], &mut buf);
     }
-    o
+    Ok(o)
 }
 
 impl<'a> Ix<'a> {
@@ -154,17 +155,17 @@ impl<'a> Ix<'a> {
     }
 
     /// The words of rows `0 .. m`.
-    fn dense(&self, m: usize) -> Vec<u64>
+    fn dense(&self, m: usize) -> Result<Vec<u64>, NoRoom>
         requires rows { specs.ix-rows self.now m }
-        ensures { result ≡ relk.span (specs.ix-word self.now) 0 m }
+        ensures { (o : _) → result ≡ Ok o → o ≡ relk.span (specs.ix-word self.now) 0 m }
     {
         match *self {
             Ix::Pos => {
-                let mut o = vec![0u64; m];
+                let mut o = pod::zeroed::<u64>("asc", "a column's words", m)?;
                 for i in 0..m {
                     o[i] = i as u64;
                 }
-                o
+                Ok(o)
             }
             Ix::For(c, _) => dense(&c, m),
         }
@@ -282,15 +283,15 @@ impl<'a> Key<'a> {
     }
 
     /// The codes of rows `0 .. m`.
-    fn dense(&self, m: usize) -> Vec<u64>
+    fn dense(&self, m: usize) -> Result<Vec<u64>, NoRoom>
         requires { specs.key-fit self.now m }
-        ensures { result ≡ relk.span (specs.key-at-row self.now) 0 m }
+        ensures { (o : _) → result ≡ Ok o → o ≡ relk.span (specs.key-at-row self.now) 0 m }
     {
-        let mut o = dense(&self.c, m);
+        let mut o = dense(&self.c, m)?;
         for i in 0..m {
             o[i] = self.code(o[i]);
         }
-        o
+        Ok(o)
     }
 }
 
@@ -357,8 +358,9 @@ impl<'a> Cells<'a> {
         ensures orders { (o : _) → result ≡ Ok o → specs.Orders (λ i. get_or o i 0) (specs.cells-cmp self.now) m }
         total_if { 2 < this-call.lock_limit }
     {
-        let (r, ix) = (rank(threads, &self.els, self.c)?, self.ix.dense(m));
-        let (mut lo, mut hi) = (vec![0u64; m], vec![0u64; m]);
+        let (r, ix) = (rank(threads, &self.els, self.c)?, self.ix.dense(m)?);
+        let mut lo = pod::zeroed::<u64>("asc", "the cells' starts", m)?;
+        let mut hi = pod::zeroed::<u64>("asc", "the cells' ends", m)?;
         for i in 0..m {
             let s = self.span(ix[i] as usize);
             lo[i] = s.start as u64;
@@ -366,7 +368,8 @@ impl<'a> Cells<'a> {
         }
         let vs = vec![lo, hi];
         let p = lsd(threads, &vs, m)?;
-        let (mut id, mut u) = (vec![0u64; m], Vec::new());
+        let mut id = pod::zeroed::<u64>("asc", "the rows' distinct cells", m)?;
+        let mut u = pod::room::<(usize, usize)>("asc", "the distinct cells", m)?;
         for w in 0..m {
             let i = at(&p, w, m);
             if w == 0 || !same(&vs, i, at(&p, w - 1, m), m) {
@@ -375,7 +378,7 @@ impl<'a> Cells<'a> {
             id[i] = (u.len() - 1) as u64;
         }
         let rk = lex_ranks(threads, &r, &u)?;
-        let mut o = vec![0u64; m];
+        let mut o = pod::zeroed::<u64>("asc", "the cells' ranks", m)?;
         for i in 0..m {
             o[i] = rk[id[i] as usize];
         }
@@ -552,20 +555,20 @@ impl<'a> Producer<i64> for Gathered<'a> {
 }
 
 /// The null bits of the rows `p` of a column whose null bits are `b`.
-fn moved_nuls(b: &[u8], p: &[i64]) -> Vec<u8>
+fn moved_nuls(b: &[u8], p: &[i64]) -> Result<Vec<u8>, NoRoom>
     requires rows { (j : ℕ) → j < length p.now → pos 0 ≤ℤ get_or p.now j (pos 0) }
-    ensures long { length result ≡ relk.ceil (length p.now) 3 }
+    ensures long { (o : _) → result ≡ Ok o → length o ≡ relk.ceil (length p.now) 3 }
     ensures moved {
-        (j : ℕ) → j < length p.now → relk.bitIn result j ≡ relk.bitIn b.now (specs.src-row (Some p.now) j)
+        (o : _) → result ≡ Ok o → (j : ℕ) → j < length p.now → relk.bitIn o j ≡ relk.bitIn b.now (specs.src-row (Some p.now) j)
     }
 {
-    let mut o = vec![0u8; p.len().div_ceil(8)];
+    let mut o = pod::zeroed::<u8>("asc", "a sorted column's null bits", p.len().div_ceil(8))?;
     for i in 0..p.len() {
         if is_nul(b, p[i] as usize) {
             o[i >> 3] |= 1 << (i & 7);
         }
     }
-    o
+    Ok(o)
 }
 
 /// One answer column of `kasc`: the words of `c` at rows `p` (`None`: all of them, in order), their null bits moved along.
@@ -584,8 +587,12 @@ pub fn permuted(threads: u32, c: &Ix, p: Option<&[i64]>, m: usize, nb: Option<&[
 {
     let on = match (nb, p) {
         (Some(b), Some(p)) => moved_nuls(b, p),
-        (Some(b), None) => b.to_vec(),
-        (None, _) => Vec::new(),
+        (Some(b), None) => pod::copy_of("asc", "a sorted column's null bits", b),
+        (None, _) => Ok(Vec::new()),
+    };
+    let on = match on {
+        Ok(on) => on,
+        Err(e) => return Err(SinkErr::Room(e)),
     };
     let sink = Sink::new(m)?.on(threads);
     match (*c, p) {
@@ -606,18 +613,18 @@ pub fn permuted(threads: u32, c: &Ix, p: Option<&[i64]>, m: usize, nb: Option<&[
 }
 
 /// `v[p[i]]` at each row `i` of `p`: a grade's gathers, codes or a permutation read through another.
-fn gather<T: Elt>(v: &[T], p: &[i64]) -> Vec<T>
+fn gather<T: Elt>(v: &[T], p: &[i64]) -> Result<Vec<T>, NoRoom>
     requires inside { (i : ℕ) → i < length p.now → (pos 0 ≤ℤ get_or p.now i (pos 0)) × (specs.to-row (get_or p.now i (pos 0)) < length v.now) }
-    ensures long { length result ≡ length p.now }
+    ensures long { (o : _) → result ≡ Ok o → length o ≡ length p.now }
     ensures moved {
-        (i : ℕ) → i < length p.now → get_elem? result i ≡ get_elem? v.now (specs.to-row (get_or p.now i (pos 0)))
+        (o : _) → result ≡ Ok o → (i : ℕ) → i < length p.now → get_elem? o i ≡ get_elem? v.now (specs.to-row (get_or p.now i (pos 0)))
     }
 {
-    let mut o = Vec::new();
+    let mut o = pod::room::<T>("asc", "a column read through a grade", p.len())?;
     for i in 0..p.len() {
         o.push(v[p[i] as usize]);
     }
-    o
+    Ok(o)
 }
 
 /// `ks` cut left to right into runs whose code spans multiply into 64 bits: each run is one mixed-radix code a row, so
@@ -716,15 +723,15 @@ fn lsd(threads: u32, vs: &[Vec<u64>], m: usize) -> Result<Option<Vec<i64>>, NoRo
     for t in 0..vs.len() {
         let v = &vs[vs.len() - 1 - t];
         let k = match &p {
-            None => v.to_vec(),
-            Some(p) => gather(v, p),
+            None => pod::copy_of("asc", "a grade's keys", v)?,
+            Some(p) => gather(v, p)?,
         };
         let (mn, mx) = sort::keys_range(&k);
-        let mut o = vec![0i64; m];
+        let mut o = pod::zeroed::<i64>("asc", "a grade", m)?;
         sort::grade_keys(threads, &k, false, mn, mx, &mut o)?;
         p = Some(match p {
             None => o,
-            Some(p) => gather(&p, &o),
+            Some(p) => gather(&p, &o)?,
         });
     }
     Ok(p)
@@ -767,11 +774,11 @@ pub fn work(threads: u32, c: &Col, m: usize) -> Result<Vec<Vec<u64>>, NoRoom>
     total_if { 2 < this-call.lock_limit }
 {
     match c {
-        Col::Atom(k) => Ok(vec![k.dense(m)]),
-        Col::Pos => Ok(vec![Ix::Pos.dense(m)]),
+        Col::Atom(k) => Ok(vec![k.dense(m)?]),
+        Col::Pos => Ok(vec![Ix::Pos.dense(m)?]),
         Col::Cells(a) => Ok(vec![a.codes(threads, m)?]),
         Col::Nul(k, b) => {
-            let (mut c, mut f) = (k.dense(m), vec![0u64; m]);
+            let (mut c, mut f) = (k.dense(m)?, pod::zeroed::<u64>("asc", "a column's null flags", m)?);
             for i in 0..m {
                 if is_nul(b, i) {
                     c[i] = 0;
@@ -813,7 +820,7 @@ pub fn rank(threads: u32, cs: &[Col], m: usize) -> Result<Vec<u64>, NoRoom>
         return Ok(vs.swap_remove(0));
     }
     let p = lsd(threads, &vs, m)?;
-    let mut r = vec![0u64; m];
+    let mut r = pod::zeroed::<u64>("asc", "a column's ranks", m)?;
     for w in 1..m {
         let (a, b) = (at(&p, w - 1, m), at(&p, w, m));
         r[b] = r[a] + !same(&vs, a, b, m) as u64;
@@ -858,7 +865,7 @@ fn key_grade(threads: u32, ks: &[Col], m: usize, carried: bool) -> Result<(Optio
                 return Ok((None, None));
             } else {
                 // zeroed pages, untouched where the records are the grade
-                let mut o = vec![0i64; m];
+                let mut o = pod::zeroed::<i64>("asc", "a grade", m)?;
                 match sort::order_keyed(threads, k.kind, false, false, &k.c, &mut o, true)? {
                     Some(r) => {
                         let mut p: Option<Vec<i64>> = None;
@@ -1053,20 +1060,21 @@ fn settle(r: &[u64], u: &[(usize, usize)], a: &[usize], gid: &[u64], dep: &[usiz
 }
 
 /// Each tied entry's leader, a longest cell of its group.
-fn leaders(u: &[(usize, usize)], ord: &[usize], a: &[usize], gid: &[u64]) -> Vec<usize>
+fn leaders(u: &[(usize, usize)], ord: &[usize], a: &[usize], gid: &[u64]) -> Result<Vec<usize>, NoRoom>
     requires long { length gid.now ≡ length a.now }
     requires inside { (k : ℕ) → k < length a.now → (get_or a.now k 0 < length ord.now) × (get_or ord.now (get_or a.now k 0) 0 < length u.now) }
-    ensures long { length result ≡ length a.now }
+    ensures long { (lead : _) → result ≡ Ok lead → length lead ≡ length a.now }
     ensures from {
-        (k : ℕ) → k < length a.now
+        (lead : _) → result ≡ Ok lead → (k : ℕ) → k < length a.now
           → (j : ℕ) × (j < length a.now) × (get_or gid.now j 0 ≡ get_or gid.now k 0)
-            × (get_or result k 0 ≡ get_or ord.now (get_or a.now j 0) 0)
+            × (get_or lead k 0 ≡ get_or ord.now (get_or a.now j 0) 0)
     }
     ensures one {
-        (k : ℕ) → suc k < length a.now → get_or gid.now k 0 ≡ get_or gid.now (suc k) 0 → get_or result k 0 ≡ get_or result (suc k) 0
+        (lead : _) → result ≡ Ok lead → (k : ℕ) → suc k < length a.now
+          → get_or gid.now k 0 ≡ get_or gid.now (suc k) 0 → get_or lead k 0 ≡ get_or lead (suc k) 0
     }
 {
-    let mut lead = vec![0usize; a.len()];
+    let mut lead = pod::zeroed::<usize>("asc", "the tied cells' leaders", a.len())?;
     let mut s = 0;
     while s < a.len() {
         let e = ends(gid, s);
@@ -1082,13 +1090,13 @@ fn leaders(u: &[(usize, usize)], ord: &[usize], a: &[usize], gid: &[u64]) -> Vec
         }
         s = e;
     }
-    lead
+    Ok(lead)
 }
 
 /// Where each tied cell leaves its leader, `l`, and its keys: the side (below the leader `l`, its equals `top + 1`, above it
 /// `2 top + 2 - l`), whether it has an element `l`, and that element.
 fn sides(r: &[u64], u: &[(usize, usize)], ord: &[usize], a: &[usize], dep: &[usize], lead: &[usize], top: usize)
-    -> (Vec<usize>, Vec<u64>, Vec<u64>, Vec<u64>)
+    -> Result<(Vec<usize>, Vec<u64>, Vec<u64>, Vec<u64>), NoRoom>
     requires spans { specs.CellSpans r.now u.now }
     requires long { (length dep.now ≡ length a.now) × (length lead.now ≡ length a.now) × (top < 2 ^ 62) }
     requires inside {
@@ -1101,23 +1109,26 @@ fn sides(r: &[u64], u: &[(usize, usize)], ord: &[usize], a: &[usize], dep: &[usi
           → specs.Agree (get_or dep.now k 0) (specs.placed r.now u.now ord.now (get_or a.now k 0)) (specs.span-cells r.now u.now (get_or lead.now k 0))
     }
     ensures long {
-        (length result.0 ≡ length a.now) × (length result.1 ≡ length a.now) × (length result.2 ≡ length a.now) × (length result.3 ≡ length a.now)
+        (o : _) → result ≡ Ok o
+          → (length o.0 ≡ length a.now) × (length o.1 ≡ length a.now) × (length o.2 ≡ length a.now) × (length o.3 ≡ length a.now)
     }
     ensures leaves {
-        (k : ℕ) → k < length a.now
-          → (get_or dep.now k 0 ≤ get_or result.0 k 0)
-            × specs.LexLeaves (specs.placed r.now u.now ord.now (get_or a.now k 0)) (specs.span-cells r.now u.now (get_or lead.now k 0)) (get_or result.0 k 0)
+        (o : _) → result ≡ Ok o → (k : ℕ) → k < length a.now
+          → (get_or dep.now k 0 ≤ get_or o.0 k 0)
+            × specs.LexLeaves (specs.placed r.now u.now ord.now (get_or a.now k 0)) (specs.span-cells r.now u.now (get_or lead.now k 0)) (get_or o.0 k 0)
     }
     ensures keys {
-        (k : ℕ) → k < length a.now
-          → (get_or result.1 k 0
-              ≡ specs.side-of top (specs.placed r.now u.now ord.now (get_or a.now k 0)) (specs.span-cells r.now u.now (get_or lead.now k 0)) (get_or result.0 k 0))
-            × (get_or result.2 k 0 ≡ specs.present-of (specs.placed r.now u.now ord.now (get_or a.now k 0)) (get_or result.0 k 0))
-            × (get_or result.3 k 0 ≡ get_or (specs.placed r.now u.now ord.now (get_or a.now k 0)) (get_or result.0 k 0) 0)
+        (o : _) → result ≡ Ok o → (k : ℕ) → k < length a.now
+          → (get_or o.1 k 0
+              ≡ specs.side-of top (specs.placed r.now u.now ord.now (get_or a.now k 0)) (specs.span-cells r.now u.now (get_or lead.now k 0)) (get_or o.0 k 0))
+            × (get_or o.2 k 0 ≡ specs.present-of (specs.placed r.now u.now ord.now (get_or a.now k 0)) (get_or o.0 k 0))
+            × (get_or o.3 k 0 ≡ get_or (specs.placed r.now u.now ord.now (get_or a.now k 0)) (get_or o.0 k 0) 0)
     }
 {
-    let (mut ls, mut side) = (vec![0usize; a.len()], vec![0u64; a.len()]);
-    let (mut present, mut elem) = (vec![0u64; a.len()], vec![0u64; a.len()]);
+    let mut ls = pod::zeroed::<usize>("asc", "where the tied cells leave their leaders", a.len())?;
+    let mut side = pod::zeroed::<u64>("asc", "the tied cells' sides", a.len())?;
+    let mut present = pod::zeroed::<u64>("asc", "the tied cells' ends", a.len())?;
+    let mut elem = pod::zeroed::<u64>("asc", "the tied cells' next elements", a.len())?;
     for k in 0..a.len() {
         let (x, p, d) = (cell(r, u, ord[a[k]]), cell(r, u, lead[k]), dep[k]);
         let l = d + lcp(&x[d..], &p[d..]);
@@ -1130,22 +1141,22 @@ fn sides(r: &[u64], u: &[(usize, usize)], ord: &[usize], a: &[usize], dep: &[usi
             side[k] = if p.len() == l { top as u64 + 1 } else { l as u64 };
         }
     }
-    (ls, side, present, elem)
+    Ok((ls, side, present, elem))
 }
 
 /// Deals the tied cells into their entries in the order `p`.
-fn permute(ord: &mut [usize], a: &[usize], p: &Option<Vec<i64>>)
+fn permute(ord: &mut [usize], a: &[usize], p: &Option<Vec<i64>>) -> Result<(), NoRoom>
     requires rows { specs.rows-in p.now (length a.now) }
     requires inside { (k : ℕ) → k < length a.now → get_or a.now k 0 < length ord.old }
     requires rising { (k j : ℕ) → k < j → j < length a.now → get_or a.now k 0 < get_or a.now j 0 }
     ensures long { length ord.new ≡ length ord.old }
     ensures moved {
-        (k : ℕ) → k < length a.now → get_or ord.new (get_or a.now k 0) 0 ≡ get_or ord.old (get_or a.now (specs.src-row p.now k) 0) 0
+        result ≡ Ok tt → (k : ℕ) → k < length a.now → get_or ord.new (get_or a.now k 0) 0 ≡ get_or ord.old (get_or a.now (specs.src-row p.now k) 0) 0
     }
     ensures others { (w : ℕ) → ((k : ℕ) → k < length a.now → get_or a.now k 0 ≢ w) → get_or ord.new w 0 ≡ get_or ord.old w 0 }
 {
     if let Some(_) = p {
-        let mut cs = Vec::with_capacity(a.len());
+        let mut cs = pod::room::<usize>("asc", "the tied cells in their new order", a.len())?;
         for k in 0..a.len() {
             cs.push(ord[a[at(p, k, a.len())]]);
         }
@@ -1153,11 +1164,13 @@ fn permute(ord: &mut [usize], a: &[usize], p: &Option<Vec<i64>>)
             ord[a[k]] = cs[k];
         }
     }
+    Ok(())
 }
 
 /// Splits the groups by the keys `vs`, read in the order `p`: the entries still tied, their groups, and how many elements each
 /// group shares.
-fn regroup(a: &[usize], vs: &[Vec<u64>], p: &Option<Vec<i64>>, ls: &[usize], brk: &mut [bool]) -> (Vec<usize>, Vec<u64>, Vec<usize>)
+fn regroup(a: &[usize], vs: &[Vec<u64>], p: &Option<Vec<i64>>, ls: &[usize], brk: &mut [bool])
+    -> Result<(Vec<usize>, Vec<u64>, Vec<usize>), NoRoom>
     requires columns { specs.Columns vs.now (length a.now) × (length vs.now ≡ 4) }
     requires rows { specs.rows-in p.now (length a.now) }
     requires long { (length ls.now ≡ length a.now) × (length a.now < 2 ^ 62) }
@@ -1165,16 +1178,18 @@ fn regroup(a: &[usize], vs: &[Vec<u64>], p: &Option<Vec<i64>>, ls: &[usize], brk
     requires small { (k : ℕ) → k < length a.now → get_or ls.now k 0 < 2 ^ 62 }
     ensures long { length brk.new ≡ length brk.old }
     ensures split {
-        (cell : ℕ → List ℕ) (dep : List ℕ) → specs.LexReady (length brk.old) cell (specs.broken brk.old) a.now dep ls.now vs.now (specs.src-row p.now)
-          → specs.LexSplit (length brk.old) cell (specs.broken brk.new) (specs.Link 0 result.0 result.1)
-            × specs.Tied (length brk.old) cell (specs.broken brk.new) 0 result.0 result.1 result.2
+        (o : _) → result ≡ Ok o → (cell : ℕ → List ℕ) (dep : List ℕ) → specs.LexReady (length brk.old) cell (specs.broken brk.old) a.now dep ls.now vs.now (specs.src-row p.now)
+          → specs.LexSplit (length brk.old) cell (specs.broken brk.new) (specs.Link 0 o.0 o.1)
+            × specs.Tied (length brk.old) cell (specs.broken brk.new) 0 o.0 o.1 o.2
     }
     ensures deeper {
-        (k : ℕ) → k < length result.2 → (j : ℕ) × (j < length a.now) × (get_or result.2 k 0 ≡ suc (get_or ls.now j 0))
+        (o : _) → result ≡ Ok o → (k : ℕ) → k < length o.2 → (j : ℕ) × (j < length a.now) × (get_or o.2 k 0 ≡ suc (get_or ls.now j 0))
     }
 {
     let m = a.len();
-    let (mut na, mut ngid, mut nd) = (Vec::with_capacity(m), Vec::with_capacity(m), Vec::with_capacity(m));
+    let mut na = pod::room::<usize>("asc", "the cells still tied", m)?;
+    let mut ngid = pod::room::<u64>("asc", "the tied cells' groups", m)?;
+    let mut nd = pod::room::<usize>("asc", "the tied cells' depths", m)?;
     let mut s = 0;
     while s < m {
         let i = at(p, s, m);
@@ -1194,20 +1209,20 @@ fn regroup(a: &[usize], vs: &[Vec<u64>], p: &Option<Vec<i64>>, ls: &[usize], brk
         }
         s = e;
     }
-    (na, ngid, nd)
+    Ok((na, ngid, nd))
 }
 
 /// The rank of each cell: how many breaks lie up to its position.
-fn climb(ord: &[usize], brk: &[bool]) -> Vec<u64>
+fn climb(ord: &[usize], brk: &[bool]) -> Result<Vec<u64>, NoRoom>
     requires { specs.Arranged (length ord.now) ord.now × (length brk.now ≡ length ord.now) × (length ord.now < 2 ^ 62) }
-    ensures long { length result ≡ length ord.now }
-    ensures ranks { (w : ℕ) → w < length ord.now → get_or result (get_or ord.now w 0) 0 ≡ specs.climb (specs.broken brk.now) w }
+    ensures long { (rk : _) → result ≡ Ok rk → length rk ≡ length ord.now }
+    ensures ranks { (rk : _) → result ≡ Ok rk → (w : ℕ) → w < length ord.now → get_or rk (get_or ord.now w 0) 0 ≡ specs.climb (specs.broken brk.now) w }
 {
-    let mut rk = vec![0u64; ord.len()];
+    let mut rk = pod::zeroed::<u64>("asc", "the cells' ranks", ord.len())?;
     for w in 1..ord.len() {
         rk[ord[w]] = rk[ord[w - 1]] + brk[w] as u64;
     }
-    rk
+    Ok(rk)
 }
 
 /// The dense ranks of the cells `r[s..e]`, `(s, e)` of `u`, in `lex` order, equal contents one rank.
@@ -1224,12 +1239,14 @@ fn lex_ranks(threads: u32, r: &[u64], u: &[(usize, usize)]) -> Result<Vec<u64>, 
     total_if { 2 < this-call.lock_limit }
 {
     let (n, top) = (u.len(), longest(u));
-    let mut ord: Vec<usize> = Vec::with_capacity(n);
+    let mut ord = pod::room::<usize>("asc", "the cells' order", n)?;
     for w in 0..n {
         ord.push(w);
     }
-    let (mut a, mut brk) = (ord.clone(), vec![false; n]);
-    let (mut gid, mut dep) = (vec![0u64; n], vec![0usize; n]);
+    let mut a = pod::copy_of("asc", "the cells still tied", &ord)?;
+    let mut brk = pod::vec_of("asc", "the breaks between cells", n, false)?;
+    let mut gid = pod::zeroed::<u64>("asc", "the tied cells' groups", n)?;
+    let mut dep = pod::zeroed::<usize>("asc", "the tied cells' depths", n)?;
     while !a.is_empty() {
         if a.len() < TIED {
             settle(r, u, &a, &gid, &dep, &mut ord, &mut brk);
@@ -1237,22 +1254,22 @@ fn lex_ranks(threads: u32, r: &[u64], u: &[(usize, usize)]) -> Result<Vec<u64>, 
             gid = Vec::new();
             dep = Vec::new();
         } else {
-            let lead = leaders(u, &ord, &a, &gid);
-            let (l, side, present, elem) = sides(r, u, &ord, &a, &dep, &lead, top);
+            let lead = leaders(u, &ord, &a, &gid)?;
+            let (l, side, present, elem) = sides(r, u, &ord, &a, &dep, &lead, top)?;
             let vs = vec![gid, side, present, elem];
             let p = lsd(threads, &vs, a.len())?;
-            let mut ls = Vec::with_capacity(a.len());
+            let mut ls = pod::room::<usize>("asc", "where the tied cells leave their leaders", a.len())?;
             for k in 0..a.len() {
                 ls.push(l[at(&p, k, a.len())]);
             }
-            permute(&mut ord, &a, &p);
-            let next = regroup(&a, &vs, &p, &ls, &mut brk);
+            permute(&mut ord, &a, &p)?;
+            let next = regroup(&a, &vs, &p, &ls, &mut brk)?;
             a = next.0;
             gid = next.1;
             dep = next.2;
         }
     }
-    Ok(climb(&ord, &brk))
+    climb(&ord, &brk)
 }
 
 /// The rows already in `lexLe` order: for a first column in code order `sort::ascending_enc`, which decides one key
@@ -1331,7 +1348,7 @@ fn le_at(a: &[u64], s: usize, i: usize, b: &[u64], t: usize, j: usize, nk: usize
 
 /// The mixed-radix code of the run `ks` (its first column the most significant) at each row `i`, a block at a time, or
 /// at row `p[i]` under a permutation (the row-order codes read through it), with the least and greatest of them.
-fn mixed(ks: &[Key], m: usize, p: Option<&[i64]>) -> (Vec<u64>, u64, u64)
+fn mixed(ks: &[Key], m: usize, p: Option<&[i64]>) -> Result<(Vec<u64>, u64, u64), NoRoom>
     requires keys { specs.Keys ks.now m }
     requires some { 0 < length ks.now }
     requires spans {
@@ -1346,16 +1363,16 @@ fn mixed(ks: &[Key], m: usize, p: Option<&[i64]>) -> (Vec<u64>, u64, u64)
           → (specs.key-base k ≤ specs.ord-code k.w k.float k.signed (relk.word (relk.of k.c) i))
             × (specs.ord-code k.w k.float k.signed (relk.word (relk.of k.c) i) < specs.key-base k + specs.key-radix k)
     }
-    ensures long { length result.0 ≡ m }
+    ensures long { (o : _) → result ≡ Ok o → length o.0 ≡ m }
     ensures range {
-        (i : ℕ) → i < m → (result.1 ≤ get_or result.0 i 0) × (get_or result.0 i 0 ≤ result.2)
+        (o : _) → result ≡ Ok o → (i : ℕ) → i < m → (o.1 ≤ get_or o.0 i 0) × (get_or o.0 i 0 ≤ o.2)
     }
     ensures order {
-        (i : ℕ) → (j : ℕ) → i < m → j < m
-          → (get_or result.0 i 0 < get_or result.0 j 0
+        (o : _) → result ≡ Ok o → (i : ℕ) → (j : ℕ) → i < m → j < m
+          → (get_or o.0 i 0 < get_or o.0 j 0
                 → specs.lex-key (specs.code-columns ks.now m) (specs.src-row (specs.opt-now p) i)
                   < specs.lex-key (specs.code-columns ks.now m) (specs.src-row (specs.opt-now p) j))
-            × (get_or result.0 i 0 ≡ get_or result.0 j 0
+            × (get_or o.0 i 0 ≡ get_or o.0 j 0
                 → specs.lex-key (specs.code-columns ks.now m) (specs.src-row (specs.opt-now p) i)
                   ≡ specs.lex-key (specs.code-columns ks.now m) (specs.src-row (specs.opt-now p) j))
     }
@@ -1369,7 +1386,7 @@ fn mixed(ks: &[Key], m: usize, p: Option<&[i64]>) -> (Vec<u64>, u64, u64)
     let (blk, nk) = (g.blk(), ks.len());
     let mut buf = vec![0u64; 2 * blk];
     let mut t = vec![0u64; nk * blk];
-    let mut c = vec![0u64; m];
+    let mut c = pod::zeroed::<u64>("asc", "the codes of a run of key columns", m)?;
     for b in 0..g.nblk() {
         let (at, cnt) = blocks(ks, g, b, &mut t, &mut buf);
         for j in 0..cnt {
@@ -1383,10 +1400,10 @@ fn mixed(ks: &[Key], m: usize, p: Option<&[i64]>) -> (Vec<u64>, u64, u64)
         }
     }
     if let Some(p) = p {
-        c = gather(&c, p);
+        c = gather(&c, p)?;
     }
     let (mn, mx) = sort::keys_range(&c);
-    (c, mn, mx)
+    Ok((c, mn, mx))
 }
 
 /// `Kernel.ascGrade` over the key columns `ks` of `m` rows each: `None` where the rows are already in order (`sorted`),
@@ -1413,7 +1430,7 @@ pub fn grade(threads: u32, ks: &[Key], m: usize) -> Result<Option<Vec<i64>>, NoR
     for t in 0..gs.len() {
         let g = &gs[gs.len() - 1 - t];
         let (a, z) = (g.start, g.end);
-        let mut o = vec![0i64; m];
+        let mut o = pod::zeroed::<i64>("asc", "a grade", m)?;
         if p.is_none() && z - a == 1 && ks[a].linear() {
             sort::order_enc(threads, ks[a].kind, false, false, &ks[a].c, &mut o)?;
         } else {
@@ -1421,12 +1438,12 @@ pub fn grade(threads: u32, ks: &[Key], m: usize) -> Result<Option<Vec<i64>>, NoR
                 None => None,
                 Some(v) => Some(&v[..]),
             };
-            let (c, mn, mx) = mixed(&ks[a..z], m, q);
+            let (c, mn, mx) = mixed(&ks[a..z], m, q)?;
             sort::grade_keys(threads, &c, false, mn, mx, &mut o)?;
         }
         p = Some(match p {
             None => o,
-            Some(p) => gather(&p, &o),
+            Some(p) => gather(&p, &o)?,
         });
     }
     Ok(p)

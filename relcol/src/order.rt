@@ -20,6 +20,8 @@ ghost { from Rattle.rel.specs.Untyped use follow };
 ghost { from Rattle.rel.specs.Values use Val };
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.core.specs.Numbers.Unsigned use div_ceil };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from RattleOwnership.References use RefValue };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use Bool, true };
 ghost { from std.List use List };
@@ -214,6 +216,16 @@ struct Made {
     ghost is: { specs.Set-of (specs.laid (specs.only l)) c },
 }
 
+/// The rows `ix` of `x`, which were read.
+#[derive(Drop)]
+pub struct Read {
+    x: Col,
+    ix: Stored,
+    c: Col,
+    ghost fine: { specs.Fine x × specs.Fine c },
+    ghost rows: { specs.Rows-at x c ix },
+}
+
 /// Distinct rows whose set is not made: a reader asks for some of its ranks.
 #[derive(Drop)]
 pub struct Order {
@@ -260,6 +272,124 @@ fn from_end(ix: &Places, n: usize) -> Vec<usize>
         i += 1;
     }
     out
+}
+
+/// Keeps the rows for `fetched`, where a part of them has their numbers in `x`.
+pub fn keep(read: &[SetOnce<Read>], x: &Col, c: &Col)
+    requires { specs.Fine x.now × specs.Fine c.now × specs.Rows-of x.now c.now }
+{
+    let Some(ix) = part(x, c, &Stored::Pos(size(x))) else {
+        return;
+    };
+    let mut i = 0;
+    while i < read.len() {
+        if read[i].get().is_none() {
+            // Where another thread was first, its rows stay: they only save a reader work.
+            let _ = read[i].set(Read { x: copy(x), ix, c: copy(c) });
+            return;
+        }
+        i += 1;
+    }
+}
+
+/// The part of the rows `c` of `x` that comes from `xs`, a part of `x`.
+fn part(x: &Col, c: &Col, xs: &Stored) -> Option<Stored>
+    requires { specs.Fine x.now × specs.Fine c.now }
+    ensures { (ys : List ℤ) → result ≡ Some ys → specs.Follows x.now c.now xs.now ys }
+{
+    match (x, c) {
+        (Col::Long(Nums::Stored(ks)), Col::Long(Nums::Stored(ys))) => if ks.is(xs) { Some(ys.share()) } else { None },
+        (Col::Pair(a, b), Col::Pair(y, z)) => {
+            if let Some(ys) = part(a, y, xs) {
+                return Some(ys);
+            }
+            part(b, z, xs)
+        }
+        _ => None,
+    }
+}
+
+/// The rows read already whose numbers are `ix`.
+fn beside<'a>(read: &'a [SetOnce<Read>], ix: &Stored) -> Option<&'a Read>
+    ensures { (r : RefValue _) → result ≡ Some r → specs.Rows-at r.now.x r.now.c ix.now }
+{
+    let mut i = 0;
+    while i < read.len() {
+        if let Some(r) = read[i].get() {
+            if r.ix.is(ix) {
+                return Some(r);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The rows `ix` of `c`, where `r` has the rows of these numbers: a column that it has is not read again.
+fn reread(r: &Read, c: &Col, ix: &Stored, threads: u32) -> Col
+    requires beside { specs.Rows-at r.now.x r.now.c ix.now }
+    requires fine { specs.Fine c.now }
+    requires inside { (p : ℕ) → p < length ix.now → get_or (specs.counted ix.now) p 0 < specs.size c.now }
+    ensures fine { specs.Fine result × (specs.size result ≡ length ix.now) }
+    ensures rows { (p : ℕ) → p < length ix.now → specs.at result p ≡ specs.at c.now (get_or (specs.counted ix.now) p 0) }
+    total_if { 2 < this-call.lock_limit }
+{
+    match c {
+        Col::Pair(a, b) => return Col::Pair(Box::new(reread(r, a, ix, threads)), Box::new(reread(r, b, ix, threads))),
+        Col::Long(Nums::Stored(xs)) => {
+            if let Some(ys) = part(&r.x, &r.c, xs) {
+                return Col::Long(Nums::Stored(ys));
+            }
+        }
+        _ => {}
+    }
+    take(c, Places::Of(ix.share()), threads)
+}
+
+/// `take`, by the rows that were read already.
+pub fn fetched(read: &[SetOnce<Read>], c: &Col, ix: Places, threads: u32) -> Col
+    requires fine { specs.Fine c.now }
+    requires inside { (p : ℕ) → p < length ix → get_or ix p 0 < specs.size c.now }
+    ensures fine { specs.Fine result × (specs.size result ≡ length ix) }
+    ensures rows { (p : ℕ) → p < length ix → specs.at result p ≡ specs.at c.now (get_or ix p 0) }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Places::Of(at) = &ix {
+        if let Some(r) = beside(read, at) {
+            return reread(r, c, at, threads);
+        }
+    }
+    take(c, ix, threads)
+}
+
+/// The images of numbers under the table that numbers `g`, the set of `x`.
+pub fn ranked(x: &Col, g: &Col, xs: &Col, read: &[SetOnce<Read>], threads: u32) -> Result<(Runs, Col), Failed>
+    requires { specs.Fine x.now × specs.Set-of x.now g.now × specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) → result ≡ Ok at → (o : Option (List Val)) → specs.Numbers o x.now
+          → specs.Answers (λ x. follow o λ ps. some (raw.spread (raw.look x) ps)) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if size(g) >= 4611686018427387904 {
+        return Err(Failed::Memory);
+    }
+    let (ends, ix) = matching(&Col::Long(Nums::Stored(Stored::Pos(size(g)))), xs, threads)?;
+    let c = take(g, ix, threads);
+    keep(read, x, &c);
+    Ok((ends, c))
+}
+
+/// The rows of a layout as a column.
+fn plain(l: &Lay) -> Col
+    ensures { result ≡ specs.laid l.now }
+{
+    match l {
+        Lay::Bare(n) => Col::One(*n),
+        Lay::Field(xs, _, _) => Col::Long(Nums::Stored(xs.share())),
+        Lay::Beside(a, b, _) => Col::Pair(Box::new(plain(a)), Box::new(plain(b))),
+    }
 }
 
 impl Order {
@@ -324,18 +454,20 @@ impl Order {
     }
 
     /// The table that numbers the set.
-    pub fn table(&self, threads: u32) -> Result<Col, Failed>
+    pub fn table(&self, read: &[SetOnce<Read>], threads: u32) -> Result<Col, Failed>
         ensures fine { (c : specs.Col) → result ≡ Ok c → specs.Fine c }
         ensures value {
             (c : specs.Col) → result ≡ Ok c → (o : Option (List Val)) → specs.Numbers o (specs.laid (specs.only self.now.l)) → specs.Tables o c
         }
         total_if { 2 < this-call.lock_limit }
     {
-        counted(Box::new(self.whole(threads)?))
+        let g = self.whole(threads)?;
+        keep(read, &plain(&self.l[0]), &g);
+        counted(Box::new(g))
     }
 
     /// The images of numbers under that table.
-    pub fn look(&self, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
+    pub fn look(&self, xs: &Col, read: &[SetOnce<Read>], threads: u32) -> Result<(Runs, Col), Failed>
         requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
         ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
         ensures value {
@@ -346,7 +478,9 @@ impl Order {
     {
         let k = Col::Long(Nums::Stored(Stored::Pos(self.n)));
         let (ends, ix) = matching(&k, xs, threads)?;
-        Ok((ends, self.at(ix, threads)?))
+        let c = self.at(ix, threads)?;
+        keep(read, &plain(&self.l[0]), &c);
+        Ok((ends, c))
     }
 
     /// What the rows lie within.
