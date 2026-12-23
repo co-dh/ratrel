@@ -246,8 +246,8 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 - rel is classical: where its proof splits on a relation or chooses, take `Decided R` as a hypothesis; `mu` ranges over
   tests, so a law with a relation below a `mu` needs it too. `Λ R ≫ est Q` needs `Λ R` entire: `lamFlatEntire` with a
   `Decided R`, or `lamListedEntire` for a `Listed R`.
-- A sum of 0/1 marks is a tally in ℕ (`sum_marks`); a chain of lax steps is a nest of `lax-past`; vectors are in
-  `Lang/Laws/Vec`; laws on bags go through `bagify_iff` and `bcons_iff`, both about `Perm`.
+- A sum of 0/1 marks is a tally in ℕ (`sum_marks`); a lax law is a `Square`, and a chain of them is `h ⨟ k`;
+  vectors are in `Lang/Laws/Vec`; laws on bags go through `bagify_iff` and `bcons_iff`, both about `Perm`.
 - `means` and `tied` (`Lemmas/Meant`) hold for every program, so only one path for each word remains. Give the program
   rel's own text, which costs one line a word; another text costs a proof about lists.
 - State a word's tie for a list of any length and every parameter, because a bound `U` needs `core U ≤ 𝟙`. One tie for
