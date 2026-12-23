@@ -1,7 +1,8 @@
 //! The stable order of one `i64` column on one thread, by radix passes over words that hold a key above its row: the kernel
-//! before sort.rt followed the crate. It takes no lock and always answers, which its callers in relcol still rely on.
+//! before sort.rt followed the crate. It takes no lock, so it fails only where memory is out.
 use relk::bits::width_for;
 use relk::old_enc::less;
+use relk::pod::{self, NoRoom};
 use crate::sort::digit;
 ghost { use Rattle.relk.specs as relk };
 ghost { from Prim.Native.Nat use ◌/◌, ◌%◌ };
@@ -82,20 +83,20 @@ pub fn pass(src: &[u64], dst: &mut [u64], s: u32, d: u32)
 }
 
 /// Words that ascend below bit `from` and are below `2 ^ to`, in ascending order, by digits of `d` bits.
-pub fn sort_words(words: Vec<u64>, from: u32, to: u32, d: u32) -> Vec<u64>
+pub fn sort_words(words: Vec<u64>, from: u32, to: u32, d: u32) -> Result<Vec<u64>, NoRoom>
     requires bits { to ≤ 64 }
     requires digit { (0 < d) × (d ≤ 16) }
     requires low { (i j : ℕ) → i < j → j < length words → get_or words i 0 % 2 ^ from < get_or words j 0 % 2 ^ from }
     requires high { (i : ℕ) → i < length words → get_or words i 0 < 2 ^ to }
-    ensures same { length result ≡ length words }
+    ensures same { (o : _) → result ≡ Ok o → length o ≡ length words }
     ensures rows {
-        (at : ℕ → ℕ) × ((p : ℕ) → p < length words →
-          (at p < length words) × (get_or result p 0 ≡ get_or words (at p) 0))
+        (o : _) → result ≡ Ok o → (at : ℕ → ℕ) × ((p : ℕ) → p < length words →
+          (at p < length words) × (get_or o p 0 ≡ get_or words (at p) 0))
     }
-    ensures ascending { (p q : ℕ) → p < q → q < length words → get_or result p 0 < get_or result q 0 }
+    ensures ascending { (o : _) → result ≡ Ok o → (p q : ℕ) → p < q → q < length words → get_or o p 0 < get_or o q 0 }
 {
     let mut a = words;
-    let mut t = vec![0; a.len()];
+    let mut t = pod::zeroed::<u64>("sort", "the other half of the words", a.len())?;
     let mut s = from;
     while s < to {
         let e = (to - s).min(d);
@@ -103,7 +104,7 @@ pub fn sort_words(words: Vec<u64>, from: u32, to: u32, d: u32) -> Vec<u64>
         core::mem::swap(&mut a, &mut t);
         s += e;
     }
-    a
+    Ok(a)
 }
 
 /// The fewest passes of at most 16 bits, equally wide; short columns take bytes, whose table is no longer than they are.
@@ -156,24 +157,24 @@ pub fn bounds(xs: &[i64]) -> (i64, i64)
 }
 
 /// For each place of `order`, its row's key over `mn` from bit `done` up, above the place in `ixb` bits.
-fn words_of(xs: &[i64], order: &[usize], mn: i64, done: u32, ixb: u32) -> Vec<u64>
+fn words_of(xs: &[i64], order: &[usize], mn: i64, done: u32, ixb: u32) -> Result<Vec<u64>, NoRoom>
     requires inside { (p : ℕ) → p < length order.now → get_or order.now p 0 < length xs.now }
     requires least { (i : ℕ) → i < length xs.now → mn ≤ℤ get_or xs.now i (pos 0) }
     requires shifts { (done < 64) × (ixb < 64) }
     requires fits { length order.now ≤ 2 ^ ixb }
-    ensures same { length result ≡ length order.now }
+    ensures same { (o : _) → result ≡ Ok o → length o ≡ length order.now }
     ensures words {
-        (p : ℕ) → p < length order.now
-          → get_or result p 0 ≡ specs.key-of mn xs.now (get_or order.now p 0) / 2 ^ done * 2 ^ ixb % 2 ^ 64 + p
+        (o : _) → result ≡ Ok o → (p : ℕ) → p < length order.now
+          → get_or o p 0 ≡ specs.key-of mn xs.now (get_or order.now p 0) / 2 ^ done * 2 ^ ixb % 2 ^ 64 + p
     }
 {
-    let mut words = Vec::with_capacity(order.len());
+    let mut words = pod::room::<u64>("sort", "the keys beside their rows", order.len())?;
     let mut k = 0;
     while k < order.len() {
         words.push(less(xs[order[k]], mn) >> done << ixb | k as u64);
         k += 1;
     }
-    words
+    Ok(words)
 }
 
 /// The rows of `old` at the places that the words hold in their low `ixb` bits.
@@ -192,7 +193,7 @@ fn pick(sorted: &[u64], old: &[usize], out: &mut [usize], ixb: u32)
 }
 
 /// Rows in order of their keys' low `done` bits to the order of the low `done + part`.
-fn step(xs: &[i64], out: &mut [usize], mn: i64, done: u32, part: u32, ixb: u32)
+fn step(xs: &[i64], out: &mut [usize], mn: i64, done: u32, part: u32, ixb: u32) -> Result<(), NoRoom>
     requires rows { length out.old ≡ length xs.now }
     requires least { (i : ℕ) → i < length xs.now → mn ≤ℤ get_or xs.now i (pos 0) }
     requires shifts { (done < 64) × (ixb < 64) }
@@ -201,26 +202,27 @@ fn step(xs: &[i64], out: &mut [usize], mn: i64, done: u32, part: u32, ixb: u32)
     requires whole { (ixb + part ≡ 64) ⊎ ((i : ℕ) → i < length xs.now → specs.key-of mn xs.now i < 2 ^ (done + part)) }
     requires order { specs.Ordered mn xs.now out.old done }
     ensures same { length out.new ≡ length xs.now }
-    ensures next { specs.Ordered mn xs.now out.new (done + part) }
+    ensures next { result ≡ Ok tt → specs.Ordered mn xs.now out.new (done + part) }
 {
-    let words = words_of(xs, out, mn, done, ixb);
-    let sorted = sort_words(words, ixb, ixb + part, wide(part, xs.len()));
-    let old = out.to_vec();
+    let words = words_of(xs, out, mn, done, ixb)?;
+    let sorted = sort_words(words, ixb, ixb + part, wide(part, xs.len()))?;
+    let old = pod::copy_of("sort", "the order before a pass", out)?;
     pick(&sorted, &old, out, ixb);
+    Ok(())
 }
 
 /// The rows of `xs` in ascending order of their keys, equal keys in row order.
-pub fn grade(xs: &[i64], out: &mut [usize])
+pub fn grade(xs: &[i64], out: &mut [usize]) -> Result<(), NoRoom>
     requires { length out.old ≡ length xs.now }
     ensures same { length out.new ≡ length xs.now }
-    ensures grade { specs.Grade xs.now out.new }
+    ensures grade { result ≡ Ok tt → specs.Grade xs.now out.new }
 {
     ids(out);
     if ordered(xs) {
-        return;
+        return Ok(());
     }
     if xs.len() == 0 {
-        return;
+        return Ok(());
     }
     let (mn, mx) = bounds(xs);
     let ixb = width_for((xs.len() - 1) as u64) as u32;
@@ -229,7 +231,8 @@ pub fn grade(xs: &[i64], out: &mut [usize])
     while done < bits {
         // A word holds this many bits of a key beside its row; a wider key takes a sort for each part, the lowest first.
         let part = (bits - done).min(64 - ixb);
-        step(xs, out, mn, done, part, ixb);
+        step(xs, out, mn, done, part, ixb)?;
         done += part;
     }
+    Ok(())
 }
