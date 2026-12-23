@@ -14,13 +14,13 @@ use crate::DEFAULT_LG;
 ghost { from Prim.Native.Nat use max, min };
 ghost { from native.List use drop, length };
 
-/// The kinds a column's blocks come from: a dense payload, FoR (`Coc`), or the positions. Element `i` of `Pos` is `i`, computed
-/// from the loop index and stored nowhere.
+/// The kinds a column's blocks come from: a dense payload, FoR (`Coc`), or a line of positions. Element `i` of `Pos` is `from + i`,
+/// or `from - i` where it goes `down`, as a word: computed from the loop index and stored nowhere.
 #[derive(Clone, Copy)]
 pub enum Src<'a, T> {
     Dense(&'a [T]),
     For(Coc<'a>),
-    Pos,
+    Pos { from: i64, down: bool },
 }
 
 /// The block grid of a column of `n` elements, `1 << lg` a block: what a source reads by and a `Sink` writes by.
@@ -80,6 +80,17 @@ pub struct Blocks<'a, T> {
     ghost fits: { specs.Gridded src g },
 }
 
+/// The least and the greatest of the `nb` elements of a line from element `lo` on; `None` where one of them is no word.
+fn ends(from: i64, down: bool, lo: usize, nb: usize) -> Option<(u64, u64)>
+    requires { (0 < nb) × (lo + nb < 18446744073709551616) }
+    ensures some { (l h : ℕ) → result ≡ Some (l, h) → specs.LineEnds from down lo (lo + nb - 1) l h }
+    ensures none { result ≡ None → specs.Wordless from down lo (lo + nb - 1) }
+{
+    let (from, near, far) = (from as i128, lo as i128, (lo + nb - 1) as i128);
+    let (low, high) = if down { (from - far, from - near) } else { (from + near, from + far) };
+    if low < 0 || high > u64::MAX as i128 { None } else { Some((low as u64, high as u64)) }
+}
+
 impl<'a, T: Elt> From<Coc<'a>> for Blocks<'a, T> {
     ghost from_gives = { λ c s. (s.src ≡ types.For c) × (s.g.n ≡ c.meta.n) };
 
@@ -113,7 +124,7 @@ impl<'a, T: Elt> Blocks<'a, T> {
     pub fn pos(n: usize) -> Self
         ensures { specs.vals T-Elt.elt result ≡ specs.span T-Elt.elt 0 n }
     {
-        Blocks::new(Src::Pos, n)
+        Blocks::new(Src::Pos { from: 0, down: false }, n)
     }
 
     /// Block `b`'s first `cnt` elements into `out`.
@@ -126,9 +137,17 @@ impl<'a, T: Elt> Blocks<'a, T> {
         let lo = b << self.g.lg;
         match self.src {
             Src::For(c) => c.decode_blk(b, cnt, out),
-            Src::Pos => {
-                for k in 0..cnt {
-                    out[k] = T::wrap((lo + k) as u64);
+            Src::Pos { from, down } => {
+                if down {
+                    let first = from.cast_unsigned().wrapping_sub(lo as u64);
+                    for k in 0..cnt {
+                        out[k] = T::wrap(first.wrapping_sub(k as u64));
+                    }
+                } else {
+                    let first = from.cast_unsigned().wrapping_add(lo as u64);
+                    for k in 0..cnt {
+                        out[k] = T::wrap(first.wrapping_add(k as u64));
+                    }
                 }
             }
             Src::Dense(d) => out[..cnt].copy_from_slice(&d[lo..lo + cnt]),
@@ -161,7 +180,7 @@ impl<'a, T: Elt> Blocks<'a, T> {
     pub fn bounds(&self, k: usize) -> Option<(u64, u64)>
         requires block { k < specs.ceil self.now.g.n self.now.g.lg }
         ensures bounds { (lo hi : ℕ) → result ≡ Some (lo, hi) → specs.Bounds self.now.src self.now.g k lo hi }
-        ensures none { result ≡ None → specs.Unbounded self.now.src k }
+        ensures none { result ≡ None → specs.Unbounded self.now.src self.now.g k }
     {
         let (lo, nb) = self.g.span(k);
         match self.src {
@@ -171,7 +190,7 @@ impl<'a, T: Elt> Blocks<'a, T> {
                 }
                 None
             }
-            Src::Pos => Some((lo as u64, (lo + nb).saturating_sub(1) as u64)),
+            Src::Pos { from, down } => ends(from, down, lo, nb),
             Src::Dense(_) => None,
         }
     }
@@ -181,7 +200,7 @@ impl<'a, T: Elt> Blocks<'a, T> {
     pub fn reach(&self, k: usize) -> Option<(u64, u64)>
         requires block { k < specs.ceil self.now.g.n self.now.g.lg }
         ensures reach { (lo hi : ℕ) → result ≡ Some (lo, hi) → specs.Reach self.now.src self.now.g k lo hi }
-        ensures none { result ≡ None → specs.Unreached self.now.src k }
+        ensures none { result ≡ None → specs.Unreached self.now.src self.now.g k }
         ensures within {
             (lo hi : ℕ) → result ≡ Some (lo, hi) → (i : ℕ) → i < self.now.g.n → i / 2 ^ self.now.g.lg ≡ k
               → (lo ≤ specs.wordIn self.now.src i) × (specs.wordIn self.now.src i ≤ hi)
@@ -200,7 +219,7 @@ impl<'a, T: Elt> Blocks<'a, T> {
                 }
                 Some((base as u64, hi as u64))
             }
-            Src::Pos => Some((lo as u64, (lo + nb - 1) as u64)),
+            Src::Pos { from, down } => ends(from, down, lo, nb),
             Src::Dense(_) => None,
         }
     }
@@ -210,7 +229,7 @@ impl<'a, T: Elt> Blocks<'a, T> {
     /// is 64.
     pub fn word_span(&self) -> Option<(u64, u32)>
         ensures spans { (lo bits : ℕ) → result ≡ Some (lo, bits) → specs.Spans self.now.src self.now.g.n lo bits }
-        ensures none { result ≡ None → specs.Unspanned self.now.src }
+        ensures none { result ≡ None → specs.Unspanned self.now.src self.now.g.n }
         ensures near {
             (lo bits : ℕ) → result ≡ Some (lo, bits) → (i : ℕ) → i < self.now.g.n
               → (specs.wordIn self.now.src i + 2 ^ 64 - lo) % 2 ^ 64 < 2 ^ bits
@@ -218,7 +237,14 @@ impl<'a, T: Elt> Blocks<'a, T> {
     {
         let (lo, hi) = match self.src {
             Src::Dense(_) => return None,
-            Src::Pos => (0, self.g.n.saturating_sub(1) as i128),
+            Src::Pos { from, down } => {
+                let (from, far) = (from as i128, self.g.n.saturating_sub(1) as i128);
+                let lo = if down { from - far } else { from };
+                if lo < i64::MIN as i128 {
+                    return None;
+                }
+                (lo, lo + far)
+            }
             Src::For(c) => {
                 let (m, mut lo, mut hi) = (c.meta, i128::MAX, i128::MIN);
                 for b in 0..m.nblk {
