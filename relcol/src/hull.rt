@@ -16,7 +16,6 @@ ghost { from Rattle.rel.specs.Values use Val };
 ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
 ghost { from native.List use length };
 ghost { from std.Bool use Bool, cond };
-ghost { from std.List use List };
 ghost { from std.Option use Option, some };
 
 #[derive(Drop)]
@@ -221,14 +220,13 @@ fn told(t: &Tm, xs: Told, known: &Known) -> Option<Told>
 }
 
 /// What `edge` answers from a whole table.
-fn held(c: Col) -> Option<(Col, Option<Told>, Option<Col>)>
+fn held(c: Col) -> Option<(Col, Option<Told>, Col, usize)>
     requires { specs.Fine c }
-    ensures fine { (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → specs.Fine e.0 }
-    ensures sound { (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
-    ensures whole { (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → (c : specs.Col) → e.2 ≡ some c → specs.Fine (specs.pair e.0 c) }
+    ensures fine { (e : specs.Col × Option specs.Told × specs.Col × ℕ) → result ≡ Some e → specs.Fine (specs.pair e.0 e.2) }
+    ensures sound { (e : specs.Col × Option specs.Told × specs.Col × ℕ) → result ≡ Some e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
     ensures value {
-        (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → (o : Option (List Val)) → specs.Tables o c
-          → specs.Edges o e.0 e.1 e.2
+        (e : specs.Col × Option specs.Told × specs.Col × ℕ) → result ≡ Some e → (t : raw.Tm) → specs.Tables (raw.table t) c
+          → specs.Edges (raw.table t) e.0 e.1 × specs.Behind t e.3 e.0 e.2
     }
 {
     if let Col::Pair(a, b) = c {
@@ -236,37 +234,53 @@ fn held(c: Col) -> Option<(Col, Option<Told>, Option<Col>)>
             Some(h) => Some(Told::In(h)),
             None => None,
         };
-        return Some((*a, h, Some(*b)));
+        return Some((*a, h, *b, 0));
     }
     None
 }
 
-/// The left ends of the relation's table, what the right ones lie within, and the right ones where they had to be made.
-pub fn edge(t: &Tm, known: &Known) -> Option<(Col, Option<Told>, Option<Col>)>
+/// The relation's table, from the table `a`, `b` of the relation `k` compositions before it.
+fn made(t: &Tm, a: Col, b: Col, k: usize, known: &Known) -> Option<Col>
+    requires { specs.Fine (specs.pair a b) × specs.AllFine known.now.made }
+    ensures fine { (c : specs.Col) → result ≡ Some c → specs.Fine c }
+    ensures value { (c : specs.Col) → result ≡ Some c → specs.Converted known.now.made → specs.Behind t.now k a b → specs.Tables (raw.table t.now) c }
+    total_if { 2 < this-call.lock_limit }
+{
+    if k == 0 {
+        return Some(Col::Pair(Box::new(a), Box::new(b)));
+    }
+    if let Tm::Comp(r, s) = t {
+        if let Col::Pair(a, b) = made(r, a, b, k - 1, known)? {
+            let (ends, ys) = batch(s, &b, known)?;
+            return Some(onward(&a, &ends, ys, known.threads));
+        }
+    }
+    None
+}
+
+/// The left ends of the relation's table and what the right ones lie within, then the right ends of the relation so many compositions
+/// before it: the later ones are made only where they are read, and what was evaluated for a hull is never evaluated again.
+pub fn edge(t: &Tm, known: &Known) -> Option<(Col, Option<Told>, Col, usize)>
     requires { specs.AllFine known.now.made }
-    ensures fine { (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → specs.Fine e.0 }
-    ensures sound { (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
-    ensures whole { (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → (c : specs.Col) → e.2 ≡ some c → specs.Fine (specs.pair e.0 c) }
+    ensures fine { (e : specs.Col × Option specs.Told × specs.Col × ℕ) → result ≡ Some e → specs.Fine (specs.pair e.0 e.2) }
+    ensures sound { (e : specs.Col × Option specs.Told × specs.Col × ℕ) → result ≡ Some e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
     ensures value {
-        (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → specs.Converted known.now.made
-          → specs.Edges (raw.table t.now) e.0 e.1 e.2
+        (e : specs.Col × Option specs.Told × specs.Col × ℕ) → result ≡ Some e → specs.Converted known.now.made
+          → specs.Edges (raw.table t.now) e.0 e.1 × specs.Behind t.now e.3 e.0 e.2
     }
     total_if { 2 < this-call.lock_limit }
 {
     if let Tm::Comp(r, s) = t {
         // A table that is made already is read. Right ends that a later part has to read are made at once, not left out and made again.
         if find(known, t).is_none() && cased(s, known).is_some() {
-            let (a, h, b) = edge(r, known)?;
+            let (a, h, b, k) = edge(r, known)?;
+            let k = k.checked_add(1)?;
             if let Some(h) = h {
                 if let Some(g) = images(s, h, known) {
-                    return Some((a, Some(g), None));
+                    return Some((a, Some(g), b, k));
                 }
             }
-            // No hull of these images: they are made from the right ends that are here, as `r` may have cost a sort.
-            if let Some(b) = b {
-                let (ends, ys) = batch(s, &b, known)?;
-                return held(onward(&a, &ends, ys, known.threads));
-            }
+            return held(made(t, a, b, k, known)?);
         }
     }
     held(table(t, known)?)
