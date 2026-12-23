@@ -1,6 +1,11 @@
 //! The groups of a sorted key column.
 use crate::enc::Producer;
-use crate::asc::Key;
+use crate::asc;
+use crate::asc::{Col, Key};
+use crate::blocks::Blocks;
+use crate::sink::Sink;
+use crate::sink::Enc;
+use crate::pod::NoRoom;
 use crate::sink::SinkErr;
 use std::thread;
 ghost { from native.List use get_or };
@@ -451,6 +456,7 @@ fn counts(bits: &[u64], n: usize) -> Vec<usize>
 
 /// The group column off the run starts' `bits` and the starts before each block `at`. A block with no start past its
 /// first row is one group, written from `at` alone.
+#[derive(Clone, Copy)]
 pub struct Groups<'a> {
     pub bits: &'a [u64],
     pub at: &'a [usize],
@@ -491,5 +497,156 @@ impl<'a> Producer<i64> for Groups<'a> {
     fn konst(&self, b: usize) -> Option<i64> {
         let first = self.bit(b * self.blk);
         if self.at[b + 1] - self.at[b] == first { Some((self.at[b] + first) as i64 - 1) } else { None }
+    }
+}
+
+/// The answer's positions `lo ..`: each group's first row, off the starts' bits and the starts before each block `at`.
+#[derive(Clone, Copy)]
+pub struct Firsts<'a> {
+    pub bits: &'a [u64],
+    pub at: &'a [usize],
+    pub n: usize,
+    ghost small: { n < 2 ^ 62 },
+    ghost words: { length bits.now ≡ (n + 63) / 64 },
+    ghost blocks: { length at.now ≡ (n + 1023) / 1024 + 1 },
+    ghost counted: { (b : ℕ) → b < length at.now → get_or at.now b 0 ≡ specs.startsBefore bits.now (min (b * 1024) n) },
+}
+
+impl<'a> Producer<i64> for Firsts<'a> {
+    ghost rows = { λ s. specs.firstRows s.bits.now s.n };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        // the crate's `partition_point(|a| a <= lo)`: the position lies in the row block before it
+        let (mut l, mut h) = (0, self.at.len());
+        while l < h {
+            let m = l + (h - l) / 2;
+            if self.at[m] <= lo {
+                l = m + 1;
+            } else {
+                h = m;
+            }
+        }
+        let first = l - 1;
+        let mut skip = lo - self.at[first];
+        let mut i = 0;
+        let mut j = first * 16;
+        while i < nb {
+            let mut w = self.bits[j];
+            while w != 0 && i < nb {
+                if skip == 0 {
+                    buf[i] = (j * 64 + w.trailing_zeros() as usize) as i64;
+                    i += 1;
+                } else {
+                    skip -= 1;
+                }
+                w &= w - 1;
+            }
+            j += 1;
+        }
+        Some(&buf[..nb])
+    }
+}
+
+/// The working keys of every `cells` and `Nul` column, built once; an atom's codes and `pos` are read off the column.
+fn worked(threads: u32, ks: &[Col], n: usize) -> Result<Vec<Vec<Vec<u64>>>, NoRoom>
+    requires fit { specs.cols-fit ks.now n }
+    requires small { n < 2 ^ 62 }
+    ensures made { (cc : _) → result ≡ Ok cc → specs.Worked ks.now cc n }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut cc = Vec::new();
+    for c in 0..ks.len() {
+        match &ks[c] {
+            Col::Atom(_) | Col::Pos => cc.push(Vec::new()),
+            k => cc.push(asc::work(threads, k, n)?),
+        }
+    }
+    Ok(cc)
+}
+
+/// Every code column, in `ascCol`'s order.
+fn sources<'a>(ks: &'a [Col<'a>], cc: &'a [Vec<Vec<u64>>], n: usize) -> Vec<Src<'a>>
+    requires fit { specs.cols-fit ks.now n }
+    requires made { specs.Worked ks.now cc.now n }
+    ensures fits { specs.src-fits result n }
+    ensures orders { (i j : ℕ) → i < n → j < n → specs.src-cmp result i j ≡ specs.cols-cmp ks.now i j }
+{
+    let mut src = Vec::new();
+    for c in 0..ks.len() {
+        match &ks[c] {
+            Col::Atom(k) => src.push(Src::Code(*k)),
+            Col::Pos => src.push(Src::Til),
+            _ => {
+                let vs = &cc[c];
+                for v in 0..vs.len() {
+                    src.push(Src::Words(&vs[v]));
+                }
+            }
+        }
+    }
+    src
+}
+
+/// Each row's group and each group's first row, over key columns that are in order: the count of groups and both columns.
+pub fn blocks(threads: u32, ks: &[Col], n: usize, pos: bool) -> Result<(usize, Enc, Enc), SeenErr>
+    requires fit { specs.cols-fit ks.now n }
+    requires small { n < 2 ^ 62 }
+    ensures groups {
+        (k : ℕ) (g : types.sink-Enc) (fo : types.sink-Enc) → result ≡ Ok (k, g, fo) → pos ≡ false
+          → (bits : List ℕ) × specs.GroupsMarked (specs.cols-cmp ks.now) 0 n bits × (k ≡ specs.startsBefore bits n)
+              × (specs.raw (specs.ofEnc g) ≡ specs.words (λ (z : ℤ). z) (specs.groupRows bits n))
+              × (specs.raw (specs.ofEnc fo) ≡ specs.words (λ (z : ℤ). z) (specs.firstRows bits n))
+    }
+    ensures distinct {
+        (k : ℕ) (g : types.sink-Enc) (fo : types.sink-Enc) → result ≡ Ok (k, g, fo) → pos ≡ true
+          → specs.RowsInOrder (specs.cols-cmp ks.now) 0 n × (k ≡ n)
+              × (specs.raw (specs.ofEnc g) ≡ specs.positions n)
+              × (specs.raw (specs.ofEnc fo) ≡ specs.positions n)
+    }
+    ensures unsorted {
+        (r : ℕ) → result ≡ Err (types.Unsorted r) → specs.FirstInversion (specs.cols-cmp ks.now) 0 n r
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut bits = vec![0u64; n.div_ceil(64)];
+    let cc = match worked(threads, ks, n) {
+        Ok(cc) => cc,
+        Err(e) => return Err(SeenErr::Write(SinkErr::Room(e))),
+    };
+    let src = sources(ks, &cc, n);
+    // the blocks in slices over threads; the first unsorted pair is the earliest slice's
+    if n > 0 {
+        if let Some(r) = split(&src, n, 0, n.div_ceil(1024), &mut bits, threads) {
+            return Err(SeenErr::Unsorted(r));
+        }
+    }
+    if pos {
+        let src: Blocks<i64> = Blocks::pos(n);
+        let til = match Sink::new(n) {
+            Ok(s) => s.answer(&src),
+            Err(e) => Err(e),
+        };
+        let again = match Sink::new(n) {
+            Ok(s) => s.answer(&src),
+            Err(e) => Err(e),
+        };
+        return match (til, again) {
+            (Ok(g), Ok(fo)) => Ok((n, g, fo)),
+            (Err(e), _) | (_, Err(e)) => Err(SeenErr::Write(e)),
+        };
+    }
+    let at = counts(&bits, n);
+    let k = at[n.div_ceil(1024)];
+    let go = match Sink::new(n) {
+        Ok(s) => s.answer(&Groups { bits: &bits, at: &at, blk: 1024, n }),
+        Err(e) => Err(e),
+    };
+    let fo = match Sink::new(k) {
+        Ok(s) => s.answer(&Firsts { bits: &bits, at: &at, n }),
+        Err(e) => Err(e),
+    };
+    match (go, fo) {
+        (Ok(g), Ok(fo)) => Ok((k, g, fo)),
+        (Err(e), _) | (_, Err(e)) => Err(SeenErr::Write(e)),
     }
 }
