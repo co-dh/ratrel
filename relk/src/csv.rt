@@ -6,6 +6,7 @@ use crate::own::{draft, settle, Fail};
 use core::str::print_float::{f32_digits, f64_digits};
 use std::fs::File;
 use std::io::Write;
+use std::thread;
 
 ghost { from native.Bool use eqb };
 ghost { from native.List use length, get_elem?, drop, take };
@@ -535,6 +536,60 @@ fn fill_words(b: &[u8], lx: &Lexed, c: usize, col: &Col, lo: usize, out: &mut [u
         i += 1;
     }
     Ok(bad)
+}
+
+/// `fill_words` on `parts` threads, cut at a block's start: each range finds its own first failing row, and the answer is
+/// the least of them.
+fn fill_split(parts: u32, b: &[u8], lx: &Lexed, c: usize, col: &Col, lo: usize, out: &mut [u64]) -> Result<usize, Vec<u8>>
+    requires {
+        (lx.now.lg < 64) × (lx.now.sep ≢ 34) × ((j : ℕ) → j < lx.now.n → j / 2 ^ lx.now.lg < length lx.now.starts)
+            × (lo + length out.old ≤ lx.now.n)
+    }
+    ensures filled {
+        (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts → lo % 2 ^ lx.now.lg ≡ 0
+            → (result ≡ Ok (csv.firstBad (2 ^ 64 - 1)
+                    (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).1) lo
+                    (take (length out.old) (drop lo d))))
+                × (out.new ≡ map (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).0)
+                    (take (length out.old) (drop lo d)))
+    }
+    total_if { parts + 2 < this-call.lock_limit }
+{
+    let k = 1usize << lx.lg;
+    let half = out.len() / 2 / k * k;
+    if parts < 2 || half == 0 {
+        return fill_words(b, lx, c, col, lo, out);
+    }
+    let (l, r) = out.split_at_mut(half);
+    let (x, y) = thread::join(
+        move ||
+            requires {
+                (parts / 2 < parts) × (lx.now.lg < 64) × (lx.now.sep ≢ 34) × ((j : ℕ) → j < lx.now.n → j / 2 ^ lx.now.lg < length lx.now.starts)
+                    × (lo + length l.old ≤ lx.now.n)
+            }
+            ensures filled {
+                (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts
+                    → (lo) % 2 ^ lx.now.lg ≡ 0
+                    → (result ≡ Ok (csv.firstBad (2 ^ 64 - 1) (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).1) (lo) (take (length l.old) (drop (lo) d))))
+                        × (l.new ≡ map (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).0) (take (length l.old) (drop (lo) d)))
+            }
+            total_if { parts / 2 + 2 < this-call.lock_limit }
+        { fill_split(parts / 2, b, lx, c, col, lo, l) },
+        move ||
+            requires {
+                (parts - parts / 2 < parts) × (lx.now.lg < 64) × (lx.now.sep ≢ 34) × ((j : ℕ) → j < lx.now.n → j / 2 ^ lx.now.lg < length lx.now.starts)
+                    × (lo + half + length r.old ≤ lx.now.n)
+            }
+            ensures filled {
+                (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts
+                    → (lo + half) % 2 ^ lx.now.lg ≡ 0
+                    → (result ≡ Ok (csv.firstBad (2 ^ 64 - 1) (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).1) (lo + half) (take (length r.old) (drop (lo + half) d))))
+                        × (r.new ≡ map (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).0) (take (length r.old) (drop (lo + half) d)))
+            }
+            total_if { parts - parts / 2 + 2 < this-call.lock_limit }
+        { fill_split(parts - parts / 2, b, lx, c, col, lo + half, r) },
+    );
+    Ok(x?.min(y?))
 }
 
 fn hexv(c: u8) -> Option<u64>
