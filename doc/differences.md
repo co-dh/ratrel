@@ -18,23 +18,22 @@ gets both from choice; we use none.
 
 ## Weaker, with that reason
 
-| name                 | rel                                                                             | ours adds                                          |
-|----------------------|---------------------------------------------------------------------------------|----------------------------------------------------|
-| Aop.starLeOfPreorder | 𝟙 ≤ X, X ≫ X ≤ X, R ≤ X → star R ≤ X                                            | Decided X                                          |
-| Aop.starSimulation   | B ≫ A' ≤ C ≫ B → B ≫ star A' ≤ star C ≫ B                                       | Decided (star C ≫ B)                               |
-| Aop.estMap           | S ° ≫ S ≤ 𝟙 → Λ S ≫ est Q = S                                                   | Decided (dom S)                                    |
-| Aop.filterStep       | the two laws of Q → the step's equation                                         | Decided (dom (π₂ ≫ p))                             |
-| Aop.takewhileStep    | the two laws of Q → the step's equation                                         | Decided (dom (π₁ ≫ p))                             |
-| Aop.mssStep          | e ° ≫ e ≤ 𝟙 → Λ [e, S] ≫ est Q = [e, Λ S ≫ est Q]                               | Decided (dom e)                                    |
-| Aop.paraLaws         | the greedy laws of ok, Q, R → the program ≤ Λ (fold (spec ok)) ≫ est R          | Decided (dom ok)                                   |
-| Aop.entabLaws        | the laws of T, α, detab, R → P ≫ mu … ≤ Λ (detab °) ≫ est R                     | Decided C (rel's P), Decided (Λ (detab °) ≫ est R) |
-| Aop.Tardy.tardyLaws  | the laws of cost, penalty, bmax → mu … ≤ Λ (bagify °) ≫ est R                   | Decided (Λ (bagify °) ≫ est (R cost ge))           |
-| Aop.texLaws          | the laws of T, H, R, P → U ≫ interval ≫ mu … ≤ Λ (intern °) ≫ est R             | Decided C (rel's P), Decided (Λ H ≫ est R)         |
-| Aop.cMax             | the laws of B, r → E.U ≫ c B r ≫ … ≫ max ≫ N.U = E.U ≫ best B r ≫ cost r        | Decided B, Decided r                               |
-| Aop.partySet         | the laws of B → E.U ≫ party B ≫ setify = E.U ≫ Λ (under B) ≫ elems ≫ subseq ≫ … | Decided B                                          |
-| Aop.gfoldBest        | the laws of B, r → E.U ≫ gfold B r ≫ Λ choose ≫ est (R r)° ≤ E.U ≫ best B r     | Decided B, Decided r                               |
-| Aop.guestsBest       | the laws of B, r → E.U ≫ Λ (guests B r) ≤ E.U ≫ best B r ≫ setify               | Decided B, Decided r                               |
-| MonoStack.nxtSpec    | s simple, R antisymmetric and total → s ° ≫ firstAbove R s ≫ s = nxt R s        | Decided R, Decided s                               |
+| name                | rel                                                                             | ours adds                                          |
+|---------------------|---------------------------------------------------------------------------------|----------------------------------------------------|
+| Aop.starSimulation  | B ≫ A' ≤ C ≫ B → B ≫ star A' ≤ star C ≫ B                                       | Decided (star C ≫ B)                               |
+| Aop.estMap          | S ° ≫ S ≤ 𝟙 → Λ S ≫ est Q = S                                                   | Decided (dom S)                                    |
+| Aop.filterStep      | the two laws of Q → the step's equation                                         | Decided (dom (π₂ ≫ p))                             |
+| Aop.takewhileStep   | the two laws of Q → the step's equation                                         | Decided (dom (π₁ ≫ p))                             |
+| Aop.mssStep         | e ° ≫ e ≤ 𝟙 → Λ [e, S] ≫ est Q = [e, Λ S ≫ est Q]                               | Decided (dom e)                                    |
+| Aop.paraLaws        | the greedy laws of ok, Q, R → the program ≤ Λ (fold (spec ok)) ≫ est R          | Decided (dom ok)                                   |
+| Aop.entabLaws       | the laws of T, α, detab, R → P ≫ mu … ≤ Λ (detab °) ≫ est R                     | Decided C (rel's P), Decided (Λ (detab °) ≫ est R) |
+| Aop.Tardy.tardyLaws | the laws of cost, penalty, bmax → mu … ≤ Λ (bagify °) ≫ est R                   | Decided (Λ (bagify °) ≫ est (R cost ge))           |
+| Aop.texLaws         | the laws of T, H, R, P → U ≫ interval ≫ mu … ≤ Λ (intern °) ≫ est R             | Decided C (rel's P), Decided (Λ H ≫ est R)         |
+| Aop.cMax            | the laws of B, r → E.U ≫ c B r ≫ … ≫ max ≫ N.U = E.U ≫ best B r ≫ cost r        | Decided B, Decided r                               |
+| Aop.partySet        | the laws of B → E.U ≫ party B ≫ setify = E.U ≫ Λ (under B) ≫ elems ≫ subseq ≫ … | Decided B                                          |
+| Aop.gfoldBest       | the laws of B, r → E.U ≫ gfold B r ≫ Λ choose ≫ est (R r)° ≤ E.U ≫ best B r     | Decided B, Decided r                               |
+| Aop.guestsBest      | the laws of B, r → E.U ≫ Λ (guests B r) ≤ E.U ≫ best B r ≫ setify               | Decided B, Decided r                               |
+| MonoStack.nxtSpec   | s simple, R antisymmetric and total → s ° ≫ firstAbove R s ≫ s = nxt R s        | Decided R, Decided s                               |
 
 ## Weaker in one hypothesis, stronger in another
 
@@ -69,7 +68,7 @@ named answer was read against rel's statement. Reasons with one cause were judge
 | Prog.lamDomBound (Domino, CylinderList)                                    | the answer was lamFlatEntire, the converse direction                    | fixed: listedOf gives the list                                  |
 | DivisionAllegory.powerRel_*, Prog.powerRelator, Lang.pDen_* (CylinderList) | "no law takes P as a relator": powerMembership and lamLax are such laws | fixed: they are stated with mapP, at elements                   |
 | Allegory.pair_prod_recip_le (3 programs)                                   | the answer was rpair_rprodMap, another law                              | fixed: a step of rel's proof of it                              |
-| RemoveDup.topsIff, topsSnocIff, HIff, Prog.cutLam                          | the answer was popIff, where the run is the longest; rel's is any run   | fixed; topsIff is answered by cutIff at aboveR                  |
+| RemoveDup.topsIff, Prog.cutLam                                             | the answer was popIff, where the run is the longest; rel's is any run   | fixed; topsIff is answered by cutIff at aboveR                  |
 | Lang.ordRelDen (all programs with an order)                                | the answer Lang.Hom.below is an import's local name                     | fixed: Core.Rel.◌<◌                                             |
 | Core.Membership, thm63_unique and 4 more (Aop-A1-A6)                       | "only a comment names it": listPlus, listParam, foldUP use it           | fixed: uniqueness by induction, Lambek.initial and foldL_iff    |
 | X.U of Knapsack, PartyCalc, Detab, and Aop.old (Aop-A1-A6)                 | "none needed", but they are translated                                  | fixed: X-U, A7_5_Van.old                                        |
