@@ -64,7 +64,8 @@ jq -r --arg src "$sources" '
           elif $t.column == 1 then "" else . end;
         select(. == "use" and $all[$i].kind != "keyword" and $all[$i + 1].text != "as") | "\($module)\t\($all[$i].text)")' \
     "$work"/tokens/* > "$work/given.tsv"
-jq -r '.declared | to_entries[] | (.key | sub("^[^.]*\\."; "")) as $m | .value[] | "\($m)\t\(.)"' "$work/report.json" > "$work/declared.tsv"
+# A name of a module inside a file, `Laws.junc_comp`, belongs to that module.
+jq -r '.declared | to_entries[] | (.key | sub("^[^.]*\\."; "")) as $m | .value[] | "\($m).\(.)" | sub("[.](?<name>[^.]+)$"; "\t\(.name)")' "$work/report.json" > "$work/declared.tsv"
 
 ANSWERS=$answers duckdb -no-agent -bail -noheader -list "$work/port.duckdb" << SQL > "$work/table" || { cat "$work/table" >&2; exit 1; }
 create table top as select unnest(string_split(getenv('REL'), ' ')) as top;
