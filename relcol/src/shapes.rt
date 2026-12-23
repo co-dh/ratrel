@@ -1,0 +1,254 @@
+//! An operator on a column whose rows have several shapes: the rows of each shape are answered by themselves, and the answers are put
+//! together. Rows of a shape that the operator has no rule for have no images. So an operator needs a case for its own shape alone.
+use crate::col::{append, chained, gather, room, size, words, Col};
+use crate::evaluate::node;
+use crate::failed::Failed;
+use crate::leaves::Known;
+use crate::lists::{by_number, dealt};
+use crate::runs::Runs;
+use crate::tab::Tm;
+use core::marker::Model;
+use rel::Op;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use false, true };
+ghost { from std.List use List, [] };
+ghost { from std.Option use some };
+
+/// The shapes that an operator reads.
+#[derive(Drop)]
+#[total]
+pub enum Domain {
+    Any,
+    Int,
+    List,
+    /// A list with a member of this shape.
+    Holding(Box<Domain>),
+    Pair(Box<Domain>, Box<Domain>),
+}
+
+impl Model for Domain {
+    ghost Value = { specs.Domain };
+    ghost Any = { specs.of-any };
+    ghost Int = { specs.of-int };
+    ghost List = { specs.of-list };
+    ghost Holding = { specs.of-holding };
+    ghost Pair = { specs.of-pair };
+}
+
+fn pair(a: Domain, b: Domain) -> Domain
+    ensures { result ≡ specs.of-pair a b }
+{
+    Domain::Pair(Box::new(a), Box::new(b))
+}
+
+/// Where a value of another shape has no images.
+fn domain(t: &Tm) -> Domain
+    ensures { result ≡ specs.domain-of t.now }
+{
+    match t {
+        Tm::Outl | Tm::Outr | Tm::Cons => pair(Domain::Any, Domain::Any),
+        Tm::Plus | Tm::Minus | Tm::Lt | Tm::Geq => pair(Domain::Int, Domain::Int),
+        Tm::Mem | Tm::At(_) | Tm::Last | Tm::Est(_) | Tm::Nu(_) | Tm::Foldl(_, _) | Tm::Foldr(_, _) => Domain::List,
+        Tm::SplitAt => pair(Domain::List, Domain::Int),
+        Tm::App => pair(Domain::Holding(Box::new(pair(Domain::Any, Domain::Any))), Domain::Any),
+        Tm::Loop(_) => pair(Domain::Any, Domain::List),
+        Tm::Loopr(_) => pair(Domain::List, Domain::Any),
+        Tm::Op(o) => match o {
+            Op::Unl | Op::Unr => pair(Domain::Int, Domain::Any),
+            Op::Splits => Domain::List,
+            Op::Verb(_) | Op::Real(..) | Op::Power(_) => pair(Domain::Int, Domain::Int),
+            Op::Mix | Op::Unary(..) | Op::Cast(..) => Domain::Int,
+            Op::Ymd => Domain::Holding(Box::new(Domain::Int)),
+            Op::Inl | Op::Inr | Op::To(_) => Domain::Any,
+        },
+        _ => Domain::Any,
+    }
+}
+
+/// Whether no row has the shape.
+fn misses(d: &Domain, c: &Col) -> bool
+    ensures { result ≡ specs.misses d.now c.now }
+{
+    if matches!(d, Domain::Any) {
+        return false;
+    }
+    match c {
+        Col::One(_) => true,
+        Col::Long(_) => !matches!(d, Domain::Int),
+        Col::Pair(a, b) => match d {
+            Domain::Pair(d, e) => misses(d, a) || misses(e, b),
+            _ => true,
+        },
+        Col::List(_, m) => match d {
+            Domain::List => false,
+            Domain::Holding(d) => misses(d, m),
+            _ => true,
+        },
+        Col::Mixed(_, _, a, b) => misses(d, a) && misses(d, b),
+    }
+}
+
+/// Whether the operator would meet rows of two shapes in one column. Lists by number are one shape.
+fn uneven(d: &Domain, c: &Col) -> bool
+    requires { specs.Fine c.now }
+{
+    match (d, c) {
+        (Domain::Any, _) => false,
+        (_, Col::Mixed(_, _, _, _)) => by_number(c).is_none(),
+        (Domain::Pair(d, e), Col::Pair(a, b)) => uneven(d, a) || uneven(e, b),
+        _ => false,
+    }
+}
+
+/// A number for each pair of numbers, the same for the same pair. The pairs are few, one for each shape.
+fn numbered(a: &[usize], b: &[usize]) -> Vec<usize>
+    requires { length b.now ≡ length a.now }
+    ensures len { length result ≡ length a.now }
+    ensures low { specs.Low-numbered result }
+{
+    let mut seen: Vec<(usize, usize)> = Vec::new();
+    let mut out = Vec::with_capacity(a.len());
+    let mut i = 0;
+    while i < a.len() {
+        let mut k = 0;
+        while k < seen.len() && !(seen[k].0 == a[i] && seen[k].1 == b[i]) {
+            k += 1;
+        }
+        if k == seen.len() {
+            seen.push((a[i], b[i]));
+        }
+        out.push(k);
+        i += 1;
+    }
+    out
+}
+
+/// The number of each row's shape, as far as the operator reads it.
+fn shape(d: &Domain, c: &Col) -> Vec<usize>
+    requires { specs.Fine c.now }
+    ensures len { length result ≡ specs.size c.now }
+    ensures low { specs.Low-numbered result }
+{
+    if let Col::Mixed(side, ix, a, b) = c {
+        let (u, v) = (shape(d, a), shape(d, b));
+        let (mut sides, mut own) = (Vec::with_capacity(side.len()), Vec::with_capacity(side.len()));
+        let mut i = 0;
+        while i < side.len() {
+            sides.push(side[i] as usize);
+            own.push(if side[i] { v[ix[i]] } else { u[ix[i]] });
+            i += 1;
+        }
+        return numbered(&sides, &own);
+    }
+    if let (Domain::Pair(d, e), Col::Pair(a, b)) = (d, c) {
+        return numbered(&shape(d, a), &shape(e, b));
+    }
+    vec![0; size(c)]
+}
+
+/// A number above them all.
+fn above(own: &[usize]) -> usize
+    requires { specs.Low-numbered own.now }
+    ensures { (i : ℕ) → i < length own.now → get_or own.now i 0 < result }
+{
+    let mut most = 0;
+    let mut i = 0;
+    while i < own.len() {
+        if own[i] >= most {
+            most = own[i] + 1;
+        }
+        i += 1;
+    }
+    most
+}
+
+/// The rows with this number, whose places after the `many` before them go to `ix`.
+fn chosen(own: &[usize], j: usize, many: usize, ix: &mut [usize]) -> Vec<usize>
+    requires { (length ix.old ≡ length own.now) × (many + length own.now < 18446744073709551616) }
+    ensures { specs.Picked-out own.now j many ix.old ix.new result (length own.now) }
+{
+    let mut rows = Vec::new();
+    let mut i = 0;
+    while i < own.len() {
+        if own[i] == j {
+            ix[i] = many + rows.len();
+            rows.push(i);
+        }
+        i += 1;
+    }
+    rows
+}
+
+/// The images of rows that the operator meets as one shape.
+fn alone(t: &Tm, xs: &Col, known: &Known) -> Result<(Runs, Col), Failed>
+    requires fine { specs.Fine xs.now }
+    requires tables { specs.AllFine known.now.made }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Converted known.now.made
+          → specs.Answers (raw.run t.now) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if size(xs) >= 4611686018427387904 {
+        return Err(Failed::Memory);
+    }
+    if misses(&domain(t), xs) {
+        return Ok((Runs::of(vec![0; size(xs) + 1]), Col::One(0)));
+    }
+    if matches!(t, Tm::Cons) && misses(&pair(Domain::Any, Domain::List), xs) {
+        return Err(Failed::Missing { operator: "cons", case: "a second part that is no list" });
+    }
+    if let Some((ix, lists)) = by_number(xs) {
+        let (ends, ys) = node(t, lists, known)?;
+        return dealt(&ends, &ys, ix, known.threads);
+    }
+    node(t, xs, known)
+}
+
+/// The images of every row, whatever shapes the rows have.
+pub fn by_shape(t: &Tm, xs: &Col, known: &Known) -> Result<(Runs, Col), Failed>
+    requires fine { specs.Fine xs.now }
+    requires tables { specs.AllFine known.now.made }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Converted known.now.made
+          → specs.Answers (raw.run t.now) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    // Cons has an answer for any pair, but a column for it only where the second part is a list.
+    let d = if matches!(t, Tm::Cons) { pair(Domain::Any, Domain::List) } else { domain(t) };
+    if !uneven(&d, xs) {
+        return alone(t, xs, known);
+    }
+    let n = size(xs);
+    if n >= 4611686018427387904 {
+        return Err(Failed::Memory);
+    }
+    let own = shape(&d, xs);
+    let shapes = above(&own);
+    let mut ix = vec![0; n];
+    let mut ends = vec![0];
+    let mut ys = Col::One(0);
+    let mut j = 0;
+    while j < shapes {
+        let many = ends.len() - 1;
+        let rows = chosen(&own, j, many, &mut ix);
+        let (more, zs) = alone(t, &gather(xs, &rows, known.threads), known)?;
+        let m = size(&ys);
+        if m >= 4611686018427387904 || size(&zs) >= 4611686018427387904 {
+            return Err(Failed::Memory);
+        }
+        if !room(m + size(&zs), words(&ys).max(words(&zs))) {
+            return Err(Failed::Memory);
+        }
+        ends = chained(&ends, &more.whole(), m);
+        ys = append(&ys, &zs, known.threads);
+        j += 1;
+    }
+    dealt(&Runs::of(ends), &ys, &ix, known.threads)
+}

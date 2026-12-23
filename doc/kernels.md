@@ -4,62 +4,64 @@ The crate is `crate/src` of rel at `b39a6a7`. The list is from rustdoc's JSON of
 `abi`: every function that is visible outside its module, the methods of its traits, and every exported C entry. Private
 helpers, trait implementations and tests are not listed. A function that a macro defines twice is listed twice.
 
-- ported: the same name in `relk/src`. `proved` is a contract that is proved; `partial` one proved without termination.
+- ported: the same name in the file of that name in the crate that the table names: `relk`, or `relk_sort`, `relk_agg`
+  and `relk_csv`, which stand on it or beside it. `proved` is a contract that is proved; `partial` one proved without
+  termination.
 - replaced: another function or a construct of the language does the work.
 - not needed: the border to Lean or to qrs, the `no_std` runtime, or the tests' twins.
 - missing: nothing here does it.
 
-`relk/src/table.rt` (a text column and a library's dictionary on disk) follows `Rel/Run/Table.lean`, not the crate, so it
-has no row.
+`relk_agg/src/table.rt` (a text column and a library's dictionary on disk) follows `Rel/Run/Table.lean`, not the crate, so
+it has no row.
 
 ## Counts
 
-| file           | ported | replaced | not needed | missing | all |
-|----------------|--------|----------|------------|---------|-----|
-| asc.rs         | 25     | 0        | 0          | 0       | 25  |
-| bitblk.rs      | 3      | 0        | 0          | 0       | 3   |
-| bits.rs        | 2      | 0        | 0          | 0       | 2   |
-| blocks.rs      | 11     | 4        | 1          | 0       | 16  |
-| c.rs           | 0      | 26       | 0          | 0       | 26  |
-| coc.rs         | 16     | 2        | 0          | 0       | 18  |
-| codec.rs       | 6      | 0        | 0          | 0       | 6   |
-| csv.rs         | 0      | 0        | 0          | 17      | 17  |
-| enc.rs         | 26     | 6        | 0          | 0       | 32  |
-| ew.rs          | 2      | 0        | 0          | 0       | 2   |
-| ffi.rs         | 9      | 0        | 22         | 0       | 31  |
-| ffi/asc.rs     | 0      | 0        | 2          | 0       | 2   |
-| ffi/coc.rs     | 0      | 0        | 9          | 0       | 9   |
-| ffi/csv.rs     | 0      | 0        | 2          | 0       | 2   |
-| ffi/env.rs     | 0      | 0        | 1          | 0       | 1   |
-| ffi/gather.rs  | 0      | 0        | 1          | 0       | 1   |
-| ffi/join.rs    | 0      | 0        | 1          | 0       | 1   |
-| ffi/own.rs     | 0      | 0        | 5          | 0       | 5   |
-| ffi/reduce.rs  | 0      | 0        | 1          | 0       | 1   |
-| ffi/scan.rs    | 0      | 0        | 1          | 0       | 1   |
-| ffi/scatter.rs | 0      | 0        | 5          | 0       | 5   |
-| ffi/seen.rs    | 0      | 0        | 1          | 0       | 1   |
-| gather.rs      | 8      | 0        | 0          | 0       | 8   |
-| ids.rs         | 5      | 0        | 0          | 0       | 5   |
-| join.rs        | 9      | 0        | 0          | 0       | 9   |
-| key.rs         | 7      | 0        | 0          | 0       | 7   |
-| kwin.rs        | 7      | 0        | 0          | 0       | 7   |
-| lean.rs        | 0      | 0        | 244        | 0       | 244 |
-| os.rs          | 0      | 47       | 0          | 0       | 47  |
-| own.rs         | 15     | 4        | 0          | 0       | 19  |
-| pod.rs         | 8      | 6        | 0          | 0       | 14  |
-| pool.rs        | 4      | 16       | 0          | 0       | 20  |
-| reduce.rs      | 5      | 0        | 0          | 0       | 5   |
-| res.rs         | 3      | 0        | 0          | 0       | 3   |
-| rt.rs          | 0      | 0        | 3          | 0       | 3   |
-| scan.rs        | 51     | 0        | 1          | 0       | 52  |
-| scatter.rs     | 4      | 2        | 0          | 0       | 6   |
-| seen.rs        | 2      | 1        | 0          | 0       | 3   |
-| simd.rs        | 5      | 4        | 0          | 16      | 25  |
-| sort.rs        | 25     | 0        | 0          | 0       | 25  |
-| structural.rs  | 6      | 0        | 0          | 0       | 6   |
-| unpack.rs      | 2      | 0        | 0          | 0       | 2   |
-| why.rs         | 0      | 2        | 0          | 0       | 2   |
-| total          | 266    | 120      | 300        | 33      | 719 |
+| file           | crate     | ported | replaced | not needed | missing | all |
+|----------------|-----------|--------|----------|------------|---------|-----|
+| asc.rs         | relk_sort | 25     | 0        | 0          | 0       | 25  |
+| bitblk.rs      | relk      | 3      | 0        | 0          | 0       | 3   |
+| bits.rs        | relk      | 2      | 0        | 0          | 0       | 2   |
+| blocks.rs      | relk      | 11     | 4        | 1          | 0       | 16  |
+| c.rs           |           | 0      | 26       | 0          | 0       | 26  |
+| coc.rs         | relk      | 16     | 2        | 0          | 0       | 18  |
+| codec.rs       | relk      | 6      | 0        | 0          | 0       | 6   |
+| csv.rs         | relk_csv  | 0      | 0        | 0          | 17      | 17  |
+| enc.rs         | relk      | 26     | 6        | 0          | 0       | 32  |
+| ew.rs          | relk      | 2      | 0        | 0          | 0       | 2   |
+| ffi.rs         |           | 9      | 0        | 22         | 0       | 31  |
+| ffi/asc.rs     |           | 0      | 0        | 2          | 0       | 2   |
+| ffi/coc.rs     |           | 0      | 0        | 9          | 0       | 9   |
+| ffi/csv.rs     |           | 0      | 0        | 2          | 0       | 2   |
+| ffi/env.rs     |           | 0      | 0        | 1          | 0       | 1   |
+| ffi/gather.rs  |           | 0      | 0        | 1          | 0       | 1   |
+| ffi/join.rs    |           | 0      | 0        | 1          | 0       | 1   |
+| ffi/own.rs     |           | 0      | 0        | 5          | 0       | 5   |
+| ffi/reduce.rs  |           | 0      | 0        | 1          | 0       | 1   |
+| ffi/scan.rs    |           | 0      | 0        | 1          | 0       | 1   |
+| ffi/scatter.rs |           | 0      | 0        | 5          | 0       | 5   |
+| ffi/seen.rs    |           | 0      | 0        | 1          | 0       | 1   |
+| gather.rs      | relk      | 8      | 0        | 0          | 0       | 8   |
+| ids.rs         | relk      | 5      | 0        | 0          | 0       | 5   |
+| join.rs        | relk_sort | 9      | 0        | 0          | 0       | 9   |
+| key.rs         | relk      | 7      | 0        | 0          | 0       | 7   |
+| kwin.rs        | relk      | 7      | 0        | 0          | 0       | 7   |
+| lean.rs        |           | 0      | 0        | 244        | 0       | 244 |
+| os.rs          |           | 0      | 47       | 0          | 0       | 47  |
+| own.rs         | relk_agg  | 15     | 4        | 0          | 0       | 19  |
+| pod.rs         | relk      | 8      | 6        | 0          | 0       | 14  |
+| pool.rs        | relk      | 4      | 16       | 0          | 0       | 20  |
+| reduce.rs      | relk_agg  | 5      | 0        | 0          | 0       | 5   |
+| res.rs         | relk      | 3      | 0        | 0          | 0       | 3   |
+| rt.rs          |           | 0      | 0        | 3          | 0       | 3   |
+| scan.rs        | relk_agg  | 51     | 0        | 1          | 0       | 52  |
+| scatter.rs     | relk_agg  | 4      | 2        | 0          | 0       | 6   |
+| seen.rs        | relk_sort | 2      | 1        | 0          | 0       | 3   |
+| simd.rs        | relk      | 5      | 4        | 0          | 16      | 25  |
+| sort.rs        | relk_sort | 25     | 0        | 0          | 0       | 25  |
+| structural.rs  | relk      | 6      | 0        | 0          | 0       | 6   |
+| unpack.rs      | relk      | 2      | 0        | 0          | 0       | 2   |
+| why.rs         |           | 0      | 2        | 0          | 0       | 2   |
+| total          |           | 266    | 120      | 300        | 33      | 719 |
 
 ## Kernels without a caller in relcol
 

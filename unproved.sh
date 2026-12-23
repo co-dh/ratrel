@@ -1,26 +1,14 @@
 #!/usr/bin/env bash
-# Builds a program without proofs, for tests: unproved.sh PROGRAM CRATE=SOURCE,DEPENDENCY.. Its dependencies come first.
-# unproved.sh demo pilot=pilot/src/lib.rt
-# -O3 --whole-program: its programs are timed against release builds; without them nothing is inlined across crates.
-# unproved.sh mss_demo rel=rel/src/lib.rt mss_programs=bazel-bin/mss/programs/src/lib.rt,rel mss=mss/src/lib.rt,rel,mss_programs
-# The last one needs `bazelisk build //mss/programs:mss_programs.source` first.
+# Builds a program without proofs, for tests, as out/PROGRAM: unproved.sh sort_demo
+# Its crates are the deps of its target. `bazel build //sort_demo` does the same, with the program in bazel-bin.
 set -euo pipefail
 cd "$(dirname "$0")"
-rattle=../rattle/rattle
-lib=$rattle/library
-program=$1
-shift
-crates=() names=
-for word; do
-    name=${word%%=*} source=${word#*=}
-    root=${source%%,*} deps=${source#"$root"}
-    crates+=("$name=$root,core,std$deps")
-    names+=,$name
-done
+[[ $# == 1 ]] || { echo "usage: unproved.sh PROGRAM, a target of its package such as sort_demo: the BUILD files name its crates" >&2; exit 2; }
+[[ -f ${ENGINES_BZ:-} ]] || { echo "ENGINES_BZ names no file: set it to the script that builds, called with TREE LOG TARGET.., or run \`bazel build //$1\`" >&2; exit 2; }
 mkdir -p out
-nice -n 19 taskset -c 0-17 "$rattle/build/rattle" build -O3 --whole-program --unproved --threads 12 --max-macro-depth 4096 --max-macro-steps 268435456 --crate-name "$program" --output "out/$program" \
-    --library-crates core,os,access,heap,global,alloc,std \
-    core="$lib/core/src/lib.rt" os="$lib/os/src/lib.rt,core" access="$lib/access/src/lib.rt,core,os" \
-    heap="$lib/heap/src/lib.rt,core,os,access" global="$lib/global/src/lib.rt,core" \
-    alloc="$lib/alloc/src/lib.rt,core,global" std="$lib/std/src/lib.rt,core,os,access,heap,global,alloc" \
-    "${crates[@]}" "$program=$program/src/main.rt,core,std$names"
+# An old program would run and look like the new one.
+rm -f "out/$1"
+rc=0
+bash "$ENGINES_BZ" "$PWD" "$PWD/out/$1.log" "//$1" || rc=$?
+((rc == 0)) || { tail -40 "out/$1.log" >&2; echo "the build of $1 failed (rc $rc), log out/$1.log" >&2; exit "$rc"; }
+install -m 755 "bazel-bin/$1/$1" "out/$1"

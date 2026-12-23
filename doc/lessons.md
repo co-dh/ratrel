@@ -43,7 +43,7 @@ could meet, and correct one that turns out wrong.
   second closure may recurse, because the first runs with `lock_limit - 1`: write a threaded recursion as a chain, where
   one closure does one share and the other recurses (`relcol/src/power.rt` `led`).
 - A pass with two outputs or an answer recurses over `pool::cut` and `thread::join`, because `Fill` has one output.
-  State each part relative to its first row and add one append lemma (`relk/src/scatter.rt` `count_from`).
+  State each part relative to its first row and add one append lemma (`relk_agg/src/scatter.rt` `count_from`).
 - Start every crate root with `#![targets("x86_64-linux")]`, or each goal has to hold for a 32-bit `usize` too.
 
 ### Rust that Rattle reads differently
@@ -131,7 +131,7 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - rel's word for every number object is an `abbrev` by cases, `sum {N = long} = …`, `sum {N = f64} = …`.
 - Families of rel (`W⟪mem⟫`): a relation that depends on `E` is a program `E ⊗ A ⟶ B` (`◌⨾◌ fib fam starₑ`).
 - A typed program uses only verbs that `tools/programs.sh` imports. A long literal needs `max_macro_depth` and
-  `max_macro_steps` (values in `unproved.sh`).
+  `max_macro_steps` (values in `.bazelrc`).
 - "no rule matches" at a constructor in `program!`: two imported modules bring the name; import it from one.
 
 ## Proofs
@@ -180,7 +180,7 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
   differs by its flags, so rebuild the progress record field by field. One asm serves every width if it computes its
   shuffle indices, shifts and mask from the width at entry (`relk/src/simd512.rt`). The model has no
   `vpmultishiftqb` and no `vpshrdvq`.
-- A fixed array loaded to lanes rejoins the list by a `Spelled l j s` helper (`relk/proofs/Scan.antt`).
+- A fixed array loaded to lanes rejoins the list by a `Spelled l j s` helper (`relk_agg/proofs/Scan.antt`).
 
 ### Recursion and unfolding
 - `mutual` unfolds as a whole: `abbrev mutual`, or one `unfolding` line first inside the block. A `where` helper can't
@@ -286,7 +286,6 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 - Several Bazel commands at once: `flock -o LOCK bazel build …`, because two servers on one output base break each
   other's builds and without `-o` the server keeps the lock.
 - "exceeds maximum size of --experimental_ui_max_stdouterr_bytes": add that flag with 50000000, and write to a file.
-- Delete the old binary before `unproved.sh`, because an old one ran and printed success.
 - `tools/programs.sh` outside Bazel: copy the specs with `rsync -aL` to a folder that no `antt-project.json` stands
   above.
 - Bazel builds for AVX-512 (`tools/processor.bzl`), and a proved program then stops with SIGILL on a machine without
@@ -330,7 +329,7 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 ## Measuring
 - Time an `asm fn` only in a proved `rattle_binary` (`bench/decode`, `bench/engines`), because `unproved.sh`, its demos
   and every `proved = False` binary run the Rattle bodies.
-- An unproved program is timed with `-O3 --whole-program` (`unproved.sh` passes it): at the default level a hash join
+- An unproved program is timed with `-O3 --whole-program` (`tools/unproved.bzl` sets it): at the default level a hash join
   ran 1.7-2.2 times slower, because nothing is inlined across crates.
 - Time against the Rust crate built with `-C target-cpu=native`: the generic build is 2 to 4 times slower where blocks
   are packed or unpacked. Set both sides to the same number of threads.

@@ -1,0 +1,453 @@
+-- What kscan is asked and what it answers, from its own arguments.
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Int use signed
+from Rattle.relk.specs.Block use nth-is
+from Rattle.relk.specs.Blocks use source
+from Rattle.relk.specs.Codec use Signed64, unwrapped-one
+from Rattle.relk.specs.Cols use Col, baseAt, ceil, nul, nulAt, span, widthAt, word
+from Rattle.relk.specs.Column use nth
+from Rattle.relk_agg.specs.Dividing use All
+from Rattle.relk.specs.Enc use FirstWith, Kept, Stored, Without, bitIn, words
+from Rattle.relk_agg.specs.Eval use fails, nulFold, qwidth, stepError
+from Rattle.relk.specs.Fields use nth-span
+from Rattle.relk_agg.specs.Finished use answers
+from Rattle.relk_agg.specs.Metas use AsWritten, Promised
+from Rattle.relk_agg.specs.NulRows use NoNulls, answersNul
+from Rattle.relk.specs.Of use of
+from Rattle.relk_agg.specs.Raw use IsBytes, Wide, colNul, rawAt, rowAt, rowNul, word64
+from Rattle.relk_agg.specs.Rows use scanStarts, scanWord
+from Rattle.relk_agg.specs.Scatter use at_index
+from Rattle.relk_agg.specs.Shared use ofShared
+from Rattle.relk_agg.specs.Shortcuts use ScanWritten
+from Rattle.relk.specs.Sink use ofEnc
+from Rattle.relk_agg.types use
+    Blk, Cat, Cols, Fails, Null, One, Raw, Rows, Shared, Width, Written, Zero, scan-Answer, scan-Col, scan-Raw,
+    scan-Scan, scan-ScanErr, scan-ScanProd, Sink
+from Rattle.relk.types use Dense, For, Pos, Producer, Room, Row, Step, blocks-Grid, blocks-Src, coc-Coc, sink-SinkErr
+from RattleGenerated.Prelude use pos, ℤ, ⊤
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The bits that `Enc.raw t` keeps of an element.
+abbrev pub keepsOf : ℕ → ℕ
+keepsOf t = cond (eqb t 0) 1 (8 * elim (qwidth t) [ some w ↦ w | none ↦ 0 ])
+
+-- Row i of a source read at the type t: its word, and whether it is null.
+abbrev pub srcWord : (t : ℕ) → blocks-Src ℕ → ℕ → ℕ
+srcWord t e i =
+    elim e [ For c ↦ word (of c) i | Dense d ↦ get_or d.now i 0 | Pos ↦ i ] % 2 ^ keepsOf t
+
+abbrev pub srcNul : blocks-Src ℕ → ℕ → Bool
+srcNul e i = elim e [ For c ↦ nul (of c) i | Dense d ↦ false | Pos ↦ false ]
+
+-- `Enc.raw t` has n elements of the source: an encoded column of n rows at a type of a fixed width, the positions at i64.
+abbrev pub HasRaw : (t n : ℕ) → blocks-Src ℕ → Type 0
+HasRaw t n e = elim e [
+  | For c ↦ ((w : ℕ) × (qwidth t ≡ some w)) × (c.meta.n ≡ n)
+  | Dense d ↦ ⊥
+  | Pos ↦ t ≡ 4
+]
+
+-- What the writer promises of a source of n rows; a row number is read as an i64.
+abbrev pub SrcWritten : (n : ℕ) → blocks-Src ℕ → Type 0
+SrcWritten n e = elim e [
+  | For c ↦ (b : ℕ) → b * 2 ^ c.meta.lg < n → nulAt (of c) b ≡ false → Promised (of c) b
+  | Dense d ↦ ⊥
+  | Pos ↦ n ≤ 2 ^ 63
+]
+
+-- c reads the n rows of e at the type t.
+abbrev pub ReadsAs : (t n : ℕ) → blocks-Src ℕ → scan-Raw → Type 0
+ReadsAs t n e c =
+    Wide c × ((i : ℕ) → i < n → (rowAt c i ≡ srcWord t e i) × (rowNul c i ≡ srcNul e i))
+
+-- ---- raw_all
+
+pub type-width : (t w : ℕ) → qwidth t ≡ some w → IsBytes w
+type-width t w is = grind
+
+cut-twice : (w x : ℕ) → IsBytes w → x % 2 ^ 64 % 2 ^ (8 * w) % 2 ^ 64 ≡ x % 2 ^ (8 * w)
+cut-twice w x (inl is) =
+    subst (λ w. x % 2 ^ 64 % 2 ^ (8 * w) % 2 ^ 64 ≡ x % 2 ^ (8 * w)) (sym is) omega
+cut-twice w x (inr (inl is)) =
+    subst (λ w. x % 2 ^ 64 % 2 ^ (8 * w) % 2 ^ 64 ≡ x % 2 ^ (8 * w)) (sym is) omega
+cut-twice w x (inr (inr (inl is))) =
+    subst (λ w. x % 2 ^ 64 % 2 ^ (8 * w) % 2 ^ 64 ≡ x % 2 ^ (8 * w)) (sym is) omega
+cut-twice w x (inr (inr (inr is))) =
+    subst (λ w. x % 2 ^ 64 % 2 ^ (8 * w) % 2 ^ 64 ≡ x % 2 ^ (8 * w)) (sym is) omega
+
+masked-cut : (boolean : Bool) (w x : ℕ)
+    → IsBytes w
+    → (boolean ≡ true → w ≡ 1)
+    → bit_and (x % 2 ^ 64 % 2 ^ (8 * w)) (cond boolean 1 (2 ^ 64 - 1))
+      ≡ x % 2 ^ cond boolean 1 (8 * w)
+masked-cut true w x wide one =
+    bit_and-two-pow-sub-one 1 (x % 2 ^ 64 % 2 ^ (8 * w))
+    ∙ subst (λ w. x % 2 ^ 64 % 2 ^ (8 * w) % 2 ^ 1 ≡ x % 2 ^ 1) (sym (one refl)) omega
+masked-cut false w x wide one =
+    bit_and-two-pow-sub-one 64 (x % 2 ^ 64 % 2 ^ (8 * w)) ∙ cut-twice w x wide
+
+-- An element's bytes and the mask are `Enc.raw t`'s cut.
+pub kept-bits : (t w x : ℕ)
+    → qwidth t ≡ some w
+    → bit_and (x % 2 ^ 64 % 2 ^ (8 * w)) (cond (eqb t 0) 1 (2 ^ 64 - 1)) ≡ x % 2 ^ keepsOf t
+kept-bits t w x is =
+    masked-cut (eqb t 0) w x (type-width t w is) (λ zero. grind)
+    ∙ ap (λ k. x % 2 ^ cond (eqb t 0) 1 (8 * elim k [ some w ↦ w | none ↦ 0 ])) (sym is)
+
+pub for-reads : (t n w m : ℕ) (c : coc-Coc) (g : blocks-Grid)
+    → g.n ≡ n
+    → c.meta.n ≡ n
+    → qwidth t ≡ some w
+    → m ≡ cond (eqb t 0) 1 (2 ^ 64 - 1)
+    → ReadsAs t n (For c) (Blk (source (For c) g) w m)
+for-reads t n w m c g g-n c-n w-is m-is = (type-width t w w-is,
+    λ i h.
+      (ap₂ (λ v m. bit_and (v % 2 ^ (8 * w)) m)
+            (nth-span (λ i. word64 (word (of c) i)) g.n i (omega (h, g-n))) m-is
+          ∙ kept-bits t w (word (of c) i) w-is,
+        ap (λ b. b && nul (of c) i) (inside i (omega (h, c-n)))))
+  where
+    inside : (i : ℕ) → i < c.meta.n → ltb i c.meta.n ≡ true
+    inside i h = grind
+
+pub pos-reads : (n m : ℕ) (g : blocks-Grid)
+    → g.n ≡ n
+    → n < 2 ^ 64
+    → m ≡ 2 ^ 64 - 1
+    → ReadsAs 4 n Pos (Blk (source Pos g) 8 m)
+pos-reads n m g g-n small m-is = (inr (inr (inr refl)),
+    λ i h.
+      (ap₂ (λ v m. bit_and (v % 2 ^ 64) m) (nth-span word64 g.n i (omega (h, g-n))) m-is
+          ∙ kept-bits 4 8 i refl,
+        refl))
+
+-- ---- The rows that end a segment
+
+-- The fold's next row starts a segment, or there is none.
+abbrev pub endsAt : (rev : Bool) (n : ℕ) (starts : ℕ → Bool) → ℕ → Bool
+endsAt rev n starts i = cond rev (eqb i 0 || starts (i - 1)) (eqb (suc i) n || starts (suc i))
+
+-- The rows that f picks of the k from lo.
+abbrev pub pickedRows : (f : ℕ → Bool) (lo k : ℕ) → List ℕ
+pickedRows f lo zero = []
+pickedRows f lo (suc k) = cond (f lo) (lo ∷ pickedRows f (suc lo) k) (pickedRows f (suc lo) k)
+
+-- The row that the fold ends at.
+abbrev pub lastRow : (rev : Bool) (n : ℕ) → ℕ
+lastRow rev n = cond rev 0 (n - 1)
+
+pub picked-append : (f : ℕ → Bool) (lo a b : ℕ)
+    → pickedRows f lo (a + b) ≡ pickedRows f lo a ++ pickedRows f (lo + a) b
+picked-append f lo zero b =
+    ap (pickedRows f lo) {x = 0 + b} {y = b} omega
+    ∙ ap (λ m. pickedRows f m b) {x = lo} {y = lo + 0} omega
+picked-append f lo (suc a) b =
+    ap (pickedRows f lo) {x = suc a + b} {y = suc (a + b)} omega
+    ∙ front (f lo) (
+        picked-append f (suc lo) a b
+        ∙ ap (λ m. pickedRows f (suc lo) a ++ pickedRows f m b) {x = suc lo + a} {y = lo + suc a}
+            omega)
+  where
+    front : (v : Bool) {xs ys zs : List ℕ}
+        → xs ≡ ys ++ zs
+        → cond v (lo ∷ xs) xs ≡ cond v (lo ∷ ys) ys ++ zs
+    front true e = ap (λ l. lo ∷ l) e
+    front false e = e
+
+pub picked-same : (f g : ℕ → Bool) (lo k : ℕ)
+    → ((i : ℕ) → i < k → f (lo + i) ≡ g (lo + i))
+    → pickedRows f lo k ≡ pickedRows g lo k
+picked-same f g lo zero h = refl
+picked-same f g lo (suc k) h =
+    ap₂ (λ v l. cond v (lo ∷ l) l)
+      (ap f {x = lo} {y = lo + 0} omega ∙ h 0 omega ∙ ap g {x = lo + 0} {y = lo} omega)
+      (picked-same f g (suc lo) k λ i l.
+        ap f {x = suc lo + i} {y = lo + suc i} omega
+        ∙ h (suc i) omega
+        ∙ ap g {x = lo + suc i} {y = suc lo + i} omega)
+
+pub picked-none :
+    (f : ℕ → Bool) (lo k : ℕ) → ((i : ℕ) → i < k → f (lo + i) ≡ false) → pickedRows f lo k ≡ []
+picked-none f lo k h = picked-same f (λ _. false) lo k h ∙ nothing lo k
+  where
+    nothing : (lo k : ℕ) → pickedRows (λ _. false) lo k ≡ []
+    nothing lo zero = refl
+    nothing lo (suc k) = nothing (suc lo) k
+
+-- The null bits of the rows kept: none where no answer is null, else row j's bit at j.
+abbrev pub NulsOf : (nul rows bits : List ℕ) → Type 0
+NulsOf nul rows bits =
+    (nul ≡ [] → bits ≡ [])
+    × (¬ (nul ≡ [])
+        → (length bits ≡ ceil (length rows) 3)
+          × ((j : ℕ) → bitIn bits j ≡ (ltb j (length rows) && bitIn nul (nth 0 rows j))))
+
+abbrev pub rowEnds : scan-Scan → ℕ → Bool
+rowEnds s = endsAt s.rev s.n (scanStarts s)
+
+-- The answers at the first m rows' segment ends, and their null bits.
+abbrev pub KeptTo : scan-ScanProd → (nul : List ℕ) (m : ℕ) (words bits : List ℕ) → Type 0
+KeptTo p nul m words bits =
+    let ends = pickedRows (rowEnds p.r.now) 0 m in
+    (words ≡ map (nth 0 (answers p.r.now p.post.now p.low)) ends) × NulsOf nul ends bits
+
+-- ---- The answer
+
+-- The rows that the answer holds: a segment's last each, or all.
+abbrev pub rowsAsked : (ends : Bool) → scan-Scan → List ℕ
+rowsAsked ends s = cond ends (pickedRows (rowEnds s) 0 s.n) (span (λ i. i) 0 s.n)
+
+abbrev pub askedWords : scan-Scan → (post : List (ℕ × ℕ)) (low : ℕ) (rows : List ℕ) → List ℕ
+askedWords s post low rows = words (signed 64) (map (nth 0 (answers s post low)) rows)
+
+-- The null bits of an answer: row j's is what f says of the scan's row there.
+abbrev pub BitsAt : (f : ℕ → Bool) (rows bits : List ℕ) → Type 0
+BitsAt f rows bits = (j : ℕ) → j < length rows → bitIn bits j ≡ f (nth 0 rows j)
+
+-- c holds the scan's words at the rows, null where f says, and under no_min no row that is no null holds 2^63.
+abbrev pub Holding :
+    scan-Scan
+    → (post : List (ℕ × ℕ)) (low : ℕ) (rows : List ℕ) (f : ℕ → Bool) (no_min : Bool) → Col
+    → Type 0
+Holding s post low rows f no_min c =
+    (bits : List ℕ) × BitsAt f rows bits
+    × Stored false (2 ^ 63) bits (askedWords s post low rows) c
+    × (no_min ≡ true → Without bits (2 ^ 63) 0 (askedWords s post low rows))
+
+-- Row h of the answer is the first that is no null and holds 2^63.
+abbrev pub HeldAt :
+    scan-Scan
+    → (post : List (ℕ × ℕ)) (low : ℕ) (rows : List ℕ) (f : ℕ → Bool) (no_min : Bool) (h : ℕ)
+    → Type 0
+HeldAt s post low rows f no_min h =
+    (no_min ≡ true)
+    × (bits : List ℕ) × BitsAt f rows bits
+    × FirstWith bits (2 ^ 63) 0 (askedWords s post low rows) h
+
+-- ---- What kscan is asked
+
+-- A source of `e.0` rows read at the type s, with what the writer promises of it.
+abbrev pub ReadOf : (s : ℕ) → ℕ × blocks-Src ℕ → scan-Raw → Type 0
+ReadOf s e c =
+    ReadsAs s e.0 e.1 c
+    × ((i : ℕ) → rowAt c i < 2 ^ 64)
+    × ((i : ℕ) → e.0 ≤ i → rowNul c i ≡ false)
+    × (SrcWritten e.0 e.1 → AsWritten (One c) e.0)
+
+-- cs are the first of the sources es, read at the type s.
+abbrev pub ReadEach : (s : ℕ) → List (ℕ × blocks-Src ℕ) → List scan-Raw → Type 0
+ReadEach s es cs =
+    (k : ℕ) (c : scan-Raw)
+    → get_elem? cs k ≡ some c
+    → (e : ℕ × blocks-Src ℕ) × (get_elem? es k ≡ some e) × ReadOf s e c
+
+abbrev pub rowsIn : List (ℕ × blocks-Src ℕ) → ℕ
+rowsIn [] = 0
+rowsIn (e ∷ es) = e.0 + rowsIn es
+
+-- The sources end to end from row `at`.
+abbrev pub joinedAt : (at : ℕ) → List (ℕ × blocks-Src ℕ) → List scan-Raw → List (ℕ × ℕ × scan-Raw)
+joinedAt at [] cs = []
+joinedAt at (e ∷ es) [] = []
+joinedAt at (e ∷ es) (c ∷ cs) = (at, at + e.0, c) ∷ joinedAt (at + e.0) es cs
+
+-- `first` (18) over several sources and no chain reads them as one column.
+abbrev pub isStream : (op : ℕ) (pre post : List (ℕ × ℕ)) (es : List (ℕ × blocks-Src ℕ)) → Bool
+isStream op pre post es =
+    eqb op 18 && eqb (length pre) 0 && eqb (length post) 0 && ltb 1 (length es)
+
+abbrev pub lowOf : (t : ℕ) → ℕ
+lowOf t = cond (eqb t 0) 1 (2 ^ 64 - 1)
+
+-- A null row of cols reads as the op orders null, and no word stands for one only where no column has any.
+abbrev pub FillAt : (op : ℕ) (cols : List scan-Col) → Option ℕ → Type 0
+FillAt op cols fill =
+    (fill ≡ elim (nulFold op) [ some f ↦ some f.1 | none ↦ none ])
+    ⊎ ((fill ≡ none) × All (λ c. (i : ℕ) → colNul c i ≡ false) cols)
+
+abbrev pub FillOf : scan-Scan → Type 0
+FillOf r = FillAt r.op (r.seed ∷ r.xs.now) r.fill
+
+-- r is the scan of the columns cols.
+abbrev pub IsScan :
+    (op : ℕ) (rev : Bool) (n : ℕ) (seg : Option scan-Col) (cols : List scan-Col)
+    (pre : List (ℕ × ℕ))
+    → scan-Scan
+    → Type 0
+IsScan op rev n seg cols pre r =
+    (r.op ≡ op)
+    × (r.rev ≡ rev)
+    × (r.n ≡ n)
+    × (r.seg ≡ seg)
+    × (r.seed ∷ r.xs.now ≡ cols)
+    × (r.pre.now ≡ pre)
+    × FillOf r
+
+-- g is the source seg of n rows read at bool.
+abbrev pub SegOf : (n : ℕ) (seg : Option (blocks-Src ℕ)) → Option scan-Col → Type 0
+SegOf n seg g = elim seg [
+  | some e ↦ (c : scan-Raw) × (g ≡ some (One c)) × ReadsAs 0 n e c
+  | none ↦ g ≡ none
+]
+
+-- r is the scan of the sources es, all of n rows, or joined to n where they are a stream.
+abbrev pub Asked :
+    (op : ℕ) (rev : Bool) (s n : ℕ) (seg : Option (blocks-Src ℕ)) (es : List (ℕ × blocks-Src ℕ))
+    (pre post : List (ℕ × ℕ))
+    → scan-Scan
+    → Type 0
+Asked op rev s n seg es pre post r =
+    (g : Option scan-Col) × (cs : List scan-Raw) × (cols : List scan-Col) × IsScan op rev n g cols
+      pre r
+    × SegOf n seg g
+    × (length cs ≡ length es)
+    × ReadEach s es cs
+    × elim (isStream op pre post es) [
+      | true ↦ (rowsIn es ≡ n) × (cols ≡ Cat (record { now = joinedAt 0 es cs }) ∷ [])
+      | false ↦ All (λ e. e.0 ≡ n) es × (cols ≡ map One cs)
+    ]
+
+-- Whether row i's answer is null: NULL (50) answers whether a row is, and is none itself.
+abbrev pub nullAt : scan-Scan → ℕ → Bool
+nullAt r i = not (eqb r.op 50) && answersNul r i
+
+-- No step of the fold divides by 0, whatever it has folded.
+abbrev pub Unfailing : scan-Scan → Type 0
+Unfailing r =
+    (i : ℕ) → i < r.n → All (λ c. (a : ℕ) → fails r.op a (scanWord r c i) ≡ false) r.xs.now
+
+-- What `carries` leaves of a scan that may be folded.
+abbrev pub Ready : scan-Scan → Type 0
+Ready r =
+    (length r.xs.now * 1024 < 2 ^ 63)
+    × ScanWritten r
+    × All (λ c. (i : ℕ) → rawAt c i < 2 ^ 64) (r.seed ∷ r.xs.now)
+    × Unfailing r
+
+abbrev pub ofAnswer : scan-Answer → Col
+ofAnswer c = elim c [ Written c ↦ ofEnc c | Shared c ↦ ofShared c ]
+
+-- A scan can read c again: of step 1 it is as the writer leaves it. The writer doesn't say that a longer step leaves no
+-- row wrapped, which `Unwrapped` needs.
+abbrev pub Rescannable : Col → Type 0
+Rescannable c = c.step ≡ 1 → (d : coc-Coc) → of d ≡ c → SrcWritten c.n (For d)
+
+-- The writer's ends and sums hold of every block, and of step 1 no row wraps.
+pub rescannable : (c : Col)
+    → c.lg ≡ 10
+    → ((b : ℕ) → b < c.nblk → Kept false c b)
+    → c.n ≤ c.nblk * 1024
+    → c.nblk ≤ length c.base
+    → ((b : ℕ) → b < c.nblk → widthAt c b ≤ 64)
+    → ((b : ℕ) (v : ℤ) → get_elem? c.base b ≡ some v → Signed64 v)
+    → Rescannable c
+rescannable c ten keeps fits long narrow low one d same b inside filled =
+    let lg : d.meta.lg ≡ 10 = ap (λ c. c.lg) same ∙ ten in
+    let at : b < c.nblk = omega (subst (λ l. b * 2 ^ l < c.n) lg inside, fits) in
+    let (v, there) = at_index c.base b (omega (at, long)) in
+    let base : Signed64 (baseAt c b) =
+      subst Signed64 (sym (nth-is (pos 0) c.base b v there)) (low b v there) in
+    let kept = keeps b at in
+    subst (λ c. Promised c b) (sym same)
+      (kept.0, kept.1, unwrapped-one c b kept.0 base one (narrow b at))
+
+-- What the scan r answers at the type t: the column c, and the word of the row that the fold ends at.
+abbrev pub ScanAnswer :
+    scan-Scan → (t : ℕ) (post : List (ℕ × ℕ)) (ends no_min : Bool) → Col → Option ℕ → Type 0
+ScanAnswer r t post ends no_min c last =
+    Holding r post (lowOf t) (rowsAsked ends r) (nullAt r) no_min c
+    × (r.n ≡ 0 → last ≡ none)
+    × (0 < r.n → last ≡ some (nth 0 (answers r post (lowOf t)) (lastRow r.rev r.n) % 2 ^ keepsOf t))
+    × Unfailing r
+
+-- ---- Why it has no answer
+
+abbrev pub StepOf : List (ℕ × ℕ) → ℕ × ℕ → Type 0
+StepOf steps x = (k : ℕ) × (get_elem? steps k ≡ some x)
+
+abbrev pub CanFail : List (ℕ × ℕ) → Type 0
+CanFail steps = (x : ℕ × ℕ) × StepOf steps x × (w : ℕ) × (fails x.0 x.1 w ≡ true)
+
+abbrev pub NeverFails : List (ℕ × ℕ) → Type 0
+NeverFails steps = (x : ℕ × ℕ) → StepOf steps x → (w : ℕ) → fails x.0 x.1 w ≡ false
+
+abbrev pub Divides : (op : ℕ) → Type 0
+Divides op = (eqb op 47 || eqb op 48) ≡ true
+
+-- Some step fails at some word, and there is a row.
+abbrev pub FailsFor : (op n k : ℕ) (pre post : List (ℕ × ℕ)) → Type 0
+FailsFor op n k pre post = (0 < n) × ((Divides op × (1 < k)) ⊎ CanFail pre ⊎ CanFail post)
+
+-- The step divides by 0 at some row, whatever it has folded, and w says so.
+abbrev pub ZeroIn : scan-Scan → List ℕ → Type 0
+ZeroIn r w =
+    (w ≡ stepError r.op)
+    × (i j : ℕ) × (c : scan-Col) × (i < r.n)
+    × (get_elem? r.xs.now j ≡ some c)
+    × ((a : ℕ) → fails r.op a (scanWord r c i) ≡ true)
+
+-- What the scan of the columns cols is refused for.
+abbrev pub ColsRefused : (t k : ℕ) (post : List (ℕ × ℕ)) (ends no_min : Bool)
+    → (scan-Scan → Type 0)
+    → scan-ScanErr
+    → Type 0
+ColsRefused t k post ends no_min is e = elim e [
+  | Cols m ↦ (m ≡ k) × ((k ≡ 0) ⊎ (2 ^ 63 ≤ k * 1024))
+  | Zero w ↦ (r : scan-Scan) × is r × ZeroIn r w.now
+  | Width u ↦ (u ≡ t) × (qwidth t ≡ none)
+  | Sink x ↦ elim x [
+    | Row h ↦
+        (r : scan-Scan) × is r × HeldAt r post (lowOf t) (rowsAsked ends r) (nullAt r) no_min h.row
+    | Producer ↦ ⊥
+    | Step m ↦ ⊤
+    | sink-SinkErr.Rows m ↦ ⊤
+    | Room m ↦ ⊤
+  ]
+  | Fails ↦ ⊥
+  | Raw m ↦ ⊥
+  | Rows m ↦ ⊥
+  | Null i ↦ ⊥
+]
+
+-- An encoded column of 8 byte words.
+abbrev pub isFor : scan-Col → Bool
+isFor (Cat segs) = false
+isFor (One (scan-Raw.Dense p w)) = false
+isFor (One (Blk s w m)) = elim s.src [ For c ↦ eqb w 8 | Dense d ↦ false | Pos ↦ false ]
+
+-- Why the sources have no scan: what e says is so.
+abbrev pub Refused :
+    (op : ℕ) (rev : Bool) (s t n : ℕ) (seg : Option (blocks-Src ℕ)) (es : List (ℕ × blocks-Src ℕ))
+    (pre post : List (ℕ × ℕ)) (ends no_min : Bool)
+    → scan-ScanErr
+    → Type 0
+Refused op rev s t n seg es pre post ends no_min e = elim e [
+  | Fails ↦ FailsFor op n (length es) pre post
+  | Raw m ↦
+      (0 < m)
+      × (((e : blocks-Src ℕ) × (seg ≡ some e) × (m ≡ n) × ¬ (HasRaw 0 n e))
+          ⊎ ((k : ℕ) × (e : blocks-Src ℕ) × (get_elem? es k ≡ some (m, e)) × ¬ (HasRaw s m e)))
+  | Rows m ↦ (m ≡ n) × elim (isStream op pre post es) [
+    | true ↦ ¬ (rowsIn es ≡ n)
+    | false ↦ (k : ℕ) × (e : ℕ × blocks-Src ℕ) × (get_elem? es k ≡ some e) × ¬ (e.0 ≡ n)
+  ]
+  | Null i ↦
+      (i < n)
+      × (nulFold op ≡ none)
+      × (k : ℕ) × (e : ℕ × blocks-Src ℕ) × (get_elem? es k ≡ some e)
+      × (op ≡ 50 → 0 < k)
+      × (srcNul e.1 i ≡ true)
+  | Cols m ↦ ColsRefused t (length es) post ends no_min (Asked op rev s n seg es pre post) (Cols m)
+  | Zero w ↦ ColsRefused t (length es) post ends no_min (Asked op rev s n seg es pre post) (Zero w)
+  | Width u ↦
+      ColsRefused t (length es) post ends no_min (Asked op rev s n seg es pre post) (Width u)
+  | Sink x ↦ ColsRefused t (length es) post ends no_min (Asked op rev s n seg es pre post) (Sink x)
+]

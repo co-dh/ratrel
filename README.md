@@ -13,7 +13,8 @@ ratrel needs a checkout of the Rattle repository beside it, as `../rattle`, whos
 bazel build //...
 ```
 
-A build checks the proofs; one that passes is the verdict. `unproved.sh` builds the demos without proofs.
+A build checks the proofs; one that passes is the verdict. The demos have none: `bazel build
+//sort_demo` builds one without a proof, and so does `unproved.sh sort_demo`, with the script that `ENGINES_BZ` names.
 
 ## Processor
 
@@ -33,6 +34,8 @@ The choice is in `tools/BUILD.bazel`.
 | `rel`                            | the terms, their typed and untyped meaning, the list evaluator  |
 | `relcol`                         | the evaluator on columns                                        |
 | `relk`                           | the kernels and the compressed columns                          |
+| `relk_sort`                      | the sorts of those columns, their groups and the join           |
+| `relk_agg`                       | their scans and folds, and the files that hold them             |
 | `tick`, `framegroup`, ..         | programs, one directory for each file of rel                    |
 | `bench/engines/table.sh`         | the engines against rel, query by query                         |
 | `doc/lessons.md`                 | what was met while porting; read it before writing a proof here |

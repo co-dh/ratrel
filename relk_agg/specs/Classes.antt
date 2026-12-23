@@ -1,0 +1,109 @@
+-- How a scan's blocks start segments, and what the scan knows of each before it folds one.
+
+from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.relk_agg.specs.Carried use Acts, carriedTo, entry
+from Rattle.relk.specs.Cols use ceil
+from Rattle.relk.specs.Enc use bitOf
+from Rattle.relk_agg.specs.Eval use eval
+from Rattle.relk_agg.specs.Rows use scanRow, scanRows, scanStarts
+from Rattle.relk_agg.specs.Scanned use kscanCarry
+from Rattle.relk_agg.types use All, Mixed, None, scan-Scan, scan-SegCls
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, []
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The first `nb` bits of `g` are f's.
+abbrev pub Flags : (f : ℕ → Bool) (nb : ℕ) (g : List ℕ) → Type 0
+Flags f nb g = (i : ℕ) → i < nb → bitOf g i ≡ f i
+
+-- A block's class: no row starts a segment, all do, or some do; and whether the row that the fold enters by does.
+abbrev pub Class : (starts : ℕ → Bool) (rev : Bool) (lo nb : ℕ) → scan-SegCls × Bool → Type 0
+Class starts rev lo nb (cls, first) =
+    (cls ≡ None → (i : ℕ) → i < nb → starts (lo + i) ≡ false)
+    × (cls ≡ All → (i : ℕ) → i < nb → starts (lo + i) ≡ true)
+    × (cls ≡ Mixed → (i : ℕ) × (i < nb) × (starts (lo + i) ≡ true))
+    × (first ≡ starts (entry rev lo nb))
+
+-- The rows of block b.
+abbrev pub blockRows : (n b : ℕ) → ℕ
+blockRows n b = min (n - b * 1024) 1024
+
+abbrev pub Classed : scan-Scan → List (scan-SegCls × Bool) → Type 0
+Classed s cs =
+    (length cs ≡ ceil s.n 10)
+    × ((b : ℕ) (c : scan-SegCls × Bool)
+        → get_elem? cs b ≡ some c
+        → Class (scanStarts s) s.rev (b * 1024) (blockRows s.n b) c)
+
+-- The column whose fold is asked: the class of each block is known.
+abbrev pub Foldable : scan-Scan → Type 0
+Foldable s = (length s.xs.now * 1024 < 2 ^ 63) × Classed s s.seg_cls
+
+-- The j-th block that the fold walks, of k.
+abbrev pub walk : (rev : Bool) (k j : ℕ) → ℕ
+walk rev k j = cond rev (k - 1 - j) j
+
+abbrev pub nextOf : (rev : Bool) (k b : ℕ) → Option ℕ
+nextOf rev k b = cond rev (cond (eqb b 0) none (some (b - 1))) (cond (ltb (b + 1) k) (some (b + 1)) none)
+
+-- Block b's rows folded from c: the last answer in the fold's order.
+abbrev pub blockCarry : scan-Scan → (b c : ℕ) → ℕ
+blockCarry s b c = kscanCarry s.rev s.op c (scanRows s (b * 1024) (blockRows s.n b))
+
+abbrev pub Entered : scan-Scan → ℕ → Type 0
+Entered s b = scanStarts s (entry s.rev (b * 1024) (blockRows s.n b)) ≡ true
+
+-- No block reads what block b leaves: it is the last, or the next one's first row starts a segment.
+abbrev pub Unread : scan-Scan → ℕ → Type 0
+Unread s b = (d : ℕ) → nextOf s.rev (ceil s.n 10) b ≡ some d → Entered s d
+
+-- c is the answer of the row before block b in the fold's order, unless the block's first row reads none.
+abbrev pub Carry : scan-Scan → (b c : ℕ) → Type 0
+Carry s b c =
+    Entered s b ⊎ (c ≡ carriedTo s.rev s.op (scanRow s) (b * 1024) (b * 1024 + blockRows s.n b) s.n)
+
+abbrev pub Carries : scan-Scan → List ℕ → Type 0
+Carries s cs = (length cs ≡ ceil s.n 10) × ((b c : ℕ) → get_elem? cs b ≡ some c → Carry s b c)
+
+-- After j blocks: c is the carry into the next, and `cs` has the carries of those walked.
+abbrev pub Walking : scan-Scan → (cs : List ℕ) (c j : ℕ) → Type 0
+Walking s cs c j =
+    (length cs ≡ ceil s.n 10)
+    × (j < ceil s.n 10 → Carry s (walk s.rev (ceil s.n 10) j) c)
+    × ((i x : ℕ) → i < j → get_elem? cs (walk s.rev (ceil s.n 10) i) ≡ some x → Carry s (walk s.rev (ceil s.n 10) i) x)
+
+-- A monoid (e, m) whose action the fold's step is.
+abbrev pub Monoid : scan-Scan → (e m : ℕ) → Type 0
+Monoid s e m =
+    ((c : ℕ) → c < 2 ^ 64 → eval m c e ≡ c) × ((s.xs.now ≡ []) ⊎ Acts s.op e m)
+
+-- Whether a row of block b starts a segment, as a word.
+abbrev pub Sets : scan-Scan → (b x : ℕ) → Type 0
+Sets s b x =
+    ((x ≡ 0) × ((i : ℕ) → i < blockRows s.n b → scanStarts s (b * 1024 + i) ≡ false))
+    ⊎ ((x ≡ 1) × (i : ℕ) × (i < blockRows s.n b) × (scanStarts s (b * 1024 + i) ≡ true))
+
+-- Word 0 of block b's move says whether it sets the carry, word 1 what it makes of e.
+abbrev pub MoveWord : scan-Scan → (e b r x : ℕ) → Type 0
+MoveWord s e b r x = Unread s b ⊎ cond (eqb r 0) (Sets s b x) (x ≡ blockCarry s b e)
+
+-- Word i of all the moves, two a block, in the order that the fold walks the blocks.
+abbrev pub Move : scan-Scan → (e i x : ℕ) → Type 0
+Move s e i x = MoveWord s e (walk s.rev (ceil s.n 10) (i / 2)) (i % 2) x
+
+-- What classify_seg and carries leave alone.
+abbrev pub SameScan : (s t : scan-Scan) → Type 0
+SameScan s t =
+    (s.op ≡ t.op)
+    × (s.rev ≡ t.rev)
+    × (s.n ≡ t.n)
+    × (s.seg ≡ t.seg)
+    × (s.seed ≡ t.seed)
+    × (s.xs ≡ t.xs)
+    × (s.pre ≡ t.pre)
+    × (s.pre_divisors ≡ t.pre_divisors)
+    × (s.fill ≡ t.fill)
