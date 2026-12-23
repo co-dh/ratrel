@@ -1,0 +1,166 @@
+//! Times the readers of a nested list whose ends and items are each plain or in coc blocks.
+//! nested FILE words|widths|nums FORM scan|pick REPS THREADS [CTL ACK]. FORM is two letters, for the ends and for the items: p
+//! or c. The rows: words has the bytes of each word, widths the lengths of the words of each line, nums the numbers of each line.
+//! Prints, tab separated: the arguments, rows, items, the bytes of the ends and of the items, the check, then the ns of each run.
+//! CTL and ACK are the fifos of `perf stat --control`, whose counters then count the runs alone.
+
+#![dialect(Rust)]
+
+mod read;
+
+use read::{run, Task};
+use relcol::nums::Stored;
+use relk::blocks::Blocks;
+use relk::sink::{Enc, Sink};
+use std::fs::File;
+use std::io::Read;
+use std::sync::Arc;
+use std::time::Instant;
+
+const PICKS: usize = 100000;
+/// More than the last cache of both halves of the processor.
+const OTHER: usize = 1 << 25;
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+fn say(path: &str, e: std::io::Error) -> ! {
+    fail(format!("{}: {}", path, e))
+}
+
+/// Starts or stops perf's counters, and waits until it has.
+fn count(word: &str, perf: Option<(&str, &str)>) {
+    if let Some((ctl, ack)) = perf {
+        if let Err(e) = std::fs::write(ctl, word.as_bytes()) {
+            say(ctl, e);
+        }
+        let mut said = [0u8; 8];
+        match File::open(ack) {
+            Ok(mut f) => match f.read(&mut said) {
+                Ok(n) if n > 2 && said[0] == b'a' && said[1] == b'c' && said[2] == b'k' => {}
+                Ok(n) => fail(format!("{}: perf answers {} with {} bytes that are no ack", ack, word, n)),
+                Err(e) => say(ack, e),
+            },
+            Err(e) => say(ack, e),
+        }
+    }
+}
+
+fn encoded(xs: &Vec<i64>) -> Enc {
+    let b: Blocks<i64> = Blocks::dense(xs.as_slice());
+    match Sink::new(b.g.n) {
+        Ok(s) => match s.answer::<i64, Blocks<i64>>(&b) {
+            Ok(c) => c,
+            Err(_) => fail(String::from("the column has no compressed form")),
+        },
+        Err(_) => fail(String::from("the column has no compressed form")),
+    }
+}
+
+fn stored(xs: Vec<i64>, is_coc: bool) -> Stored {
+    if is_coc { Stored::For(Arc::new(encoded(&xs))) } else { Stored::Dense(Arc::new(xs)) }
+}
+
+fn bytes(s: &Stored) -> usize {
+    match s {
+        Stored::Dense(xs) => 8 * xs.len(),
+        // Of each block: base, max, offset, sum and width.
+        Stored::For(c) => c.pack.len() + 33 * c.base.len(),
+        Stored::Pos { .. } => 0,
+    }
+}
+
+/// A task on all of its units: every end for a scan.
+fn go(task: Task, ends: &Stored, items: &Stored, threads: usize) -> i64 {
+    let entries = ends.len();
+    if entries < 2 {
+        fail(String::from("the file has no row"));
+    }
+    match task {
+        Task::Scan => run(Task::Scan, ends, items, 0, entries, threads),
+        Task::Pick(seed) => run(Task::Pick(seed), ends, items, 0, PICKS, threads),
+    }
+}
+
+fn lists(text: &Vec<u8>, kind: &str) -> (Vec<i64>, Vec<i64>) {
+    let (words, nums) = (kind == "words", kind == "nums");
+    let mut ends = vec![0i64];
+    let mut items: Vec<i64> = Vec::new();
+    // The word so far: its number, or its width. A row without items is left out.
+    let mut word = 0i64;
+    let mut last = 0;
+    for c in text {
+        if *c != b' ' && *c != b'\n' {
+            if words {
+                items.push(*c as i64);
+            }
+            word = if nums { word * 10 + (*c as i64 - 48) } else { word + 1 };
+        } else {
+            if !words && word > 0 {
+                items.push(word);
+            }
+            word = 0;
+            if (words || *c == b'\n') && items.len() > last {
+                last = items.len();
+                ends.push(last as i64);
+            }
+        }
+    }
+    (ends, items)
+}
+
+fn number(s: &str) -> usize {
+    match s.parse() {
+        Ok(n) if n > 0 => n,
+        _ => fail(format!("{} is no number above 0", s)),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let usage = "usage: nested FILE words|widths|nums pp|cp|pc|cc scan|pick REPS THREADS [CTL ACK]";
+    if args.len() != 7 && args.len() != 9 {
+        fail(String::from(usage));
+    }
+    let (path, kind, form, task) = (args[1].as_str(), args[2].as_str(), args[3].as_str(), args[4].as_str());
+    let known = (kind == "words" || kind == "widths" || kind == "nums") && (task == "scan" || task == "pick");
+    if !known || (form != "pp" && form != "cp" && form != "pc" && form != "cc") {
+        fail(String::from(usage));
+    }
+    let (reps, threads) = (number(args[5].as_str()), number(args[6].as_str()));
+    let perf = if args.len() == 9 { Some((args[7].as_str(), args[8].as_str())) } else { None };
+    let text = match std::fs::read(path) {
+        Ok(t) => t,
+        Err(e) => say(path, e),
+    };
+    let (ends, items) = lists(&text, kind);
+    drop(text);
+    let (entries, members) = (ends.len(), items.len());
+    let ends = stored(ends, form.starts_with("c"));
+    let items = stored(items, form.ends_with("c"));
+    // Read before each run, so that a run finds none of its columns in a cache.
+    let mut steps = Vec::with_capacity(OTHER / 1024 + 1);
+    for i in 0..OTHER / 1024 + 1 {
+        steps.push((i * 1024) as i64);
+    }
+    let (steps, other) = (stored(steps, false), stored(vec![1i64; OTHER], false));
+    let mut took = String::new();
+    let mut check = 0i64;
+    for rep in 0..reps {
+        let away = go(Task::Scan, &steps, &other, threads);
+        let task = if task == "scan" { Task::Scan } else { Task::Pick(rep as u64) };
+        count("enable\n", perf);
+        let start = Instant::now();
+        let c = go(task, &ends, &items, threads);
+        let ns = start.elapsed().as_nanos();
+        count("disable\n", perf);
+        check = check.wrapping_mul(31).wrapping_add(c).wrapping_add(away);
+        took.push_str(format!("\t{}", ns).as_str());
+    }
+    println!(
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}{}",
+        kind, form, task, threads, entries - 1, members, bytes(&ends), bytes(&items), check, took
+    );
+}

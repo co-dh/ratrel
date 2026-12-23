@@ -1,0 +1,154 @@
+//! Readers of a nested list, a column of ends and one of items, each plain or in blocks. Row `i` has the items from `ends[i]` to
+//! `ends[i + 1]`. One code for all four forms, on the engine's own `Reader`. The clauses claim no more than that every place read
+//! is there: this is a bench.
+
+use relcol::nums::{Reader, Stored};
+use relk::blocks::Src;
+use relk::BLK;
+use std::thread;
+
+ghost { from native.List use length };
+ghost { use Rattle.relcol.specs as columns };
+
+/// Row `i` and those behind it: a plain column is read where it lies, one in blocks a block at a time.
+fn rest<'s>(r: &'s mut Reader, i: usize) -> &'s [i64]
+    requires { i < length (columns.elements r.old.xs) }
+    ensures some { (0 < length result.now) × (i + length result.now ≤ length (columns.elements r.old.xs)) }
+    ensures same { r.new.xs ≡ r.old.xs }
+{
+    if let Src::Dense(d) = r.xs.src {
+        return &d[i..r.xs.g.n];
+    }
+    r.rest(i)
+}
+
+/// An end as a place among `n` items. The bound costs one instruction a row, and no form needs another check.
+#[inline(always)]
+fn place(end: i64, n: usize) -> usize
+    ensures { result ≤ n }
+{
+    (end.cast_unsigned() as usize).min(n)
+}
+
+fn added(xs: &[i64]) -> i64 {
+    let mut s = 0i64;
+    for &x in xs {
+        s = s.wrapping_add(x);
+    }
+    s
+}
+
+/// What a row adds to the check: its sum, times an odd number of its own.
+#[inline(always)]
+fn marked(sum: i64, row: usize) -> i64 {
+    sum.wrapping_mul((row as u64).wrapping_mul(2).wrapping_add(1).cast_signed())
+}
+
+/// The rows whose ends are `es`, the first of them row `row`, as far as the items `x` from place `p` on go. The answer is how many
+/// rows end there, how many items they and the open one take, the sum of the open one so far, and the check.
+#[inline(always)]
+fn close(es: &[i64], x: &[i64], p: usize, n: usize, row: usize, sum: i64, check: i64) -> (usize, usize, i64, i64)
+    ensures { (result.0 ≤ length es.now) × (result.1 ≤ length x.now) }
+{
+    let mut k = 0;
+    let mut j = 0;
+    let mut s = sum;
+    let mut c = check;
+    while k < es.len() {
+        let far = place(es[k], n).saturating_sub(p);
+        let stop = far.min(x.len());
+        if j < stop {
+            s = s.wrapping_add(added(&x[j..stop]));
+            j = stop;
+        }
+        if x.len() < far {
+            break;
+        }
+        c = c.wrapping_add(marked(s, row.wrapping_add(k)));
+        s = 0;
+        k += 1;
+    }
+    (k, j, s, c)
+}
+
+/// The sum of each list whose end is one of `from` to `to`, folded into one number.
+fn scan(ends: &Stored, items: &Stored, from: usize, to: usize) -> i64
+    requires { (from ≤ to) × (to ≤ length ends.now) }
+{
+    let n = items.len();
+    let mut p = if from == 0 { 0 } else { place(ends.get(from - 1), n) };
+    let mut er = Reader::on(ends, from);
+    let mut xr = Reader::on(items, p);
+    let mut e = from;
+    let mut s = 0i64;
+    let mut c = 0i64;
+    while e < to {
+        let all = rest(&mut er, e);
+        let es = &all[..all.len().min(to - e)];
+        let mut j = 0;
+        while j < es.len() {
+            let x: &[i64] = if p < n { rest(&mut xr, p) } else { &[] };
+            let (rows, taken, sum, check) = close(&es[j..], x, p, n, e.wrapping_add(j), s, c);
+            j += rows;
+            p += taken;
+            s = sum;
+            c = check;
+        }
+        e += es.len();
+    }
+    c
+}
+
+fn mix(x: u64) -> u64 {
+    let x = (x ^ x >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let x = (x ^ x >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ x >> 31
+}
+
+/// The sums of the lists of the random rows `from` to `to` of the draw `seed`: each number is read alone, as `col::alone` does.
+fn pick(ends: &Stored, items: &Stored, seed: u64, from: usize, to: usize) -> i64
+    requires { 1 < length ends.now }
+{
+    let n = items.len();
+    let rows = ends.len() - 1;
+    let mut c = 0i64;
+    for k in from..to {
+        let i = (mix(seed.wrapping_add((k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))) % rows as u64) as usize;
+        let hi = place(ends.get(i + 1), n);
+        let mut s = 0i64;
+        for j in place(ends.get(i), n)..hi {
+            s = s.wrapping_add(items.get(j));
+        }
+        c = c.wrapping_add(marked(s, k));
+    }
+    c
+}
+
+/// `Scan` is every list, `Pick` the lists of random rows of a draw.
+#[derive(Clone, Copy)]
+pub enum Task {
+    Scan,
+    Pick(u64),
+}
+
+/// The units `from` to `to` of a task on as many as `parts` threads: the ends for a scan, the random rows for a pick. Each thread
+/// finds its first item by the end before its first row.
+pub fn run(task: Task, ends: &Stored, items: &Stored, from: usize, to: usize, parts: usize) -> i64
+    requires { (from ≤ to) × (1 < length ends.now) × (task ≡ types.Scan → to ≤ length ends.now) }
+{
+    if parts < 2 || to - from <= BLK {
+        return match task {
+            Task::Scan => scan(ends, items, from, to),
+            Task::Pick(seed) => pick(ends, items, seed, from, to),
+        };
+    }
+    // Whole blocks of ends, so that no two threads decode one.
+    let mid = from + (to - from) / parts / BLK * BLK;
+    let (a, b) = thread::join(
+        move || requires { (from ≤ mid) × (1 < length ends.now) × (task ≡ types.Scan → mid ≤ length ends.now) }
+        { run(task, ends, items, from, mid, 1) },
+        move || requires { (mid ≤ to) × (1 < length ends.now) × (task ≡ types.Scan → to ≤ length ends.now) }
+        { run(task, ends, items, mid, to, parts - 1) },
+    );
+    a.wrapping_add(b)
+}
