@@ -83,10 +83,10 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopA2_6
 
-| rel                         | ours                          | statement                          |
-|-----------------------------|-------------------------------|------------------------------------|
-| Rel.Lang.PF.alphaDen_mu     | Lang.Laws.AopA2_6.alphaDen_mu | asks that α ° ≫ φ (μ …) be decided |
-| Rel.Lang.Tm.cata_cancel_den | Lang.Laws.Lambek.cata_cancel  | same                               |
+| rel                         | ours                         | statement                |
+|-----------------------------|------------------------------|--------------------------|
+| Rel.Lang.PF.alphaDen_mu     | -                            | no proof of ours uses it |
+| Rel.Lang.Tm.cata_cancel_den | Lang.Laws.Lambek.cata_cancel | same                     |
 
 ## Rel.Lang.Laws.AopA5_2
 
@@ -127,12 +127,12 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopA5_5_Leaf
 
-| rel                                          | ours                                                | statement    |
-|----------------------------------------------|-----------------------------------------------------|--------------|
-| Rel.Lang.Tm.pair_relCata_eq_relCata_pair_den | Lang.Laws.AopA5_5_Leaf.pair_relCata_eq_relCata_pair | same         |
-| Rel.Lang.Tm.relCata_mapAlg_cancel_den        | Lang.Laws.AopA5_5_Leaf.relCata_mapAlg_cancel        | same         |
-| Rel.Lang.Tm.relCata_pair_beta_den            | Lang.Laws.Prog.pairOutl                             | at two folds |
-| Rel.Lang.Tm.pair_relCata_hom_den             | Lang.Laws.AopA5_5_Leaf.pair_relCata_hom             | same         |
+| rel                                          | ours                    | statement                |
+|----------------------------------------------|-------------------------|--------------------------|
+| Rel.Lang.Tm.pair_relCata_eq_relCata_pair_den | -                       | no proof of ours uses it |
+| Rel.Lang.Tm.relCata_mapAlg_cancel_den        | -                       | no proof of ours uses it |
+| Rel.Lang.Tm.relCata_pair_beta_den            | Lang.Laws.Prog.pairOutl | at two folds             |
+| Rel.Lang.Tm.pair_relCata_hom_den             | -                       | no proof of ours uses it |
 
 ## Rel.Lang.Laws.AopA5_5_TypeFunctor
 
@@ -188,22 +188,22 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopA6_3
 
-| rel                                 | ours                                          | statement                                                             |
-|-------------------------------------|-----------------------------------------------|-----------------------------------------------------------------------|
-| Rel.Lang.Tm.uni_cast_den            | -                                             | the denotation of a cast that Lean leaves in a generated term         |
-| Rel.Lang.Tm.oneV_uni_cast_den       | -                                             | the denotation of a cast that Lean leaves in a generated term         |
-| Rel.Lang.flip_eq_den                | Core.Allegory.Basic.Allegory.recip_id         | same                                                                  |
-| Rel.Lang.junc_flip_den              | Core.Allegory.Basic.Coproduct.Laws.junc_recip | same                                                                  |
-| Rel.Lang.rpair_fst_comp_den         | Lang.Laws.AopA6_3.rpair_fst_comp              | same                                                                  |
-| Rel.Lang.Tm.nil_snoc_recip_eq       | Lang.Laws.AopA6_3.nil_snoc_recip_eq           | same                                                                  |
-| Rel.Lang.Tm.nil_snoc_recip_comp_den | Lang.Laws.AopA6_3.nil_snoc_recip_comp         | same                                                                  |
-| Rel.Lang.Tm.hyloL                   | -                                             | an abbreviation for a term; hyloL_iff has the relation written out    |
-| Rel.Lang.Tm.hyloStep                | -                                             | an abbreviation for a term; hyloStep_iff has the relation written out |
-| Rel.Lang.Tm.hyloStep_iff            | Lang.Laws.AopA6_3.hyloStep_iff                | same                                                                  |
-| Rel.Lang.Tm.hyloL_iff               | Lang.Laws.AopA6_3.hyloL_iff                   | same                                                                  |
-| Rel.Lang.hyloSeed_iff               | Lang.Laws.AopA6_3.hyloSeed_iff                | same                                                                  |
-| Rel.Lang.foldDen_nil_snoc           | Lang.Laws.AopA6_3.foldDen_nil_snoc            | same                                                                  |
-| Rel.Lang.Tm.fold_nil_snoc_den       | Lang.Laws.AopA6_3.fold_nil_snoc               | same                                                                  |
+| rel                                 | ours                                          | statement                                                     |
+|-------------------------------------|-----------------------------------------------|---------------------------------------------------------------|
+| Rel.Lang.Tm.uni_cast_den            | -                                             | the denotation of a cast that Lean leaves in a generated term |
+| Rel.Lang.Tm.oneV_uni_cast_den       | -                                             | the denotation of a cast that Lean leaves in a generated term |
+| Rel.Lang.flip_eq_den                | Core.Allegory.Basic.Allegory.recip_id         | same                                                          |
+| Rel.Lang.junc_flip_den              | Core.Allegory.Basic.Coproduct.Laws.junc_recip | same                                                          |
+| Rel.Lang.rpair_fst_comp_den         | -                                             | no proof of ours uses it                                      |
+| Rel.Lang.Tm.nil_snoc_recip_eq       | Lang.Laws.AopA6_3.nil_snoc_recip_eq           | same                                                          |
+| Rel.Lang.Tm.nil_snoc_recip_comp_den | -                                             | no proof of ours uses it                                      |
+| Rel.Lang.Tm.hyloL                   | -                                             | an abbreviation for a term                                    |
+| Rel.Lang.Tm.hyloStep                | -                                             | an abbreviation for a term                                    |
+| Rel.Lang.Tm.hyloStep_iff            | -                                             | no proof of ours uses it                                      |
+| Rel.Lang.Tm.hyloL_iff               | -                                             | no proof of ours uses it                                      |
+| Rel.Lang.hyloSeed_iff               | -                                             | no proof of ours uses it                                      |
+| Rel.Lang.foldDen_nil_snoc           | -                                             | no proof of ours uses it                                      |
+| Rel.Lang.Tm.fold_nil_snoc_den       | Lang.Laws.AopA6_3.fold_nil_snoc               | same                                                          |
 
 ## Rel.Lang.Laws.AopA6_6b_SortConcrete
 
@@ -322,13 +322,13 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.discNil            | Lang.Laws.AopA7_7_TakeWhile.discNil            | same                                                             |
 | Rel.Prog.prefC              | Lang.Laws.AopA7_7_TakeWhile.prefC              | same                                                             |
 | Rel.Prog.nil_iff            | Lang.Laws.AopA7_7_TakeWhile.nil_iff            | same                                                             |
-| Rel.Prog.prefC_nil          | Lang.Laws.AopA7_7_TakeWhile.prefC_nil          | same                                                             |
-| Rel.Prog.prefC_cons         | Lang.Laws.AopA7_7_TakeWhile.prefC_cons         | same                                                             |
+| Rel.Prog.prefC_nil          | -                                              | no proof of ours uses it                                         |
+| Rel.Prog.prefC_cons         | -                                              | no proof of ours uses it                                         |
 | Rel.Prog.prefC_nilAll       | Lang.Laws.AopA7_7_TakeWhile.prefC_nilAll       | same                                                             |
 | Rel.Prog.twStep_iff         | -                                              | no proof of ours uses it: the step of takewhile read at elements |
 | Rel.Prog.prefix_iff         | Lang.Laws.AopA7_7_TakeWhile.prefix_iff         | same                                                             |
 | Rel.Prog.idLePrefix         | Lang.Laws.AopA7_7_TakeWhile.idLePrefix         | same                                                             |
-| Rel.Prog.nilAt              | Lang.Laws.AopA7_7_TakeWhile.nilAt              | same                                                             |
+| Rel.Prog.nilAt              | -                                              | no proof of ours uses it                                         |
 | Rel.Prog.consPrefixRecip    | Lang.Laws.AopA7_7_TakeWhile.consPrefixRecip    | same                                                             |
 | Rel.Prog.prefixNil          | Lang.Laws.AopA7_7_TakeWhile.prefixNil          | same                                                             |
 | Rel.Prog.prefixCons         | Lang.Laws.AopA7_7_TakeWhile.prefixCons         | same                                                             |
@@ -357,7 +357,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.consEntire         | Lang.Laws.AopA7_7_TakeWhile.consEntire         | same                                                             |
 | Rel.Prog.consSimple         | Lang.Laws.AopA7_7_TakeWhile.consSimple         | same                                                             |
 | Rel.Prog.snocSimple         | Lang.Laws.AopA7_7_TakeWhile.snocSimple         | same                                                             |
-| Rel.Prog.snocInj            | Lang.Laws.AopA7_7_TakeWhile.snocInj            | same                                                             |
+| Rel.Prog.snocInj            | -                                              | no proof of ours uses it                                         |
 | Rel.Prog.termCutR_          | Lang.Laws.AopA7_7_TakeWhile.cutR               | a definition; a local notation in rel                            |
 | Rel.Prog.cutIff             | Lang.Laws.AopA7_7_TakeWhile.cutIff             | same                                                             |
 | Rel.Prog.properPrefixIff    | Lang.Laws.AopA7_7_TakeWhile.properPrefixIff    | same                                                             |
@@ -387,7 +387,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.dropStepT             | -                                        | an abbreviation for a term                   |
 | Rel.Lang.Tm.editStepT_iff         | -                                        | unfolds the denotation of a term             |
 | Rel.Lang.Tm.dropStepT_iff         | -                                        | unfolds the denotation of a term             |
-| Rel.Lang.dropFold_cons            | Lang.Laws.AopA9_2_Edit.dropFold_cons     | same                                         |
+| Rel.Lang.dropFold_cons            | -                                        | no proof of ours uses it                     |
 | Rel.Lang.dropStepS                | Lang.Laws.AopA9_2_Edit.dropStepS         | same                                         |
 | Rel.Lang.dropFoldS_fst            | Lang.Laws.AopA9_2_Edit.dropFoldS_fst     | same                                         |
 | Rel.Lang.editDropS_core           | Lang.Laws.AopA9_2_Edit.editDropS_core    | same                                         |
@@ -396,8 +396,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.iterSuffix               | Lang.Laws.AopA9_2_Edit.iterSuffix        | same                                         |
 | Rel.Lang.editTgtStep_rel          | Lang.Laws.AopA9_2_Edit.editTgtStep       | same                                         |
 | Rel.Lang.editSrcStep_rel          | Lang.Laws.AopA9_2_Edit.editSrcStep       | same                                         |
-| Rel.Lang.editDropTgt_rel          | Lang.Laws.AopA9_2_Edit.editDropTgt       | same                                         |
-| Rel.Lang.dropTgtLe_rel            | Lang.Laws.AopA9_2_Edit.dropTgtLe         | same                                         |
+| Rel.Lang.editDropTgt_rel          | -                                        | no proof of ours uses it                     |
+| Rel.Lang.dropTgtLe_rel            | -                                        | no proof of ours uses it                     |
 | Rel.Lang.editSuffixRight_rel      | Lang.Laws.AopA9_2_Edit.editSuffixRight   | the premise is W ≤ prod suffix suffix        |
 | Rel.Lang.editSuffixLeft_rel       | Lang.Laws.AopA9_2_Edit.editSuffixLeft    | the premise is W ≤ prod suffix suffix        |
 | Rel.Lang.editVrecip_rel           | Lang.Laws.AopA9_2_Edit.editVrecip        | same                                         |
@@ -405,9 +405,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.editThinCondition_rel    | Lang.Laws.AopA9_2_Edit.editThinCondition | same                                         |
 | Rel.Lang.Tm.nilPairSeed_any       | -                                        | unfolds the denotation of a term             |
 | Rel.Lang.Tm.editF                 | -                                        | an abbreviation for a term                   |
-| Rel.Lang.Tm.editDropTgt_den       | Lang.Laws.AopA9_2_Edit.editDropTgt       | same                                         |
-| Rel.Lang.Tm.editTailSnd_den       | Lang.Laws.AopA9_2_Edit.editDropTgt       | followed by comp_mono at the second premise  |
-| Rel.Lang.Tm.dropTgtLe_den         | Lang.Laws.AopA9_2_Edit.dropTgtLe         | same                                         |
+| Rel.Lang.Tm.editDropTgt_den       | -                                        | no proof of ours uses it                     |
+| Rel.Lang.Tm.editTailSnd_den       | -                                        | no proof of ours uses it                     |
+| Rel.Lang.Tm.dropTgtLe_den         | -                                        | no proof of ours uses it                     |
 | Rel.Lang.Tm.editSuffixRight_den   | Lang.Laws.AopA9_2_Edit.editSuffixRight   | the premise is W ≤ prod suffix suffix        |
 | Rel.Lang.Tm.editSuffixLeft_den    | Lang.Laws.AopA9_2_Edit.editSuffixLeft    | the premise is W ≤ prod suffix suffix        |
 | Rel.Lang.Tm.editVrecip_den        | Lang.Laws.AopA9_2_Edit.editVrecip        | same                                         |
@@ -423,11 +423,11 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopA9_4_Code
 
-| rel                              | ours                                    | statement                                                        |
-|----------------------------------|-----------------------------------------|------------------------------------------------------------------|
-| Rel.Lang.Tm.snocBi               | -                                       | an abbreviation for a term; the relation is liftRel 𝟙 (prod V U) |
-| Rel.Lang.Tm.snocBi_comp_den      | Lang.Laws.AopA9_4_Code.snocBi_comp      | same                                                             |
-| Rel.Lang.Tm.snocBi_comp_left_den | Lang.Laws.AopA9_4_Code.snocBi_comp_left | same                                                             |
+| rel                              | ours | statement                                                        |
+|----------------------------------|------|------------------------------------------------------------------|
+| Rel.Lang.Tm.snocBi               | -    | an abbreviation for a term; the relation is liftRel 𝟙 (prod V U) |
+| Rel.Lang.Tm.snocBi_comp_den      | -    | no proof of ours uses it                                         |
+| Rel.Lang.Tm.snocBi_comp_left_den | -    | no proof of ours uses it                                         |
 
 ## Rel.Lang.Laws.AopS2_10
 
@@ -480,7 +480,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.downCall             | -                               | the body or the call of a generated term |
 | Rel.Lang.Tm.upCall_den           | -                               | the body or the call of a generated term |
 | Rel.Lang.Tm.downCall_den         | -                               | the body or the call of a generated term |
-| List.Forall₂.snoc_right          | Lang.Laws.Prog.unsnocL          | same                                     |
+| List.Forall₂.snoc_right          | -                               | no proof of ours uses it                 |
 | Rel.Lang.ranNil                  | -                               | the body or the call of a generated term |
 | Rel.Lang.Tm.tauEstPt_den         | Lang.Laws.Prog.tauEstPt         | same                                     |
 
@@ -553,40 +553,40 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.EstUnion
 
-| rel                        | ours                             | statement                                   |
-|----------------------------|----------------------------------|---------------------------------------------|
-| Rel.Lang.exists_max        | Lang.Laws.EstUnion.exists_max    | same                                        |
-| Rel.Lang.estDen_iff'       | Lang.Laws.Prog.member_iff        | the definition of est, read on the members  |
-| Rel.Lang.est_union_ext     | Lang.Laws.EstUnion.est_union_ext | same                                        |
-| Rel.Lang.estUnion_den      | Lang.Laws.EstUnion.estUnion_den  | asks for Decided T; without the premise hex |
-| Rel.Lang.Tm.estUnionAt_den | Lang.Laws.EstUnion.estUnion_den  | asks for Decided T; without the premise hex |
+| rel                        | ours                          | statement                                  |
+|----------------------------|-------------------------------|--------------------------------------------|
+| Rel.Lang.exists_max        | Lang.Laws.EstUnion.exists_max | same                                       |
+| Rel.Lang.estDen_iff'       | Lang.Laws.Prog.member_iff     | the definition of est, read on the members |
+| Rel.Lang.est_union_ext     | -                             | no proof of ours uses it                   |
+| Rel.Lang.estUnion_den      | -                             | no proof of ours uses it                   |
+| Rel.Lang.Tm.estUnionAt_den | -                             | no proof of ours uses it                   |
 
 ## Rel.Lang.Laws.Eunion
 
-| rel                    | ours                           | statement                                                              |
-|------------------------|--------------------------------|------------------------------------------------------------------------|
-| Rel.Lang.EDen_iff      | Lang.Laws.Prog.lam_iff         | same                                                                   |
-| Rel.Lang.pw_tie_free   | Run.Order.key_inj              | every key is injective here, so no list is asked for                   |
-| Rel.Lang.pw_eq         | AscOrder.lt_sorted_unique      | same                                                                   |
-| Rel.Lang.arr_key_inj   | Run.Order.key_inj              | every key is injective here                                            |
-| Rel.Lang.lt_trans'     | Run.Order.lt_trans             | same                                                                   |
-| Rel.Lang.ins_pw        | Lang.Laws.Eunion.ins_pw        | same                                                                   |
-| Rel.Lang.sort_pw       | Lang.Laws.Prog.setOf           | every key is injective here, so nothing is asked of the list           |
-| Rel.Lang.lamDen_unique | Lang.Laws.Prog.lamSimple       | as Λ R ° ≫ Λ R ≤ 𝟙                                                     |
-| Rel.Lang.images        | -                              | a step of EDen_comp; ours is absorption, whose proof reads the one set |
-| Rel.Lang.EDen_union    | Lang.Laws.Prog.Eunion          | same                                                                   |
-| Rel.Lang.Tm.Eunion_den | Lang.Laws.Prog.Eunion          | same                                                                   |
-| Rel.Lang.lamDen_total  | Lang.Laws.Eunion.lamDen_total  | asks to decide T a b; it gives the set as data                         |
-| Rel.Lang.arr_lt_append | Lang.Laws.Eunion.arr_lt_append | same                                                                   |
-| Rel.Lang.arr_lt_take   | Lang.Laws.Eunion.arr_lt_take   | same                                                                   |
-| Rel.Lang.lamDen_eq     | Lang.Laws.Eunion.lamDen_eq     | same                                                                   |
-| Rel.Lang.lamDen_inits  | Lang.Laws.Eunion.lamDen_inits  | the prefixes are the recursion inits                                   |
+| rel                    | ours                          | statement                                                              |
+|------------------------|-------------------------------|------------------------------------------------------------------------|
+| Rel.Lang.EDen_iff      | Lang.Laws.Prog.lam_iff        | same                                                                   |
+| Rel.Lang.pw_tie_free   | Run.Order.key_inj             | every key is injective here, so no list is asked for                   |
+| Rel.Lang.pw_eq         | AscOrder.lt_sorted_unique     | same                                                                   |
+| Rel.Lang.arr_key_inj   | Run.Order.key_inj             | every key is injective here                                            |
+| Rel.Lang.lt_trans'     | Run.Order.lt_trans            | same                                                                   |
+| Rel.Lang.ins_pw        | Lang.Laws.Eunion.ins_pw       | same                                                                   |
+| Rel.Lang.sort_pw       | Lang.Laws.Prog.setOf          | every key is injective here, so nothing is asked of the list           |
+| Rel.Lang.lamDen_unique | Lang.Laws.Prog.lamSimple      | as Λ R ° ≫ Λ R ≤ 𝟙                                                     |
+| Rel.Lang.images        | -                             | a step of EDen_comp; ours is absorption, whose proof reads the one set |
+| Rel.Lang.EDen_union    | Lang.Laws.Prog.Eunion         | same                                                                   |
+| Rel.Lang.Tm.Eunion_den | Lang.Laws.Prog.Eunion         | same                                                                   |
+| Rel.Lang.lamDen_total  | Lang.Laws.Eunion.lamDen_total | asks to decide T a b; it gives the set as data                         |
+| Rel.Lang.arr_lt_append | -                             | no proof of ours uses it                                               |
+| Rel.Lang.arr_lt_take   | -                             | no proof of ours uses it                                               |
+| Rel.Lang.lamDen_eq     | Lang.Laws.Eunion.lamDen_eq    | same                                                                   |
+| Rel.Lang.lamDen_inits  | Lang.Laws.Eunion.lamDen_inits | the prefixes are the recursion inits                                   |
 
 ## Rel.Lang.Laws.Fam
 
 | rel              | ours                  | statement                                          |
 |------------------|-----------------------|----------------------------------------------------|
-| Rel.Prog.fibIso  | Lang.Laws.Fam.fibIso  | the order of families is written out at each index |
+| Rel.Prog.fibIso  | -                     | no proof of ours uses it                           |
 | Rel.Prog.fibFam  | Lang.Laws.Fam.fibFam  | same                                               |
 | Rel.Prog.famMono | Lang.Laws.Fam.famMono | the order of families is written out at each index |
 | Rel.Prog.famInf  | Lang.Laws.Fam.famInf  | same                                               |
@@ -632,8 +632,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.fold1Den_consNE      | Lang.Laws.Prog.fold1Cons                             | same                                                                               |
 | Rel.Lang.fold1Den_fmap        | Lang.Laws.Prog.fold1Fmap                             | same                                                                               |
 | Rel.Lang.fold1Den_lax         | Lang.Laws.Prog.fold1Lax                              | same                                                                               |
-| Rel.Lang.alphaNonEmptyEl_inj  | Lang.Laws.Prog.alAlConv                              | same                                                                               |
-| Rel.Lang.alphaNonEmptyEl_onto | Lang.Laws.Prog.alConvAl                              | same                                                                               |
+| Rel.Lang.alphaNonEmptyEl_inj  | Core.Initial.alpha_into                              | same                                                                               |
+| Rel.Lang.alphaNonEmptyEl_onto | Core.Initial.alpha_onto                              | same                                                                               |
 | Rel.Lang.plusF                | -                                                    | the polynomial functor and its algebra as codes; summand and comp give the relator |
 | Rel.Lang.plusWf               | -                                                    | Lean's well-founded recursion; the recursion here is on the list                   |
 | Rel.Lang.listPlus             | Lang.Laws.Prog.listPlus                              | same                                                                               |
@@ -655,41 +655,41 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.greedyFold_den    | Lang.Laws.GreedyFold.greedyFold   | same                                       |
 | Rel.Lang.foldDen_extr      | Lang.Laws.GreedyFold.foldDen_extr | same                                       |
 | Rel.Lang.greedyFoldL_den   | Lang.Laws.GreedyFold.greedyFoldL  | same                                       |
-| Rel.Lang.qtDen_estQ        | Lang.Laws.PairTest.pairTest_back  | same                                       |
+| Rel.Lang.qtDen_estQ        | -                                 | no proof of ours uses it                   |
 | Rel.Lang.Tm.greedyFold_den | Lang.Laws.GreedyFold.greedyFold   | same                                       |
 | Rel.Prog.greedyFoldL       | Lang.Laws.GreedyFold.greedyFoldL  | same                                       |
 | Rel.Prog.foldLCongr        | Lang.Laws.GreedyFold.foldLCongr   | same                                       |
 
 ## Rel.Lang.Laws.Iasc
 
-| rel                             | ours                                  | statement                                       |
-|---------------------------------|---------------------------------------|-------------------------------------------------|
-| Rel.Prog.range_self_iff         | Lang.Laws.Iasc.range_iff              | off the diagonal too                            |
-| Rel.Prog.dom_self_iff           | Lang.PreludeLaws.domIff               | same                                            |
-| Rel.Prog.ran_self_iff           | -                                     | unfolding ran; no proof here names it           |
-| Rel.Prog.lam_elems_comp         | -                                     | one step inside grade_iff here, with lam_iff    |
-| Rel.Prog.gtRel                  | Lang.Laws.Iasc.gtRel                  | same                                            |
-| Rel.Prog.gtRel_iff              | Lang.Laws.Iasc.gtRel_iff              | same                                            |
-| Rel.Prog.succ_toInt_of_le_id    | Lang.Laws.Iasc.succ_toInt_of_le_id    | without 0 ≤ u                                   |
-| Rel.Prog.lengthFold_toInt       | Lang.Laws.Iasc.lengthFold_toInt       | without length < 2^63                           |
-| Rel.Prog.lengthFold_of_le       | Lang.Laws.Iasc.lengthFold_of_le       | same                                            |
-| Rel.Prog.ltConvId               | Lang.Laws.Iasc.ltConvId               | same                                            |
-| Rel.Prog.gradePerm              | Lang.Laws.Iasc.gradePerm              | same                                            |
-| Rel.Prog.gradeIsPerm            | Lang.Laws.Iasc.gradeIsPerm            | same                                            |
-| Rel.Prog.gradeAsc               | Lang.Laws.Iasc.gradeAsc               | same                                            |
-| Rel.Prog.gradeAscCol            | Lang.Laws.Iasc.gradeAscCol            | asks for Decided (dom c), where rel uses choice |
-| Rel.Prog.iascCorefl             | Lang.Laws.Iasc.iascCorefl             | same                                            |
-| Rel.Prog.termGradeOf__          | Lang.Laws.Iasc.gradeOf                | a definition; a local notation in rel           |
-| Rel.Prog.termKeyLt_             | Lang.Laws.Iasc.keyLt                  | a definition; a local notation in rel           |
-| Rel.Prog.succ_toInt             | Lang.Laws.Iasc.succ_toInt             | same                                            |
-| Rel.Prog.lengthFold_toInt_range | Lang.Laws.Iasc.lengthFold_toInt_range | same                                            |
-| Rel.Prog.pairLt                 | Run.Order.lt_pair_iff                 | same                                            |
-| Rel.Prog.keyLt_iff              | Lang.Laws.Iasc.keyLt_iff              | same                                            |
-| Rel.Prog.gradeCount             | Lang.Laws.Iasc.gradeCount             | same                                            |
-| Rel.Prog.gradeLt                | Lang.Laws.Iasc.gradeLt                | same                                            |
-| Rel.Prog.gradeSimple            | Lang.Laws.Iasc.gradeSimple            | same                                            |
-| Rel.Prog.gradeInj               | Lang.Laws.Iasc.gradeInj               | same                                            |
-| Rel.Prog.gradeKey               | Lang.Laws.Iasc.gradeKey               | same                                            |
+| rel                             | ours                               | statement                                       |
+|---------------------------------|------------------------------------|-------------------------------------------------|
+| Rel.Prog.range_self_iff         | Lang.Laws.Iasc.range_iff           | off the diagonal too                            |
+| Rel.Prog.dom_self_iff           | Lang.PreludeLaws.domIff            | same                                            |
+| Rel.Prog.ran_self_iff           | -                                  | unfolding ran; no proof here names it           |
+| Rel.Prog.lam_elems_comp         | -                                  | one step inside grade_iff here, with lam_iff    |
+| Rel.Prog.gtRel                  | Lang.Laws.Iasc.gtRel               | same                                            |
+| Rel.Prog.gtRel_iff              | Lang.Laws.Iasc.gtRel_iff           | same                                            |
+| Rel.Prog.succ_toInt_of_le_id    | Lang.Laws.Iasc.succ_toInt_of_le_id | without 0 ≤ u                                   |
+| Rel.Prog.lengthFold_toInt       | Lang.Laws.Iasc.lengthFold_toInt    | without length < 2^63                           |
+| Rel.Prog.lengthFold_of_le       | Lang.Laws.Iasc.lengthFold_of_le    | same                                            |
+| Rel.Prog.ltConvId               | Lang.Laws.Iasc.ltConvId            | same                                            |
+| Rel.Prog.gradePerm              | -                                  | no proof of ours uses it                        |
+| Rel.Prog.gradeIsPerm            | -                                  | no proof of ours uses it                        |
+| Rel.Prog.gradeAsc               | Lang.Laws.Iasc.gradeAsc            | same                                            |
+| Rel.Prog.gradeAscCol            | Lang.Laws.Iasc.gradeAscCol         | asks for Decided (dom c), where rel uses choice |
+| Rel.Prog.iascCorefl             | -                                  | no proof of ours uses it                        |
+| Rel.Prog.termGradeOf__          | Lang.Laws.Iasc.gradeOf             | a definition; a local notation in rel           |
+| Rel.Prog.termKeyLt_             | -                                  | no proof of ours uses it                        |
+| Rel.Prog.succ_toInt             | -                                  | no proof of ours uses it                        |
+| Rel.Prog.lengthFold_toInt_range | -                                  | no proof of ours uses it                        |
+| Rel.Prog.pairLt                 | Run.Order.lt_pair_iff              | same                                            |
+| Rel.Prog.keyLt_iff              | -                                  | no proof of ours uses it                        |
+| Rel.Prog.gradeCount             | -                                  | no proof of ours uses it                        |
+| Rel.Prog.gradeLt                | -                                  | no proof of ours uses it                        |
+| Rel.Prog.gradeSimple            | -                                  | no proof of ours uses it                        |
+| Rel.Prog.gradeInj               | -                                  | no proof of ours uses it                        |
+| Rel.Prog.gradeKey               | -                                  | no proof of ours uses it                        |
 
 ## Rel.Lang.Laws.LamTotal
 
@@ -704,25 +704,25 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.Lambek
 
-| rel                          | ours                                                                | statement                                                                       |
-|------------------------------|---------------------------------------------------------------------|---------------------------------------------------------------------------------|
-| Rel.Lang.PF.join             | -                                                                   | rel holds a tree as the list of its labels, which these cut and join            |
-| Rel.Lang.PF.split_join       | -                                                                   | rel holds a tree as the list of its labels, which these cut and join            |
-| Rel.Lang.PF.join_split       | -                                                                   | rel holds a tree as the list of its labels, which these cut and join            |
-| Rel.Lang.trees_eq            | -                                                                   | rel holds a tree as the list of its labels, which these cut and join            |
-| Rel.Lang.PF.alpha_injective  | Lang.Laws.Lambek.alpha_injective                                    | same                                                                            |
-| Rel.Lang.PF.alpha_surjective | Lang.Laws.Lambek.alpha_surjective                                   | same                                                                            |
-| Rel.Lang.PF.alpha_bijective  | Lang.Laws.Lambek.alpha_injective, Lang.Laws.Lambek.alpha_surjective | the two halves                                                                  |
-| Rel.Lang.PF.toEl_injective   | -                                                                   | a cast between the two types that rel has for the value of a polynomial functor |
-| Rel.Lang.PF.el_eq            | -                                                                   | a cast between the two types that rel has for the value of a polynomial functor |
-| Rel.Lang.PF.toEl_heq         | -                                                                   | a cast between the two types that rel has for the value of a polynomial functor |
-| Rel.Lang.PF.map_den_cast     | -                                                                   | a cast between the two types that rel has for the value of a polynomial functor |
-| Rel.Lang.PF.mem_split        | -                                                                   | rel holds a tree as the list of its labels, which these cut and join            |
-| Rel.Lang.PF.alpha_wf         | -                                                                   | the induction on a tree is the eliminator of fix F                              |
-| Rel.Lang.PF.initial          | Lang.Laws.Lambek.initial                                            | same                                                                            |
-| Rel.Lang.PF.alphaDen_initial | -                                                                   | a cast between the two types that rel has for the value of a polynomial functor |
-| Rel.Lang.Tm.cataBody_den     | -                                                                   | the denotation of the body of a generated term                                  |
-| Rel.Lang.Tm.cataUP_den       | Lang.Laws.Lambek.initial                                            | its field fold_unique                                                           |
+| rel                          | ours                     | statement                                                                       |
+|------------------------------|--------------------------|---------------------------------------------------------------------------------|
+| Rel.Lang.PF.join             | -                        | rel holds a tree as the list of its labels, which these cut and join            |
+| Rel.Lang.PF.split_join       | -                        | rel holds a tree as the list of its labels, which these cut and join            |
+| Rel.Lang.PF.join_split       | -                        | rel holds a tree as the list of its labels, which these cut and join            |
+| Rel.Lang.trees_eq            | -                        | rel holds a tree as the list of its labels, which these cut and join            |
+| Rel.Lang.PF.alpha_injective  | -                        | no proof of ours uses it                                                        |
+| Rel.Lang.PF.alpha_surjective | -                        | no proof of ours uses it                                                        |
+| Rel.Lang.PF.alpha_bijective  | -                        | no proof of ours uses it                                                        |
+| Rel.Lang.PF.toEl_injective   | -                        | a cast between the two types that rel has for the value of a polynomial functor |
+| Rel.Lang.PF.el_eq            | -                        | a cast between the two types that rel has for the value of a polynomial functor |
+| Rel.Lang.PF.toEl_heq         | -                        | a cast between the two types that rel has for the value of a polynomial functor |
+| Rel.Lang.PF.map_den_cast     | -                        | a cast between the two types that rel has for the value of a polynomial functor |
+| Rel.Lang.PF.mem_split        | -                        | rel holds a tree as the list of its labels, which these cut and join            |
+| Rel.Lang.PF.alpha_wf         | -                        | the induction on a tree is the eliminator of fix F                              |
+| Rel.Lang.PF.initial          | Lang.Laws.Lambek.initial | same                                                                            |
+| Rel.Lang.PF.alphaDen_initial | -                        | a cast between the two types that rel has for the value of a polynomial functor |
+| Rel.Lang.Tm.cataBody_den     | -                        | the denotation of the body of a generated term                                  |
+| Rel.Lang.Tm.cataUP_den       | Lang.Laws.Lambek.initial | its field fold_unique                                                           |
 
 ## Rel.Lang.Laws.ListDen
 
@@ -733,52 +733,52 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.ListFix
 
-| rel                           | ours                                                                                   | statement                                                   |
-|-------------------------------|----------------------------------------------------------------------------------------|-------------------------------------------------------------|
-| Rel.Lang.ranRange             | Core.Allegory.Top.OrderTop.top_comp_ran_le, Core.Allegory.Top.OrderTop.le_top_comp_ran | the two inclusions, at the unit one                         |
-| Rel.Lang.foldrDen_seed        | -                                                                                      | the seed of a fold is a relation from one here, without ran |
-| Rel.Lang.nilDen_foldrDen      | Lang.Laws.Prog.foldRNil                                                                | same                                                        |
-| Rel.Lang.consDen_foldrDen     | Lang.Laws.Prog.foldRCons                                                               | same                                                        |
-| Rel.Lang.foldrDen_fusion_eq   | Lang.Laws.Prog.foldrFusion                                                             | same                                                        |
-| Rel.Lang.consPrim_den         | -                                                                                      | unfolds the denotation of a row                             |
-| Rel.Lang.Tm.foldrNil_den      | Lang.Laws.Prog.foldRNil                                                                | same                                                        |
-| Rel.Lang.Tm.topNil_den        | Lang.Laws.Prog.topNil                                                                  | same                                                        |
-| Rel.Lang.Tm.foldrCons_den     | Lang.Laws.Prog.foldRCons                                                               | same                                                        |
-| Rel.Lang.Tm.foldr_fusion_den  | Lang.Laws.Prog.foldrFusion                                                             | same                                                        |
-| Rel.Lang.Tm.typeFunctor_den   | Lang.Laws.Prog.typeFunctor                                                             | same                                                        |
-| Rel.Lang.Tm.prodCross_den     | Lang.Laws.Prog.prodComp                                                                | the right side is prod R S, without the domains             |
-| Rel.Lang.Tm.prodCrossR_den    | Lang.Laws.Prog.prodComp                                                                | the right side is prod R S, without the domains             |
-| Rel.Lang.Tm.zipLax2_den       | Lang.Laws.Prog.zipLax                                                                  | same                                                        |
-| Rel.Lang.Tm.zipLax_den        | Lang.Laws.Prog.zipLax                                                                  | at S = 𝟙                                                    |
-| Rel.Lang.Tm.tauNat_den        | Lang.Laws.Prog.tauNat                                                                  | same                                                        |
-| Rel.Lang.Tm.fold1Step         | -                                                                                      | an abbreviation for a term; the relation is fold1           |
-| Rel.Lang.Tm.fold1Of           | -                                                                                      | an abbreviation for a term; the relation is fold1           |
-| Rel.Lang.Tm.fold1Body         | -                                                                                      | an abbreviation for a term; the relation is fold1           |
-| Rel.Lang.Tm.fold1Call         | -                                                                                      | an abbreviation for a term; the relation is fold1           |
-| Rel.Lang.Tm.fold1Call_den     | -                                                                                      | unfolds the denotation of a term                            |
-| Rel.Lang.Tm.fold1Of_den       | -                                                                                      | unfolds the denotation of a term                            |
-| Rel.Lang.Tm.fold1Fmap_den     | Lang.Laws.Prog.fold1Fmap                                                               | same                                                        |
-| Rel.Lang.Tm.fold1Lax_den      | Lang.Laws.Prog.fold1Lax                                                                | same                                                        |
-| Rel.Lang.Tm.nonEmptyLax_den   | Lang.Laws.Prog.fold1Lax                                                                | the premise as one square for each summand                  |
-| Rel.Lang.Tm.fold1NonEmpty_den | Lang.Laws.Prog.fold1NonEmpty                                                           | same                                                        |
-| Rel.Lang.Tm.fold1Tau_den      | Lang.Laws.Prog.fold1Tau                                                                | same                                                        |
-| Rel.Lang.Tm.fold1Cons_den     | Lang.Laws.Prog.fold1Cons                                                               | same                                                        |
-| Rel.Lang.Tm.fold1UP_den       | Lang.Laws.Prog.fold1UP                                                                 | same                                                        |
-| List.Forall₂.split_append     | Lang.Den.maps-split                                                                    | same                                                        |
-| Rel.Lang.Tm.catNat_den        | Lang.Laws.Prog.catNat                                                                  | same                                                        |
-| Rel.Lang.Tm.concatFold_den    | Lang.PreludeLaws.concat_graph                                                          | same                                                        |
-| Rel.Lang.Tm.mapAll2           | -                                                                                      | unfolds the denotation of a row                             |
-| Rel.Lang.Tm.headLax_den       | Lang.Laws.Prog.atLax                                                                   | at the position 0                                           |
-| Rel.Lang.Tm.dropOneLax_den    | Lang.Laws.Prog.tailLax                                                                 | same                                                        |
-| Rel.Lang.Tm.dropLastLax_den   | Lang.Laws.Prog.initLax                                                                 | same                                                        |
-| Rel.Lang.Tm.lastLax_den       | Lang.Laws.Prog.lastLax                                                                 | same                                                        |
-| Rel.Lang.Tm.catFork_den       | Programs.Aop.A5_2.pairProdMap, Lang.Laws.Prog.catNat                                   | the two laws one after the other                            |
-| Rel.Lang.toListConv_den       | Lang.Hom.toNonEmpty                                                                    | toList ° by definition                                      |
-| Rel.Lang.toNonEmptyConv_den   | Lang.Hom.toNonEmpty                                                                    | toList ° by definition                                      |
-| Rel.Lang.Tm.fmapNonEmpty_den  | Lang.Laws.Prog.fmapNonEmpty                                                            | same                                                        |
-| Rel.Lang.alConvAl_den         | Lang.Laws.Prog.alConvAl                                                                | same                                                        |
-| Rel.Lang.alAlConv_den         | Lang.Laws.Prog.alAlConv                                                                | same                                                        |
-| Rel.Lang.alBridge_den         | Lang.Laws.Prog.alBridge                                                                | same                                                        |
+| rel                           | ours                                                 | statement                                                   |
+|-------------------------------|------------------------------------------------------|-------------------------------------------------------------|
+| Rel.Lang.ranRange             | -                                                    | no proof of ours uses it                                    |
+| Rel.Lang.foldrDen_seed        | -                                                    | the seed of a fold is a relation from one here, without ran |
+| Rel.Lang.nilDen_foldrDen      | Lang.Laws.Prog.foldRNil                              | same                                                        |
+| Rel.Lang.consDen_foldrDen     | Lang.Laws.Prog.foldRCons                             | same                                                        |
+| Rel.Lang.foldrDen_fusion_eq   | Lang.Laws.Prog.foldrFusion                           | same                                                        |
+| Rel.Lang.consPrim_den         | -                                                    | unfolds the denotation of a row                             |
+| Rel.Lang.Tm.foldrNil_den      | Lang.Laws.Prog.foldRNil                              | same                                                        |
+| Rel.Lang.Tm.topNil_den        | -                                                    | no proof of ours uses it                                    |
+| Rel.Lang.Tm.foldrCons_den     | Lang.Laws.Prog.foldRCons                             | same                                                        |
+| Rel.Lang.Tm.foldr_fusion_den  | Lang.Laws.Prog.foldrFusion                           | same                                                        |
+| Rel.Lang.Tm.typeFunctor_den   | Lang.Laws.Prog.typeFunctor                           | same                                                        |
+| Rel.Lang.Tm.prodCross_den     | Lang.Laws.Prog.prodComp                              | the right side is prod R S, without the domains             |
+| Rel.Lang.Tm.prodCrossR_den    | Lang.Laws.Prog.prodComp                              | the right side is prod R S, without the domains             |
+| Rel.Lang.Tm.zipLax2_den       | Lang.Laws.Prog.zipLax                                | same                                                        |
+| Rel.Lang.Tm.zipLax_den        | Lang.Laws.Prog.zipLax                                | at S = 𝟙                                                    |
+| Rel.Lang.Tm.tauNat_den        | Lang.Laws.Prog.tauNat                                | same                                                        |
+| Rel.Lang.Tm.fold1Step         | -                                                    | an abbreviation for a term; the relation is fold1           |
+| Rel.Lang.Tm.fold1Of           | -                                                    | an abbreviation for a term; the relation is fold1           |
+| Rel.Lang.Tm.fold1Body         | -                                                    | an abbreviation for a term; the relation is fold1           |
+| Rel.Lang.Tm.fold1Call         | -                                                    | an abbreviation for a term; the relation is fold1           |
+| Rel.Lang.Tm.fold1Call_den     | -                                                    | unfolds the denotation of a term                            |
+| Rel.Lang.Tm.fold1Of_den       | -                                                    | unfolds the denotation of a term                            |
+| Rel.Lang.Tm.fold1Fmap_den     | Lang.Laws.Prog.fold1Fmap                             | same                                                        |
+| Rel.Lang.Tm.fold1Lax_den      | Lang.Laws.Prog.fold1Lax                              | same                                                        |
+| Rel.Lang.Tm.nonEmptyLax_den   | Lang.Laws.Prog.fold1Lax                              | the premise as one square for each summand                  |
+| Rel.Lang.Tm.fold1NonEmpty_den | Lang.Laws.Prog.fold1NonEmpty                         | same                                                        |
+| Rel.Lang.Tm.fold1Tau_den      | Lang.Laws.Prog.fold1Tau                              | same                                                        |
+| Rel.Lang.Tm.fold1Cons_den     | Lang.Laws.Prog.fold1Cons                             | same                                                        |
+| Rel.Lang.Tm.fold1UP_den       | Lang.Laws.Prog.fold1UP                               | same                                                        |
+| List.Forall₂.split_append     | Lang.Den.maps-split                                  | same                                                        |
+| Rel.Lang.Tm.catNat_den        | Lang.Laws.Prog.catNat                                | same                                                        |
+| Rel.Lang.Tm.concatFold_den    | Lang.PreludeLaws.concat_graph                        | same                                                        |
+| Rel.Lang.Tm.mapAll2           | -                                                    | unfolds the denotation of a row                             |
+| Rel.Lang.Tm.headLax_den       | Lang.Laws.Prog.atLax                                 | at the position 0                                           |
+| Rel.Lang.Tm.dropOneLax_den    | Lang.Laws.Prog.tailLax                               | same                                                        |
+| Rel.Lang.Tm.dropLastLax_den   | Lang.Laws.Prog.initLax                               | same                                                        |
+| Rel.Lang.Tm.lastLax_den       | Lang.Laws.Prog.lastLax                               | same                                                        |
+| Rel.Lang.Tm.catFork_den       | Programs.Aop.A5_2.pairProdMap, Lang.Laws.Prog.catNat | the two laws one after the other                            |
+| Rel.Lang.toListConv_den       | Lang.Hom.toNonEmpty                                  | toList ° by definition                                      |
+| Rel.Lang.toNonEmptyConv_den   | Lang.Hom.toNonEmpty                                  | toList ° by definition                                      |
+| Rel.Lang.Tm.fmapNonEmpty_den  | Lang.Laws.Prog.fmapNonEmpty                          | same                                                        |
+| Rel.Lang.alConvAl_den         | Core.Initial.alpha_onto                              | same                                                        |
+| Rel.Lang.alAlConv_den         | Core.Initial.alpha_into                              | same                                                        |
+| Rel.Lang.alBridge_den         | Lang.Laws.Prog.alBridge                              | same                                                        |
 
 ## Rel.Lang.Laws.Map
 
@@ -799,42 +799,42 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.MssEst
 
-| rel                          | ours                            | statement                                                                                            |
-|------------------------------|---------------------------------|------------------------------------------------------------------------------------------------------|
-| Rel.Lang.Tm.estTest_den      | Lang.Laws.Prog.est_cor          | the test at a pair is a step of its proof                                                            |
-| Rel.Lang.Tm.geq_den          | -                               | unfolds the denotation of a call or a table                                                          |
-| Rel.Lang.Tm.sets_den         | -                               | the change from a set of sets to a list of lists in the generated term                               |
-| Rel.Lang.Tm.geqTm            | -                               | an abbreviation for a term                                                                           |
-| Rel.Lang.Tm.setsTm           | -                               | an abbreviation for a term                                                                           |
-| Rel.Lang.tacticAtom_mem      | -                               | a tactic                                                                                             |
-| Rel.Lang.estUnionSum_den     | Lang.Laws.EstUnion.estUnion_den | rel at the sums of prefixes; ours at any T whose sets are ordered; asks for Decided T                |
-| Rel.Lang.Tm.zeroIn_den       | -                               | unfolds the denotation of a call or a table                                                          |
-| Rel.Lang.Tm.setsSetTm        | -                               | an abbreviation for a term                                                                           |
-| Rel.Lang.lamDen_elems_mem    | -                               | the change from a set of sets to a list of lists in the generated term                               |
-| Rel.Lang.Tm.estUnionList_den | Lang.Laws.EstUnion.estUnion_den | rel at the sums of prefixes; ours at any T whose sets are ordered; asks for Decided T                |
-| Rel.Lang.Tm.estUnion_den     | Programs.Aop.A7_1.estUnion      | rel at the sums of prefixes; ours at any S, P and Q, with entire Λ and a greatest member as premises |
+| rel                          | ours                       | statement                                                                                            |
+|------------------------------|----------------------------|------------------------------------------------------------------------------------------------------|
+| Rel.Lang.Tm.estTest_den      | Lang.Laws.Prog.est_cor     | the test at a pair is a step of its proof                                                            |
+| Rel.Lang.Tm.geq_den          | -                          | unfolds the denotation of a call or a table                                                          |
+| Rel.Lang.Tm.sets_den         | -                          | the change from a set of sets to a list of lists in the generated term                               |
+| Rel.Lang.Tm.geqTm            | -                          | an abbreviation for a term                                                                           |
+| Rel.Lang.Tm.setsTm           | -                          | an abbreviation for a term                                                                           |
+| Rel.Lang.tacticAtom_mem      | -                          | a tactic                                                                                             |
+| Rel.Lang.estUnionSum_den     | -                          | no proof of ours uses it                                                                             |
+| Rel.Lang.Tm.zeroIn_den       | -                          | unfolds the denotation of a call or a table                                                          |
+| Rel.Lang.Tm.setsSetTm        | -                          | an abbreviation for a term                                                                           |
+| Rel.Lang.lamDen_elems_mem    | -                          | the change from a set of sets to a list of lists in the generated term                               |
+| Rel.Lang.Tm.estUnionList_den | -                          | no proof of ours uses it                                                                             |
+| Rel.Lang.Tm.estUnion_den     | Programs.Aop.A7_1.estUnion | rel at the sums of prefixes; ours at any S, P and Q, with entire Λ and a greatest member as premises |
 
 ## Rel.Lang.Laws.MssFuse
 
-| rel                      | ours                                                                                   | statement                           |
-|--------------------------|----------------------------------------------------------------------------------------|-------------------------------------|
-| Rel.Lang.Tm.topSeed_den  | Lang.Laws.Prog.topComp                                                                 | same                                |
-| Rel.Lang.Tm.topSeed_rel  | Lang.Laws.Prog.topComp                                                                 | same                                |
-| Rel.Lang.Tm.ran_seed_iff | Core.Allegory.Top.OrderTop.top_comp_ran_le, Core.Allegory.Top.OrderTop.le_top_comp_ran | the two inclusions, at the unit one |
+| rel                      | ours                   | statement                |
+|--------------------------|------------------------|--------------------------|
+| Rel.Lang.Tm.topSeed_den  | Lang.Laws.Prog.topComp | same                     |
+| Rel.Lang.Tm.topSeed_rel  | Lang.Laws.Prog.topComp | same                     |
+| Rel.Lang.Tm.ran_seed_iff | -                      | no proof of ours uses it |
 
 ## Rel.Lang.Laws.MssFused
 
-| rel                       | ours                        | statement                                                              |
-|---------------------------|-----------------------------|------------------------------------------------------------------------|
-| Rel.Lang.Tm.safeTm        | Lang.Laws.MssSafeTm.safe    | same                                                                   |
-| Rel.Lang.Tm.outerSetJ     | -                           | an abbreviation for a term                                             |
-| Rel.Lang.Tm.outerListJ    | -                           | an abbreviation for a term                                             |
-| Rel.Lang.Tm.outerTm       | -                           | an abbreviation for a term                                             |
-| Rel.Lang.elemsDen_lamDen  | Lang.Laws.Prog.lamFusion    | at f = elems                                                           |
-| Rel.Lang.Tm.outerSetJ_den | -                           | the change from a set of sets to a list of lists in the generated term |
-| Rel.Lang.Tm.safeComp_den  | Lang.Laws.MssFused.safeComp | asks for a Decided domain of the sum                                   |
-| Rel.Lang.tacticBnd_size   | -                           | a tactic                                                               |
-| Rel.Lang.Gen.atom_bnd     | -                           | a bound on the words of a generated table                              |
+| rel                       | ours                     | statement                                                              |
+|---------------------------|--------------------------|------------------------------------------------------------------------|
+| Rel.Lang.Tm.safeTm        | Lang.Laws.MssSafeTm.safe | same                                                                   |
+| Rel.Lang.Tm.outerSetJ     | -                        | an abbreviation for a term                                             |
+| Rel.Lang.Tm.outerListJ    | -                        | an abbreviation for a term                                             |
+| Rel.Lang.Tm.outerTm       | -                        | an abbreviation for a term                                             |
+| Rel.Lang.elemsDen_lamDen  | Lang.Laws.Prog.lamFusion | at f = elems                                                           |
+| Rel.Lang.Tm.outerSetJ_den | -                        | the change from a set of sets to a list of lists in the generated term |
+| Rel.Lang.Tm.safeComp_den  | -                        | no proof of ours uses it                                               |
+| Rel.Lang.tacticBnd_size   | -                        | a tactic                                                               |
+| Rel.Lang.Gen.atom_bnd     | -                        | a bound on the words of a generated table                              |
 
 ## Rel.Lang.Laws.MssGreedy
 
@@ -856,15 +856,15 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.MssSafe
 
-| rel                    | ours                            | statement                                                              |
-|------------------------|---------------------------------|------------------------------------------------------------------------|
-| Rel.Lang.FI            | -                               | an abbreviation for a fold over the prefixes                           |
-| Rel.Lang.Bnd           | -                               | a bound on the words of a generated table                              |
-| Rel.Lang.arithAdd_iff  | -                               | unfolds the sum under a table of bounds; plus is the sum by definition |
-| Rel.Lang.foldAdd_facts | Lang.Laws.Ysum.foldL_plus       | the sum only; over all of long the facts on TU hold trivially          |
-| Rel.Lang.SumGood       | Lang.Laws.MssSafe.SumGood       | same                                                                   |
-| Rel.Lang.SumGood.infix | Lang.Laws.MssSafe.sumGood_infix | same                                                                   |
-| Rel.Lang.SumGood.tail  | Lang.Laws.MssSafe.sumGood_tail  | same                                                                   |
+| rel                    | ours                           | statement                                                              |
+|------------------------|--------------------------------|------------------------------------------------------------------------|
+| Rel.Lang.FI            | -                              | an abbreviation for a fold over the prefixes                           |
+| Rel.Lang.Bnd           | -                              | a bound on the words of a generated table                              |
+| Rel.Lang.arithAdd_iff  | -                              | unfolds the sum under a table of bounds; plus is the sum by definition |
+| Rel.Lang.foldAdd_facts | Lang.Laws.Ysum.foldL_plus      | the sum only; over all of long the facts on TU hold trivially          |
+| Rel.Lang.SumGood       | Lang.Laws.MssSafe.SumGood      | same                                                                   |
+| Rel.Lang.SumGood.infix | -                              | no proof of ours uses it                                               |
+| Rel.Lang.SumGood.tail  | Lang.Laws.MssSafe.sumGood_tail | same                                                                   |
 
 ## Rel.Lang.Laws.MssSafeTm
 
@@ -877,17 +877,17 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.MssShape
 
-| rel                             | ours                                  | statement                                                                   |
-|---------------------------------|---------------------------------------|-----------------------------------------------------------------------------|
-| Rel.Lang.toShape_rel            | Programs.Aop.A7_1.estUnion            | the union law is proved, a premise of rel; the greatest member is a premise |
-| Rel.Lang.lamSuffixLam_total     | Lang.Laws.MssShape.lamSuffixLam_total | same                                                                        |
-| Rel.Lang.Tm.toShape_den         | Programs.Mss.mssShape                 | same                                                                        |
-| Rel.Lang.Tm.outerJ_congr        | Lang.Laws.MssShape.outerJ_congr       | same                                                                        |
-| Rel.Lang.foldrDen_inv           | Lang.Laws.MssShape.foldrDen_inv       | same                                                                        |
-| Rel.Lang.foldrDen_congr_inv     | Lang.Laws.MssShape.foldrDen_congr_inv | same                                                                        |
-| Rel.Lang.Tm.outerSetJ_congr     | -                                     | a congruence, which is ap                                                   |
-| Rel.Lang.Tm.outerFoldSeed_congr | -                                     | a congruence, which is ap                                                   |
-| Rel.Lang.Tm.safeSuffixImage_den | Lang.Laws.MssShape.safeSuffixImage    | same                                                                        |
+| rel                             | ours                       | statement                                                                   |
+|---------------------------------|----------------------------|-----------------------------------------------------------------------------|
+| Rel.Lang.toShape_rel            | Programs.Aop.A7_1.estUnion | the union law is proved, a premise of rel; the greatest member is a premise |
+| Rel.Lang.lamSuffixLam_total     | -                          | no proof of ours uses it                                                    |
+| Rel.Lang.Tm.toShape_den         | Programs.Mss.mssShape      | same                                                                        |
+| Rel.Lang.Tm.outerJ_congr        | -                          | no proof of ours uses it                                                    |
+| Rel.Lang.foldrDen_inv           | -                          | no proof of ours uses it                                                    |
+| Rel.Lang.foldrDen_congr_inv     | -                          | no proof of ours uses it                                                    |
+| Rel.Lang.Tm.outerSetJ_congr     | -                          | a congruence, which is ap                                                   |
+| Rel.Lang.Tm.outerFoldSeed_congr | -                          | a congruence, which is ap                                                   |
+| Rel.Lang.Tm.safeSuffixImage_den | -                          | no proof of ours uses it                                                    |
 
 ## Rel.Lang.Laws.NatFold
 
@@ -962,17 +962,17 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.Test.den_le      | -                                | the terms that `test` builds; C ≤ 𝟙 is the premise here |
 | Rel.Lang.Tm.onPairs_den      | Lang.Laws.PairTest.onPairs       | same                                                    |
 | Rel.Lang.Tm.onPairs_diff_den | Lang.Laws.PairTest.onPairs_diff  | same                                                    |
-| Rel.Lang.Tm.pairTest_back    | Lang.Laws.PairTest.pairTest_back | same                                                    |
+| Rel.Lang.Tm.pairTest_back    | -                                | no proof of ours uses it                                |
 | Rel.Lang.back_iff            | Lang.Laws.PairTest.back_iff      | same                                                    |
-| Rel.Lang.id_back             | Lang.Laws.PairTest.id_back       | same                                                    |
-| Rel.Lang.inf_back            | Lang.Laws.PairTest.inf_back      | same                                                    |
-| Rel.Lang.sup_back            | Lang.Laws.PairTest.sup_back      | same                                                    |
-| Rel.Lang.sdiff_back          | Lang.Laws.PairTest.sdiff_back    | same                                                    |
-| Rel.Lang.Tm.swap_back        | Lang.Laws.PairTest.swap_back     | same                                                    |
+| Rel.Lang.id_back             | -                                | no proof of ours uses it                                |
+| Rel.Lang.inf_back            | -                                | no proof of ours uses it                                |
+| Rel.Lang.sup_back            | -                                | no proof of ours uses it                                |
+| Rel.Lang.sdiff_back          | -                                | no proof of ours uses it                                |
+| Rel.Lang.Tm.swap_back        | -                                | no proof of ours uses it                                |
 | Rel.Lang.Tm.testPre_back     | Lang.Laws.PairTest.testPre_back  | same                                                    |
 | Rel.Lang.Tm.testPost_back    | Lang.Laws.PairTest.testPost_back | same                                                    |
-| Rel.Lang.Tm.divTest_back     | Lang.Laws.PairTest.divTest_back  | asks for Decided C                                      |
-| Rel.Lang.Tm.ldivTest_back    | Lang.Laws.PairTest.ldivTest_back | asks for Decided C                                      |
+| Rel.Lang.Tm.divTest_back     | -                                | no proof of ours uses it                                |
+| Rel.Lang.Tm.ldivTest_back    | -                                | no proof of ours uses it                                |
 
 ## Rel.Lang.Laws.PartyCostSem
 
@@ -1125,293 +1125,293 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.Prog
 
-| rel                                                                      | ours                                                                                   | statement                                                                                                          |
-|--------------------------------------------------------------------------|----------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
-| Rel.Prog.le_eq_lt_sup_id                                                 | Lang.Laws.Prog.le_eq_lt_sup_id                                                         | same                                                                                                               |
-| Rel.Prog.lt_inf_gt_le_bot                                                | Lang.Laws.Prog.lt_inf_gt_le_bot                                                        | same                                                                                                               |
-| Rel.Prog.ltCotrans                                                       | Lang.Laws.Prog.ltCotrans                                                               | same                                                                                                               |
-| Rel.Prog.linBodyMono                                                     | Core.Allegory.Basic.DistributiveAllegory.sup_le_sup                                    | at S, and comp_mono at R                                                                                           |
-| Rel.Prog.idLeOfEntire                                                    | Lang.Laws.Prog.idLeOfEntire                                                            | same                                                                                                               |
-| Rel.Prog.divMap                                                          | Lang.Laws.Prog.divMap                                                                  | same                                                                                                               |
-| Rel.Prog.ldivMap                                                         | Lang.Laws.Prog.ldivMap                                                                 | same                                                                                                               |
-| Rel.Prog.ldivRdiv                                                        | Lang.Laws.Prog.ldivRdiv                                                                | same                                                                                                               |
-| Rel.Prog.lamDen_total                                                    | Lang.Laws.Eunion.lamDen_total                                                          | asks for T decided at the point and for a list that holds the image                                                |
-| Rel.Prog.elemsEntire                                                     | Lang.Laws.Prog.elemsEntire                                                             | same                                                                                                               |
-| Rel.Prog.elemsSimple                                                     | Lang.Laws.Prog.elemsSimple                                                             | same                                                                                                               |
-| Rel.Prog.lamSimple                                                       | Lang.Laws.Prog.lamSimple                                                               | same                                                                                                               |
-| Rel.Prog.lamIdMonic                                                      | Lang.Laws.Prog.lamIdMonic                                                              | same                                                                                                               |
-| Rel.Prog.lam_eq                                                          | Lang.Laws.Prog.lam_eq                                                                  | asks for SmallProp, the propositions of the model of all types in Type 0                                           |
-| Rel.Prog.lam_elems_subsingleton                                          | Lang.Laws.Prog.lam_elems_subsingleton                                                  | asks for SmallProp, and to decide whether a set has a member (rel: by_cases)                                       |
-| Rel.Prog.lamSimpleEntire                                                 | Lang.Laws.Prog.lamSimpleEntire                                                         | asks for Decided (dom R)                                                                                           |
-| Rel.Prog.lamEps                                                          | Lang.Laws.Prog.lamEps                                                                  | same                                                                                                               |
-| Rel.Prog.lamFusionDom                                                    | Lang.Laws.Prog.lamFusionDom                                                            | same                                                                                                               |
-| Rel.Prog.lamFusion                                                       | Lang.Laws.Prog.lamFusion                                                               | same                                                                                                               |
-| Rel.Prog.lamOfMap                                                        | Lang.Laws.Prog.lamOfMap                                                                | same                                                                                                               |
-| Rel.Prog.absorption                                                      | Lang.Laws.Prog.absorption                                                              | same                                                                                                               |
-| Rel.Prog.Eunion                                                          | Lang.Laws.Prog.Eunion                                                                  | same                                                                                                               |
-| Rel.Prog.lamJunc                                                         | Lang.Laws.Prog.lamJunc                                                                 | same                                                                                                               |
-| Rel.Prog.lamBoundEntire                                                  | Lang.Laws.Prog.lamBoundEntire                                                          | asks for Decided R                                                                                                 |
-| Rel.Prog.lamLongEntire                                                   | Lang.Laws.Prog.lamLongEntire                                                           | asks for Decided R                                                                                                 |
-| Rel.Prog.lamFlatEntire                                                   | Lang.Laws.Prog.lamFlatEntire                                                           | asks for Decided R                                                                                                 |
-| Rel.Prog.lamDomBound                                                     | Lang.Laws.Prog.listedOf                                                                | its list, which holds the images and nothing else                                                                  |
-| Rel.Prog.lamListMemDom                                                   | Lang.Laws.Prog.lamListMemDom                                                           | same                                                                                                               |
-| Rel.Prog.elemsSetify                                                     | Core.Allegory.Power.eq_lam                                                             | at f = 𝟙, with lamFusion                                                                                           |
-| Rel.Prog.lamCompDom                                                      | Lang.Laws.Prog.lamCompDom                                                              | same                                                                                                               |
-| Rel.Prog.lamSectDom                                                      | Lang.Laws.Prog.lamSectDom                                                              | same                                                                                                               |
-| Rel.Prog.lamUnionDom                                                     | Lang.Laws.Prog.lamUnionDom                                                             | same                                                                                                               |
-| Rel.Prog.mapInter                                                        | Lang.Laws.Prog.mapInter                                                                | same                                                                                                               |
-| Rel.Prog.memLax                                                          | Lang.Laws.Vec.memLax                                                                   | same                                                                                                               |
-| Rel.Prog.powerRelator                                                    | Lang.Laws.Prog.powerRelator                                                            | same                                                                                                               |
-| Rel.Prog.powerMembership                                                 | Lang.Laws.Prog.powerMembership                                                         | same                                                                                                               |
-| Rel.Prog.powerMap_iff                                                    | Lang.Laws.Prog.powerMap_iff                                                            | same                                                                                                               |
-| Rel.Prog.lamLax                                                          | Lang.Laws.Vec.lamLax                                                                   | same                                                                                                               |
-| Rel.Prog.estComp                                                         | Lang.Laws.Prog.estComp                                                                 | same                                                                                                               |
-| Rel.Prog.maxEntire                                                       | Lang.Laws.Prog.maxEntire                                                               | same                                                                                                               |
-| Rel.Prog.foldP_iff                                                       | Lang.Laws.Prog.foldP_iff                                                               | same                                                                                                               |
-| Rel.Prog.foldRP_iff                                                      | Lang.Laws.Prog.foldRP_iff                                                              | same                                                                                                               |
-| Rel.Prog.foldRP_up                                                       | Lang.Laws.Prog.foldRP_up                                                               | same                                                                                                               |
-| Rel.Prog.catRP_iff                                                       | Lang.Laws.Prog.catRP_iff                                                               | same                                                                                                               |
-| Rel.Prog.catRow                                                          | Lang.Laws.Prog.catRow                                                                  | same                                                                                                               |
-| Rel.Prog.catEntire                                                       | Lang.Laws.Prog.catEntire                                                               | same                                                                                                               |
-| Rel.Prog.catSimple                                                       | Lang.Laws.Prog.catSimple                                                               | same                                                                                                               |
-| Rel.Prog.catMem                                                          | Lang.Laws.Prog.catMem                                                                  | same                                                                                                               |
-| Rel.Prog.snocRow                                                         | Lang.Laws.Prog.snocRow                                                                 | same                                                                                                               |
-| Rel.Prog.snocNat                                                         | Lang.Laws.Prog.snocNat                                                                 | same                                                                                                               |
-| Rel.Prog.fold1Tag                                                        | Lang.Laws.Prog.fold1Tag                                                                | same                                                                                                               |
-| Rel.Prog.fold1Row                                                        | Lang.Laws.Prog.fold1Row                                                                | same                                                                                                               |
-| Rel.Prog.tauRow                                                          | Lang.Laws.Prog.tauRow                                                                  | same                                                                                                               |
-| Rel.Prog.fold1Fmap                                                       | Lang.Laws.Prog.fold1Fmap                                                               | same                                                                                                               |
-| Rel.Prog.fold1Lax                                                        | Lang.Laws.Prog.fold1Lax                                                                | same                                                                                                               |
-| Rel.Prog.fold1Tau                                                        | Lang.Laws.Prog.fold1Tau                                                                | same                                                                                                               |
-| Rel.Prog.fold1UP                                                         | Lang.Laws.Prog.fold1UP                                                                 | same                                                                                                               |
-| Rel.Prog.nonEmptyRow                                                     | Lang.Laws.Prog.nonEmptyRow                                                             | same                                                                                                               |
-| Rel.Prog.consAt                                                          | Lang.Laws.Prog.consAt                                                                  | same                                                                                                               |
-| Rel.Prog.consLeAt                                                        | Lang.Laws.Prog.consLeAt                                                                | same                                                                                                               |
-| Rel.Prog.atLeCons                                                        | Lang.Laws.Prog.atLeCons                                                                | same                                                                                                               |
-| Rel.Prog.wrapAt                                                          | Lang.Laws.Prog.wrapAt                                                                  | same                                                                                                               |
-| Rel.Prog.atSimple                                                        | Lang.Laws.Prog.atSimple                                                                | same                                                                                                               |
-| Rel.Prog.atComp                                                          | -                                                                                      | for #rel_compile: there at is a word on (list, long), here a relation for each count                               |
-| Rel.Prog.atZeroMem                                                       | Lang.Laws.Prog.atZeroMem                                                               | same                                                                                                               |
-| Rel.Prog.domAtMem                                                        | Lang.Laws.Prog.domAtMem                                                                | same                                                                                                               |
-| Rel.Prog.consRecipCons                                                   | Lang.Laws.Prog.consRecipCons                                                           | same                                                                                                               |
-| Rel.Prog.fold1NonEmpty                                                   | Lang.Laws.Prog.fold1NonEmpty                                                           | same                                                                                                               |
-| Rel.Prog.fold1Cons                                                       | Lang.Laws.Prog.fold1Cons                                                               | same                                                                                                               |
-| Rel.Prog.toListToNonEmpty                                                | Lang.Laws.Prog.toListToNonEmpty                                                        | same                                                                                                               |
-| Rel.Prog.toNonEmptyToList                                                | Lang.Laws.Prog.toNonEmptyToList                                                        | same                                                                                                               |
-| Rel.Prog.toListNonEmpty                                                  | Lang.Laws.Prog.toListNonEmpty                                                          | same                                                                                                               |
-| Rel.Prog.fmapNonEmpty                                                    | Lang.Laws.Prog.fmapNonEmpty                                                            | same                                                                                                               |
-| Rel.Prog.alConvAl                                                        | Lang.Laws.Prog.alConvAl                                                                | same                                                                                                               |
-| Rel.Prog.alAlConv                                                        | Lang.Laws.Prog.alAlConv                                                                | same                                                                                                               |
-| Rel.Prog.alBridge                                                        | Lang.Laws.Prog.alBridge                                                                | same                                                                                                               |
-| Rel.Prog.foldDen                                                         | Lang.Laws.Prog.foldRow                                                                 | same                                                                                                               |
-| Rel.Prog.foldRow                                                         | Lang.Laws.Prog.foldRow                                                                 | same                                                                                                               |
-| Rel.Prog.foldCancel                                                      | Lang.Laws.Prog.foldCancel                                                              | same                                                                                                               |
-| Rel.Prog.foldUP                                                          | Lang.Laws.Prog.foldUP                                                                  | same                                                                                                               |
-| Rel.Prog.foldReflect                                                     | Lang.Laws.Prog.foldReflect                                                             | same                                                                                                               |
-| Rel.Prog.foldLax                                                         | Lang.Laws.Prog.foldLax                                                                 | same                                                                                                               |
-| Rel.Prog.lplusRelator                                                    | Lang.Laws.Prog.lplusRelator                                                            | same                                                                                                               |
-| Rel.Prog.alNat                                                           | Lang.Laws.Prog.alNat                                                                   | same                                                                                                               |
-| Rel.Prog.lplusTypeFunctor                                                | Lang.Laws.Thinning.lplusTypeFunctor                                                    | same                                                                                                               |
-| Rel.Prog.lamLplusDom                                                     | Lang.Laws.Thinning.lamLplusDom                                                         | same                                                                                                               |
-| Rel.Prog.arrRelator                                                      | Core.Relator.listRelator                                                               | rel copies its list relator onto Obj; ours is on Obj                                                               |
-| Rel.Prog.toListN                                                         | Lang.Hom.toListN                                                                       | same                                                                                                               |
-| Rel.Prog.vecRelator                                                      | Lang.Laws.Prog.vecRelator                                                              | same                                                                                                               |
-| Rel.Prog.toListNNat                                                      | Lang.Laws.Prog.toListNNat                                                              | same                                                                                                               |
-| Rel.Prog.toListNConvNat                                                  | Lang.Laws.Prog.toListNConvNat                                                          | same                                                                                                               |
-| Rel.Prog.bagifyRecipComp                                                 | Lang.Laws.Prog.bagifyRecipComp                                                         | same                                                                                                               |
-| Rel.Prog.bagifyPermNat                                                   | Lang.Laws.Prog.bagifyPermNat                                                           | same                                                                                                               |
-| Rel.Prog.bagRelator                                                      | Lang.Laws.Prog.bagRelator                                                              | same                                                                                                               |
-| Rel.Prog.bagifyNat                                                       | Lang.Laws.Prog.bagifyNat                                                               | same                                                                                                               |
-| Rel.Prog.bagifyT                                                         | Lang.Laws.Prog.bagifyT                                                                 | same                                                                                                               |
-| Rel.Prog.snocBagify                                                      | Lang.Laws.Prog.snocBagify                                                              | same                                                                                                               |
-| Rel.Prog.consBagify                                                      | Lang.Laws.Prog.consBagify                                                              | same                                                                                                               |
-| Rel.Prog.graphId                                                         | Lang.Laws.Prog.graphId                                                                 | same                                                                                                               |
-| Rel.Prog.prodGraph                                                       | Lang.Laws.Prog.prodGraph                                                               | same                                                                                                               |
-| Rel.Prog.bconsSwap                                                       | Lang.Laws.Prog.bconsSwap                                                               | same                                                                                                               |
-| Rel.Prog.snocBcons                                                       | Lang.Laws.Prog.snocBcons                                                               | same                                                                                                               |
-| Rel.Prog.bagifyRecipSnoc                                                 | Lang.Laws.Prog.bagifyRecipSnoc                                                         | same                                                                                                               |
-| Rel.Prog.foldR_iff                                                       | Lang.Laws.Prog.foldR_iff                                                               | same                                                                                                               |
-| Rel.Prog.foldrUP                                                         | Lang.Laws.Prog.foldrUP                                                                 | same                                                                                                               |
-| Rel.Prog.foldRCancel                                                     | Lang.Laws.Prog.foldRCancel                                                             | same                                                                                                               |
-| Rel.Prog.foldRCons                                                       | Lang.Laws.Prog.foldRCons                                                               | same                                                                                                               |
-| Rel.Prog.foldRNil                                                        | Lang.Laws.Prog.foldRNil                                                                | same                                                                                                               |
-| Rel.Prog.foldRId                                                         | Lang.Laws.Prog.foldRId                                                                 | same                                                                                                               |
-| Rel.Prog.foldRPair                                                       | Lang.Laws.Prog.foldRPair                                                               | same                                                                                                               |
-| Rel.Prog.foldP_up                                                        | Lang.Laws.Prog.foldP_up                                                                | same                                                                                                               |
-| Rel.Prog.foldNP_iff                                                      | Lang.Laws.Prog.foldNP_iff                                                              | same                                                                                                               |
-| Rel.Prog.foldNP_up                                                       | Lang.Laws.Prog.foldNP_up                                                               | same                                                                                                               |
-| Rel.Prog.foldNCancel                                                     | Lang.Laws.Prog.foldNCancel                                                             | same                                                                                                               |
-| Rel.Prog.hyloL_up                                                        | Lang.Laws.Prog.hyloL_up                                                                | asks for Decided, where rel uses classical logic                                                                   |
-| Rel.Prog.foldRP_fusion                                                   | Lang.Laws.Prog.foldRP_fusion                                                           | same                                                                                                               |
-| Rel.Prog.foldRFusion                                                     | Lang.Laws.Prog.foldRFusion                                                             | same                                                                                                               |
-| Rel.Prog.foldRSimple                                                     | Lang.Laws.Prog.foldRSimple                                                             | same                                                                                                               |
-| Rel.Prog.foldREntire                                                     | Lang.Laws.Prog.foldREntire                                                             | same                                                                                                               |
-| Rel.Prog.litOneEntire                                                    | Lang.Laws.Prog.litOneEntire                                                            | same                                                                                                               |
-| Rel.Prog.litOneSimple                                                    | Lang.Laws.Prog.litOneSimple                                                            | same                                                                                                               |
-| Rel.Prog.domSupEntire                                                    | Lang.Laws.Prog.domSupEntire                                                            | same                                                                                                               |
-| Rel.Prog.topCompEntire                                                   | Lang.Laws.Prog.topCompEntire                                                           | same                                                                                                               |
-| Rel.Prog.foldrFusion                                                     | Lang.Laws.Prog.foldrFusion                                                             | same                                                                                                               |
-| Rel.Prog.fmapFusion                                                      | Lang.Laws.Prog.fmapFusion                                                              | same                                                                                                               |
-| Rel.Prog.lamDen_bot_iff                                                  | Lang.Laws.Prog.lamDen_bot_iff                                                          | same                                                                                                               |
-| Rel.Prog.nilGraph                                                        | Lang.Laws.Prog.nilGraph                                                                | same                                                                                                               |
-| Rel.Prog.topRan                                                          | Core.Allegory.Top.OrderTop.top_comp_ran_le, Core.Allegory.Top.OrderTop.le_top_comp_ran | the two inclusions, at the unit one, with ran e, which rel writes out                                              |
-| Rel.Prog.juncNilSnoc                                                     | Lang.Laws.Prog.juncNilSnoc                                                             | same                                                                                                               |
-| Rel.Prog.foldBody                                                        | Lang.Laws.Prog.foldBody                                                                | same                                                                                                               |
-| Rel.Prog.foldLCancel                                                     | Lang.Laws.Prog.foldLCancel                                                             | same                                                                                                               |
-| Rel.Prog.foldLe                                                          | Lang.Laws.Prog.foldLe                                                                  | same                                                                                                               |
-| Rel.Prog.leFold                                                          | Lang.Laws.Prog.leFold                                                                  | same                                                                                                               |
-| Rel.Prog.nilSnocRecip                                                    | Lang.Laws.Prog.nilSnocRecip                                                            | same                                                                                                               |
-| Rel.Prog.foldLFusion                                                     | Lang.Laws.Prog.foldLFusion                                                             | same                                                                                                               |
-| Rel.Prog.compLeFold                                                      | Lang.Laws.Prog.compLeFold                                                              | same                                                                                                               |
-| Rel.Prog.foldFusion                                                      | Lang.Laws.Prog.foldFusion                                                              | same                                                                                                               |
-| Rel.Prog.foldLReflect                                                    | Lang.Laws.Prog.foldLReflect                                                            | same                                                                                                               |
-| Rel.Prog.foldLSimple                                                     | Lang.Laws.Prog.foldLSimple                                                             | same                                                                                                               |
-| Rel.Prog.nilBagifyRecip                                                  | Lang.Laws.Prog.nilBagifyRecip                                                          | same                                                                                                               |
-| Rel.Prog.hyloFix                                                         | Lang.Laws.Prog.hyloFix                                                                 | same                                                                                                               |
-| Rel.Prog.hyloLe                                                          | Lang.Laws.Prog.hyloLe                                                                  | same                                                                                                               |
-| Rel.Prog.leIdComp                                                        | Lang.Laws.Prog.leIdComp                                                                | same                                                                                                               |
-| Rel.Prog.tauNat                                                          | Lang.Laws.Prog.tauNat                                                                  | same                                                                                                               |
-| Rel.Prog.tauEstPt                                                        | Lang.Laws.Prog.tauEstPt                                                                | same                                                                                                               |
-| Rel.Prog.atLax                                                           | Lang.Laws.Prog.atLax                                                                   | same                                                                                                               |
-| Rel.Prog.tailRP_iff                                                      | Lang.Laws.Prog.tailRP_iff                                                              | same                                                                                                               |
-| Rel.Prog.tailLax                                                         | Lang.Laws.Prog.tailLax                                                                 | same                                                                                                               |
-| Rel.Prog.lamBotElems_iff                                                 | Lang.Laws.Prog.lamBotElems_iff                                                         | same                                                                                                               |
-| Rel.Prog.foldrNil                                                        | Lang.Laws.Prog.foldrNil                                                                | same                                                                                                               |
-| Rel.Prog.topNil                                                          | Lang.Laws.Prog.topNil                                                                  | same                                                                                                               |
-| Rel.Prog.nilNat                                                          | Lang.Laws.Prog.nilNat                                                                  | same                                                                                                               |
-| Rel.Prog.consNat                                                         | Lang.Laws.Prog.consNat                                                                 | same                                                                                                               |
-| Rel.Prog.typeFunctor                                                     | Lang.Laws.Prog.typeFunctor                                                             | same                                                                                                               |
-| Rel.Prog.zipLax                                                          | Lang.Laws.Prog.zipLax                                                                  | same                                                                                                               |
-| Rel.Prog.unsnocL                                                         | Lang.Laws.Prog.unsnocL                                                                 | same                                                                                                               |
-| Rel.Prog.lastLax                                                         | Lang.Laws.Prog.lastLax                                                                 | same                                                                                                               |
-| Rel.Prog.initLax                                                         | Lang.Laws.Prog.initLax                                                                 | same                                                                                                               |
-| Rel.Prog.sumRelator                                                      | Core.Relator.sum                                                                       | its map is this junction by junc_inl_inr_eq_liftRel                                                                |
-| Rel.Prelude.«_aux_Rel_Lang_Laws_Prog___macroRules_Rel_Prelude_term_⊕__1» | -                                                                                      | the macro of a Lean notation                                                                                       |
-| Rel.Prelude.«term_⊕_»                                                    | -                                                                                      | a Lean notation                                                                                                    |
-| Rel.Prog.junc_inl_eq_liftRel                                             | Lang.Laws.Vec.sectRelator                                                              | its map at T is sect T by definition                                                                               |
-| Rel.Prog.snocBase                                                        | Lang.Laws.GreedyFold.snocBase                                                          | same                                                                                                               |
-| Rel.Prog.sectRelator                                                     | Lang.Laws.Vec.sectRelator                                                              | same                                                                                                               |
-| Rel.Prog.sectSup                                                         | Lang.Laws.Prog.sectSup                                                                 | same                                                                                                               |
-| Rel.Prog.recipInter                                                      | Core.Allegory.Basic.Allegory.recip_inf                                                 | same                                                                                                               |
-| Rel.Prog.domInter                                                        | Lang.Laws.Prog.domInter                                                                | same                                                                                                               |
-| Rel.Prog.lamEstDom                                                       | Lang.Laws.Prog.lamEstDom                                                               | same                                                                                                               |
-| Rel.Prog.lamEst                                                          | Lang.Laws.Prog.lamEst                                                                  | the right side is S ⊓ (S ° \ ((Q ⊔ 𝟙) °))                                                                          |
-| Rel.Prog.lamEstIff                                                       | Lang.Laws.Prog.lamEstIff                                                               | asks for Decided, where rel uses classical logic                                                                   |
-| Rel.Prog.longGreatest                                                    | Lang.Laws.Prog.longGreatest                                                            | asks for Decided, where rel uses classical logic                                                                   |
-| Rel.Prog.lamSimpleEst                                                    | Lang.Laws.Prog.lamSimpleEst                                                            | same                                                                                                               |
-| Rel.Prog.lamIndicatorEst                                                 | Lang.Laws.Prog.lamIndicatorEst                                                         | asks for Decided, where rel uses classical logic                                                                   |
-| Rel.Prog.mapComplDom                                                     | Lang.Laws.Prog.mapComplDom                                                             | same                                                                                                               |
-| Rel.Prog.corefComplDom                                                   | Lang.Laws.Prog.corefComplDom                                                           | same                                                                                                               |
-| Rel.Prog.domIdem                                                         | Lang.Laws.Prog.domIdem                                                                 | same                                                                                                               |
-| Rel.Prog.domFst                                                          | Lang.Laws.Prog.domFst                                                                  | same                                                                                                               |
-| Rel.Prog.simpleDomComp                                                   | Lang.Laws.Prog.simpleDomComp                                                           | same                                                                                                               |
-| Rel.Prog.domId                                                           | Lang.Laws.Prog.domId                                                                   | same                                                                                                               |
-| Rel.Prog.lamSetMemDom                                                    | Lang.Laws.Thinning.lamSetMemDom                                                        | same                                                                                                               |
-| Rel.Prog.domLeId                                                         | Lang.Laws.Prog.domLeId                                                                 | same                                                                                                               |
-| Rel.Prog.domCompDomSup                                                   | Lang.Laws.Prog.domCompDomSup                                                           | same                                                                                                               |
-| Rel.Prog.mapEntire                                                       | Lang.Laws.Prog.mapEntire                                                               | same                                                                                                               |
-| Rel.Prog.compTopEntire                                                   | Lang.Laws.Prog.compTopEntire                                                           | same                                                                                                               |
-| Rel.Prog.mapBranch                                                       | Lang.Laws.Prog.mapBranch                                                               | same                                                                                                               |
-| Rel.Prog.rangeLeId                                                       | Lang.Laws.Prog.rangeLeId                                                               | same                                                                                                               |
-| Rel.Prog.rangeIdem                                                       | Core.Allegory.Basic.Allegory.corefl_comp_self                                          | at rangeLeId                                                                                                       |
-| Rel.Prog.ranConv                                                         | Core.Allegory.Basic.Allegory.dom_comp_self                                             | at R °                                                                                                             |
-| Rel.Prog.pairOutl                                                        | Lang.Laws.Prog.pairOutl                                                                | same                                                                                                               |
-| Rel.Prog.pairOutr                                                        | Lang.Laws.Prog.pairOutr                                                                | same                                                                                                               |
-| Rel.Prog.outlEntire                                                      | Lang.Laws.Prog.outlEntire                                                              | same                                                                                                               |
-| Rel.Prog.outrEntire                                                      | Lang.Laws.Prog.outrEntire                                                              | same                                                                                                               |
-| Rel.Prog.topOneSimple                                                    | Lang.Laws.Prog.topOneSimple                                                            | same                                                                                                               |
-| Rel.Prog.outrSimple                                                      | Lang.Laws.Prog.outrSimple                                                              | same                                                                                                               |
-| Rel.Prog.outlSimple                                                      | Lang.Laws.Prog.outlSimple                                                              | same                                                                                                               |
-| Rel.Prog.domSimple                                                       | Lang.Laws.Prog.domSimple                                                               | same                                                                                                               |
-| Rel.Prog.pairDomOutl                                                     | Lang.Laws.Prog.pairDomOutl                                                             | same                                                                                                               |
-| Rel.Prog.prodSupLeft                                                     | Lang.Laws.Prog.prodSupLeft                                                             | same                                                                                                               |
-| Rel.Prog.prodEntire                                                      | Lang.Laws.Prog.prodEntire                                                              | same                                                                                                               |
-| Rel.Prog.prodRecip                                                       | Lang.Laws.Prog.prodRecip                                                               | same                                                                                                               |
-| Rel.Prog.prodCompFst                                                     | Lang.Laws.Prog.prodCompFst                                                             | same                                                                                                               |
-| Rel.Prog.prodCompSnd                                                     | Lang.Laws.Prog.prodCompSnd                                                             | same                                                                                                               |
-| Rel.Prog.prodCompFstEntire                                               | Lang.Laws.Prog.prodCompFstEntire                                                       | same                                                                                                               |
-| Rel.Prog.prodSimple                                                      | Lang.Laws.Prog.prodSimple                                                              | same                                                                                                               |
-| Rel.Prog.simpleComp                                                      | Core.Allegory.Basic.Allegory.simple_comp                                               | same                                                                                                               |
-| Rel.Prog.simpleCover                                                     | Lang.Laws.Prog.simpleCover                                                             | same                                                                                                               |
-| Rel.Prog.prodCompSndEntire                                               | Lang.Laws.Prog.prodCompSndEntire                                                       | same                                                                                                               |
-| Rel.Prog.lamIdEntire                                                     | Programs.Aop.A7_1.lamIdEntire                                                          | same                                                                                                               |
-| Rel.Prog.wrapMem                                                         | Lang.Laws.Prog.wrapMem                                                                 | same                                                                                                               |
-| Rel.Prog.snocMem                                                         | Lang.Laws.Prog.snocMem                                                                 | same                                                                                                               |
-| Rel.Prog.consMem                                                         | Lang.Laws.Prog.consMem                                                                 | same                                                                                                               |
-| Rel.Prog.prodAssocNat                                                    | Lang.Laws.Prog.prodAssocNat                                                            | same                                                                                                               |
-| Rel.Prog.prodComp                                                        | Lang.Laws.Prog.prodComp                                                                | same                                                                                                               |
-| Rel.Prog.prodId                                                          | Lang.Laws.Prog.prodId                                                                  | same                                                                                                               |
-| Rel.Prog.pairProdAssocr                                                  | Lang.Laws.Prog.pairProdAssocr                                                          | same                                                                                                               |
-| Rel.Prog.prodInterchange                                                 | Lang.Laws.Prog.prodInterchange                                                         | same                                                                                                               |
-| Rel.Prog.foldRP_fmapFusion                                               | Lang.Laws.Prog.foldRP_fmapFusion                                                       | same                                                                                                               |
-| Rel.Prog.catNat                                                          | Lang.Laws.Prog.catNat                                                                  | same                                                                                                               |
-| Rel.Prog.concatNat                                                       | Lang.Laws.Prog.concatNat                                                               | same                                                                                                               |
-| Rel.Prog.foldDropFusion                                                  | Lang.Laws.Prog.foldDropFusion                                                          | same                                                                                                               |
-| Rel.Prog.pairRecipPair                                                   | Lang.Laws.Prog.pairRecipPair                                                           | same                                                                                                               |
-| Rel.Prog.recipPairPairLe                                                 | Lang.Laws.Prog.recipPairPairLe                                                         | same                                                                                                               |
-| Rel.Prog.compPairLe                                                      | Lang.Laws.Prog.compPairLe                                                              | same                                                                                                               |
-| Rel.Prog.pairFstLe                                                       | Lang.Laws.Prog.pairFstLe                                                               | same                                                                                                               |
-| Rel.Prog.pairSndLe                                                       | Lang.Laws.Prog.pairSndLe                                                               | same                                                                                                               |
-| Rel.Prog.pairFstSnd                                                      | Lang.Laws.Prog.pairFstSnd                                                              | same                                                                                                               |
-| Rel.Prog.mapCompPairGe                                                   | Lang.Laws.Prog.mapCompPairGe                                                           | same                                                                                                               |
-| Rel.Prog.pairSup                                                         | Lang.Laws.Prog.pairSup                                                                 | same                                                                                                               |
-| Rel.Prog.pairIdDom                                                       | Lang.Laws.Prog.pairIdDom                                                               | same                                                                                                               |
-| Rel.Prog.pairIdCover                                                     | Lang.Laws.Prog.pairIdCover                                                             | same                                                                                                               |
-| Rel.Prog.pairIdCorefDom                                                  | Lang.Laws.Prog.pairIdCorefDom                                                          | same                                                                                                               |
-| Rel.Prog.pairIdPairFst                                                   | Lang.Laws.Prog.pairIdPairFst                                                           | same                                                                                                               |
-| Rel.Prog.simpleCompDomPair                                               | Lang.Laws.Prog.simpleCompDomPair                                                       | same                                                                                                               |
-| Rel.Prog.pairIdDomFst                                                    | Lang.Laws.Prog.pairIdDomFst                                                            | same                                                                                                               |
-| Rel.Prog.swapSwap                                                        | Lang.Laws.Prog.swapSwap                                                                | same                                                                                                               |
-| Rel.Prog.swapConv                                                        | Lang.Laws.Prog.swapConv                                                                | same                                                                                                               |
-| Rel.Prog.swapSimple                                                      | Lang.Laws.Prog.swapSimple                                                              | same                                                                                                               |
-| Rel.Prog.swapEntire                                                      | Lang.Laws.Prog.swapEntire                                                              | same                                                                                                               |
-| Rel.Prog.swapFst                                                         | Lang.Laws.Prog.swapFst                                                                 | same                                                                                                               |
-| Rel.Prog.swapSnd                                                         | Lang.Laws.Prog.swapSnd                                                                 | same                                                                                                               |
-| Rel.Prog.swapCompSup                                                     | Lang.Laws.Prog.swapCompSup                                                             | same                                                                                                               |
-| Rel.Prog.topCompSimple                                                   | Lang.Laws.Prog.topCompSimple                                                           | same                                                                                                               |
-| Rel.Prog.pairTopFst                                                      | Lang.Laws.Prog.pairTopFst                                                              | same                                                                                                               |
-| Rel.Prog.pairTopSnd                                                      | Lang.Laws.Prog.pairTopSnd                                                              | same                                                                                                               |
-| Rel.Prog.pairTopSimple                                                   | Lang.Laws.Prog.pairTopSimple                                                           | same                                                                                                               |
-| Rel.Prog.pairTopEntire                                                   | Lang.Laws.Prog.pairTopEntire                                                           | same                                                                                                               |
-| Rel.Prog.prodFstInfSnd                                                   | Lang.Laws.Prog.prodFstInfSnd                                                           | same                                                                                                               |
-| Rel.Prog.prodPairTopTag                                                  | Lang.Laws.Prog.prodPairTopTag                                                          | same                                                                                                               |
-| Rel.Prog.juncUnique                                                      | Lang.Laws.Prog.juncUnique                                                              | same                                                                                                               |
-| Rel.Prog.juncEq                                                          | Lang.Laws.Prog.juncEq                                                                  | same                                                                                                               |
-| Rel.Prog.inlInlRecip                                                     | Lang.Laws.Prog.inlInlRecip                                                             | same                                                                                                               |
-| Rel.Prog.inlSimple                                                       | Lang.Laws.Prog.inlSimple                                                               | same                                                                                                               |
-| Rel.Prog.inrSimple                                                       | Lang.Laws.Prog.inrSimple                                                               | same                                                                                                               |
-| Rel.Prog.inrInrRecip                                                     | Lang.Laws.Prog.inrInrRecip                                                             | same                                                                                                               |
-| Rel.Prog.inlInrRecip                                                     | Lang.Laws.Prog.inlInrRecip                                                             | same                                                                                                               |
-| Rel.Prog.inrInlRecip                                                     | Lang.Laws.Prog.inrInlRecip                                                             | same                                                                                                               |
-| Rel.Prog.juncEqLeft                                                      | Lang.Laws.Prog.juncEqLeft                                                              | same                                                                                                               |
-| Rel.Prog.juncEqRight                                                     | Lang.Laws.Prog.juncEqRight                                                             | same                                                                                                               |
-| Rel.Prog.permSimple                                                      | Lang.Laws.Prog.permSimple                                                              | same                                                                                                               |
-| Rel.Prog.permInj                                                         | Lang.Laws.Prog.permInj                                                                 | same                                                                                                               |
-| Rel.Prog.permDom                                                         | Lang.Laws.Prog.permDom                                                                 | same                                                                                                               |
-| Rel.Prog.permRan                                                         | Lang.Laws.Prog.permRan                                                                 | same                                                                                                               |
-| Rel.Prog.recipRdiv                                                       | Lang.Laws.Prog.recipRdiv                                                               | same                                                                                                               |
-| Rel.Prog.ldivId                                                          | Lang.Laws.Prog.ldivId                                                                  | same                                                                                                               |
-| Rel.Prog.ldivMono                                                        | Lang.Laws.Prog.ldivMono                                                                | same                                                                                                               |
-| Rel.Prog.ldivCancel                                                      | Core.Allegory.Division.DivisionAllegory.comp_ldiv_self_le                              | same                                                                                                               |
-| Rel.Prog.ldivTrans                                                       | Core.Allegory.Division.DivisionAllegory.comp_ldiv_self_le                              | then R ≫ R ≤ R, under galois_ldiv                                                                                  |
-| Rel.Prog.supIdTrans                                                      | Core.Allegory.Basic.DistributiveAllegory.sup_id_comp_sup_id_le                         | same                                                                                                               |
-| Rel.Prog.litDiagLe                                                       | Lang.Laws.Prog.litDiagLe                                                               | same                                                                                                               |
-| Rel.Prog.ranDomComp                                                      | Lang.Laws.Prog.ranDomComp                                                              | same                                                                                                               |
-| Rel.Prog.ranLdivSdiff                                                    | Lang.Laws.Prog.ranLdivSdiff                                                            | asks for Decided P                                                                                                 |
-| Rel.Prog.nuLdivFix                                                       | Lang.Laws.Prog.nuLdivFix                                                               | asks that A and B be flat and s, U, V, R, S decided                                                                |
-| Rel.Prog.Row.est_cor                                                     | Lang.Laws.Prog.est_cor                                                                 | same                                                                                                               |
-| Rel.Prog.flatten_le_concat                                               | Lang.Laws.Prog.flatten_le_concat                                                       | same                                                                                                               |
-| Rel.Prog.estConcat                                                       | Lang.Laws.Relator.estConcat                                                            | same                                                                                                               |
-| Rel.Prog.cons713                                                         | Lang.Laws.Prog.cons713                                                                 | same                                                                                                               |
-| Rel.Prog.mapEstSetify                                                    | Lang.Laws.Prog.mapEstSetify                                                            | same                                                                                                               |
-| Rel.Prog.greedyCons                                                      | Lang.Laws.GreedyFold.greedy                                                            | at F(X) = 1 + D × X; asks for Decided (Λ H ≫ est R), and not for the premise dom (Λ T) = 𝟙, which rel does not use |
-| Rel.Prog.greedySnoc                                                      | Lang.Laws.GreedyFold.greedy                                                            | at F(X) = 1 + X × D; asks for Decided (Λ H ≫ est R), and not for the premise dom (Λ T) = 𝟙, which rel does not use |
-| Rel.Prog.greedySnocContext                                               | Lang.Laws.GreedyFold.greedySnocContext                                                 | asks for Decided C (rel's P) and Decided (Λ H ≫ est R)                                                             |
-| Rel.Prog.greedyConsContext                                               | Lang.Laws.GreedyFold.greedyConsContext                                                 | asks for Decided C (rel's P) and Decided (Λ H ≫ est R)                                                             |
-| Rel.Prog.sectId                                                          | Lang.Laws.Vec.sectRelator                                                              | its field map_id                                                                                                   |
-| Rel.Prog.foldInitial                                                     | Lang.Laws.Thinning.foldInitial                                                         | same                                                                                                               |
-| Rel.Prog.foldRPInitial                                                   | Lang.Laws.Thinning.foldRPInitial                                                       | same                                                                                                               |
-| Rel.Prog.lamThin                                                         | Lang.Laws.Thinning.lamThin                                                             | same                                                                                                               |
+| rel                                                                      | ours                                                           | statement                                                                                                          |
+|--------------------------------------------------------------------------|----------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
+| Rel.Prog.le_eq_lt_sup_id                                                 | Lang.Laws.Prog.le_eq_lt_sup_id                                 | same                                                                                                               |
+| Rel.Prog.lt_inf_gt_le_bot                                                | Lang.Laws.Prog.lt_inf_gt_le_bot                                | same                                                                                                               |
+| Rel.Prog.ltCotrans                                                       | Lang.Laws.Prog.ltCotrans                                       | same                                                                                                               |
+| Rel.Prog.linBodyMono                                                     | Core.Allegory.Basic.DistributiveAllegory.sup_le_sup            | at S, and comp_mono at R                                                                                           |
+| Rel.Prog.idLeOfEntire                                                    | Lang.Laws.Prog.idLeOfEntire                                    | same                                                                                                               |
+| Rel.Prog.divMap                                                          | Lang.Laws.Prog.divMap                                          | same                                                                                                               |
+| Rel.Prog.ldivMap                                                         | Lang.Laws.Prog.ldivMap                                         | same                                                                                                               |
+| Rel.Prog.ldivRdiv                                                        | Lang.Laws.Prog.ldivRdiv                                        | same                                                                                                               |
+| Rel.Prog.lamDen_total                                                    | Lang.Laws.Eunion.lamDen_total                                  | asks for T decided at the point and for a list that holds the image                                                |
+| Rel.Prog.elemsEntire                                                     | Lang.Laws.Prog.elemsEntire                                     | same                                                                                                               |
+| Rel.Prog.elemsSimple                                                     | Lang.Laws.Prog.elemsSimple                                     | same                                                                                                               |
+| Rel.Prog.lamSimple                                                       | Lang.Laws.Prog.lamSimple                                       | same                                                                                                               |
+| Rel.Prog.lamIdMonic                                                      | Lang.Laws.Prog.lamIdMonic                                      | same                                                                                                               |
+| Rel.Prog.lam_eq                                                          | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.lam_elems_subsingleton                                          | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.lamSimpleEntire                                                 | Lang.Laws.Prog.lamSimpleEntire                                 | asks for Decided (dom R)                                                                                           |
+| Rel.Prog.lamEps                                                          | Lang.Laws.Prog.lamEps                                          | same                                                                                                               |
+| Rel.Prog.lamFusionDom                                                    | Lang.Laws.Prog.lamFusionDom                                    | same                                                                                                               |
+| Rel.Prog.lamFusion                                                       | Lang.Laws.Prog.lamFusion                                       | same                                                                                                               |
+| Rel.Prog.lamOfMap                                                        | Lang.Laws.Prog.lamOfMap                                        | same                                                                                                               |
+| Rel.Prog.absorption                                                      | Lang.Laws.Prog.absorption                                      | same                                                                                                               |
+| Rel.Prog.Eunion                                                          | Lang.Laws.Prog.Eunion                                          | same                                                                                                               |
+| Rel.Prog.lamJunc                                                         | Lang.Laws.Prog.lamJunc                                         | same                                                                                                               |
+| Rel.Prog.lamBoundEntire                                                  | Lang.Laws.Prog.lamBoundEntire                                  | asks for Decided R                                                                                                 |
+| Rel.Prog.lamLongEntire                                                   | Lang.Laws.Prog.lamLongEntire                                   | asks for Decided R                                                                                                 |
+| Rel.Prog.lamFlatEntire                                                   | Lang.Laws.Prog.lamFlatEntire                                   | asks for Decided R                                                                                                 |
+| Rel.Prog.lamDomBound                                                     | Lang.Laws.Prog.listedOf                                        | its list, which holds the images and nothing else                                                                  |
+| Rel.Prog.lamListMemDom                                                   | Lang.Laws.Prog.lamListMemDom                                   | same                                                                                                               |
+| Rel.Prog.elemsSetify                                                     | Core.Allegory.Power.eq_lam                                     | at f = 𝟙, with lamFusion                                                                                           |
+| Rel.Prog.lamCompDom                                                      | Lang.Laws.Prog.lamCompDom                                      | same                                                                                                               |
+| Rel.Prog.lamSectDom                                                      | Lang.Laws.Prog.lamSectDom                                      | same                                                                                                               |
+| Rel.Prog.lamUnionDom                                                     | Lang.Laws.Prog.lamUnionDom                                     | same                                                                                                               |
+| Rel.Prog.mapInter                                                        | Lang.Laws.Prog.mapInter                                        | same                                                                                                               |
+| Rel.Prog.memLax                                                          | Lang.Laws.Vec.memLax                                           | same                                                                                                               |
+| Rel.Prog.powerRelator                                                    | Lang.Laws.Prog.powerRelator                                    | same                                                                                                               |
+| Rel.Prog.powerMembership                                                 | Lang.Laws.Prog.powerMembership                                 | same                                                                                                               |
+| Rel.Prog.powerMap_iff                                                    | Lang.Laws.Prog.powerMap_iff                                    | same                                                                                                               |
+| Rel.Prog.lamLax                                                          | Lang.Laws.Vec.lamLax                                           | same                                                                                                               |
+| Rel.Prog.estComp                                                         | Core.Allegory.Division.Shrink.shrink_comp_shrink               | same                                                                                                               |
+| Rel.Prog.maxEntire                                                       | Lang.Laws.Prog.maxEntire                                       | same                                                                                                               |
+| Rel.Prog.foldP_iff                                                       | Lang.Laws.Prog.foldP_iff                                       | same                                                                                                               |
+| Rel.Prog.foldRP_iff                                                      | Lang.Laws.Prog.foldRP_iff                                      | same                                                                                                               |
+| Rel.Prog.foldRP_up                                                       | Lang.Laws.Prog.foldRP_up                                       | same                                                                                                               |
+| Rel.Prog.catRP_iff                                                       | Lang.Laws.Prog.catRP_iff                                       | same                                                                                                               |
+| Rel.Prog.catRow                                                          | Lang.Laws.Prog.catRow                                          | same                                                                                                               |
+| Rel.Prog.catEntire                                                       | Lang.Laws.Prog.catEntire                                       | same                                                                                                               |
+| Rel.Prog.catSimple                                                       | Lang.Laws.Prog.catSimple                                       | same                                                                                                               |
+| Rel.Prog.catMem                                                          | Lang.Laws.Prog.catMem                                          | same                                                                                                               |
+| Rel.Prog.snocRow                                                         | Lang.Laws.Prog.snocRow                                         | same                                                                                                               |
+| Rel.Prog.snocNat                                                         | Lang.Laws.Prog.snocNat                                         | same                                                                                                               |
+| Rel.Prog.fold1Tag                                                        | Lang.Laws.Prog.fold1Tag                                        | same                                                                                                               |
+| Rel.Prog.fold1Row                                                        | Lang.Laws.Prog.fold1Row                                        | same                                                                                                               |
+| Rel.Prog.tauRow                                                          | Lang.Laws.Prog.tauRow                                          | same                                                                                                               |
+| Rel.Prog.fold1Fmap                                                       | Lang.Laws.Prog.fold1Fmap                                       | same                                                                                                               |
+| Rel.Prog.fold1Lax                                                        | Lang.Laws.Prog.fold1Lax                                        | same                                                                                                               |
+| Rel.Prog.fold1Tau                                                        | Lang.Laws.Prog.fold1Tau                                        | same                                                                                                               |
+| Rel.Prog.fold1UP                                                         | Lang.Laws.Prog.fold1UP                                         | same                                                                                                               |
+| Rel.Prog.nonEmptyRow                                                     | Lang.Laws.Prog.nonEmptyRow                                     | same                                                                                                               |
+| Rel.Prog.consAt                                                          | Lang.Laws.Prog.consAt                                          | same                                                                                                               |
+| Rel.Prog.consLeAt                                                        | Lang.Laws.Prog.consLeAt                                        | same                                                                                                               |
+| Rel.Prog.atLeCons                                                        | Lang.Laws.Prog.atLeCons                                        | same                                                                                                               |
+| Rel.Prog.wrapAt                                                          | Lang.Laws.Prog.wrapAt                                          | same                                                                                                               |
+| Rel.Prog.atSimple                                                        | Lang.Laws.Prog.atSimple                                        | same                                                                                                               |
+| Rel.Prog.atComp                                                          | -                                                              | for #rel_compile: there at is a word on (list, long), here a relation for each count                               |
+| Rel.Prog.atZeroMem                                                       | Lang.Laws.Prog.atZeroMem                                       | same                                                                                                               |
+| Rel.Prog.domAtMem                                                        | Lang.Laws.Prog.domAtMem                                        | same                                                                                                               |
+| Rel.Prog.consRecipCons                                                   | Lang.Laws.Prog.consRecipCons                                   | same                                                                                                               |
+| Rel.Prog.fold1NonEmpty                                                   | Lang.Laws.Prog.fold1NonEmpty                                   | same                                                                                                               |
+| Rel.Prog.fold1Cons                                                       | Lang.Laws.Prog.fold1Cons                                       | same                                                                                                               |
+| Rel.Prog.toListToNonEmpty                                                | Lang.Laws.Prog.toListToNonEmpty                                | same                                                                                                               |
+| Rel.Prog.toNonEmptyToList                                                | Lang.Laws.Prog.toNonEmptyToList                                | same                                                                                                               |
+| Rel.Prog.toListNonEmpty                                                  | Lang.Laws.Prog.toListNonEmpty                                  | same                                                                                                               |
+| Rel.Prog.fmapNonEmpty                                                    | Lang.Laws.Prog.fmapNonEmpty                                    | same                                                                                                               |
+| Rel.Prog.alConvAl                                                        | Core.Initial.alpha_onto                                        | same                                                                                                               |
+| Rel.Prog.alAlConv                                                        | Core.Initial.alpha_into                                        | same                                                                                                               |
+| Rel.Prog.alBridge                                                        | Lang.Laws.Prog.alBridge                                        | same                                                                                                               |
+| Rel.Prog.foldDen                                                         | Lang.Laws.Prog.foldRow                                         | same                                                                                                               |
+| Rel.Prog.foldRow                                                         | Lang.Laws.Prog.foldRow                                         | same                                                                                                               |
+| Rel.Prog.foldCancel                                                      | Lang.Laws.Prog.foldCancel                                      | same                                                                                                               |
+| Rel.Prog.foldUP                                                          | Lang.Laws.Prog.foldUP                                          | same                                                                                                               |
+| Rel.Prog.foldReflect                                                     | Lang.Laws.Prog.foldReflect                                     | same                                                                                                               |
+| Rel.Prog.foldLax                                                         | Lang.Laws.Prog.foldLax                                         | same                                                                                                               |
+| Rel.Prog.lplusRelator                                                    | Lang.Laws.Prog.lplusRelator                                    | same                                                                                                               |
+| Rel.Prog.alNat                                                           | Lang.Laws.Prog.alNat                                           | same                                                                                                               |
+| Rel.Prog.lplusTypeFunctor                                                | Lang.Laws.Thinning.lplusTypeFunctor                            | same                                                                                                               |
+| Rel.Prog.lamLplusDom                                                     | Lang.Laws.Thinning.lamLplusDom                                 | same                                                                                                               |
+| Rel.Prog.arrRelator                                                      | Core.Relator.listRelator                                       | rel copies its list relator onto Obj; ours is on Obj                                                               |
+| Rel.Prog.toListN                                                         | Lang.Hom.toListN                                               | same                                                                                                               |
+| Rel.Prog.vecRelator                                                      | Lang.Laws.Prog.vecRelator                                      | same                                                                                                               |
+| Rel.Prog.toListNNat                                                      | Lang.Laws.Prog.toListNNat                                      | same                                                                                                               |
+| Rel.Prog.toListNConvNat                                                  | Lang.Laws.Prog.toListNConvNat                                  | same                                                                                                               |
+| Rel.Prog.bagifyRecipComp                                                 | Lang.Laws.Prog.bagifyRecipComp                                 | same                                                                                                               |
+| Rel.Prog.bagifyPermNat                                                   | Lang.Laws.Prog.bagifyPermNat                                   | same                                                                                                               |
+| Rel.Prog.bagRelator                                                      | Lang.Laws.Prog.bagRelator                                      | same                                                                                                               |
+| Rel.Prog.bagifyNat                                                       | Lang.Laws.Prog.bagifyNat                                       | same                                                                                                               |
+| Rel.Prog.bagifyT                                                         | Lang.Laws.Prog.bagifyT                                         | same                                                                                                               |
+| Rel.Prog.snocBagify                                                      | Lang.Laws.Prog.snocBagify                                      | same                                                                                                               |
+| Rel.Prog.consBagify                                                      | Lang.Laws.Prog.consBagify                                      | same                                                                                                               |
+| Rel.Prog.graphId                                                         | Core.Allegory.id_graph                                         | same                                                                                                               |
+| Rel.Prog.prodGraph                                                       | Lang.Laws.Prog.prodGraph                                       | same                                                                                                               |
+| Rel.Prog.bconsSwap                                                       | Lang.Laws.Prog.bconsSwap                                       | same                                                                                                               |
+| Rel.Prog.snocBcons                                                       | Lang.Laws.Prog.snocBcons                                       | same                                                                                                               |
+| Rel.Prog.bagifyRecipSnoc                                                 | Lang.Laws.Prog.bagifyRecipSnoc                                 | same                                                                                                               |
+| Rel.Prog.foldR_iff                                                       | Lang.Laws.Prog.foldR_iff                                       | same                                                                                                               |
+| Rel.Prog.foldrUP                                                         | Lang.Laws.Prog.foldrUP                                         | same                                                                                                               |
+| Rel.Prog.foldRCancel                                                     | Lang.Laws.Prog.foldRCancel                                     | same                                                                                                               |
+| Rel.Prog.foldRCons                                                       | Lang.Laws.Prog.foldRCons                                       | same                                                                                                               |
+| Rel.Prog.foldRNil                                                        | Lang.Laws.Prog.foldRNil                                        | same                                                                                                               |
+| Rel.Prog.foldRId                                                         | Lang.Laws.Prog.foldRId                                         | same                                                                                                               |
+| Rel.Prog.foldRPair                                                       | Lang.Laws.Prog.foldRPair                                       | same                                                                                                               |
+| Rel.Prog.foldP_up                                                        | Lang.Laws.Prog.foldP_up                                        | same                                                                                                               |
+| Rel.Prog.foldNP_iff                                                      | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.foldNP_up                                                       | Lang.Laws.Prog.foldNP_up                                       | same                                                                                                               |
+| Rel.Prog.foldNCancel                                                     | Lang.Laws.Prog.foldNCancel                                     | same                                                                                                               |
+| Rel.Prog.hyloL_up                                                        | Lang.Laws.Prog.hyloL_up                                        | asks for Decided, where rel uses classical logic                                                                   |
+| Rel.Prog.foldRP_fusion                                                   | Lang.Laws.Prog.armsFusion                                      | same                                                                                                               |
+| Rel.Prog.foldRFusion                                                     | Lang.Laws.Prog.foldRFusion                                     | same                                                                                                               |
+| Rel.Prog.foldRSimple                                                     | Lang.Laws.Prog.foldRSimple                                     | same                                                                                                               |
+| Rel.Prog.foldREntire                                                     | Lang.Laws.Prog.foldREntire                                     | same                                                                                                               |
+| Rel.Prog.litOneEntire                                                    | Lang.Laws.Prog.litOneEntire                                    | same                                                                                                               |
+| Rel.Prog.litOneSimple                                                    | Lang.Laws.Prog.litOneSimple                                    | same                                                                                                               |
+| Rel.Prog.domSupEntire                                                    | Lang.Laws.Prog.domSupEntire                                    | same                                                                                                               |
+| Rel.Prog.topCompEntire                                                   | Lang.Laws.Prog.topCompEntire                                   | same                                                                                                               |
+| Rel.Prog.foldrFusion                                                     | Lang.Laws.Prog.foldrFusion                                     | same                                                                                                               |
+| Rel.Prog.fmapFusion                                                      | Lang.Laws.Prog.fmapFusion                                      | same                                                                                                               |
+| Rel.Prog.lamDen_bot_iff                                                  | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.nilGraph                                                        | Lang.Laws.Prog.nilGraph                                        | same                                                                                                               |
+| Rel.Prog.topRan                                                          | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.juncNilSnoc                                                     | Lang.Laws.Prog.juncNilSnoc                                     | same                                                                                                               |
+| Rel.Prog.foldBody                                                        | Lang.Laws.Prog.foldBody                                        | same                                                                                                               |
+| Rel.Prog.foldLCancel                                                     | Lang.Laws.Prog.foldLCancel                                     | same                                                                                                               |
+| Rel.Prog.foldLe                                                          | Lang.Laws.Prog.foldLe                                          | same                                                                                                               |
+| Rel.Prog.leFold                                                          | Lang.Laws.Prog.leFold                                          | same                                                                                                               |
+| Rel.Prog.nilSnocRecip                                                    | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.foldLFusion                                                     | Lang.Laws.Prog.foldLFusion                                     | same                                                                                                               |
+| Rel.Prog.compLeFold                                                      | Lang.Laws.Prog.compLeFold                                      | same                                                                                                               |
+| Rel.Prog.foldFusion                                                      | Lang.Laws.Prog.foldFusion                                      | same                                                                                                               |
+| Rel.Prog.foldLReflect                                                    | Lang.Laws.Prog.foldLReflect                                    | same                                                                                                               |
+| Rel.Prog.foldLSimple                                                     | Lang.Laws.Prog.foldLSimple                                     | same                                                                                                               |
+| Rel.Prog.nilBagifyRecip                                                  | Lang.Laws.Prog.nilBagifyRecip                                  | same                                                                                                               |
+| Rel.Prog.hyloFix                                                         | Lang.Laws.Prog.hyloFix                                         | same                                                                                                               |
+| Rel.Prog.hyloLe                                                          | Lang.Laws.Prog.hyloLe                                          | same                                                                                                               |
+| Rel.Prog.leIdComp                                                        | Lang.Laws.Prog.leIdComp                                        | same                                                                                                               |
+| Rel.Prog.tauNat                                                          | Lang.Laws.Prog.tauNat                                          | same                                                                                                               |
+| Rel.Prog.tauEstPt                                                        | Lang.Laws.Prog.tauEstPt                                        | same                                                                                                               |
+| Rel.Prog.atLax                                                           | Lang.Laws.Prog.atLax                                           | same                                                                                                               |
+| Rel.Prog.tailRP_iff                                                      | Lang.Laws.Prog.tailRP_iff                                      | same                                                                                                               |
+| Rel.Prog.tailLax                                                         | Lang.Laws.Prog.tailLax                                         | same                                                                                                               |
+| Rel.Prog.lamBotElems_iff                                                 | Lang.Laws.Prog.lamBotElems_iff                                 | same                                                                                                               |
+| Rel.Prog.foldrNil                                                        | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.topNil                                                          | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.nilNat                                                          | Lang.Laws.Prog.nilNat                                          | same                                                                                                               |
+| Rel.Prog.consNat                                                         | Lang.Laws.Prog.consNat                                         | same                                                                                                               |
+| Rel.Prog.typeFunctor                                                     | Lang.Laws.Prog.typeFunctor                                     | same                                                                                                               |
+| Rel.Prog.zipLax                                                          | Lang.Laws.Prog.zipLax                                          | same                                                                                                               |
+| Rel.Prog.unsnocL                                                         | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.lastLax                                                         | Lang.Laws.Prog.lastLax                                         | same                                                                                                               |
+| Rel.Prog.initLax                                                         | Lang.Laws.Prog.initLax                                         | same                                                                                                               |
+| Rel.Prog.sumRelator                                                      | Core.Relator.sum                                               | its map is this junction by junc_inl_inr_eq_liftRel                                                                |
+| Rel.Prelude.«_aux_Rel_Lang_Laws_Prog___macroRules_Rel_Prelude_term_⊕__1» | -                                                              | the macro of a Lean notation                                                                                       |
+| Rel.Prelude.«term_⊕_»                                                    | -                                                              | a Lean notation                                                                                                    |
+| Rel.Prog.junc_inl_eq_liftRel                                             | Lang.Laws.Vec.sectRelator                                      | its map at T is sect T by definition                                                                               |
+| Rel.Prog.snocBase                                                        | Lang.Laws.GreedyFold.snocBase                                  | same                                                                                                               |
+| Rel.Prog.sectRelator                                                     | Lang.Laws.Vec.sectRelator                                      | same                                                                                                               |
+| Rel.Prog.sectSup                                                         | Lang.Laws.Prog.sectSup                                         | same                                                                                                               |
+| Rel.Prog.recipInter                                                      | Core.Allegory.Basic.Allegory.recip_inf                         | same                                                                                                               |
+| Rel.Prog.domInter                                                        | Lang.Laws.Prog.domInter                                        | same                                                                                                               |
+| Rel.Prog.lamEstDom                                                       | Core.Allegory.Power.Λ_comp_est_dom                             | same                                                                                                               |
+| Rel.Prog.lamEst                                                          | Lang.Laws.Prog.lamEst                                          | the right side is S ⊓ (S ° \ ((Q ⊔ 𝟙) °))                                                                          |
+| Rel.Prog.lamEstIff                                                       | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.longGreatest                                                    | Lang.Laws.Prog.longGreatest                                    | asks for Decided, where rel uses classical logic                                                                   |
+| Rel.Prog.lamSimpleEst                                                    | Lang.Laws.Prog.lamSimpleEst                                    | same                                                                                                               |
+| Rel.Prog.lamIndicatorEst                                                 | Lang.Laws.Prog.lamIndicatorEst                                 | asks for Decided, where rel uses classical logic                                                                   |
+| Rel.Prog.mapComplDom                                                     | Lang.Laws.Prog.mapComplDom                                     | same                                                                                                               |
+| Rel.Prog.corefComplDom                                                   | Lang.Laws.Prog.corefComplDom                                   | same                                                                                                               |
+| Rel.Prog.domIdem                                                         | Lang.Laws.Prog.domIdem                                         | same                                                                                                               |
+| Rel.Prog.domFst                                                          | Lang.Laws.Prog.domFst                                          | same                                                                                                               |
+| Rel.Prog.simpleDomComp                                                   | Lang.Laws.Prog.simpleDomComp                                   | same                                                                                                               |
+| Rel.Prog.domId                                                           | Lang.Laws.Prog.domId                                           | same                                                                                                               |
+| Rel.Prog.lamSetMemDom                                                    | Lang.Laws.Thinning.lamSetMemDom                                | same                                                                                                               |
+| Rel.Prog.domLeId                                                         | Lang.Laws.Prog.domLeId                                         | same                                                                                                               |
+| Rel.Prog.domCompDomSup                                                   | Lang.Laws.Prog.domCompDomSup                                   | same                                                                                                               |
+| Rel.Prog.mapEntire                                                       | Lang.Laws.Prog.mapEntire                                       | same                                                                                                               |
+| Rel.Prog.compTopEntire                                                   | Lang.Laws.Prog.compTopEntire                                   | same                                                                                                               |
+| Rel.Prog.mapBranch                                                       | Lang.Laws.Prog.mapBranch                                       | same                                                                                                               |
+| Rel.Prog.rangeLeId                                                       | Lang.Laws.Prog.rangeLeId                                       | same                                                                                                               |
+| Rel.Prog.rangeIdem                                                       | Core.Allegory.Basic.Allegory.corefl_comp_self                  | at rangeLeId                                                                                                       |
+| Rel.Prog.ranConv                                                         | Core.Allegory.Basic.Allegory.dom_comp_self                     | at R °                                                                                                             |
+| Rel.Prog.pairOutl                                                        | Lang.Laws.Prog.pairOutl                                        | same                                                                                                               |
+| Rel.Prog.pairOutr                                                        | Lang.Laws.Prog.pairOutr                                        | same                                                                                                               |
+| Rel.Prog.outlEntire                                                      | Lang.Laws.Prog.outlEntire                                      | same                                                                                                               |
+| Rel.Prog.outrEntire                                                      | Lang.Laws.Prog.outrEntire                                      | same                                                                                                               |
+| Rel.Prog.topOneSimple                                                    | Lang.Laws.Prog.topOneSimple                                    | same                                                                                                               |
+| Rel.Prog.outrSimple                                                      | Lang.Laws.Prog.outrSimple                                      | same                                                                                                               |
+| Rel.Prog.outlSimple                                                      | Lang.Laws.Prog.outlSimple                                      | same                                                                                                               |
+| Rel.Prog.domSimple                                                       | Lang.Laws.Prog.domSimple                                       | same                                                                                                               |
+| Rel.Prog.pairDomOutl                                                     | Lang.Laws.Prog.pairDomOutl                                     | same                                                                                                               |
+| Rel.Prog.prodSupLeft                                                     | Lang.Laws.Prog.prodSupLeft                                     | same                                                                                                               |
+| Rel.Prog.prodEntire                                                      | Lang.Laws.Prog.prodEntire                                      | same                                                                                                               |
+| Rel.Prog.prodRecip                                                       | Lang.Laws.Prog.prodRecip                                       | same                                                                                                               |
+| Rel.Prog.prodCompFst                                                     | Lang.Laws.Prog.prodCompFst                                     | same                                                                                                               |
+| Rel.Prog.prodCompSnd                                                     | Lang.Laws.Prog.prodCompSnd                                     | same                                                                                                               |
+| Rel.Prog.prodCompFstEntire                                               | Lang.Laws.Prog.prodCompFstEntire                               | same                                                                                                               |
+| Rel.Prog.prodSimple                                                      | Lang.Laws.Prog.prodSimple                                      | same                                                                                                               |
+| Rel.Prog.simpleComp                                                      | Core.Allegory.Basic.Allegory.simple_comp                       | same                                                                                                               |
+| Rel.Prog.simpleCover                                                     | Lang.Laws.Prog.simpleCover                                     | same                                                                                                               |
+| Rel.Prog.prodCompSndEntire                                               | Lang.Laws.Prog.prodCompSndEntire                               | same                                                                                                               |
+| Rel.Prog.lamIdEntire                                                     | Programs.Aop.A7_1.lamIdEntire                                  | same                                                                                                               |
+| Rel.Prog.wrapMem                                                         | Lang.Laws.Prog.wrapMem                                         | same                                                                                                               |
+| Rel.Prog.snocMem                                                         | Lang.Laws.Prog.snocMem                                         | same                                                                                                               |
+| Rel.Prog.consMem                                                         | Lang.Laws.Prog.consMem                                         | same                                                                                                               |
+| Rel.Prog.prodAssocNat                                                    | Lang.Laws.Prog.prodAssocNat                                    | same                                                                                                               |
+| Rel.Prog.prodComp                                                        | Lang.Laws.Prog.prodComp                                        | same                                                                                                               |
+| Rel.Prog.prodId                                                          | Lang.Laws.Prog.prodId                                          | same                                                                                                               |
+| Rel.Prog.pairProdAssocr                                                  | Lang.Laws.Prog.pairProdAssocr                                  | same                                                                                                               |
+| Rel.Prog.prodInterchange                                                 | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.foldRP_fmapFusion                                               | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.catNat                                                          | Lang.Laws.Prog.catNat                                          | same                                                                                                               |
+| Rel.Prog.concatNat                                                       | Lang.Laws.Prog.concatNat                                       | same                                                                                                               |
+| Rel.Prog.foldDropFusion                                                  | Lang.Laws.Prog.foldDropFusion                                  | same                                                                                                               |
+| Rel.Prog.pairRecipPair                                                   | Lang.Laws.Prog.pairRecipPair                                   | same                                                                                                               |
+| Rel.Prog.recipPairPairLe                                                 | Lang.Laws.Prog.recipPairPairLe                                 | same                                                                                                               |
+| Rel.Prog.compPairLe                                                      | Lang.Laws.Prog.compPairLe                                      | same                                                                                                               |
+| Rel.Prog.pairFstLe                                                       | Lang.Laws.Prog.pairFstLe                                       | same                                                                                                               |
+| Rel.Prog.pairSndLe                                                       | Lang.Laws.Prog.pairSndLe                                       | same                                                                                                               |
+| Rel.Prog.pairFstSnd                                                      | Lang.Laws.Prog.pairFstSnd                                      | same                                                                                                               |
+| Rel.Prog.mapCompPairGe                                                   | Lang.Laws.Prog.mapCompPairGe                                   | same                                                                                                               |
+| Rel.Prog.pairSup                                                         | Lang.Laws.Prog.pairSup                                         | same                                                                                                               |
+| Rel.Prog.pairIdDom                                                       | Lang.Laws.Prog.pairIdDom                                       | same                                                                                                               |
+| Rel.Prog.pairIdCover                                                     | Lang.Laws.Prog.pairIdCover                                     | same                                                                                                               |
+| Rel.Prog.pairIdCorefDom                                                  | Lang.Laws.Prog.pairIdCorefDom                                  | same                                                                                                               |
+| Rel.Prog.pairIdPairFst                                                   | Lang.Laws.Prog.pairIdPairFst                                   | same                                                                                                               |
+| Rel.Prog.simpleCompDomPair                                               | Lang.Laws.Prog.simpleCompDomPair                               | same                                                                                                               |
+| Rel.Prog.pairIdDomFst                                                    | Lang.Laws.Prog.pairIdDomFst                                    | same                                                                                                               |
+| Rel.Prog.swapSwap                                                        | Core.Allegory.Product.OrderTop.Laws.pair_swap                  | same                                                                                                               |
+| Rel.Prog.swapConv                                                        | Lang.Laws.Prog.swapConv                                        | same                                                                                                               |
+| Rel.Prog.swapSimple                                                      | Lang.Laws.Prog.swapSimple                                      | same                                                                                                               |
+| Rel.Prog.swapEntire                                                      | Lang.Laws.Prog.swapEntire                                      | same                                                                                                               |
+| Rel.Prog.swapFst                                                         | Lang.Laws.Prog.swapFst                                         | same                                                                                                               |
+| Rel.Prog.swapSnd                                                         | Lang.Laws.Prog.swapSnd                                         | same                                                                                                               |
+| Rel.Prog.swapCompSup                                                     | Lang.Laws.Prog.swapCompSup                                     | same                                                                                                               |
+| Rel.Prog.topCompSimple                                                   | Lang.Laws.Prog.topCompSimple                                   | same                                                                                                               |
+| Rel.Prog.pairTopFst                                                      | Lang.Laws.Prog.pairTopFst                                      | same                                                                                                               |
+| Rel.Prog.pairTopSnd                                                      | Lang.Laws.Prog.pairTopSnd                                      | same                                                                                                               |
+| Rel.Prog.pairTopSimple                                                   | Lang.Laws.Prog.pairTopSimple                                   | same                                                                                                               |
+| Rel.Prog.pairTopEntire                                                   | Lang.Laws.Prog.pairTopEntire                                   | same                                                                                                               |
+| Rel.Prog.prodFstInfSnd                                                   | Lang.Laws.Prog.prodFstInfSnd                                   | same                                                                                                               |
+| Rel.Prog.prodPairTopTag                                                  | Lang.Laws.Prog.prodPairTopTag                                  | same                                                                                                               |
+| Rel.Prog.juncUnique                                                      | Lang.Laws.Prog.juncUnique                                      | same                                                                                                               |
+| Rel.Prog.juncEq                                                          | Lang.Laws.Prog.juncEq                                          | same                                                                                                               |
+| Rel.Prog.inlInlRecip                                                     | Core.Allegory.Basic.Coproduct.IsCoproduct                      | its field inl_recip                                                                                                |
+| Rel.Prog.inlSimple                                                       | Core.Cat.RelOver.graph_simple                                  | same                                                                                                               |
+| Rel.Prog.inrSimple                                                       | Lang.Laws.Prog.inrSimple                                       | same                                                                                                               |
+| Rel.Prog.inrInrRecip                                                     | Lang.Laws.Prog.inrInrRecip                                     | same                                                                                                               |
+| Rel.Prog.inlInrRecip                                                     | Core.Allegory.Basic.Coproduct.IsCoproduct                      | its field inl_inr                                                                                                  |
+| Rel.Prog.inrInlRecip                                                     | Core.Allegory.Basic.Coproduct.inr_inl                          | same                                                                                                               |
+| Rel.Prog.juncEqLeft                                                      | Lang.Laws.Prog.juncEqLeft                                      | same                                                                                                               |
+| Rel.Prog.juncEqRight                                                     | Lang.Laws.Prog.juncEqRight                                     | same                                                                                                               |
+| Rel.Prog.permSimple                                                      | Lang.Laws.Prog.permSimple                                      | same                                                                                                               |
+| Rel.Prog.permInj                                                         | Lang.Laws.Prog.permInj                                         | same                                                                                                               |
+| Rel.Prog.permDom                                                         | Lang.Laws.Prog.permDom                                         | same                                                                                                               |
+| Rel.Prog.permRan                                                         | Lang.Laws.Prog.permRan                                         | same                                                                                                               |
+| Rel.Prog.recipRdiv                                                       | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.ldivId                                                          | Lang.Laws.Prog.ldivId                                          | same                                                                                                               |
+| Rel.Prog.ldivMono                                                        | Lang.Laws.Prog.ldivMono                                        | same                                                                                                               |
+| Rel.Prog.ldivCancel                                                      | Core.Allegory.Division.DivisionAllegory.comp_ldiv_self_le      | same                                                                                                               |
+| Rel.Prog.ldivTrans                                                       | Core.Allegory.Division.DivisionAllegory.comp_ldiv_self_le      | then R ≫ R ≤ R, under galois_ldiv                                                                                  |
+| Rel.Prog.supIdTrans                                                      | Core.Allegory.Basic.DistributiveAllegory.sup_id_comp_sup_id_le | same                                                                                                               |
+| Rel.Prog.litDiagLe                                                       | Lang.Laws.Prog.litDiagLe                                       | same                                                                                                               |
+| Rel.Prog.ranDomComp                                                      | Lang.Laws.Prog.ranDomComp                                      | same                                                                                                               |
+| Rel.Prog.ranLdivSdiff                                                    | Lang.Laws.Prog.ranLdivSdiff                                    | asks for Decided P                                                                                                 |
+| Rel.Prog.nuLdivFix                                                       | Lang.Laws.Prog.nuLdivFix                                       | asks that A and B be flat and s, U, V, R, S decided                                                                |
+| Rel.Prog.Row.est_cor                                                     | Lang.Laws.Prog.est_cor                                         | same                                                                                                               |
+| Rel.Prog.flatten_le_concat                                               | Lang.Laws.Prog.flatten_iff                                     | one half of the equivalence                                                                                        |
+| Rel.Prog.estConcat                                                       | Lang.Laws.Relator.estConcat                                    | same                                                                                                               |
+| Rel.Prog.cons713                                                         | Lang.Laws.Prog.cons713                                         | same                                                                                                               |
+| Rel.Prog.mapEstSetify                                                    | Lang.Laws.Prog.mapEstSetify                                    | same                                                                                                               |
+| Rel.Prog.greedyCons                                                      | Lang.Laws.GreedyFold.greedy                                    | at F(X) = 1 + D × X; asks for Decided (Λ H ≫ est R), and not for the premise dom (Λ T) = 𝟙, which rel does not use |
+| Rel.Prog.greedySnoc                                                      | Lang.Laws.GreedyFold.greedy                                    | at F(X) = 1 + X × D; asks for Decided (Λ H ≫ est R), and not for the premise dom (Λ T) = 𝟙, which rel does not use |
+| Rel.Prog.greedySnocContext                                               | Lang.Laws.GreedyFold.greedySnocContext                         | asks for Decided C (rel's P) and Decided (Λ H ≫ est R)                                                             |
+| Rel.Prog.greedyConsContext                                               | Lang.Laws.GreedyFold.greedyConsContext                         | asks for Decided C (rel's P) and Decided (Λ H ≫ est R)                                                             |
+| Rel.Prog.sectId                                                          | Lang.Laws.Vec.sectRelator                                      | its field map_id                                                                                                   |
+| Rel.Prog.foldInitial                                                     | Lang.Laws.Thinning.foldInitial                                 | same                                                                                                               |
+| Rel.Prog.foldRPInitial                                                   | Lang.Laws.Thinning.foldRPInitial                               | same                                                                                                               |
+| Rel.Prog.lamThin                                                         | Lang.Laws.Thinning.lamThin                                     | same                                                                                                               |
 
 ## Rel.Lang.Laws.Relator
 
@@ -1444,94 +1444,94 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.RemoveDup
 
-| rel                              | ours                                    | statement                                                            |
-|----------------------------------|-----------------------------------------|----------------------------------------------------------------------|
-| Rel.Prog.RemoveDup.key           | -                                       | Mathlib's WithTop as a key; Least compares the lists themselves here |
-| Rel.Prog.RemoveDup.Lt            | Lang.Laws.RemoveDup.Lists.Lt            | same                                                                 |
-| Rel.Prog.RemoveDup.Cand          | Lang.Laws.RemoveDup.Lists.Cand          | same                                                                 |
-| Rel.Prog.RemoveDup.Least         | Lang.Laws.RemoveDup.Lists.Least         | same                                                                 |
-| Rel.Prog.RemoveDup.before_trans  | Lang.Laws.RemoveDup.Lists.before_trans  | same                                                                 |
-| Rel.Prog.RemoveDup.before_irrefl | Lang.Laws.RemoveDup.Lists.before_irrefl | same                                                                 |
-| Rel.Prog.RemoveDup.before_asymm  | Lang.Laws.RemoveDup.Lists.before_asymm  | same                                                                 |
-| Rel.Prog.RemoveDup.lt_ext        | Lang.Laws.RemoveDup.Lists.lt_ext        | same                                                                 |
-| Rel.Prog.RemoveDup.lt_diff       | Lang.Laws.RemoveDup.Lists.lt_diff       | same                                                                 |
-| Rel.Prog.RemoveDup.shape         | Lang.Laws.RemoveDup.Lists.shape         | same                                                                 |
-| Rel.Prog.RemoveDup.split_sub     | Lang.Laws.RemoveDup.Lists.split_sub     | same                                                                 |
-| Rel.Prog.RemoveDup.cand_keep     | Lang.Laws.RemoveDup.Lists.cand_keep     | same                                                                 |
-| Rel.Prog.RemoveDup.cand_drop     | Lang.Laws.RemoveDup.Lists.cand_drop     | same                                                                 |
-| Rel.Prog.RemoveDup.least_mem     | Lang.Laws.RemoveDup.Lists.least_mem     | same                                                                 |
-| Rel.Prog.RemoveDup.least_dom     | Lang.Laws.RemoveDup.Lists.least_dom     | asks for Decided R                                                   |
-| Rel.Prog.RemoveDup.cand_tops     | Lang.Laws.RemoveDup.Lists.cand_tops     | same                                                                 |
-| Rel.Prog.RemoveDup.least_sub     | Lang.Laws.RemoveDup.Lists.least_sub     | same                                                                 |
-| Rel.Prog.RemoveDup.least_self    | Lang.Laws.RemoveDup.Lists.least_self    | same                                                                 |
-| Rel.Prog.RemoveDup.lex_cons_iff  | -                                       | Mathlib's List.Lex; Lt is a definition by cases here                 |
-| Rel.Prog.RemoveDup.lex_key       | Lang.Laws.RemoveDup.Lists.lex_key       | same                                                                 |
-| Rel.Prog.RemoveDup.cand_len      | Lang.Laws.RemoveDup.Lists.cand_len      | same                                                                 |
-| Rel.Prog.RemoveDup.pairwiseIff   | Lang.Laws.RemoveDup.Lists.pairwiseIff   | same                                                                 |
-| Rel.Prog.RemoveDup.setifyEq      | Lang.Laws.RemoveDup.Lists.setifyEq      | same                                                                 |
-| Rel.Prog.RemoveDup.candIff       | Lang.Laws.RemoveDup.Rows.candIff        | same                                                                 |
-| Rel.Prog.RemoveDup.termCandR     | Lang.Laws.RemoveDup.Rows.candR          | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termBeforeR   | Lang.Laws.RemoveDup.Rows.beforeR        | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termLaterR    | Lang.Laws.RemoveDup.Rows.laterR         | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termGuardR    | Lang.Laws.RemoveDup.Rows.guardR         | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termGstepR    | Lang.Laws.RemoveDup.Rows.GstepR         | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termAboveR    | Lang.Laws.RemoveDup.Rows.aboveR         | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termOnStR     | Lang.Laws.RemoveDup.Rows.onStR          | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termCutR      | Lang.Laws.AopA7_7_TakeWhile.cutR        | at aboveR; a local notation in rel                                   |
-| Rel.Prog.RemoveDup.termTopsR     | Lang.Laws.RemoveDup.Rows.topsR          | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termHR        | Lang.Laws.RemoveDup.Rows.HR             | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termKeepR     | Lang.Laws.RemoveDup.Rows.keepR          | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termInvR      | Lang.Laws.RemoveDup.Rows.invR           | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.GstepIff      | Lang.Laws.RemoveDup.Rows.GstepIff       | same                                                                 |
-| Rel.Prog.RemoveDup.catIff        | Lang.Laws.RemoveDup.Rows.catIff         | same                                                                 |
-| Rel.Prog.RemoveDup.beforeIff     | Lang.Laws.RemoveDup.Rows.beforeIff      | same                                                                 |
-| Rel.Prog.RemoveDup.tailsIff      | Lang.Laws.RemoveDup.Rows.tailsIff       | same                                                                 |
-| Rel.Prog.RemoveDup.tails_ne      | Lang.Laws.RemoveDup.Rows.tails_ne       | same                                                                 |
-| Rel.Prog.RemoveDup.LaterL        | Lang.Laws.RemoveDup.Rows.LaterL         | same                                                                 |
-| Rel.Prog.RemoveDup.laterIff      | Lang.Laws.RemoveDup.Rows.laterIff       | same                                                                 |
-| Rel.Prog.RemoveDup.setifyMem     | Lang.Laws.RemoveDup.Rows.setifyMem      | same                                                                 |
-| Rel.Prog.RemoveDup.setifyTotal   | Lang.Laws.RemoveDup.Rows.setifyTotal    | same                                                                 |
-| Rel.Prog.RemoveDup.laterL_map    | Lang.Laws.RemoveDup.Rows.laterL_map     | same                                                                 |
-| Rel.Prog.RemoveDup.laterL_split  | Lang.Laws.RemoveDup.Rows.laterL_split   | the conclusion says setify (heads zs) R                              |
-| Rel.Prog.RemoveDup.cand_snoc     | Lang.Laws.RemoveDup.Lists.cand_snoc     | same                                                                 |
-| Rel.Prog.RemoveDup.foldCand      | Lang.Laws.RemoveDup.Rows.foldCand       | same                                                                 |
-| Rel.Prog.RemoveDup.laterL_total  | Lang.Laws.RemoveDup.Rows.laterL_total   | same                                                                 |
-| Rel.Prog.RemoveDup.setify_unique | Lang.Laws.RemoveDup.Rows.setify_unique  | same                                                                 |
-| Rel.Prog.RemoveDup.laterL_unique | Lang.Laws.RemoveDup.Rows.laterL_unique  | same                                                                 |
-| Rel.Prog.RemoveDup.guardIff      | Lang.Laws.RemoveDup.Rows.guardIff       | same                                                                 |
-| Rel.Prog.RemoveDup.Inv           | Lang.Laws.RemoveDup.Rows.Inv            | same                                                                 |
-| Rel.Prog.RemoveDup.candSwap      | Lang.Laws.RemoveDup.Rows.candSwap       | same                                                                 |
-| Rel.Prog.RemoveDup.candFold      | Lang.Laws.RemoveDup.Rows.candFold       | same                                                                 |
-| Rel.Prog.RemoveDup.laterSimple   | Lang.Laws.RemoveDup.Rows.laterSimple    | same                                                                 |
-| Rel.Prog.RemoveDup.laterEntire   | Lang.Laws.RemoveDup.Rows.laterEntire    | same                                                                 |
-| Rel.Prog.RemoveDup.guardLe       | Lang.Laws.RemoveDup.Rows.guardLe        | same                                                                 |
-| Rel.Prog.RemoveDup.guardInit     | Lang.Laws.RemoveDup.Rows.guardInit      | same                                                                 |
-| Rel.Prog.RemoveDup.beforeTotal   | Lang.Laws.RemoveDup.Rows.beforeTotal    | same                                                                 |
-| Rel.Prog.RemoveDup.beforeTrans   | Lang.Laws.RemoveDup.Rows.beforeTrans    | same                                                                 |
-| Rel.Prog.RemoveDup.beforeAsymm   | Lang.Laws.RemoveDup.Rows.beforeAsymm    | same                                                                 |
-| Rel.Prog.RemoveDup.foldNodup     | Lang.Laws.RemoveDup.Rows.foldNodup      | same                                                                 |
-| Rel.Prog.RemoveDup.nilLam        | Lang.Laws.RemoveDup.Lists.nilLam        | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.GstepLam      | Lang.Laws.RemoveDup.Rows.GstepLam       | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.foldLam       | Lang.Laws.RemoveDup.Rows.foldLam        | at a list whose members are the image, in place of lamDen            |
-| Rel.Prog.RemoveDup.supOneIff     | Lang.Laws.NextGreater.or_one            | asks for a reading that can be decided                               |
-| Rel.Prog.RemoveDup.estStep       | Lang.Laws.RemoveDup.Rows.estStep        | same                                                                 |
-| Rel.Prog.RemoveDup.greedyMono    | Lang.Laws.RemoveDup.Rows.greedyMono     | same                                                                 |
-| Rel.Prog.RemoveDup.foldLeast     | Lang.Laws.RemoveDup.Rows.foldLeast      | same                                                                 |
-| Rel.Prog.RemoveDup.keepIff       | Lang.Laws.RemoveDup.Rows.keepIff        | same                                                                 |
-| Rel.Prog.RemoveDup.topsIff       | Lang.Laws.AopA7_7_TakeWhile.cutIff      | at aboveR, the first part of the pair that tops gives                |
-| Rel.Prog.RemoveDup.topsSnocIff   | Lang.Laws.RemoveDup.Rows.topsSnocIff    | same                                                                 |
-| Rel.Prog.RemoveDup.HIff          | Lang.Laws.RemoveDup.Rows.HIff           | same                                                                 |
-| Rel.Prog.RemoveDup.topsSnocLam   | Lang.Laws.RemoveDup.Rows.topsSnocLam    | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.HLam          | Lang.Laws.RemoveDup.Rows.HLam           | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.keepLam       | Lang.Laws.RemoveDup.Rows.keepLam        | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.invIff        | Lang.Laws.RemoveDup.Rows.invIff         | same                                                                 |
-| Rel.Prog.RemoveDup.beforeTr      | Lang.Laws.RemoveDup.Rows.beforeTr       | same                                                                 |
-| Rel.Prog.RemoveDup.beforeAnti    | Lang.Laws.RemoveDup.Rows.beforeAnti     | same                                                                 |
-| Rel.Prog.RemoveDup.HGle          | Lang.Laws.RemoveDup.Rows.HGle           | same                                                                 |
-| Rel.Prog.RemoveDup.GHdom         | Lang.Laws.RemoveDup.Rows.GHdom          | same                                                                 |
-| Rel.Prog.RemoveDup.topsLam       | Lang.Laws.RemoveDup.Rows.topsLam        | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.topsShorter   | Lang.Laws.RemoveDup.Rows.topsShorter    | same                                                                 |
-| Rel.Prog.RemoveDup.stackInv      | Lang.Laws.RemoveDup.Rows.stackInv       | same                                                                 |
+| rel                              | ours                                                           | statement                                                            |
+|----------------------------------|----------------------------------------------------------------|----------------------------------------------------------------------|
+| Rel.Prog.RemoveDup.key           | -                                                              | Mathlib's WithTop as a key; Least compares the lists themselves here |
+| Rel.Prog.RemoveDup.Lt            | Lang.Laws.RemoveDup.Lists.Lt                                   | same                                                                 |
+| Rel.Prog.RemoveDup.Cand          | Lang.Laws.RemoveDup.Lists.Cand                                 | same                                                                 |
+| Rel.Prog.RemoveDup.Least         | Lang.Laws.RemoveDup.Lists.Least                                | same                                                                 |
+| Rel.Prog.RemoveDup.before_trans  | Lang.Laws.RemoveDup.Lists.before_trans                         | same                                                                 |
+| Rel.Prog.RemoveDup.before_irrefl | Lang.Laws.RemoveDup.Lists.before_irrefl                        | same                                                                 |
+| Rel.Prog.RemoveDup.before_asymm  | Lang.Laws.RemoveDup.Lists.before_asymm                         | same                                                                 |
+| Rel.Prog.RemoveDup.lt_ext        | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.lt_diff       | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.shape         | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.split_sub     | Lang.Laws.RemoveDup.Lists.split_sub                            | same                                                                 |
+| Rel.Prog.RemoveDup.cand_keep     | Lang.Laws.RemoveDup.Lists.cand_keep                            | same                                                                 |
+| Rel.Prog.RemoveDup.cand_drop     | Lang.Laws.RemoveDup.Lists.cand_drop                            | same                                                                 |
+| Rel.Prog.RemoveDup.least_mem     | Lang.Laws.RemoveDup.Lists.least_mem                            | same                                                                 |
+| Rel.Prog.RemoveDup.least_dom     | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.cand_tops     | Lang.Laws.RemoveDup.Lists.cand_tops                            | same                                                                 |
+| Rel.Prog.RemoveDup.least_sub     | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.least_self    | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.lex_cons_iff  | -                                                              | Mathlib's List.Lex; Lt is a definition by cases here                 |
+| Rel.Prog.RemoveDup.lex_key       | Lang.Laws.RemoveDup.Lists.lex_key                              | same                                                                 |
+| Rel.Prog.RemoveDup.cand_len      | Lang.Laws.RemoveDup.Lists.cand_len                             | same                                                                 |
+| Rel.Prog.RemoveDup.pairwiseIff   | Lang.Laws.RemoveDup.Lists.pairwiseIff                          | same                                                                 |
+| Rel.Prog.RemoveDup.setifyEq      | Lang.Laws.RemoveDup.Lists.setifyEq                             | same                                                                 |
+| Rel.Prog.RemoveDup.candIff       | Lang.Laws.RemoveDup.Rows.candIff                               | same                                                                 |
+| Rel.Prog.RemoveDup.termCandR     | Lang.Laws.RemoveDup.Rows.candR                                 | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termBeforeR   | Lang.Laws.RemoveDup.Rows.beforeR                               | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termLaterR    | Lang.Laws.RemoveDup.Rows.laterR                                | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termGuardR    | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.termGstepR    | Lang.Laws.RemoveDup.Rows.GstepR                                | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termAboveR    | Lang.Laws.RemoveDup.Rows.aboveR                                | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termOnStR     | Lang.Laws.RemoveDup.Rows.onStR                                 | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termCutR      | Lang.Laws.AopA7_7_TakeWhile.cutR                               | at aboveR; a local notation in rel                                   |
+| Rel.Prog.RemoveDup.termTopsR     | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.termHR        | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.termKeepR     | Lang.Laws.RemoveDup.Rows.keepR                                 | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termInvR      | Lang.Laws.RemoveDup.Rows.invR                                  | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.GstepIff      | Lang.Laws.RemoveDup.Rows.GstepIff                              | same                                                                 |
+| Rel.Prog.RemoveDup.catIff        | Lang.Laws.RemoveDup.Rows.catIff                                | same                                                                 |
+| Rel.Prog.RemoveDup.beforeIff     | Lang.Laws.RemoveDup.Rows.beforeIff                             | same                                                                 |
+| Rel.Prog.RemoveDup.tailsIff      | Lang.Laws.RemoveDup.Rows.tailsIff                              | same                                                                 |
+| Rel.Prog.RemoveDup.tails_ne      | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.LaterL        | Lang.Laws.RemoveDup.Rows.LaterL                                | same                                                                 |
+| Rel.Prog.RemoveDup.laterIff      | Lang.Laws.RemoveDup.Rows.laterIff                              | same                                                                 |
+| Rel.Prog.RemoveDup.setifyMem     | Lang.Laws.RemoveDup.Rows.setifyMem                             | same                                                                 |
+| Rel.Prog.RemoveDup.setifyTotal   | Lang.Laws.Prog.setOf                                           | the set of a list with its members                                   |
+| Rel.Prog.RemoveDup.laterL_map    | Lang.Laws.RemoveDup.Rows.laterL_map                            | same                                                                 |
+| Rel.Prog.RemoveDup.laterL_split  | Lang.Laws.RemoveDup.Rows.laterL_split                          | the conclusion says setify (heads zs) R                              |
+| Rel.Prog.RemoveDup.cand_snoc     | Lang.Laws.RemoveDup.Lists.cand_snoc                            | same                                                                 |
+| Rel.Prog.RemoveDup.foldCand      | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.laterL_total  | Lang.Laws.RemoveDup.Rows.laterL_total                          | same                                                                 |
+| Rel.Prog.RemoveDup.setify_unique | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.laterL_unique | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.guardIff      | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.Inv           | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.candSwap      | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.candFold      | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.laterSimple   | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.laterEntire   | Lang.Laws.RemoveDup.Rows.laterEntire                           | same                                                                 |
+| Rel.Prog.RemoveDup.guardLe       | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.guardInit     | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.beforeTotal   | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.beforeTrans   | Lang.Laws.RemoveDup.Lists.before_trans                         | at each point                                                        |
+| Rel.Prog.RemoveDup.beforeAsymm   | Lang.Laws.RemoveDup.Lists.before_asymm                         | at each point                                                        |
+| Rel.Prog.RemoveDup.foldNodup     | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.nilLam        | Lang.Laws.RemoveDup.Lists.nilLam                               | Listed, a list for each input as data; rel says that there is one    |
+| Rel.Prog.RemoveDup.GstepLam      | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.foldLam       | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.supOneIff     | Lang.Laws.NextGreater.or_one                                   | asks for a reading that can be decided                               |
+| Rel.Prog.RemoveDup.estStep       | Lang.Laws.RemoveDup.Rows.estStep                               | same                                                                 |
+| Rel.Prog.RemoveDup.greedyMono    | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.foldLeast     | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.keepIff       | Lang.Laws.RemoveDup.Rows.keepIff                               | same                                                                 |
+| Rel.Prog.RemoveDup.topsIff       | Lang.Laws.AopA7_7_TakeWhile.cutIff                             | at aboveR, the first part of the pair that tops gives                |
+| Rel.Prog.RemoveDup.topsSnocIff   | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.HIff          | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.topsSnocLam   | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.HLam          | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.keepLam       | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.invIff        | Lang.Laws.RemoveDup.Rows.invIff                                | same                                                                 |
+| Rel.Prog.RemoveDup.beforeTr      | Core.Allegory.Basic.DistributiveAllegory.sup_id_comp_sup_id_le | at before                                                            |
+| Rel.Prog.RemoveDup.beforeAnti    | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.HGle          | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.GHdom         | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.topsLam       | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.topsShorter   | -                                                              | no proof of ours uses it                                             |
+| Rel.Prog.RemoveDup.stackInv      | -                                                              | no proof of ours uses it                                             |
 
 ## Rel.Lang.Laws.Tree
 
@@ -1600,22 +1600,22 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.Ysum
 
-| rel                  | ours                       | statement |
-|----------------------|----------------------------|-----------|
-| Rel.Lang.ysum        | Lang.Laws.Ysum.ysum        | same      |
-| Rel.Lang.ysum_cons   | Lang.Laws.Ysum.ysum_cons   | same      |
-| Rel.Lang.ysum_snoc   | Lang.Laws.Ysum.ysum_snoc   | same      |
-| Rel.Lang.ysum_append | Lang.Laws.Ysum.ysum_append | same      |
-| Rel.Lang.ysum_nonneg | Lang.Laws.Ysum.ysum_nonneg | same      |
-| Rel.Lang.sumDen_nn   | Lang.Laws.Ysum.sumDen_nn   | same      |
+| rel                  | ours                       | statement                |
+|----------------------|----------------------------|--------------------------|
+| Rel.Lang.ysum        | Lang.Laws.Ysum.ysum        | same                     |
+| Rel.Lang.ysum_cons   | -                          | no proof of ours uses it |
+| Rel.Lang.ysum_snoc   | Lang.Laws.Ysum.ysum_snoc   | same                     |
+| Rel.Lang.ysum_append | Lang.Laws.Ysum.ysum_append | same                     |
+| Rel.Lang.ysum_nonneg | Lang.Laws.Ysum.ysum_nonneg | same                     |
+| Rel.Lang.sumDen_nn   | Lang.Laws.Ysum.sumDen_nn   | same                     |
 
 ## Counts
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |   733 |
-| the statement differs                                        |   275 |
-| no counterpart                                               |   248 |
+| same                                                         |   638 |
+| the statement differs                                        |   254 |
+| no counterpart                                               |   364 |
 | constructors, which Lean makes                               |     7 |
 | other declarations that Lean makes, with no place in a file  |   104 |
 | all that the index has                                       |  1367 |
