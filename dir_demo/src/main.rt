@@ -1,0 +1,265 @@
+//! Table directories. `dir_demo DB OUT`: DB holds the tables `tick` and `ref` as rel wrote them; two queries run on them plainly
+//! and by columns, and both tables go under the new directory OUT. `dir_demo laws OUT` writes a side of every kind of object
+//! there, reads it back, and shows what is refused. `dir_demo schema DIR` prints a schema and the rows; `dir_demo copy DIR OUT`
+//! copies one table and times it.
+
+use rel::{Described, Long, Obj, Object, Pair, Program, QAtomicType, Set, Shared, Value};
+use relcol::col::{size, Col};
+use relcol::nums::Nums;
+use relcol::runs::Runs;
+use relcol::schema::{render, Schema};
+use relcol::table::{self, Refused};
+use relcol::tables::{column, rows};
+use relk::blocks::Blocks;
+use relk::sink::Sink;
+use std::time::Instant;
+use tick_programs::{bySym, joined};
+
+type Tick = Shared<Set<Pair<Long, Pair<Pair<Pair<Long, Long>, Long>, Long>>>>;
+type Ref = Shared<Set<Pair<Long, Pair<Long, Long>>>>;
+
+fn done<T: Drop>(r: Result<T, Refused>) -> T {
+    match r {
+        Ok(x) => x,
+        Err(why) => {
+            eprintln!("{}", why);
+            std::process::exit(1)
+        }
+    }
+}
+
+fn show(v: &Value) -> String {
+    match v {
+        Value::Int(n) => format!("{}", *n),
+        Value::Pair(a, b) => format!("({}, {})", show(a), show(b)),
+        Value::One => String::from("·"),
+        _ => {
+            let mut parts = Vec::new();
+            for x in &rel::members(v) {
+                parts.push(show(x));
+            }
+            format!("[{}]", parts.join(" "))
+        }
+    }
+}
+
+fn equal(a: &[Value], b: &[Value]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for i in 0..a.len() {
+        if show(&a[i]) != show(&b[i]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn shown(S: &Schema) -> String {
+    let mut parts = Vec::new();
+    for c in &S.0 {
+        parts.push(format!("{} : {}", c.0, render(&c.1, false)));
+    }
+    parts.join(", ")
+}
+
+fn loaded<A: Described>(db: &str, name: &str) -> Shared<Set<Pair<Long, A>>> {
+    let dir = format!("{}/{}", db, name);
+    let start = Instant::now();
+    let S = done(table::readSchema(dir.as_str(), 8));
+    let t = done(table::read(&S, dir.as_str(), 8));
+    println!("{}: {}; {} rows read in {} ms", name, shown(&S), size(&t), start.elapsed().as_millis());
+    match table::shared(&t) {
+        Some(all) => all,
+        None => {
+            eprintln!("{}: not the object of the program", dir);
+            std::process::exit(1)
+        }
+    }
+}
+
+fn run<B: Object + Drop>(name: &str, p: &Program<Long, B>) {
+    let start = Instant::now();
+    let Ok(plain) = p.table() else {
+        println!("{}: the plain evaluator has no answer", name);
+        return;
+    };
+    let first = start.elapsed();
+    let mut all = Vec::new();
+    for x in &plain {
+        all.push(rel::copy(x.value()));
+    }
+    let start = Instant::now();
+    match relcol::entry::pairs(p) {
+        Some(fast) => {
+            println!(
+                "{}: {} rows, plain {} us, by columns {} us, {}",
+                name,
+                all.len(),
+                first.as_micros(),
+                start.elapsed().as_micros(),
+                if equal(&all, &fast) { "equal" } else { "DIFFERENT" }
+            );
+            for i in 0..fast.len().min(3) {
+                println!("  {}", show(&fast[i]));
+            }
+        }
+        None => println!("{}: {} rows, the columns decline", name, all.len()),
+    }
+}
+
+/// Writes the side, reads it back, and compares the rows.
+fn round(S: &Schema, dir: &str, x: &Col) {
+    done(table::write(S, dir, x, 8));
+    let back = done(table::readSide(S, dir, 8));
+    let disk = done(table::readSchema(dir, 8));
+    println!("{}: {}; {} rows, {}", dir, shown(&disk), size(&back), if equal(&rows(x), &rows(&back)) { "equal" } else { "DIFFERENT" });
+}
+
+fn refused<T: Drop>(r: Result<T, Refused>) {
+    match r {
+        Ok(_) => println!("refused: NOT REFUSED"),
+        Err(why) => println!("refused: {}", why),
+    }
+}
+
+fn named(cs: &[(&str, Obj)]) -> Schema {
+    let mut out = Vec::new();
+    for c in cs {
+        out.push((String::from(c.0), c.1.clone()));
+    }
+    Schema(out)
+}
+
+/// The list of these values.
+fn cells(xs: &[Value]) -> Value {
+    let mut out = Value::Nil;
+    for i in 0..xs.len() {
+        out = rel::cons(rel::copy(&xs[xs.len() - 1 - i]), out);
+    }
+    out
+}
+
+/// The column of these values.
+fn side(xs: &[Value]) -> Col {
+    match column(&cells(xs)) {
+        Some(c) => c,
+        None => {
+            eprintln!("the values make no column");
+            std::process::exit(1)
+        }
+    }
+}
+
+fn numbered(ns: &[i64]) -> Col {
+    Col::Long(Nums::of(ns.to_vec()))
+}
+
+fn laws(out: &str) {
+    let int = |n: i64| Value::Int(n);
+    let lists_of = |ends: &[usize], m: Col| Col::List(Runs::of(ends.to_vec()), Box::new(m));
+    let atom = |t: QAtomicType| Obj::Atom(t);
+    let numbers = || Box::new(Obj::Atom(QAtomicType::I64));
+    let at = |name: &str| format!("{}/{}", out, name);
+    round(&named(&[("b", atom(QAtomicType::U1))]), at("u1").as_str(), &side(&[int(1), int(0), int(1)]));
+    round(&named(&[("h", atom(QAtomicType::I16))]), at("i16").as_str(), &side(&[int(-32768), int(7)]));
+    // the ranks of 1.0 and -1.0
+    round(&named(&[("x", atom(QAtomicType::F64))]), at("f64").as_str(), &side(&[int(4607182418800017408), int(-4607182418800017408), int(0)]));
+    round(&named(&[("x", atom(QAtomicType::F32))]), at("f32").as_str(), &side(&[int(1065353216), int(-1065353216)]));
+    round(&named(&[("one", Obj::One)]), at("one").as_str(), &side(&[Value::One, Value::One]));
+    let S = named(&[("k", Obj::Prod(numbers(), Box::new(atom(QAtomicType::Char)))), ("l", Obj::List(Box::new(Obj::Set(numbers()))))]);
+    let inner = lists_of(&[0, 2, 2, 3, 6], numbered(&[1, 2, 3, 4, 9, 11]));
+    let keys = Col::Pair(Box::new(numbered(&[5, 6])), Box::new(numbered(&[97, 98])));
+    let x = Col::Pair(Box::new(keys), Box::new(lists_of(&[0, 2, 4], inner)));
+    round(&S, at("nested").as_str(), &x);
+    let keyed = Col::Pair(Box::new(side(&[int(3), int(1), int(3)])), Box::new(side(&[int(30), int(10), int(30)])));
+    let (K, V) = (named(&[("k", *numbers())]), named(&[("v", *numbers())]));
+    done(table::writeKeyed(&K, &V, at("keyed").as_str(), &keyed, 8));
+    for v in &rows(&done(table::readKeyed(&K, &V, at("keyed").as_str(), 8))) {
+        println!("keyed: {}", show(v));
+    }
+    // what a declared schema refuses of the files that are there
+    let lists = named(&[("l", Obj::List(numbers()))]);
+    let cells = lists_of(&[0, 2, 2, 4], numbered(&[2, 1, 4, 5]));
+    round(&lists, at("cells").as_str(), &cells);
+    refused(table::readSide(&named(&[("l", Obj::Set(numbers()))]), at("cells").as_str(), 8));
+    refused(table::readSide(&named(&[("l", Obj::NonEmpty(numbers()))]), at("cells").as_str(), 8));
+    refused(table::readSide(&named(&[("l", Obj::Vector(2, numbers()))]), at("cells").as_str(), 8));
+    refused(table::readSide(&named(&[("m", *numbers())]), at("cells").as_str(), 8));
+    refused(table::readSide(&named(&[("b", atom(QAtomicType::I64))]), at("u1").as_str(), 8));
+    refused(table::readSchema(at("absent").as_str(), 8));
+    refused(table::write(&named(&[("a", *numbers()), ("a", *numbers())]), at("bad").as_str(), &keyed, 8));
+    refused(table::write(&named(&[("a", Obj::Prod(numbers(), numbers())), ("a.1", *numbers())]), at("bad").as_str(), &keyed, 8));
+    refused(table::write(&Schema(Vec::new()), at("bad").as_str(), &keyed, 8));
+    refused(table::write(&named(&[("a", Obj::Sum(numbers(), numbers()))]), at("bad").as_str(), &keyed, 8));
+    refused(table::write(&named(&[("b", atom(QAtomicType::U1))]), at("bad").as_str(), &side(&[int(2)]), 8));
+    let S = named(&[("s", atom(QAtomicType::Sym))]);
+    // the texts go into the library before the ids are written
+    let ids = side(&[int(1), int(0), int(1)]);
+    let texts: [&[u8]; 2] = [b"MSFT", b"AAPL"];
+    let ranks = [1i64, 0];
+    let Ok(rank) = Sink::new(2).and_then(|s| s.answer(&Blocks::dense(&ranks))) else {
+        eprintln!("the ranks make no column");
+        std::process::exit(1)
+    };
+    let dir = at("trades");
+    done(table::writeOwn(&texts, &rank, &K, &S, dir.as_str(), || table::write(&S, dir.as_str(), &ids, 8), 8));
+    round(&S, dir.as_str(), &ids);
+    match table::lib_dict(8, table::lib(dir.as_str()).as_str()) {
+        Ok(d) => println!("library: {} texts", d.lo.len()),
+        Err(why) => println!("library: {}", why),
+    }
+    println!("lib: {} {} {} {}", table::lib("db/t"), table::lib("t/"), table::lib("/t"), table::lib("/a/b/"));
+    match table::progLib(&[("x", "db/x", &K, &S), ("n", "other/n", &K, &V), ("y", "dc/y", &K, &S)]) {
+        Ok(_) => println!("refused: NOT REFUSED"),
+        Err(why) => println!("refused: {}", why),
+    }
+}
+
+/// Reads the table of `dir`, writes it to `out` and compares the two.
+fn copy(dir: &str, out: &str) {
+    let start = Instant::now();
+    let S = done(table::readSchema(dir, 8));
+    let x = done(table::readSide(&S, dir, 8));
+    let read = start.elapsed();
+    let start = Instant::now();
+    done(table::write(&S, out, &x, 8));
+    println!("{}: {} rows, read {} us, written {} us", dir, size(&x), read.as_micros(), start.elapsed().as_micros());
+    round(&S, out, &x);
+}
+
+fn main() {
+    let mut args: Vec<String> = Vec::new();
+    for a in std::env::args().skip(1) {
+        args.push(a);
+    }
+    if args.len() == 3 && args[0].as_str() == "copy" {
+        copy(args[1].as_str(), args[2].as_str());
+        return;
+    }
+    if args.len() != 2 {
+        eprintln!("dir_demo DB OUT | dir_demo laws OUT | dir_demo schema DIR | dir_demo copy DIR OUT");
+        std::process::exit(2);
+    }
+    let out = args[1].as_str();
+    match args[0].as_str() {
+        "laws" => laws(out),
+        "schema" => {
+            let S = done(table::readSchema(out, 8));
+            let c = done(table::readSide(&S, out, 8));
+            println!("{}; {} rows", shown(&S), size(&c));
+            for v in &rows(&c) {
+                println!("{}", show(v));
+            }
+        }
+        db => {
+            let tick: Tick = loaded(db, "tick");
+            let sectors: Ref = loaded(db, "ref");
+            run("bySym", &bySym(&tick));
+            run("joined", &joined(&tick, &sectors));
+            for name in ["tick", "ref"] {
+                copy(format!("{}/{}", db, name).as_str(), format!("{}/{}", out, name).as_str());
+            }
+        }
+    }
+}

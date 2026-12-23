@@ -1,10 +1,11 @@
 //! `scatter`, the primitive that writes data to computed positions: `out[ix[k]] := op(out[ix[k]], e[k])` in row order over `n`
 //! cells that start as `fill`, `op` an `Op` constructor index (`scan::op_eval`); `last` (19) is the plain write. Its arguments
 //! are read a block at a time. A clause speaks of `specs.cells`, the cells after a list of rows.
-use crate::blocks::Blocks;
+use crate::blocks::{Blocks, Src};
+use crate::coc::Coc;
 use crate::old_scan::{op_word as old_word, Op};
 use crate::scan::{op_eval, op_word};
-use crate::enc::{is_nul, Producer};
+use crate::enc::{is_nul, movable, Producer};
 use crate::pod::{vec_of, zeros, NoRoom, Scr};
 use crate::pool::{cut, worth, COST_ARITH};
 use crate::sink::{Enc, Sink, SinkErr};
@@ -1131,6 +1132,8 @@ struct Ordered<'a> {
     ghost rows: { e.g.n ≡ ix.g.n },
     ghost sure: { fails ≡ false → (x : ℕ) → specs.fails op 0 x ≡ false },
     ghost chained: { specs.Chained los.now his.now (specs.ceil ix.g.n ix.g.lg) n },
+    ghost told: { specs.AsTold ix.src ix.g los.now his.now (specs.ceil ix.g.n ix.g.lg) },
+    ghost kept: { specs.KeptSrc e.src },
 }
 
 impl<'a> Ordered<'a> {
@@ -1209,8 +1212,6 @@ impl<'a> Ordered<'a> {
     }
 }
 
-// The crate also `take`s whole blocks of `e` here, where `ix` is the positions. Left out: `take`'s contract needs `Ends`
-// and `Summed` of `e`, which no reader checks yet; as a `requires` of `blocks` they would fall on every caller.
 impl<'a> Producer<u64> for Ordered<'a> {
     ghost rows = {
         λ s. specs.orderedRows (specs.eval s.op) (specs.pairs (specs.wordsOf s.ix) (specs.wordsOf s.e)) s.los.now s.his.now s.ix.g.n (2 ^ s.ix.g.lg) s.n s.fill
@@ -1223,6 +1224,19 @@ impl<'a> Producer<u64> for Ordered<'a> {
     fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [u64]) -> Option<&'s [u64]> {
         let o = buf.split_at_mut(nb).0;
         if self.fill(b, o) { Some(o) } else { None }
+    }
+
+    /// A plain write through the positions `0 ..` puts block `b` of `e` at answer block `b` as it stands.
+    fn take<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize)> {
+        if self.op != LAST || self.ix.g.lg != DEFAULT_LG || b >= self.ix.g.nblk() || !matches!(self.ix.src, Src::Pos) {
+            return None;
+        }
+        let c = match self.e.src {
+            Src::For(c) => c,
+            _ => return None,
+        };
+        let (lo, nb) = self.ix.g.span(b);
+        if nb == (self.n - lo).min(BLK) && movable::<u64>(&c, b, b, self.n) { Some((c, b)) } else { None }
     }
 
     /// An answer block that no index block reaches holds `fill` on every cell: one word, no row written.
@@ -1238,6 +1252,7 @@ impl<'a> Producer<u64> for Ordered<'a> {
 /// step fails, whose row the general path finds.
 fn ordered(threads: u32, op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64) -> Option<Result<Enc, SinkErr>>
     requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires kept { specs.KeptSrc e.now.src }
     ensures good {
         (c : types.sink-Enc) → result ≡ Some (Ok c)
           → specs.GoodIn (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 ix.now.g.n
@@ -1286,6 +1301,7 @@ fn ordered(threads: u32, op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fi
 pub fn blocks(threads: u32, op: u8, ix: &Blocks<u64>, e: &Blocks<u64>, n: usize, fill: u64, nul: Option<&[u8]>) -> Result<Enc, ScatterErr>
     requires step { (a x : ℕ) → specs.fails op a x ≡ specs.fails op 0 x }
     requires rows { e.now.g.n ≡ ix.now.g.n }
+    requires kept { specs.KeptSrc e.now.src }
     ensures good {
         (c : types.sink-Enc) → result ≡ Ok c
           → specs.GoodIn (specs.fails op 0) n (specs.pairs (specs.wordsOf ix.now) (specs.wordsOf e.now)) 0 ix.now.g.n
