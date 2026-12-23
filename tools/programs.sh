@@ -75,20 +75,20 @@ object (A ⊕ B) = Sum (object A) (object B)
 object (Obj.L⁺ A) = NonEmpty (object A)
 object _ = NoType
 
-abbrev pub from-of : {A B : Obj} → A ⟶ B → Object
+abbrev pub from-of : {A B : Obj} → (A ⟶ B) → Object
 from-of {A} _ = object A
 
-abbrev pub to-of : {A B : Obj} → A ⟶ B → Object
+abbrev pub to-of : {A B : Obj} → (A ⟶ B) → Object
 to-of {B = B} _ = object B
 
-abbrev pub On-frame : {A B : Obj} {T : Type 0} → (A ⟶ B → T) → Type 0 → Type 0
+abbrev pub On-frame : {A B : Obj} {T : Type 0} → ((A ⟶ B) → T) → Type 0 → Type 0
 On-frame {A} {B} _ S = (v : Val) → has (Obj.P (A ⊗ B)) v ≡ true → S
 
-abbrev pub frame-of : {A B : Obj} {T : Type 0} → (A ⟶ B → T) → Object
+abbrev pub frame-of : {A B : Obj} {T : Type 0} → ((A ⟶ B) → T) → Object
 frame-of {A} {B} _ = Set (Pair (object A) (object B))
 
 -- Stands for a parameter where only the objects of a program matter.
-abbrev pub blank : {A B : Obj} → A ⟶ B
+abbrev pub blank : {A B : Obj} → (A ⟶ B)
 blank = typed.tab nil refl
 END
     for word in "${programs[@]}"; do
