@@ -10,8 +10,9 @@
 use crate::bits::width_for;
 use crate::blocks::Blocks;
 use crate::coc::{Coc, NUL_FLAG, WIDTH_MASK};
-use crate::pod::{Elt, Scr};
+use crate::pod::{Elt, InWords, Scr};
 use crate::simd::res_pack_less;
+use crate::simd512::{pack_less, pack_less_u64};
 use crate::{BLK, DEFAULT_LG};
 
 ghost { from Prim.Native.Nat use max, min };
@@ -105,6 +106,18 @@ pub fn pack_block<T: Elt>(dst: &mut [u8], src: &[T], nb: usize, base: i64, w: u8
     requires room { (nb * w + 7) / 8 ≤ length dst.old }
     ensures { specs.Residuals w (unsigned 64 base) 1 (specs.words T-Elt.int_of (take nb src.now)) dst.old dst.new }
 {
+    let head = pack_head(dst, src, nb, base.cast_unsigned(), w);
+    pack_rest(dst.split_at_mut(head / 8 * w as usize).1, src.split_at(head).1, nb - head, base, w)
+}
+
+/// `pack_block` without the code for AVX-512.
+fn pack_rest<T: Elt>(dst: &mut [u8], src: &[T], nb: usize, base: i64, w: u8)
+    requires width { w ≤ 64 }
+    requires rows { nb ≤ length src.now }
+    requires small { nb ≤ 65536 }
+    requires room { (nb * w + 7) / 8 ≤ length dst.old }
+    ensures { specs.Residuals w (unsigned 64 base) 1 (specs.words T-Elt.int_of (take nb src.now)) dst.old dst.new }
+{
     match w {
         0 => {}
         1 | 2 | 4 => pack_sub(dst, src, nb, base, w),
@@ -114,6 +127,27 @@ pub fn pack_block<T: Elt>(dst: &mut [u8], src: &[T], nb: usize, base: i64, w: u8
         64 => pack_at::<T, u64>(dst, src, nb, base),
         _ => res_pack_less(src, base.cast_unsigned(), w, nb, dst),
     }
+}
+
+/// `pack_block` for the first rows where there is code for AVX-512, and how many. That code stores 64 bytes at a time, so it
+/// leaves the rows that end in the last 64 of `dst`.
+#[inline(always)]
+fn pack_head<T: Elt>(dst: &mut [u8], src: &[T], nb: usize, base: u64, w: u8) -> usize
+    requires rows { nb ≤ length src.now }
+    requires small { nb ≤ 65536 }
+    ensures within { (result ≤ nb) × (result % 8 ≡ 0) }
+    ensures packed { specs.Residuals w base 1 (specs.words T-Elt.int_of (take result src.now)) dst.old dst.new }
+{
+    if w < 7 || w > 57 || dst.len() < 64 {
+        return 0;
+    }
+    let head = (nb / 8).min((dst.len() - 64) / w as usize) * 8;
+    match T::in_words(src) {
+        InWords::Signed(v) => pack_less(v.split_at(head).0, base, w, dst),
+        InWords::Unsigned(v) => pack_less_u64(v.split_at(head).0, base, w, dst),
+        InWords::Plain => return 0,
+    }
+    head
 }
 
 /// `pack_block` below a byte: 8/w residuals to one, built and then stored.

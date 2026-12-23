@@ -1,13 +1,15 @@
 //! The evaluator: the runs of a program for a column of sources, and the table of a relation. None claims nothing, and the
 //! caller then has rel's evaluator on lists. `known` has the tables that are made already (`leaves`). An answer is safe to read
 //! whatever they hold, and is the relation's if each is its own relation's table: a caller may put other rows in a table's place.
+use crate::app::app;
 use crate::both;
 use crate::col::{copy, gather, size, Col};
 use crate::folds::{foldl, is_nil, mapped};
+use crate::hull::{edge, images, of, Told};
 use crate::leaves::{find, Known};
 use crate::list::cons;
 use crate::nodes;
-use crate::power::est;
+use crate::power::{est, facing, leaders, mirror, step, unbeaten, widest};
 use crate::prefix;
 use crate::range::range;
 use crate::runs::{is_steps, nested, steps, Runs};
@@ -16,10 +18,12 @@ use crate::tables::{beside, graded, numbered, onward, swapped, twins};
 use crate::verbs;
 use crate::tab::Tm;
 use rel::Obj;
-ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from Rattle.rel.specs.Untyped use follow };
 ghost { from Rattle.rel.specs.Values use Val };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use true };
 ghost { from std.List use List };
 ghost { from std.Option use Option };
 
@@ -35,12 +39,64 @@ pub fn batch(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
     }
     total_if { 2 < this-call.lock_limit }
 {
+    if let Some(at) = shared(t, xs, known) {
+        return Some(at);
+    }
     let n = size(xs);
     if n > 1 && same(xs, known.threads) {
         let (ends, ys) = node(t, &gather(xs, &[0], known.threads), known)?;
         return Some(again(&ends, &ys, n, known.threads));
     }
     node(t, xs, known)
+}
+
+/// Whether a table of `t` that has images for a value has all that the relation gives for it.
+fn tabled(t: &Tm) -> bool
+    ensures { result ≡ true → specs.Tabled t.now }
+{
+    match t {
+        Tm::Tab(_) | Tm::Conv(_, _) | Tm::Asc(_, _) => true,
+        Tm::Comp(r, _) => tabled(r),
+        Tm::Pair(r, _) => tabled(r),
+        Tm::Dom(r) => tabled(r),
+        _ => false,
+    }
+}
+
+/// The images as a table of the relation gives them, if one is made and has some for every row: where it has none, the relation
+/// may have no answer.
+fn shared(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+    requires fine { specs.Fine xs.now }
+    requires tables { specs.AllFine known.now.made }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+          → specs.Answers (raw.run t.now) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if !matches!(t, Tm::Comp(_, _) | Tm::Pair(_, _)) || !tabled(t) || size(xs) >= 4611686018427387904 {
+        return None;
+    }
+    let (ends, ys) = nodes::look(find(known, t)?, xs, known.threads)?;
+    if is_steps(&ends) || each(&ends.whole()) {
+        return Some((ends, ys));
+    }
+    None
+}
+
+/// Whether every run has a place.
+fn each(ends: &[usize]) -> bool
+    ensures { result ≡ true → (i : ℕ) → suc i < length ends.now → get_or ends.now i 0 < get_or ends.now (suc i) 0 }
+{
+    let mut i = 1;
+    while i < ends.len() {
+        if ends[i] <= ends[i - 1] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
@@ -72,14 +128,19 @@ fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
         Tm::Mem => return nodes::mem(xs),
         Tm::At(i) => return nodes::at(*i, xs, known.threads),
         Tm::Last => return nodes::last(xs, known.threads),
+        Tm::App => return app(xs, known.threads),
         Tm::Cons => return cons(xs, known.threads),
         Tm::Range(lo, hi) => return range(*lo, *hi, xs, known.threads),
-        Tm::Est(q) => return est(q, xs, known.threads),
+        Tm::Est(q) => return best(q, xs, known),
         Tm::Op(o) => return verbs::op(o, xs, known.threads),
         Tm::SplitAt => return nodes::split(xs, known.threads),
         Tm::Comp(r, s) => {
             if let Some((c, a, back, d)) = prefix::parts(r, s) {
                 return sums(c, a, back, d, xs, known);
+            }
+            if let Some(a) = prefix::grouping(r, s) {
+                let (rows, images) = batch(a, xs, known)?;
+                return nodes::grouped(&rows, &images, known.threads);
             }
             let (outer, ys) = batch(r, xs, known)?;
             let (inner, zs) = batch(s, &ys, known)?;
@@ -110,6 +171,12 @@ fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
             return nodes::lam(&ends.whole(), &ys, known.threads);
         }
         Tm::Dom(r) => {
+            // Every row stays where each is known to have an image.
+            if let Some(h) = of(xs) {
+                if images(r, Told::In(h), known).is_some() {
+                    return Some((steps(n), copy(xs)));
+                }
+            }
             let (ends, _ys) = batch(r, xs, known)?;
             return Some(nodes::dom(&ends, xs, known.threads));
         }
@@ -131,6 +198,68 @@ fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
             }
         }
         _ => {}
+    }
+    None
+}
+
+/// The best members of each list by the greatest or the least key, where `q` compares the same key of both sides.
+fn keyed(q: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) × specs.AllFine known.now.made }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+          → specs.Answers (raw.run (raw.est q.now)) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let (Tm::Dom(r), Col::List(ends, c)) = (q, xs) {
+        if let Tm::Comp(sides, test) = &**r {
+            if let (Tm::Pair(a, b), Tm::Geq) = (&**sides, &**test) {
+                let up = mirror(a, b)?;
+                let (one, key) = batch(a, &Col::Pair(Box::new(copy(c)), Box::new(copy(c))), known)?;
+                if let Col::Long(ks) = &key {
+                    if is_steps(&one) {
+                        return Some(leaders(up, ends, c, ks, known.threads));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The best members of each list: at once for the orders of numbers, else by `q`'s images of all the pairs of a list's members.
+fn best(q: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) × specs.AllFine known.now.made }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+          → specs.Answers (raw.run (raw.est q.now)) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Some(at) = est(q, xs, known.threads) {
+        return Some(at);
+    }
+    if let Some(at) = keyed(q, xs, known) {
+        return Some(at);
+    }
+    if let Col::List(ends, c) = xs {
+        // Each round faces those still unbeaten with as many more members as they have met: few are left when the rounds are wide.
+        let last = widest(&ends.whole());
+        let mut be = ends.share();
+        let mut bs = copy(c);
+        let mut n: usize = 0;
+        while n < last {
+            let w = step(n, size(&bs), last);
+            let (pe, ps) = facing(ends, c, n, w, &be, &bs, known.threads)?;
+            let (qe, ys) = batch(q, &ps, known)?;
+            let (ends, left) = unbeaten(&be, &bs, &pe, &ps, &qe, &ys, known.threads)?;
+            be = ends;
+            bs = left;
+            n += w;
+        }
+        return Some((be, bs));
     }
     None
 }
@@ -195,8 +324,9 @@ pub fn table(t: &Tm, known: &Known) -> Option<Col>
             return swapped(a, c);
         }
         Tm::Dom(r) => {
-            let c = table(r, known)?;
-            return twins(c, known.threads);
+            let (c, _, _) = edge(r, known)?;
+            let n = size(&c);
+            return twins(Col::Pair(Box::new(c), Box::new(Col::One(n))), known.threads);
         }
         Tm::Asc(a, r) => {
             let c = table(r, known)?;

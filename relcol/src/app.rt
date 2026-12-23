@@ -1,0 +1,133 @@
+//! What each row's own set of pairs gives at the row's value.
+use crate::col::{size, Col};
+use crate::equal::by_owner;
+use crate::nodes::keep;
+use crate::nums::{Reader, Stored};
+use crate::runs::{nested, run_at, Runs};
+use relk::pool::{worth, COST_ARITH};
+use std::thread;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌<◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use Val, int };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use Bool, cond, false, true };
+ghost { from std.List use List };
+ghost { from std.Option use Option };
+ghost { from std.Path use ◌≡◌ };
+
+/// Whether a member is the row's value.
+#[inline(always)]
+fn alike(a: i64, b: i64) -> bool
+    ensures { result ≡ specs.alike (int a) (int b) }
+{
+    a == b
+}
+
+/// Unmarks the members from `lo` on that are not the value of their own row.
+fn matched1(ends: &[usize], ks: &Stored, xs: &Stored, lo: usize, out: &mut [bool])
+    requires { specs.Members ends.now ks.now xs.now lo (length out.old) }
+    ensures {
+        specs.Unmarked ends.now (specs.long ks.now) (specs.long xs.now) lo (length out.old) out.old out.new × (length out.new ≡ length out.old)
+    }
+{
+    if out.len() == 0 {
+        return;
+    }
+    let mut r = run_at(ends, lo);
+    let mut k = Reader::on(ks, lo);
+    let mut x = Reader::on(xs, r);
+    let mut i = 0;
+    while i < out.len() {
+        let end = ends[r + 1];
+        if end <= lo + i {
+            r += 1;
+        } else {
+            let v = x.at(r);
+            let part = k.rest(lo + i);
+            let n = part.len().min(out.len() - i).min(end - (lo + i));
+            let mut j = 0;
+            while j < n {
+                out[i + j] = out[i + j] & alike(part[j], v);
+                j += 1;
+            }
+            i += n;
+        }
+    }
+}
+
+/// `matched1` on as many as `parts` threads: the members are cut evenly, wherever the rows end.
+pub fn matched(ends: &[usize], ks: &Stored, xs: &Stored, lo: usize, out: &mut [bool], parts: u32)
+    requires { specs.Members ends.now ks.now xs.now lo (length out.old) }
+    ensures {
+        specs.Unmarked ends.now (specs.long ks.now) (specs.long xs.now) lo (length out.old) out.old out.new × (length out.new ≡ length out.old)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if parts < 2 || !worth(parts, out.len(), COST_ARITH, 8) {
+        return matched1(ends, ks, xs, lo, out);
+    }
+    let q = out.len() / parts as usize;
+    let mid = lo + q;
+    let rest = parts - 1;
+    let (front, back) = out.split_at_mut(q);
+    thread::join(
+        move ||
+            requires { specs.Members ends.now ks.now xs.now lo (length front.old) }
+            ensures {
+                specs.Unmarked ends.now (specs.long ks.now) (specs.long xs.now) lo (length front.old) front.old front.new
+                  × (length front.new ≡ length front.old)
+            }
+        { matched1(ends, ks, xs, lo, front) },
+        move ||
+            requires { specs.Members ends.now ks.now xs.now mid (length back.old) }
+            ensures {
+                specs.Unmarked ends.now (specs.long ks.now) (specs.long xs.now) mid (length back.old) back.old back.new
+                  × (length back.new ≡ length back.old)
+            }
+            total_if { 2 < this-call.lock_limit }
+        { matched(ends, ks, xs, mid, back, rest) },
+    );
+}
+
+/// Unmarks the members that are not the value of their own row. False claims nothing: the two columns have no such pass.
+pub fn members(ends: &[usize], ks: &Col, xs: &Col, out: &mut [bool], threads: u32) -> bool
+    requires {
+        specs.Fine ks.now × specs.Fine xs.now × specs.Cuts ends.now (specs.size ks.now) × (length ends.now ≡ suc (specs.size xs.now))
+          × (length out.old ≡ specs.size ks.now)
+    }
+    ensures long { length out.new ≡ length out.old }
+    ensures value { result ≡ true → specs.Unmarked ends.now ks.now xs.now 0 (specs.size ks.now) out.old out.new }
+    total_if { 2 < this-call.lock_limit }
+{
+    match (ks, xs) {
+        (Col::One(_), Col::One(_)) => true,
+        (Col::Long(a), Col::Long(b)) => {
+            matched(ends, &a.stored(threads), &b.stored(threads), 0, out, threads);
+            true
+        }
+        (Col::Pair(a, b), Col::Pair(c, d)) => members(ends, a, c, out, threads) && members(ends, b, d, out, threads),
+        (Col::List(_, _), Col::List(_, _)) => by_owner(ends, ks, xs, out, threads),
+        _ => false,
+    }
+}
+
+/// The second parts of the pairs in each row's set whose first part is the row's value.
+pub fn app(xs: &Col, threads: u32) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now }
+    ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (raw.run raw.app) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Col::Pair(s, x) = xs {
+        if let Col::List(ends, c) = &**s {
+            if let Col::Pair(k, v) = &**c {
+                let mut mask = vec![true; size(k)];
+                if members(&ends.whole(), k, x, &mut mask, threads) {
+                    let (inner, ys) = keep(&mask, v, threads);
+                    return Some((nested(ends, &inner), ys));
+                }
+            }
+        }
+    }
+    None
+}
