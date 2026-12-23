@@ -125,12 +125,12 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | DistributiveAllegory.junc_mono                                                             | Core.Allegory.Basic.Coproduct.Laws.junc_mono                                                          | over a choice of coproducts, a record, not at one IsCoproduct                                                    |
 | DistributiveAllegory.junc_sup                                                              | Core.Allegory.Basic.Coproduct.Laws.junc_sup                                                           | over a choice of coproducts, a record, not at one IsCoproduct                                                    |
 | DistributiveAllegory.junc_eta                                                              | Core.Allegory.Basic.Coproduct.Laws.junc_eta                                                           | over a choice of coproducts, a record, not at one IsCoproduct                                                    |
-| DistributiveAllegory.junc_inf_le                                                           | Core.Allegory.Basic.Coproduct.Laws.junc_inf                                                           | one inclusion of the equation                                                                                    |
-| DistributiveAllegory.junc_inf                                                              | Core.Allegory.Basic.Coproduct.Laws.junc_inf                                                           | over a choice of coproducts, a record, not at one IsCoproduct                                                    |
-| DistributiveAllegory.inf_comp_inl_le                                                       | Core.Allegory.Basic.Coproduct.inf_comp_inl_le                                                         | same                                                                                                             |
-| DistributiveAllegory.inf_comp_inl_inr_le                                                   | Core.Allegory.Basic.Coproduct.inf_comp_inl_inr_le                                                     | same                                                                                                             |
-| DistributiveAllegory.comp_inl_inf                                                          | Core.Allegory.Basic.Coproduct.comp_inl_inf                                                            | same                                                                                                             |
-| DistributiveAllegory.sumMap_inf_junc_recip                                                 | Core.Allegory.Basic.Coproduct.comp_inl_inf                                                            | it at each arm, after junc_comp and junc_inf                                                                     |
+| DistributiveAllegory.junc_inf_le                                                           | Core.Allegory.Division.Allegory.simple_comp_inf                                                       | at each injection; junc_eta joins the two arms                                                                   |
+| DistributiveAllegory.junc_inf                                                              | Core.Allegory.Division.Allegory.simple_comp_inf                                                       | at each injection; junc_eta joins the two arms                                                                   |
+| DistributiveAllegory.inf_comp_inl_le                                                       | Core.Allegory.Division.Allegory.inf_comp_simple                                                       | at i, with i ≫ i ° = 𝟙                                                                                           |
+| DistributiveAllegory.inf_comp_inl_inr_le                                                   | Core.Allegory.Division.Allegory.inf_comp_simple                                                       | at i, with j ≫ i ° = ⊥                                                                                           |
+| DistributiveAllegory.comp_inl_inf                                                          | Core.Allegory.Division.Allegory.inf_comp_simple                                                       | at i, with i ≫ i ° = 𝟙 and j ≫ i ° = ⊥                                                                           |
+| DistributiveAllegory.sumMap_inf_junc_recip                                                 | Core.Allegory.Division.Allegory.inf_comp_simple                                                       | at each injection, after junc_comp and simple_comp_inf                                                           |
 | DistributiveAllegory.junc_inj_left                                                         | Core.Allegory.Basic.Coproduct.First.junc_inj_left                                                     | over a choice of coproducts, a record, not at one IsCoproduct                                                    |
 | DistributiveAllegory.junc_inj_right                                                        | Core.Allegory.Basic.Coproduct.Laws.junc_inj_right                                                     | over a choice of coproducts, a record, not at one IsCoproduct                                                    |
 | DivisionAllegory.«_aux_Rel_Core_Allegory___macroRules_Rel_Core_DivisionAllegory_term_/__1» | -                                                                                                     | the expansion of a Lean notation: ours is the operator itself                                                    |
@@ -181,7 +181,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Allegory.UnitObj.top_entire                                                                | Core.Allegory.Basic.OrderTop.UnitObj.top_entire                                                       | same                                                                                                             |
 | Allegory.top_comp_ran_le                                                                   | Core.Allegory.Top.OrderTop.top_comp_ran_le                                                            | same                                                                                                             |
 | Allegory.le_top_comp_ran                                                                   | Core.Allegory.Top.OrderTop.le_top_comp_ran                                                            | same                                                                                                             |
-| Allegory.top_comp_ran                                                                      | Core.Allegory.Top.OrderTop.top_comp_ran                                                               | same                                                                                                             |
+| Allegory.top_comp_ran                                                                      | Core.Allegory.Top.OrderTop.top_comp_ran_le, Core.Allegory.Top.OrderTop.le_top_comp_ran                | the two inclusions                                                                                               |
 | Allegory.inf_comp_top_le                                                                   | Core.Allegory.Top.OrderTop.inf_comp_top_le                                                            | same                                                                                                             |
 | Allegory.dom_comp_le_inf_comp_top                                                          | Core.Allegory.Top.OrderTop.dom_comp_le_inf_comp_top                                                   | same                                                                                                             |
 | Allegory.inf_comp_top                                                                      | Core.Allegory.Top.OrderTop.inf_comp_top                                                               | same                                                                                                             |
@@ -357,20 +357,20 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Core.Along
 
-| rel                   | ours                               | statement                                                                                    |
-|-----------------------|------------------------------------|----------------------------------------------------------------------------------------------|
-| Rel.pull              | Core.Along.pull                    | same                                                                                         |
-| Rel.any               | Core.Along.any                     | same                                                                                         |
-| Rel.every             | Core.Along.every                   | same                                                                                         |
-| Rel.Cor               | Core.Along.Cor                     | same                                                                                         |
-| Rel.Dom               | Core.Along.Dom                     | same                                                                                         |
-| Rel.galois_pull_every | Core.Allegory.Along.galois_dom     | at f ≫ Q, with galois_ldiv for f                                                             |
-| Rel.galois_any_pull   | -                                  | no proof of ours uses it: simple_cancel_left and simple_cancel_right give the two directions |
-| Rel.any_inter_pull    | Core.Along.any_inter_pull          | same                                                                                         |
-| Rel.pull_comp         | Core.Along.pull_comp               | same                                                                                         |
-| Rel.any_comp          | Core.Along.any_comp                | same                                                                                         |
-| Rel.galois_dom_top    | Core.Along.galois_dom_top          | same                                                                                         |
-| Rel.galois_ran_top    | Core.Allegory.Along.galois_dom_top | at R °                                                                                       |
+| rel                   | ours                      | statement                                                                                    |
+|-----------------------|---------------------------|----------------------------------------------------------------------------------------------|
+| Rel.pull              | Core.Along.pull           | same                                                                                         |
+| Rel.any               | Core.Along.any            | same                                                                                         |
+| Rel.every             | Core.Along.every          | same                                                                                         |
+| Rel.Cor               | Core.Along.Cor            | same                                                                                         |
+| Rel.Dom               | Core.Along.Dom            | same                                                                                         |
+| Rel.galois_pull_every | -                         | no proof of ours uses it: galois_ldiv, dom_comp_self and dom_mono give the two directions    |
+| Rel.galois_any_pull   | -                         | no proof of ours uses it: simple_cancel_left and simple_cancel_right give the two directions |
+| Rel.any_inter_pull    | Core.Along.any_inter_pull | same                                                                                         |
+| Rel.pull_comp         | Core.Along.pull_comp      | same                                                                                         |
+| Rel.any_comp          | Core.Along.any_comp       | same                                                                                         |
+| Rel.galois_dom_top    | -                         | no proof of ours uses it: dom_comp_self and dom_mono give the two directions                 |
+| Rel.galois_ran_top    | -                         | no proof of ours uses it: dom_comp_self and dom_mono give the two directions                 |
 
 ## Rel.Core.Cat
 
@@ -470,13 +470,13 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | cor62_prefixed_le                                                                                                  | Core.Initial.cor62_prefixed_le                               | stronger: X ≤ step suffices                                                                                     |
 | cor62_prefixed                                                                                                     | Core.Initial.cor62_prefixed                                  | same                                                                                                            |
 | cor62_simple_sol                                                                                                   | Core.Initial.cor62_simple_sol                                | same                                                                                                            |
-| inductive_of_acc                                                                                                   | Core.Initial.inductive_of_acc                                | same                                                                                                            |
+| inductive_of_acc                                                                                                   | -                                                            | no proof of ours uses it                                                                                        |
 | Membership.recip_comp_map_recip_comp_mem_le                                                                        | Core.Initial.recip_comp_map_recip_comp_mem_le                | same                                                                                                            |
 | Membership.map_est_comp_est_le                                                                                     | Core.Initial.map_est_comp_est_le                             | same                                                                                                            |
 | hyloInd_le_mu                                                                                                      | Core.Initial.hyloInd_le_mu                                   | same                                                                                                            |
 | hyloInd                                                                                                            | Core.Initial.hyloInd                                         | the bound, or its fold, is Decided: mu ranges over tests                                                        |
-| hyloLax_prefixed                                                                                                   | Core.Initial.hyloLax_prefixed                                | same                                                                                                            |
-| hyloLax                                                                                                            | Core.Initial.hyloLax_prefixed                                | the premise of mu_le, which gives the bound where it is Decided                                                 |
+| hyloLax_prefixed                                                                                                   | -                                                            | no proof of ours uses it: mu_le gives the bound where it is Decided                                             |
+| hyloLax                                                                                                            | -                                                            | no proof of ours uses it: mu_le gives the bound where it is Decided                                             |
 | hyloFusion_fix                                                                                                     | Core.Initial.hyloFusion_fix                                  | the bound, or its fold, is Decided: mu ranges over tests                                                        |
 | hyloFusion                                                                                                         | Core.Initial.hyloFusion                                      | the bound, or its fold, is Decided: mu ranges over tests                                                        |
 | Rel.graph_map                                                                                                      | Core.Cat.RelOver.graph_entire, Core.Cat.RelOver.graph_simple | the pair of both                                                                                                |
@@ -501,10 +501,10 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | InitialAlgebra.fold_split_fst                                                                                      | Core.Initial.fold_split_fst                                  | same                                                                                                            |
 | InitialAlgebra.fold_split_snd                                                                                      | Core.Initial.fold_split_snd                                  | same                                                                                                            |
 | InitialAlgebra.fold_split                                                                                          | Core.Initial.fold_split                                      | same                                                                                                            |
-| InitialAlgebra.fold_comp_fold_nat_cond                                                                             | Core.Initial.fold_comp_fold_nat_cond                         | same                                                                                                            |
-| InitialAlgebra.fold_comp_fold_nat                                                                                  | Core.Initial.fold_fusion                                     | at fold_comp_fold_nat_cond                                                                                      |
-| InitialAlgebra.lam_fold_cancel                                                                                     | Core.Initial.lam_fold_cancel                                 | Λ entire is a premise: a finite set need not hold all images                                                    |
-| InitialAlgebra.lam_fold                                                                                            | Core.Initial.lam_fold_cancel                                 | its equation, of which fold_unique makes the fold                                                               |
+| InitialAlgebra.fold_comp_fold_nat_cond                                                                             | -                                                            | no proof of ours uses it: fold_cancel, then the naturality of n                                                 |
+| InitialAlgebra.fold_comp_fold_nat                                                                                  | Core.Initial.fold_fusion                                     | its premise by fold_cancel and the naturality of n                                                              |
+| InitialAlgebra.lam_fold_cancel                                                                                     | -                                                            | no proof of ours uses it: comp_Λ_of_map on both sides gives it, for Λ entire                                    |
+| InitialAlgebra.lam_fold                                                                                            | -                                                            | no proof of ours uses it: comp_Λ_of_map on both sides gives it, for Λ entire                                    |
 | InitialAlgebra.fold_comp_le_step                                                                                   | Core.Initial.fold_comp_le_step                               | same                                                                                                            |
 | InitialAlgebra.fold_comp_le                                                                                        | Core.Initial.fold_comp_le                                    | same                                                                                                            |
 | InitialAlgebra.fold_le_step                                                                                        | Core.Initial.fold_le_step                                    | same                                                                                                            |
@@ -654,49 +654,49 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.rpair_mono                                              | Core.Allegory.rpair_mono    | same                                                          |
 | Rel.rprodMap_mono                                           | Core.Relator.rprodMap_mono  | same                                                          |
 | Rel.recip_mono                                              | Core.Cat.RelOver.recip_mono | same                                                          |
-| Rel.rprodMap_sup                                            | Core.Rel.rprodMap_sup       | same                                                          |
+| Rel.rprodMap_sup                                            | -                           | no proof of ours uses it                                      |
 
 ## Rel.Core.Relator
 
-| rel                          | ours                                            | statement                                |
-|------------------------------|-------------------------------------------------|------------------------------------------|
-| Rel.rpair_proj_recip         | Core.Relator.rpair_proj_recip                   | same                                     |
-| Rel.rpair_fst_recip          | Core.Relator.rpair_proj_recip                   | at R = 𝟙                                 |
-| Rel.rpair_snd_recip          | Core.Relator.rpair_proj_recip                   | at S = 𝟙                                 |
-| Rel.rpair_comp_eq_rprodMap   | Core.Relator.rpair_comp_eq_rprodMap             | same                                     |
-| Rel.rpair_fst_eq_rprodMap    | Core.Relator.rpair_fst_eq_rprodMap              | same                                     |
-| Rel.rpair_snd_eq_rprodMap    | Core.Relator.rpair_snd_eq_rprodMap              | same                                     |
-| Rel.junc_inl_inr_eq_liftRel  | Core.Relator.junc_inl_inr_eq_liftRel            | same                                     |
-| Rel.inl_liftRel              | Core.Relator.inl_liftRel                        | same                                     |
-| Rel.inr_liftRel              | Core.Relator.inr_liftRel                        | same                                     |
-| Rel.inl_inr_union_eq_liftRel | Core.Allegory.Model.Obj.junc_inl_inr_eq_liftRel | with junc written out                    |
-| MonoRelator                  | Core.Relator.Between.MonoRelator                | from one allegory to another             |
-| MonoRelator.F                | Core.Relator.Between.MonoRelator.F              | same                                     |
-| MonoRelator.map              | Core.Relator.Between.MonoRelator.map            | same                                     |
-| MonoRelator.map_mono         | Core.Relator.Between.MonoRelator.map_mono       | same                                     |
-| Relator                      | Core.Relator.Between.Relator                    | from one allegory to another             |
-| Relator.toMonoRelator        | Core.Relator.Basic.toMonoRelator                | same                                     |
-| Relator.map_id               | Core.Cat.Category.IsFunctor.map_id              | same                                     |
-| Relator.map_comp             | Core.Cat.Category.IsFunctor.map_comp            | same                                     |
-| Relator.map_recip            | Core.Relator.Between.Relator.map_recip          | same                                     |
-| Relator.idR                  | Core.Relator.Basic.idR                          | same                                     |
-| Relator.const                | Core.Relator.Basic.const                        | same                                     |
-| Relator.comp                 | Core.Relator.Between.comp                       | of relators between any three allegories |
-| Relator.NatTrans             | Core.Relator.Basic.NatTrans                     | same                                     |
-| Relator.NatTrans.app         | Core.Relator.Basic.NatTrans.app                 | same                                     |
-| Relator.NatTrans.naturality  | Core.Relator.Basic.NatTrans.naturality          | same                                     |
-| BiRelator                    | Core.Relator.Basic.BiRelator                    | a Relator from the pairs of the allegory |
-| BiRelator.F                  | Core.Relator.Between.MonoRelator.F              | same                                     |
-| BiRelator.map                | Core.Relator.Between.MonoRelator.map            | same                                     |
-| BiRelator.map_mono           | Core.Relator.Between.MonoRelator.map_mono       | same                                     |
-| BiRelator.map_id             | Core.Cat.Category.IsFunctor.map_id              | same                                     |
-| BiRelator.map_comp           | Core.Cat.Category.IsFunctor.map_comp            | same                                     |
-| BiRelator.map_recip          | Core.Relator.Between.Relator.map_recip          | same                                     |
-| BiRelator.prod               | Core.Relator.prod                               | same                                     |
-| BiRelator.sum                | Core.Relator.sum                                | same                                     |
-| BiRelator.comp               | Core.Relator.Laws.BiRelator.comp                | same                                     |
-| Rel.rprodMap_id              | Core.Relator.rprodMap_id                        | same                                     |
-| listRelator                  | Core.Relator.listRelator                        | same                                     |
+| rel                          | ours                                            | statement                                   |
+|------------------------------|-------------------------------------------------|---------------------------------------------|
+| Rel.rpair_proj_recip         | Core.Relator.Between.Relator.map_recip          | at the product, with rpair_comp_eq_rprodMap |
+| Rel.rpair_fst_recip          | Core.Relator.Between.Relator.map_recip          | at the product with R = 𝟙                   |
+| Rel.rpair_snd_recip          | Core.Relator.Between.Relator.map_recip          | at the product with S = 𝟙                   |
+| Rel.rpair_comp_eq_rprodMap   | Core.Relator.rpair_comp_eq_rprodMap             | same                                        |
+| Rel.rpair_fst_eq_rprodMap    | Core.Relator.rpair_fst_eq_rprodMap              | same                                        |
+| Rel.rpair_snd_eq_rprodMap    | Core.Relator.rpair_snd_eq_rprodMap              | same                                        |
+| Rel.junc_inl_inr_eq_liftRel  | Core.Relator.junc_inl_inr_eq_liftRel            | same                                        |
+| Rel.inl_liftRel              | Core.Relator.inl_liftRel                        | same                                        |
+| Rel.inr_liftRel              | Core.Relator.inr_liftRel                        | same                                        |
+| Rel.inl_inr_union_eq_liftRel | Core.Allegory.Model.Obj.junc_inl_inr_eq_liftRel | with junc written out                       |
+| MonoRelator                  | Core.Relator.Between.MonoRelator                | from one allegory to another                |
+| MonoRelator.F                | Core.Relator.Between.MonoRelator.F              | same                                        |
+| MonoRelator.map              | Core.Relator.Between.MonoRelator.map            | same                                        |
+| MonoRelator.map_mono         | Core.Relator.Between.MonoRelator.map_mono       | same                                        |
+| Relator                      | Core.Relator.Between.Relator                    | from one allegory to another                |
+| Relator.toMonoRelator        | Core.Relator.Basic.toMonoRelator                | same                                        |
+| Relator.map_id               | Core.Cat.Category.IsFunctor.map_id              | same                                        |
+| Relator.map_comp             | Core.Cat.Category.IsFunctor.map_comp            | same                                        |
+| Relator.map_recip            | Core.Relator.Between.Relator.map_recip          | same                                        |
+| Relator.idR                  | Core.Relator.Basic.idR                          | same                                        |
+| Relator.const                | Core.Relator.Basic.const                        | same                                        |
+| Relator.comp                 | Core.Relator.Between.comp                       | of relators between any three allegories    |
+| Relator.NatTrans             | Core.Relator.Basic.NatTrans                     | same                                        |
+| Relator.NatTrans.app         | Core.Relator.Basic.NatTrans.app                 | same                                        |
+| Relator.NatTrans.naturality  | Core.Relator.Basic.NatTrans.naturality          | same                                        |
+| BiRelator                    | Core.Relator.Basic.BiRelator                    | a Relator from the pairs of the allegory    |
+| BiRelator.F                  | Core.Relator.Between.MonoRelator.F              | same                                        |
+| BiRelator.map                | Core.Relator.Between.MonoRelator.map            | same                                        |
+| BiRelator.map_mono           | Core.Relator.Between.MonoRelator.map_mono       | same                                        |
+| BiRelator.map_id             | Core.Cat.Category.IsFunctor.map_id              | same                                        |
+| BiRelator.map_comp           | Core.Cat.Category.IsFunctor.map_comp            | same                                        |
+| BiRelator.map_recip          | Core.Relator.Between.Relator.map_recip          | same                                        |
+| BiRelator.prod               | Core.Relator.prod                               | same                                        |
+| BiRelator.sum                | Core.Relator.sum                                | same                                        |
+| BiRelator.comp               | Core.Relator.Laws.BiRelator.comp                | same                                        |
+| Rel.rprodMap_id              | Core.Relator.rprodMap_id                        | same                                        |
+| listRelator                  | Core.Relator.listRelator                        | same                                        |
 
 ## Rel.Core.RelatorCat
 
@@ -752,9 +752,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |   458 |
+| same                                                         |   448 |
 | the statement differs                                        |   159 |
-| no counterpart                                               |    68 |
+| no counterpart                                               |    78 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  |    23 |
 | all that the index has                                       |   726 |
