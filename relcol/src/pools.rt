@@ -1,0 +1,131 @@
+//! The rows of a column of mixed shapes, by the shape of their value, so that the rows of each shape have keys of their own.
+use crate::col::{append, copy, size, Col};
+use crate::keys::chosen;
+use crate::places::extend;
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Values as values };
+ghost { from RattleIntegers.Integer use pos, ℤ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use cond, false };
+ghost { from std.List use List };
+ghost { from std.Option use Option };
+
+fn form(c: &Col) -> usize
+    ensures { result ≡ specs.form c.now }
+{
+    match c {
+        Col::One(_) => 0,
+        Col::Long(_) => 1,
+        Col::Pair(_, _) => 2,
+        Col::List(_, _) => 3,
+        Col::Mixed(_, _, _, _) => 4,
+    }
+}
+
+/// The ranks of lists, of which the empty one has its own.
+fn by_width(ends: &[usize]) -> Vec<i64>
+    requires { (m : ℕ) × specs.Cuts ends.now m }
+    ensures { (c : specs.Col) → specs.Ranks (specs.list ends.now c) result }
+{
+    let mut out = Vec::with_capacity(ends.len());
+    let mut i = 0;
+    while i < ends.len() - 1 {
+        out.push(if ends[i] < ends[i + 1] { 4 } else { 2 });
+        i += 1;
+    }
+    out
+}
+
+/// The rank of each row's value, which decides before all else.
+pub fn ranked(c: &Col) -> Vec<i64>
+    requires { specs.Fine c.now }
+    ensures { specs.Ranks c.now result }
+{
+    match c {
+        Col::One(n) => vec![0; *n],
+        Col::Long(xs) => vec![1; xs.len()],
+        Col::Pair(a, _) => vec![3; size(a)],
+        Col::List(ends, _) => by_width(&ends.whole()),
+        Col::Mixed(side, ix, a, b) => chosen(side, ix, &ranked(a), &ranked(b)),
+    }
+}
+
+/// The places of a mixed column's rows in the pool of both sides, where the first side's pool has `past` rows.
+fn shifted(side: &[bool], ix: &[usize], x: &[usize], y: &[usize], past: usize) -> Option<Vec<usize>>
+    requires {
+        (length ix.now ≡ length side.now)
+          × ((i : ℕ) → i < length side.now → get_or ix.now i 0 < cond (get_or side.now i false) (length y.now) (length x.now))
+    }
+    ensures { (out : List ℕ) → result ≡ Some out → specs.Shifted side.now ix.now x.now y.now past out (length side.now) }
+{
+    let mut out = Vec::with_capacity(side.len());
+    let mut i = 0;
+    while i < side.len() {
+        let j = if side[i] { y[ix[i]] } else { x[ix[i]] };
+        out.push(if side[i] && j > 0 { j.checked_add(past)? } else { j });
+        i += 1;
+    }
+    Some(out)
+}
+
+/// The pools of both sides as one, and the place where the second begins. None where they have no room, or no common shape.
+fn merged(p: Option<Col>, q: Option<Col>, k: usize, threads: u32) -> Option<(usize, Option<Col>)>
+    requires { (m : ℕ) × (n : ℕ) × specs.Pool k m p × specs.Pool k n q }
+    ensures rows { (r : ℕ × Option specs.Col) → result ≡ Some r → specs.Merged p q r.1 r.0 }
+    ensures pool { (r : ℕ × Option specs.Col) → result ≡ Some r → (m n : ℕ) → specs.Pool k m p → specs.Pool k n q → specs.Pool k (m + n + 1) r.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    match (p, q) {
+        (Some(a), Some(b)) => {
+            let past = size(&a);
+            if past.checked_add(size(&b))? >= 9223372036854775808 {
+                return None;
+            }
+            let c = append(&a, &b, threads);
+            if form(&c) != k {
+                return None;
+            }
+            Some((past, Some(c)))
+        }
+        (None, q) => Some((0, q)),
+        (p, None) => Some((0, p)),
+    }
+}
+
+/// The rows of the kind `k` as one column, and for each row 0 or one more than its place there.
+pub fn pool(c: &Col, k: usize, threads: u32) -> Option<(Vec<usize>, Option<Col>)>
+    requires { specs.Fine c.now × (k < 4) }
+    ensures rows { (r : List ℕ × Option specs.Col) → result ≡ Some r → specs.Pooled k c.now r.0 r.1 }
+    ensures pool { (r : List ℕ × Option specs.Col) → result ≡ Some r → specs.Pool k (specs.weight c.now) r.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Col::Mixed(side, ix, a, b) = c {
+        let (x, p) = pool(a, k, threads)?;
+        let (y, q) = pool(b, k, threads)?;
+        let (past, r) = merged(p, q, k, threads)?;
+        return Some((shifted(side, ix, &x, &y, past)?, r));
+    }
+    let n = size(c);
+    if form(c) != k {
+        return Some((vec![0; n], None));
+    }
+    let end = n.checked_add(1)?;
+    let mut at = Vec::with_capacity(n);
+    extend(&mut at, 1, end);
+    Some((at, Some(copy(c))))
+}
+
+/// Gives the rows of one pool their numbers.
+pub fn lay(out: &mut [i64], at: &[usize], ks: &[i64])
+    requires { (length at.now ≡ length out.old) × ((i : ℕ) → i < length at.now → get_or at.now i 0 ≤ length ks.now) }
+    ensures { specs.Spread at.now ks.now out.old out.new (length at.now) }
+{
+    let mut i = 0;
+    while i < at.len() {
+        let j = at[i];
+        if j > 0 {
+            out[i] = ks[j - 1];
+        }
+        i += 1;
+    }
+}
