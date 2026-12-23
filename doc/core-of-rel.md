@@ -658,45 +658,45 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Core.Relator
 
-| rel                          | ours                                    | statement |
-|------------------------------|-----------------------------------------|-----------|
-| Rel.rpair_proj_recip         | Core.Relator.rpair_proj_recip           | same      |
-| Rel.rpair_fst_recip          | Core.Relator.rpair_fst_recip            | same      |
-| Rel.rpair_snd_recip          | Core.Relator.rpair_snd_recip            | same      |
-| Rel.rpair_comp_eq_rprodMap   | Core.Relator.rpair_comp_eq_rprodMap     | same      |
-| Rel.rpair_fst_eq_rprodMap    | Core.Relator.rpair_fst_eq_rprodMap      | same      |
-| Rel.rpair_snd_eq_rprodMap    | Core.Relator.rpair_snd_eq_rprodMap      | same      |
-| Rel.junc_inl_inr_eq_liftRel  | Core.Relator.junc_inl_inr_eq_liftRel    | same      |
-| Rel.inl_liftRel              | Core.Relator.inl_liftRel                | same      |
-| Rel.inr_liftRel              | Core.Relator.inr_liftRel                | same      |
-| Rel.inl_inr_union_eq_liftRel | Core.Relator.inl_inr_union_eq_liftRel   | same      |
-| MonoRelator                  | Core.Relator.Basic.MonoRelator          | same      |
-| MonoRelator.F                | Core.Relator.Basic.MonoRelator.F        | same      |
-| MonoRelator.map              | Core.Relator.Basic.MonoRelator.map      | same      |
-| MonoRelator.map_mono         | Core.Relator.Basic.MonoRelator.map_mono | same      |
-| Relator                      | Core.Relator.Basic.Relator              | same      |
-| Relator.toMonoRelator        | Core.Relator.Basic.toMonoRelator        | same      |
-| Relator.map_id               | Core.Cat.Category.IsFunctor.map_id      | same      |
-| Relator.map_comp             | Core.Cat.Category.IsFunctor.map_comp    | same      |
-| Relator.map_recip            | Core.Relator.Basic.Relator.map_recip    | same      |
-| Relator.idR                  | Core.Relator.Basic.idR                  | same      |
-| Relator.const                | Core.Relator.Basic.const                | same      |
-| Relator.comp                 | Core.Relator.Laws.Relator.comp          | same      |
-| Relator.NatTrans             | Core.Relator.Basic.NatTrans             | same      |
-| Relator.NatTrans.app         | Core.Relator.Basic.NatTrans.app         | same      |
-| Relator.NatTrans.naturality  | Core.Relator.Basic.NatTrans.naturality  | same      |
-| BiRelator                    | Core.Relator.Basic.BiRelator            | same      |
-| BiRelator.F                  | Core.Relator.Basic.BiRelator.F          | same      |
-| BiRelator.map                | Core.Relator.Basic.BiRelator.map        | same      |
-| BiRelator.map_mono           | Core.Relator.Basic.BiRelator.map_mono   | same      |
-| BiRelator.map_id             | Core.Relator.Basic.BiRelator.map_id     | same      |
-| BiRelator.map_comp           | Core.Relator.Basic.BiRelator.map_comp   | same      |
-| BiRelator.map_recip          | Core.Relator.Basic.BiRelator.map_recip  | same      |
-| BiRelator.prod               | Core.Relator.prod                       | same      |
-| BiRelator.sum                | Core.Relator.sum                        | same      |
-| BiRelator.comp               | Core.Relator.Laws.BiRelator.comp        | same      |
-| Rel.rprodMap_id              | Core.Relator.rprodMap_id                | same      |
-| listRelator                  | Core.Relator.listRelator                | same      |
+| rel                          | ours                                      | statement                                |
+|------------------------------|-------------------------------------------|------------------------------------------|
+| Rel.rpair_proj_recip         | Core.Relator.rpair_proj_recip             | same                                     |
+| Rel.rpair_fst_recip          | Core.Relator.rpair_fst_recip              | same                                     |
+| Rel.rpair_snd_recip          | Core.Relator.rpair_snd_recip              | same                                     |
+| Rel.rpair_comp_eq_rprodMap   | Core.Relator.rpair_comp_eq_rprodMap       | same                                     |
+| Rel.rpair_fst_eq_rprodMap    | Core.Relator.rpair_fst_eq_rprodMap        | same                                     |
+| Rel.rpair_snd_eq_rprodMap    | Core.Relator.rpair_snd_eq_rprodMap        | same                                     |
+| Rel.junc_inl_inr_eq_liftRel  | Core.Relator.junc_inl_inr_eq_liftRel      | same                                     |
+| Rel.inl_liftRel              | Core.Relator.inl_liftRel                  | same                                     |
+| Rel.inr_liftRel              | Core.Relator.inr_liftRel                  | same                                     |
+| Rel.inl_inr_union_eq_liftRel | Core.Relator.inl_inr_union_eq_liftRel     | same                                     |
+| MonoRelator                  | Core.Relator.Between.MonoRelator          | from one allegory to another             |
+| MonoRelator.F                | Core.Relator.Between.MonoRelator.F        | same                                     |
+| MonoRelator.map              | Core.Relator.Between.MonoRelator.map      | same                                     |
+| MonoRelator.map_mono         | Core.Relator.Between.MonoRelator.map_mono | same                                     |
+| Relator                      | Core.Relator.Between.Relator              | from one allegory to another             |
+| Relator.toMonoRelator        | Core.Relator.Basic.toMonoRelator          | same                                     |
+| Relator.map_id               | Core.Cat.Category.IsFunctor.map_id        | same                                     |
+| Relator.map_comp             | Core.Cat.Category.IsFunctor.map_comp      | same                                     |
+| Relator.map_recip            | Core.Relator.Between.Relator.map_recip    | same                                     |
+| Relator.idR                  | Core.Relator.Basic.idR                    | same                                     |
+| Relator.const                | Core.Relator.Basic.const                  | same                                     |
+| Relator.comp                 | Core.Relator.Between.comp                 | of relators between any three allegories |
+| Relator.NatTrans             | Core.Relator.Basic.NatTrans               | same                                     |
+| Relator.NatTrans.app         | Core.Relator.Basic.NatTrans.app           | same                                     |
+| Relator.NatTrans.naturality  | Core.Relator.Basic.NatTrans.naturality    | same                                     |
+| BiRelator                    | Core.Relator.Basic.BiRelator              | a Relator from the pairs of the allegory |
+| BiRelator.F                  | Core.Relator.Between.MonoRelator.F        | same                                     |
+| BiRelator.map                | Core.Relator.Between.MonoRelator.map      | same                                     |
+| BiRelator.map_mono           | Core.Relator.Between.MonoRelator.map_mono | same                                     |
+| BiRelator.map_id             | Core.Cat.Category.IsFunctor.map_id        | same                                     |
+| BiRelator.map_comp           | Core.Cat.Category.IsFunctor.map_comp      | same                                     |
+| BiRelator.map_recip          | Core.Relator.Between.Relator.map_recip    | same                                     |
+| BiRelator.prod               | Core.Relator.prod                         | same                                     |
+| BiRelator.sum                | Core.Relator.sum                          | same                                     |
+| BiRelator.comp               | Core.Relator.Laws.BiRelator.comp          | same                                     |
+| Rel.rprodMap_id              | Core.Relator.rprodMap_id                  | same                                     |
+| listRelator                  | Core.Relator.listRelator                  | same                                     |
 
 ## Rel.Core.RelatorCat
 
@@ -752,8 +752,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |   537 |
-| the statement differs                                        |    84 |
+| same                                                         |   533 |
+| the statement differs                                        |    88 |
 | no counterpart                                               |    64 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  |    23 |
