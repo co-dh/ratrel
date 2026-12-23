@@ -1,5 +1,5 @@
 //! The tables that an evaluation reads: those that the program holds, and those that it makes more than once.
-//! A table that fails stays out: whoever reads it evaluates it then, and gives the reason.
+//! A table that fails stays out: whoever reads it evaluates it then, and gives the reason. One that finds no room ends the evaluation.
 use crate::failed::spare;
 use crate::calc::made;
 use crate::col::{copy, Col};
@@ -10,6 +10,7 @@ use crate::prefix::{equal, grouping};
 use crate::sets::placed;
 use crate::tab::Tm;
 use crate::tables::{counted, set};
+use relk::pod::NoRoom;
 use core::sync::SetOnce;
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from Prim.Native.Nat use ℕ };
@@ -89,7 +90,7 @@ fn ordered(t: &Tm) -> bool {
 
 /// Notes the orders that are ranked in `t`, or makes their tables where the rows repeat. True where `t` goes through an order: it is
 /// read by rank then, and a table of all of `t` would sort every row. The left ends of one need no row (`edge`).
-fn note<'a>(t: &'a Tm, known: &mut Known<'a>) -> bool
+fn note<'a>(t: &'a Tm, known: &mut Known<'a>) -> Result<bool, NoRoom>
     requires { specs.AllFine known.old.made }
     ensures fine { specs.AllFine known.new.made }
     ensures value { specs.Converted known.old.made → specs.Converted known.new.made }
@@ -98,37 +99,37 @@ fn note<'a>(t: &'a Tm, known: &mut Known<'a>) -> bool
     match t {
         Tm::Asc(a, r) => {
             if noted(known, t).is_some() {
-                return true;
+                return Ok(true);
             }
             if find(known, t).is_none() {
-                if let Some(x) = spare(sources(a, r, known)) {
+                if let Some(x) = spare(sources(a, r, known))? {
                     // The set of rows that ascend already costs no sort, so an order would put nothing off.
-                    if let Some(at) = spare(placed(&x, known.threads)) {
+                    if let Some(at) = spare(placed(&x, known.threads))? {
                         if at.is_none() {
-                            if let Some(Some(o)) = spare(Order::of(&x, known.threads)) {
+                            if let Some(Some(o)) = spare(Order::of(&x, known.threads))? {
                                 known.noted.push((t, o));
-                                return true;
+                                return Ok(true);
                             }
                         }
-                        if let Some(g) = spare(set(&x, at, known.threads)) {
-                            if let Some(c) = spare(counted(Box::new(g))) {
+                        if let Some(g) = spare(set(&x, at, known.threads))? {
+                            if let Some(c) = spare(counted(Box::new(g)))? {
                                 known.made.push((t, c));
                             }
                         }
                     }
                 }
             }
-            false
+            Ok(false)
         }
         Tm::Comp(r, s) | Tm::Pair(r, s) => {
-            let first = note(r, known);
-            note(s, known) || first
+            let first = note(r, known)?;
+            Ok(note(s, known)? || first)
         }
         Tm::Dom(r) | Tm::Lam(r) | Tm::Conv(_, r) => {
-            note(r, known);
-            false
+            note(r, known)?;
+            Ok(false)
         }
-        _ => false,
+        _ => Ok(false),
     }
 }
 
@@ -148,27 +149,27 @@ fn runs(xs: &[i64]) -> bool {
 
 /// The table with its left ends encoded where they lie in long runs: each reader then has a block of one number from the block's
 /// metadata, and only the encoder reads the rows.
-fn folded(c: Col, threads: u32) -> Col
-    ensures { result ≡ c }
+fn folded(c: Col, threads: u32) -> Result<Col, NoRoom>
+    ensures { (out : specs.Col) → result ≡ Ok out → out ≡ c }
     total_if { 2 < this-call.lock_limit }
 {
     if let Col::Pair(a, b) = &c {
         if let Col::Long(ks) = &**a {
             if matches!(ks, Nums::Stored(Stored::Dense(xs)) if runs(xs)) {
                 ks.fits();
-                if let Some(ks) = spare(made(ks, ks.len(), true, threads)) {
-                    return Col::Pair(Box::new(Col::Long(Nums::Stored(ks))), Box::new(copy(b)));
+                if let Some(ks) = spare(made(ks, ks.len(), true, threads))? {
+                    return Ok(Col::Pair(Box::new(Col::Long(Nums::Stored(ks))), Box::new(copy(b))));
                 }
             }
         }
     }
-    c
+    Ok(c)
 }
 
 /// Adds the tables of `t`, the parts of a relation before it. A relation with a sort or a converse in it is made here when it is
 /// met again, as a program names one once for each use. `seen` has those met so far. A table that has no column stays out.
 /// `whole` says that `table` evaluates `t`, and not `batch`.
-fn add<'a>(t: &'a Tm, whole: bool, seen: &mut Vec<&'a Tm>, known: &mut Known<'a>)
+fn add<'a>(t: &'a Tm, whole: bool, seen: &mut Vec<&'a Tm>, known: &mut Known<'a>) -> Result<(), NoRoom>
     requires { specs.AllFine known.old.made }
     ensures fine { specs.AllFine known.new.made }
     ensures value { specs.Converted known.old.made → specs.Converted known.new.made }
@@ -180,22 +181,22 @@ fn add<'a>(t: &'a Tm, whole: bool, seen: &mut Vec<&'a Tm>, known: &mut Known<'a>
             if matches!(t, Tm::Asc(_, _)) {
                 known.read.push(SetOnce::new());
             }
-        } else if !note(t, known) {
+        } else if !note(t, known)? {
             if find(known, t).is_none() {
-                if let Some(c) = spare(table(t, known)) {
-                    known.made.push((t, folded(c, known.threads)));
+                if let Some(c) = spare(table(t, known))? {
+                    known.made.push((t, folded(c, known.threads)?));
                 }
             }
-            return;
+            return Ok(());
         } else if matches!(t, Tm::Asc(_, _)) {
-            return;
+            return Ok(());
         }
     }
     parts(t, whole, seen, known)
 }
 
 /// `add` for each part of `t`.
-fn parts<'a>(t: &'a Tm, whole: bool, seen: &mut Vec<&'a Tm>, known: &mut Known<'a>)
+fn parts<'a>(t: &'a Tm, whole: bool, seen: &mut Vec<&'a Tm>, known: &mut Known<'a>) -> Result<(), NoRoom>
     requires { specs.AllFine known.old.made }
     ensures fine { specs.AllFine known.new.made }
     ensures value { specs.Converted known.old.made → specs.Converted known.new.made }
@@ -204,50 +205,51 @@ fn parts<'a>(t: &'a Tm, whole: bool, seen: &mut Vec<&'a Tm>, known: &mut Known<'
     match t {
         Tm::Tab(v) => {
             if find(known, t).is_none() {
-                if let Some(c) = spare(v.get().column()) {
+                if let Some(c) = spare(v.get().column())? {
                     known.made.push((t, c));
                 }
             }
         }
-        Tm::Asc(_, r) | Tm::Conv(_, r) => add(r, true, seen, known),
+        Tm::Asc(_, r) | Tm::Conv(_, r) => add(r, true, seen, known)?,
         Tm::Comp(r, s) => {
-            add(r, whole, seen, known);
+            add(r, whole, seen, known)?;
             // `batch` makes these images once for both. A sort or a converse is looked up, so its table still counts twice.
             let once = !whole && matches!(grouping(r, s), Some(a) if !matches!(a, Tm::Asc(_, _) | Tm::Conv(_, _)));
             if !once {
-                add(s, false, seen, known);
+                add(s, false, seen, known)?;
             }
         }
         Tm::Join(r, s) => {
-            add(r, whole, seen, known);
-            add(s, whole, seen, known);
+            add(r, whole, seen, known)?;
+            add(s, whole, seen, known)?;
         }
         Tm::Pair(r, s) | Tm::Meet(r, s) | Tm::Diff(r, s) => {
-            add(r, whole, seen, known);
-            add(s, false, seen, known);
+            add(r, whole, seen, known)?;
+            add(s, false, seen, known)?;
         }
         Tm::Foldr(r, s) | Tm::Foldl(r, s) => {
-            add(r, false, seen, known);
-            add(s, false, seen, known);
+            add(r, false, seen, known)?;
+            add(s, false, seen, known)?;
         }
-        Tm::Dom(r) => add(r, whole, seen, known),
-        Tm::Lam(r) | Tm::Est(r) | Tm::Nu(r) | Tm::Loop(r) | Tm::Loopr(r) => add(r, false, seen, known),
+        Tm::Dom(r) => add(r, whole, seen, known)?,
+        Tm::Lam(r) | Tm::Est(r) | Tm::Nu(r) | Tm::Loop(r) | Tm::Loopr(r) => add(r, false, seen, known)?,
         Tm::Div(v, r, s) => {
-            add(v, false, seen, known);
-            add(r, false, seen, known);
-            add(s, false, seen, known);
+            add(v, false, seen, known)?;
+            add(r, false, seen, known)?;
+            add(s, false, seen, known)?;
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Adds the tables to evaluate `t` with, by `table` if `whole`, else by `batch`. `known` may have some of them already.
-pub fn leaves<'a>(t: &'a Tm, whole: bool, known: &mut Known<'a>)
+pub fn leaves<'a>(t: &'a Tm, whole: bool, known: &mut Known<'a>) -> Result<(), NoRoom>
     requires { specs.AllFine known.old.made }
     ensures fine { specs.AllFine known.new.made }
     ensures value { specs.Converted known.old.made → specs.Converted known.new.made }
     total_if { 2 < this-call.lock_limit }
 {
     let mut seen = Vec::new();
-    add(t, whole, &mut seen, known);
+    add(t, whole, &mut seen, known)
 }
