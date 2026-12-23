@@ -1,18 +1,23 @@
 //! The best members of each list: those that no member of the list beats.
-use crate::col::Col;
+use crate::both;
+use crate::col::{size, Col};
 use crate::folds::before;
+use crate::nodes;
 use crate::nodes::keep;
-use crate::nums::{Reader, Stored};
-use crate::runs::{nested, Runs};
+use crate::nums::{Nums, Reader, Stored};
+use crate::prefix::equal;
+use crate::runs::{nested, steps, Runs};
 use rel::Tm;
 use relk::pool::{worth, COST_ARITH};
 use std::thread;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use Val };
 ghost { from RattleIntegers.Integer use ℤ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use Bool, false };
 ghost { from std.List use List };
+ghost { from std.Option use Option };
 ghost { from std.Path use ◌≡◌ };
 
 /// Whether `a` is at least `b`, or without `up` at most `b`.
@@ -171,6 +176,26 @@ fn led(up: bool, ends: &[usize], us: &Stored, vs: &Stored, r: usize, s: usize, o
     );
 }
 
+/// The members of each list whose key beats those of the whole list.
+pub fn leaders(up: bool, ends: &Runs, c: &Col, key: &Nums, threads: u32) -> (Runs, Col)
+    requires { specs.Fine (specs.list ends.now c.now) × (length key.now ≡ specs.size c.now) }
+    ensures shape { specs.Shaped (length ends.now - 1) result.0 result.1 }
+    ensures value {
+        (f : Val → Option (List Val))
+          → ((j k : ℕ) → j < specs.size c.now → k < specs.size c.now
+              → specs.Tested f (specs.at c.now j) (specs.at c.now k) (specs.beats up (specs.num key.now j) (specs.num key.now k)))
+          → specs.Answers (specs.bested f) (specs.list ends.now c.now) result.0 result.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let key = key.stored(threads);
+    let at = ends.whole();
+    let mut mask = vec![false; key.len()];
+    led(up, &at, &key, &key, 0, at.len() - 1, &mut mask, threads);
+    let (inner, ys) = keep(&mask, c, threads);
+    (nested(ends, &inner), ys)
+}
+
 /// The members of each list that `q` relates to every other member of it, for the orders of numbers.
 pub fn est(q: &Tm, xs: &Col, threads: u32) -> Option<(Runs, Col)>
     requires { specs.Fine xs.now }
@@ -185,13 +210,92 @@ pub fn est(q: &Tm, xs: &Col, threads: u32) -> Option<(Runs, Col)>
     };
     if let Col::List(ends, c) = xs {
         if let Col::Long(ks) = &**c {
-            let ks = ks.stored(threads);
-            let at = ends.whole();
-            let mut mask = vec![false; ks.len()];
-            led(up, &at, &ks, &ks, 0, at.len() - 1, &mut mask, threads);
-            let (inner, ys) = keep(&mask, c, threads);
-            return Some((nested(ends, &inner), ys));
+            return Some(leaders(up, ends, c, ks, threads));
         }
     }
     None
+}
+
+/// Whether `a` reads the left side of a pair alone, or the right side alone, where `b` is `a` on the other side.
+pub fn mirror(a: &Tm, b: &Tm) -> Option<bool>
+    ensures { (s : Bool) → result ≡ Some s → specs.KeyOfSides s a.now b.now }
+{
+    match (a, b) {
+        (Tm::Outl, Tm::Outr) => Some(true),
+        (Tm::Outr, Tm::Outl) => Some(false),
+        (Tm::Comp(r, s), Tm::Comp(t, u)) => {
+            if equal(s, u) {
+                return mirror(r, t);
+            }
+            None
+        }
+        (Tm::Pair(r, s), Tm::Pair(t, u)) => {
+            let left = mirror(r, t)?;
+            if mirror(s, u)? == left {
+                return Some(left);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// The most pairs of members that `facing` makes. TODO: a longer column in parts, each of them with at most this many.
+const PAIRS: usize = 1 << 24;
+
+/// Each member of each list beside each member of the same list.
+pub fn facing(xs: &Col, threads: u32) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
+    ensures {
+        (at : List ℕ × specs.Col) → result ≡ Some at
+          → specs.Answers (raw.run (raw.pair raw.mem raw.mem)) xs.now at.0 at.1 × (specs.size at.1 < 4611686018427387904)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Col::List(ends, _) = xs {
+        let at = ends.whole();
+        let mut count: usize = 0;
+        let mut i = 1;
+        while i < at.len() {
+            let wide = at[i].saturating_sub(at[i - 1]);
+            count = count.saturating_add(wide.saturating_mul(wide));
+            i += 1;
+        }
+        if count > PAIRS {
+            return None;
+        }
+    }
+    let (left, ys) = nodes::mem(xs)?;
+    let (right, zs) = nodes::mem(xs)?;
+    let (ends, ps) = nodes::pair(left, ys, right, zs, threads);
+    if size(&ps) >= 4611686018427387904 {
+        return None;
+    }
+    Some((ends, ps))
+}
+
+/// The members that no other member of their list beats, for any `q`: `qe` and `ys` are its images of the pairs `ps` of `facing`.
+/// A member stays unless a pair of it with another one is missing from them.
+pub fn unbeaten(xs: &Col, pe: &Runs, ps: &Col, qe: &Runs, ys: &Col, threads: u32) -> Option<(Runs, Col)>
+    requires {
+        specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) × (specs.size ps.now < 4611686018427387904)
+          × specs.Answers (raw.run (raw.pair raw.mem raw.mem)) xs.now pe.now ps.now × specs.Shaped (specs.size ps.now) qe.now ys.now
+    }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) → result ≡ Some at → (f : Val → Option (List Val)) → specs.Answers f ps.now qe.now ys.now
+          → specs.Answers (specs.bested f) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (bad, left) = both::sift(false, &steps(size(ps)), ps, &qe.whole(), ys, threads)?;
+    if size(&left) >= 4611686018427387904 {
+        return None;
+    }
+    let (one, a) = nodes::outl(&left)?;
+    let (two, b) = nodes::outr(&left)?;
+    let (apart, out) = both::sift(false, &one, &a, &two.whole(), &b, threads)?;
+    let lost = nested(pe, &nested(&bad, &apart));
+    let (ends, c) = nodes::mem(xs)?;
+    both::sift(false, &ends, &c, &lost.whole(), &out, threads)
 }
