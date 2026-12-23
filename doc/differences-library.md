@@ -92,7 +92,7 @@ The files are the same, byte for byte.
 
 | names                                            | ours                                    |
 |--------------------------------------------------|-----------------------------------------|
-| Relator.powerOf and its laws                     | mapP; pMemLax and lamLax at elements    |
+| Relator.powerOf and its laws                     | mapP; powerMembership and lamLax        |
 | Prog.foldRP_fusion, foldRP_fmapFusion, foldRP_up | catRP_graph, their one use              |
 | Prog.gradeAsc                                    | iasc_count, at positions only           |
 | Prog and Prelude helpers of Domino               | the steps inside its proof, at elements |
