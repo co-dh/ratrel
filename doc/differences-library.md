@@ -65,7 +65,7 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | Lang.powerRel, pDen                                   | the power relator                                         | mapP at elements                                                      |
 | RemoveDup.Lt                                          | List.Lex on keys that end in a top                        | recursion, a proper prefix after                                      |
 | RemoveDup before_*, cand_*, least_*                   | theorems with their hypotheses                            | module parameters                                                     |
-| Lang.ins_pw                                           | one theorem                                               | split into ins, ins_pw, ins-in, ins-out                               |
+| Lang.ins_pw                                           | one theorem                                               | one theorem that also makes the list and says what is in it            |
 | Prelude.maxIff                                        | m = max and m ≠ null                                      | m = max                                                               |
 | Prog.lplusTypeFunctor, lamLplusDom                    | lplusRelator.map R                                        | toList ≫ mapL R ≫ toNonEmpty                                          |
 | Lang.bagify_perm, ListFix.transDen, Detab.hCorefl     | an equation or iff of relations                           | the same at elements, or as ≤ 𝟙                                       |
