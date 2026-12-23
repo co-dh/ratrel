@@ -1,5 +1,5 @@
 //! A table directory, as rel's Table.lean lays it out: a directory is a table and a file one column.
-use crate::col::{size, take, Col};
+use crate::col::{all, append, Col, copy, size, take};
 use crate::lists::plain;
 use crate::nums::{Nums, Reader, Stored};
 use crate::prefix::same_obj;
@@ -12,8 +12,9 @@ use core::marker::Model;
 use crate::schema::{noColumn, render, symIn, Schema};
 use rel::{fits, floating, Described, Format, Long, Obj, Pair, QAtomicType, Set, Shared, Value};
 use relk::blocks::Blocks;
-use relk_agg::own::{self, Fail};
+use relk::enc::is_nul;
 use relk::sink::{Enc, Sink, SinkErr};
+use relk_agg::own::{self, Fail};
 use relk_agg::table::{named, read_enc, read_texts, write_texts, TableErr};
 use std::fmt;
 use std::io::ErrorKind;
@@ -25,10 +26,11 @@ ghost { from Rattle.core.specs.Numbers.Int use unsigned };
 ghost { use Rattle.rel.specs.Kernel.Value as atoms };
 ghost { use RattleIeee.Bits as bits };
 ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
-ghost { from native.List use drop, get_or, length };
+ghost { from native.List use drop, get_or, length, replicate };
+ghost { from Rattle.rel.specs.Typed use ◌⊕◌ };
 ghost { from Rattle.rel.specs.Values use Val };
-ghost { from std.Bool use true };
-ghost { from std.List use List, [], ◌++◌ };
+ghost { from std.Bool use cond, false, true };
+ghost { from std.List use List, [], map, ◌++◌ };
 ghost { from std.Path use ◌≡◌ };
 
 /// What one file holds: the count of a side of `1`, or the elements of an atom column.
@@ -50,8 +52,12 @@ impl Model for Leaf {
 pub enum Wrong {
     /// No file is left for a part, or one of another kind.
     Missing { at: usize },
-    /// A type with no columns.
-    Obj,
+    /// The summand has row `row`, and the file holds a null there.
+    Null { at: usize, row: usize },
+    /// The other summand has row `row`, and the file holds neither a null nor the tag `false` there.
+    Filled { at: usize, row: usize },
+    /// Row `row` of the sum is no element of it.
+    Sum { at: usize, row: usize },
     /// The file has `n` rows and the file `first` has `want`.
     Count { at: usize, n: usize, first: usize, want: usize },
     /// Row `row` is the word `word`, the bits of no element of `t`.
@@ -64,6 +70,12 @@ pub enum Wrong {
     Law { at: usize, row: usize, lo: usize, hi: usize, law: Law },
     /// Files are left after the last part, from `at` on.
     Left { at: usize },
+    /// Row `row` of a summand is `i64::MIN`, which its file holds for a null.
+    Nulled { at: usize, row: usize },
+    /// The rows have another shape than the part of the type that this file is for.
+    Unfit { at: usize },
+    /// The rows of the two shapes of one part are together more than a column counts.
+    Many { at: usize },
     /// `has` refuses the side and no row shows why.
     Refused,
 }
@@ -106,12 +118,12 @@ fn element(f: Format, w: i64) -> Option<i64>
     if fits(floating(f), n) && word(f, n).cast_unsigned() == b { Some(n) } else { None }
 }
 
-/// The words of the file that holds these elements. A number that is no element has none.
-fn words(t: QAtomicType, xs: &Stored) -> Option<Stored>
-    ensures { (ws : List ℤ) → result ≡ Some ws → specs.read-as t ws ≡ Some xs.now }
+/// The words of file `at` that holds these elements.
+fn words(t: QAtomicType, xs: &Stored, at: usize) -> Result<Stored, Wrong>
+    ensures { (ws : List ℤ) → result ≡ Ok ws → specs.read-as t ws ≡ Some xs.now }
 {
     let Some(rel::Stored::Real(f)) = rel::stored(t) else {
-        return Some(xs.share());
+        return Ok(xs.share());
     };
     let n = xs.len();
     let mut rows = Reader::of(xs);
@@ -120,12 +132,12 @@ fn words(t: QAtomicType, xs: &Stored) -> Option<Stored>
     while i < n {
         let x = rows.at(i);
         if !fits(t, x) {
-            return None;
+            return Err(Wrong::Element { at, row: i, n: x, t });
         }
         out.push(word(f, x));
         i += 1;
     }
-    Some(Stored::Dense(Arc::new(out)))
+    Ok(Stored::Dense(Arc::new(out)))
 }
 
 /// The elements that the words of file `at` are, or the first word that is none.
@@ -150,6 +162,127 @@ fn elements(t: QAtomicType, ws: &Stored, at: usize) -> Result<Stored, Wrong>
     Ok(Stored::Dense(Arc::new(out)))
 }
 
+/// The word of the file that holds this element, None where it is none.
+fn one_word(t: QAtomicType, x: i64) -> Option<i64>
+    ensures { (w : ℤ) → result ≡ Some w → specs.element t w ≡ Some x }
+{
+    match rel::stored(t) {
+        Some(rel::Stored::Real(f)) => if fits(t, x) { Some(word(f, x)) } else { None },
+        _ => Some(x),
+    }
+}
+
+fn one_element(t: QAtomicType, w: i64) -> Option<i64>
+    ensures { result ≡ specs.element t w }
+{
+    match rel::stored(t) {
+        Some(rel::Stored::Real(f)) => element(f, w),
+        _ => Some(w),
+    }
+}
+
+/// `elements` of a summand's column: a null in each row that is not its `own`. File `tag` has the rows of the sum.
+fn seats(t: QAtomicType, ws: &Stored, own: &[bool], at: usize, tag: usize) -> Result<Stored, Wrong>
+    ensures { (xs : List ℤ) → result ≡ Ok xs → specs.read-seats t own.now ws.now ≡ Some xs }
+{
+    let n = own.len();
+    if ws.len() != n {
+        return Err(Wrong::Count { at, n: ws.len(), first: tag, want: n });
+    }
+    let mut rows = Reader::of(ws);
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let w = rows.at(i);
+        let x = if own[i] {
+            if w == i64::MIN {
+                return Err(Wrong::Null { at, row: i });
+            }
+            let Some(x) = one_element(t, w) else {
+                return Err(Wrong::Word { at, row: i, word: w, t });
+            };
+            x
+        } else {
+            if w != i64::MIN {
+                return Err(Wrong::Filled { at, row: i });
+            }
+            0
+        };
+        out.push(x);
+        i += 1;
+    }
+    Ok(Stored::Dense(Arc::new(out)))
+}
+
+/// The atom of a sum that is stored as one nullable column: `1 ⊕ t`, whose null is the left summand.
+fn band(a: &Obj, b: &Obj) -> Option<QAtomicType>
+    ensures { result ≡ specs.band a.now b.now }
+{
+    match a {
+        Obj::One => match b {
+            Obj::Atom(t) => Some(*t),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Which rows the right summand has, by the first file of the sum.
+fn tags(bd: Option<QAtomicType>, ws: &Stored, at: usize) -> Result<Vec<bool>, Wrong>
+    ensures { (tags : List Bool) → result ≡ Ok tags → specs.tags-of bd ws.now ≡ Some tags }
+{
+    let n = ws.len();
+    let mut rows = Reader::of(ws);
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    let nullable = bd.is_some();
+    while i < n {
+        let w = rows.at(i);
+        let tag = if nullable {
+            w != i64::MIN
+        } else if w == 0 {
+            false
+        } else if w == 1 {
+            true
+        } else {
+            return Err(Wrong::Element { at, row: i, n: w, t: QAtomicType::U1 });
+        };
+        out.push(tag);
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// The rows of the left summand: those of the sum that the right one doesn't have. Or the first row that is only the right one's.
+fn rest(own: &[bool], tags: &[bool]) -> Result<Vec<bool>, usize>
+    requires { length tags.now ≡ length own.now }
+    ensures { (left : List Bool) → result ≡ Ok left → (specs.covers own.now tags.now ≡ true) × (left ≡ specs.rest-of own.now tags.now) }
+{
+    let mut out = Vec::with_capacity(own.len());
+    let mut i = 0;
+    while i < own.len() {
+        if tags[i] && !own[i] {
+            return Err(i);
+        }
+        out.push(own[i] && !tags[i]);
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// The words of the tags.
+fn tag_words(tags: &[bool]) -> Vec<i64>
+    ensures { result ≡ map specs.tag-no tags.now }
+{
+    let mut out = Vec::with_capacity(tags.len());
+    let mut i = 0;
+    while i < tags.len() {
+        out.push(if tags[i] { 1 } else { 0 });
+        i += 1;
+    }
+    out
+}
+
 /// Adds these places as numbers, which `counted` reads.
 pub fn numbers(xs: &[usize]) -> Vec<i64>
     ensures { specs.counted result ≡ xs.now }
@@ -163,43 +296,360 @@ pub fn numbers(xs: &[usize]) -> Vec<i64>
     out
 }
 
-/// The files of the rows of `c`, a side of `a`. False claims nothing: its type and the column don't fit.
-fn write_vals(a: &Obj, c: &Col, out: &mut Vec<Leaf>, threads: u32) -> bool
+/// The files of the rows of `c`, a side of `a`. An error names the file that it is for by its place in `out`.
+fn write_vals(a: &Obj, c: &Col, out: &mut Vec<Leaf>, threads: u32) -> Result<(), Wrong>
     requires { specs.Fine c.now }
     ensures {
-        result ≡ true
+        (u : ⊤) → result ≡ Ok u
           → (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls) × ((rest : List specs.Leaf) → specs.Stores a.now (ls ++ rest) c.now rest)
     }
     total_if { 2 < this-call.lock_limit }
 {
+    // No row is written without its column, whose shape is then that of no row.
+    if size(c) == 0 {
+        blank(a, 0, out);
+        return Ok(());
+    }
     match (a, c) {
         (Obj::One, Col::One(n)) => {
             out.push(Leaf::One(*n));
-            true
+            Ok(())
         }
         (Obj::Atom(t), Col::Long(xs)) => {
-            let Some(ws) = words(*t, &xs.stored(threads)) else {
-                return false;
-            };
+            let ws = words(*t, &xs.stored(threads), out.len())?;
             out.push(Leaf::Column(ws));
-            true
+            Ok(())
         }
-        (Obj::Prod(a, b), Col::Pair(x, y)) => write_vals(a, x, out, threads) && write_vals(b, y, out, threads),
+        (Obj::Prod(a, b), Col::Pair(x, y)) => {
+            write_vals(a, x, out, threads)?;
+            write_vals(b, y, out, threads)
+        }
         (Obj::List(b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
         (Obj::Set(b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
         (Obj::NonEmpty(b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
         (Obj::Vector(_, b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
-        _ => false,
+        // A sum, or rows in two shapes.
+        _ => {
+            let own = vec![true; size(c)];
+            let mut ix = Vec::with_capacity(own.len());
+            extend(&mut ix, 0, own.len());
+            write_own(a, c, &own, &ix, out, threads)
+        }
     }
 }
 
+/// The files of `n` rows none of which is the side's.
+fn blank(a: &Obj, n: usize, out: &mut Vec<Leaf>)
+    ensures { (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls) × specs.Blank n a.now ls }
+{
+    match a {
+        Obj::One => out.push(Leaf::One(n)),
+        Obj::Atom(_) => out.push(nulls(n)),
+        Obj::Prod(a, b) => {
+            blank(a, n, out);
+            blank(b, n, out);
+        }
+        Obj::Sum(a, b) => {
+            if band(a, b).is_none() {
+                out.push(Leaf::Column(Stored::Dense(Arc::new(vec![0; n]))));
+                blank(a, n, out);
+            }
+            blank(b, n, out);
+        }
+        Obj::List(b) => blank_cells(b, n, out),
+        Obj::Set(b) => blank_cells(b, n, out),
+        Obj::NonEmpty(b) => blank_cells(b, n, out),
+        Obj::Vector(_, b) => blank_cells(b, n, out),
+    }
+}
+
+fn nulls(n: usize) -> Leaf
+    ensures { result ≡ specs.column (replicate n specs.null) }
+{
+    Leaf::Column(Stored::Dense(Arc::new(vec![i64::MIN; n])))
+}
+
+fn blank_cells(b: &Obj, n: usize, out: &mut Vec<Leaf>)
+    ensures {
+        (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls)
+          × ((own : _) → specs.Nobody own n → (rest : List specs.Leaf)
+              → (xs : List Val) × (specs.readCells own (specs.readVals b.now) (ls ++ rest) ≡ Some (xs, rest)) × (length xs ≡ n))
+    }
+{
+    out.push(nulls(n));
+    out.push(nulls(n));
+    blank(b, 0, out)
+}
+
+/// The words of a summand's column of the numbers `xs`: row `i` is at `ix[i]` where it is its `own`, and else a null.
+/// An error where a number has no word, or that of the null.
+fn seat_words(t: QAtomicType, xs: &Stored, own: &[bool], ix: &[usize], at: usize) -> Result<Stored, Wrong>
+    requires { specs.Within-rows own.now ix.now (length xs.now) }
+    ensures {
+        (ws : List ℤ) → result ≡ Ok ws → specs.read-seats t own.now ws ≡ Some (specs.seated own.now (λ i. specs.num xs.now (get_or ix.now i 0)))
+    }
+{
+    let n = own.len();
+    let mut rows = Reader::of(xs);
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        out.push(if own[i] {
+            let x = rows.at(ix[i]);
+            let Some(w) = one_word(t, x) else {
+                return Err(Wrong::Element { at, row: i, n: x, t });
+            };
+            if w == i64::MIN {
+                return Err(Wrong::Nulled { at, row: i });
+            }
+            w
+        } else {
+            i64::MIN
+        });
+        i += 1;
+    }
+    Ok(Stored::Dense(Arc::new(out)))
+}
+
+/// The bounds of a summand's cells: those of row `i` where it is its `own`, and else a null.
+fn seat_bounds(xs: &[usize], own: &[bool], at: usize) -> Result<Vec<i64>, Wrong>
+    requires { length xs.now ≡ length own.now }
+    ensures {
+        (ws : List ℤ) → result ≡ Ok ws
+          → (ns : List ℤ) × (specs.read-seats atoms.QAtomicType.i64 own.now ws ≡ Some ns) × (specs.counted ns ≡ specs.seated-bounds xs.now own.now)
+    }
+{
+    let mut out = Vec::with_capacity(own.len());
+    let mut i = 0;
+    while i < own.len() {
+        out.push(if own[i] {
+            let w = (xs[i] as u64).cast_signed();
+            if w == i64::MIN {
+                return Err(Wrong::Nulled { at, row: i });
+            }
+            w
+        } else {
+            i64::MIN
+        });
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// Of rows in two shapes, those of the rows `own` in shape `b`, and where they are in it.
+fn part(side: &[bool], places: &[usize], own: &[bool], ix: &[usize], b: bool) -> (Vec<bool>, Vec<usize>)
+    requires { specs.Within-rows own.now ix.now (length side.now) × (length places.now ≡ length side.now) }
+    ensures { specs.Shape-rows side.now places.now own.now ix.now b result.0 result.1 }
+{
+    let mut mine = Vec::with_capacity(own.len());
+    let mut at = Vec::with_capacity(own.len());
+    let mut i = 0;
+    while i < own.len() {
+        let here = own[i] && side[ix[i]] == b;
+        mine.push(here);
+        at.push(if here { places[ix[i]] } else { 0 });
+        i += 1;
+    }
+    (mine, at)
+}
+
+/// Where the rows are in one column of `n` rows and then others: `to[i]` is among the others where `right[i]`.
+fn united(right: &[bool], at: &[usize], to: &[usize], n: usize) -> Vec<usize>
+    requires {
+        (m : ℕ) × specs.Within-rows right.now to.now m × (n + m < 9223372036854775808) × (length at.now ≡ length right.now)
+    }
+    ensures {
+        (length result ≡ length right.now)
+          × ((i : ℕ) → i < length right.now → get_or result i 0 ≡ cond (get_or right.now i false) (n + get_or to.now i 0) (get_or at.now i 0))
+    }
+{
+    let mut out = Vec::with_capacity(right.len());
+    let mut i = 0;
+    while i < right.len() {
+        out.push(if right[i] { n + to[i] } else { at[i] });
+        i += 1;
+    }
+    out
+}
+
+/// The rows of the right summand, by the tags `xs` of the column of the sum. An error where one is no tag.
+fn rights(xs: &Stored, own: &[bool], ix: &[usize], at: usize) -> Result<Vec<bool>, Wrong>
+    requires { specs.Within-rows own.now ix.now (length xs.now) }
+    ensures {
+        (tags : List Bool) → result ≡ Ok tags
+          → (length tags ≡ length own.now)
+              × ((i : ℕ) → i < length own.now → get_or own.now i false ≡ true
+                  → specs.num xs.now (get_or ix.now i 0) ≡ specs.tag-no (get_or tags i false))
+    }
+{
+    let mut rows = Reader::of(xs);
+    let mut out = Vec::with_capacity(own.len());
+    let mut i = 0;
+    while i < own.len() {
+        out.push(if own[i] {
+            let w = rows.at(ix[i]);
+            if w != 0 && w != 1 {
+                return Err(Wrong::Element { at, row: i, n: w, t: QAtomicType::U1 });
+            }
+            w == 1
+        } else {
+            false
+        });
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// The rows `own` in one shape, and where they are in it: rows of `c` in two shapes are appended. They are for file `at`.
+fn shape(c: &Col, own: &[bool], ix: &[usize], at: usize, threads: u32) -> Result<(Col, Vec<usize>), Wrong>
+    requires { specs.Fine c.now × specs.Within-rows own.now ix.now (specs.size c.now) }
+    ensures {
+        (r : specs.Col × List ℕ) → result ≡ Ok r
+          → specs.Fine r.0 × specs.Within-rows own.now r.1 (specs.size r.0) × specs.Same-rows own.now r.1 r.0 ix.now c.now
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Col::Mixed(side, places, x, y) = c else {
+        return Ok((copy(c), ix.to_vec()));
+    };
+    let (left, to_left) = part(side, places, own, ix, false);
+    let (right, to_right) = part(side, places, own, ix, true);
+    if all(&right, false) {
+        return shape(x, &left, &to_left, at, threads);
+    }
+    if all(&left, false) {
+        return shape(y, &right, &to_right, at, threads);
+    }
+    let (x, to_left) = shape(x, &left, &to_left, at, threads)?;
+    let (y, to_right) = shape(y, &right, &to_right, at, threads)?;
+    let n = size(&x);
+    if n.saturating_add(size(&y)) >= 9223372036854775808 {
+        return Err(Wrong::Many { at });
+    }
+    let out = united(&right, &to_left, &to_right, n);
+    Ok((append(&x, &y, threads), out))
+}
+
+/// The files of a summand of type `a`: its row `i` is row `ix[i]` of `c` where it is its `own`, and else a null.
+fn write_own(a: &Obj, c: &Col, own: &[bool], ix: &[usize], out: &mut Vec<Leaf>, threads: u32) -> Result<(), Wrong>
+    requires { specs.Fine c.now × specs.Within-rows own.now ix.now (specs.size c.now) }
+    ensures {
+        (u : ⊤) → result ≡ Ok u → (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls) × specs.Laid-seats own.now ix.now c.now a.now ls
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if all(own, false) {
+        blank(a, own.len(), out);
+        return Ok(());
+    }
+    let (c, ix) = shape(c, own, ix, out.len(), threads)?;
+    match (a, &c) {
+        (Obj::One, Col::One(_)) => {
+            out.push(Leaf::One(own.len()));
+            Ok(())
+        }
+        (Obj::Atom(t), Col::Long(xs)) => {
+            let ws = seat_words(*t, &xs.stored(threads), own, &ix, out.len())?;
+            out.push(Leaf::Column(ws));
+            Ok(())
+        }
+        (Obj::Prod(a, b), Col::Pair(x, y)) => {
+            write_own(a, x, own, &ix, out, threads)?;
+            write_own(b, y, own, &ix, out, threads)
+        }
+        (Obj::List(b), Col::List(ends, m)) => write_seats(b, &ends.whole(), m, own, &ix, out, threads),
+        (Obj::Set(b), Col::List(ends, m)) => write_seats(b, &ends.whole(), m, own, &ix, out, threads),
+        (Obj::NonEmpty(b), Col::List(ends, m)) => write_seats(b, &ends.whole(), m, own, &ix, out, threads),
+        (Obj::Vector(_, b), Col::List(ends, m)) => write_seats(b, &ends.whole(), m, own, &ix, out, threads),
+        (Obj::Sum(a, b), Col::Pair(t, x)) => write_sum(a, b, t, x, own, &ix, out, threads),
+        _ => Err(Wrong::Unfit { at: out.len() }),
+    }
+}
+
+/// The tags, then each summand by the rows it has. A band has the file of its right summand alone.
+fn write_sum(a: &Obj, b: &Obj, t: &Col, x: &Col, own: &[bool], ix: &[usize], out: &mut Vec<Leaf>, threads: u32) -> Result<(), Wrong>
+    requires { specs.Fine (specs.pair t.now x.now) × specs.Within-rows own.now ix.now (specs.size x.now) }
+    ensures {
+        (u : ⊤) → result ≡ Ok u
+          → (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls) × specs.Laid-seats own.now ix.now (specs.pair t.now x.now) (a.now ⊕ b.now) ls
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let at = out.len();
+    let Col::Long(ts) = t else {
+        return Err(Wrong::Unfit { at });
+    };
+    let right = rights(&ts.stored(threads), own, ix, at)?;
+    let left = match rest(own, &right) {
+        Ok(left) => left,
+        Err(row) => return Err(Wrong::Sum { at, row }),
+    };
+    if band(a, b).is_some() {
+        // Its left summand has no file, and is written for its check alone.
+        let mut none = Vec::new();
+        match write_own(a, x, &left, ix, &mut none, threads) {
+            Ok(_) => {}
+            Err(Wrong::Many { .. }) => return Err(Wrong::Many { at }),
+            Err(_) => return Err(Wrong::Unfit { at }),
+        }
+        return write_own(b, x, &right, ix, out, threads);
+    }
+    out.push(Leaf::Column(Stored::Dense(Arc::new(tag_words(&right)))));
+    write_own(a, x, &left, ix, out, threads)?;
+    write_own(b, x, &right, ix, out, threads)
+}
+
+/// Where the cells of a summand are: that of row `ix[i]` where row `i` is its `own`, and else an empty one.
+fn reach(ends: &[usize], own: &[bool], ix: &[usize]) -> (Vec<usize>, Vec<usize>)
+    requires { specs.Within-rows own.now ix.now (length ends.now - 1) }
+    ensures {
+        (length result.0 ≡ length own.now) × (length result.1 ≡ length own.now)
+          × ((i : ℕ) → i < length own.now
+              → (get_or result.0 i 0 ≡ cond (get_or own.now i false) (get_or ends.now (get_or ix.now i 0) 0) 0)
+                  × (get_or result.1 i 0 ≡ cond (get_or own.now i false) (get_or ends.now (get_or ix.now i 0 + 1) 0) 0))
+    }
+{
+    let (mut lo, mut hi) = (Vec::with_capacity(own.len()), Vec::with_capacity(own.len()));
+    let mut i = 0;
+    while i < own.len() {
+        let (l, h) = if own[i] { (ends[ix[i]], ends[ix[i] + 1]) } else { (0, 0) };
+        lo.push(l);
+        hi.push(h);
+        i += 1;
+    }
+    (lo, hi)
+}
+
+/// The bounds of a summand's cells, then the members of the cells it has, one cell after another.
+fn write_seats(b: &Obj, ends: &[usize], m: &Col, own: &[bool], ix: &[usize], out: &mut Vec<Leaf>, threads: u32) -> Result<(), Wrong>
+    requires { specs.Fine m.now × specs.Cuts ends.now (specs.size m.now) × specs.Within-rows own.now ix.now (length ends.now - 1) }
+    ensures {
+        (u : ⊤) → result ≡ Ok u
+          → (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls)
+              × ((rest : List specs.Leaf)
+                  → (xs : List Val) × (specs.readCells (Some own.now) (specs.readVals b.now) (ls ++ rest) ≡ Some (xs, rest))
+                      × (length xs ≡ length own.now) × specs.Seated own.now ix.now (specs.list ends.now m.now) xs)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = own.len();
+    let (lo, hi) = reach(ends, own, ix);
+    let (new, at) = cells(&lo, &hi);
+    let first = seat_bounds(&new[..n], own, out.len())?;
+    let last = seat_bounds(&new[1..], own, out.len())?;
+    out.push(Leaf::Column(Stored::Dense(Arc::new(first))));
+    out.push(Leaf::Column(Stored::Dense(Arc::new(last))));
+    let g = take(m, Places::Each(at), threads);
+    write_vals(b, &g, out, threads)
+}
+
 /// The bounds of the cells, then the members.
-fn write_cells(b: &Obj, ends: &[usize], m: &Col, out: &mut Vec<Leaf>, threads: u32) -> bool
+fn write_cells(b: &Obj, ends: &[usize], m: &Col, out: &mut Vec<Leaf>, threads: u32) -> Result<(), Wrong>
     requires { specs.Fine m.now × specs.Cuts ends.now (specs.size m.now) }
     ensures {
-        result ≡ true
+        (u : ⊤) → result ≡ Ok u
           → (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls)
-              × ((rest : List specs.Leaf) → specs.readCells (specs.readVals b.now) (ls ++ rest) ≡ Some (specs.rows (specs.list ends.now m.now), rest))
+              × ((rest : List specs.Leaf) → specs.readCells None (specs.readVals b.now) (ls ++ rest) ≡ Some (specs.rows (specs.list ends.now m.now), rest))
     }
     total_if { 2 < this-call.lock_limit }
 {
@@ -245,10 +695,11 @@ fn cells(lo: &[usize], hi: &[usize]) -> (Vec<usize>, Vec<usize>)
     (new, at)
 }
 
-/// The side of `a` that the files from `at` on hold, and the place of the file after it.
-fn read_vals(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usize), Wrong>
+/// The side of `a` that the files from `at` on hold, and the place of the file after it. A summand has the rows `own` of the
+/// sum, which file `tag` holds.
+fn read_vals(a: &Obj, ls: &[Leaf], at: usize, own: &Option<Vec<bool>>, tag: usize, threads: u32) -> Result<(Col, usize), Wrong>
     ensures {
-        (r : specs.Col × ℕ) → result ≡ Ok r → specs.Fine r.0 × specs.Stores a.now (drop at ls.now) r.0 (drop r.1 ls.now)
+        (r : specs.Col × ℕ) → result ≡ Ok r → specs.Fine r.0 × specs.StoresB own.now a.now (drop at ls.now) r.0 (drop r.1 ls.now)
     }
     total_if { 2 < this-call.lock_limit }
 {
@@ -258,30 +709,90 @@ fn read_vals(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usiz
             _ => Err(Wrong::Missing { at }),
         },
         Obj::Atom(t) => match ls.get(at) {
-            Some(Leaf::Column(ws)) => Ok((Col::Long(Nums::Stored(elements(*t, ws, at)?)), at + 1)),
+            Some(Leaf::Column(ws)) => Ok((
+                Col::Long(Nums::Stored(match own {
+                    Some(own) => seats(*t, ws, own, at, tag)?,
+                    None => elements(*t, ws, at)?,
+                })),
+                at + 1,
+            )),
             _ => Err(Wrong::Missing { at }),
         },
         Obj::Prod(a, b) => {
-            let (x, mid) = read_vals(a, ls, at, threads)?;
-            let (y, end) = read_vals(b, ls, mid, threads)?;
+            let (x, mid) = read_vals(a, ls, at, own, tag, threads)?;
+            let (y, end) = read_vals(b, ls, mid, own, tag, threads)?;
             if size(&y) != size(&x) {
                 return Err(Wrong::Count { at: mid, n: size(&y), first: at, want: size(&x) });
             }
             Ok((Col::Pair(Box::new(x), Box::new(y)), end))
         }
-        Obj::List(b) => read_cells(b, ls, at, threads),
-        Obj::Set(b) => read_cells(b, ls, at, threads),
-        Obj::NonEmpty(b) => read_cells(b, ls, at, threads),
-        Obj::Vector(_, b) => read_cells(b, ls, at, threads),
-        Obj::Sum(_, _) => Err(Wrong::Obj),
+        Obj::List(b) => read_cells(b, ls, at, own, tag, threads),
+        Obj::Set(b) => read_cells(b, ls, at, own, tag, threads),
+        Obj::NonEmpty(b) => read_cells(b, ls, at, own, tag, threads),
+        Obj::Vector(_, b) => read_cells(b, ls, at, own, tag, threads),
+        Obj::Sum(a, b) => read_sum(a, b, ls, at, own, threads),
     }
 }
 
+/// The tags, then the rows of both summands, each in its own place.
+fn read_sum(a: &Obj, b: &Obj, ls: &[Leaf], at: usize, own: &Option<Vec<bool>>, threads: u32) -> Result<(Col, usize), Wrong>
+    ensures {
+        (r : specs.Col × ℕ) → result ≡ Ok r → specs.Fine r.0 × specs.StoresB own.now (a.now ⊕ b.now) (drop at ls.now) r.0 (drop r.1 ls.now)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some(Leaf::Column(ws)) = ls.get(at) else {
+        return Err(Wrong::Missing { at });
+    };
+    let bd = band(a, b);
+    let right = tags(bd, ws, at)?;
+    let n = right.len();
+    let left = match own {
+        Some(own) => {
+            if own.len() != n {
+                return Err(Wrong::Count { at, n, first: at, want: own.len() });
+            }
+            rest(own, &right)
+        }
+        None => rest(&vec![true; n], &right),
+    };
+    let left = match left {
+        Ok(left) => Some(left),
+        Err(row) => return Err(Wrong::Filled { at, row }),
+    };
+    let words = tag_words(&right);
+    let mut ix = Vec::with_capacity(n);
+    extend(&mut ix, 0, n);
+    let (x, mid) = if bd.is_some() { (Col::One(n), at) } else { read_vals(a, ls, at + 1, &left, at, threads)? };
+    let right = Some(right);
+    let (y, end) = read_vals(b, ls, mid, &right, at, threads)?;
+    if size(&x) != n {
+        return Err(Wrong::Count { at: at + 1, n: size(&x), first: at, want: n });
+    }
+    if size(&y) != n {
+        return Err(Wrong::Count { at: mid, n: size(&y), first: at, want: n });
+    }
+    let Some(right) = right else {
+        return Err(Wrong::Refused);
+    };
+    Ok((Col::Pair(Box::new(Col::Long(Nums::of(words))), Box::new(Col::Mixed(right, ix, Box::new(x), Box::new(y)))), end))
+}
+
+/// One bound of each cell; a row that the summand hasn't is an empty cell.
+fn bounds(ws: &Stored, own: &Option<Vec<bool>>, at: usize, tag: usize) -> Result<Vec<usize>, Wrong>
+    ensures { (ns : List ℕ) → result ≡ Ok ns → (xs : List ℤ) × (specs.bounds own.now ws.now ≡ Some xs) × (ns ≡ specs.counted xs) }
+{
+    Ok(match own {
+        Some(own) => counted(&seats(QAtomicType::I64, ws, own, at, tag)?),
+        None => counted(ws),
+    })
+}
+
 /// The bounds of the cells, then the members. Cells that follow each other, as every writer lays them, cost no copy of the members.
-fn read_cells(b: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usize), Wrong>
+fn read_cells(b: &Obj, ls: &[Leaf], at: usize, own: &Option<Vec<bool>>, tag: usize, threads: u32) -> Result<(Col, usize), Wrong>
     ensures {
         (r : specs.Col × ℕ) → result ≡ Ok r
-          → specs.Fine r.0 × (specs.readCells (specs.readVals b.now) (drop at ls.now) ≡ Some (specs.rows r.0, drop r.1 ls.now))
+          → specs.Fine r.0 × (specs.readCells own.now (specs.readVals b.now) (drop at ls.now) ≡ Some (specs.rows r.0, drop r.1 ls.now))
     }
     total_if { 2 < this-call.lock_limit }
 {
@@ -291,11 +802,11 @@ fn read_cells(b: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usi
     let (Leaf::Column(lo), Leaf::Column(hi)) = (&ls[at], &ls[at + 1]) else {
         return Err(Wrong::Missing { at });
     };
-    let (lo, hi) = (counted(lo), counted(hi));
+    let (lo, hi) = (bounds(lo, own, at, tag)?, bounds(hi, own, at + 1, tag)?);
     if hi.len() != lo.len() {
         return Err(Wrong::Count { at: at + 1, n: hi.len(), first: at, want: lo.len() });
     }
-    let (m, end) = read_vals(b, ls, at + 2, threads)?;
+    let (m, end) = read_vals(b, ls, at + 2, &None, at, threads)?;
     let n = size(&m);
     if let Some(row) = bad_cell(&lo, &hi, n) {
         return Err(Wrong::Cell { at, row, lo: lo[row], hi: hi[row], m: n });
@@ -306,17 +817,18 @@ fn read_cells(b: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<(Col, usi
     Ok((Col::List(Runs::of(ends), Box::new(take(&m, places, threads))), end))
 }
 
-/// The files of the rows of `c`, a side of `a`. None claims nothing: the column is no side of `a`, or `a` has no columns.
-pub fn laid(a: &Obj, c: &Col, threads: u32) -> Option<Vec<Leaf>>
+/// The files of the rows of `c`, a side of `a`. An error names the file by its place.
+pub fn laid(a: &Obj, c: &Col, threads: u32) -> Result<Vec<Leaf>, Wrong>
     requires { specs.Fine c.now }
-    ensures { (ls : List specs.Leaf) → result ≡ Some ls → specs.Has a.now c.now × specs.Stores a.now ls c.now [] }
+    ensures { (ls : List specs.Leaf) → result ≡ Ok ls → specs.Has a.now c.now × specs.Stores a.now ls c.now [] }
     total_if { 2 < this-call.lock_limit }
 {
     if !has(a, c) {
-        return None;
+        return Err(Wrong::Refused);
     }
     let mut out = Vec::new();
-    if write_vals(a, c, &mut out, threads) { Some(out) } else { None }
+    write_vals(a, c, &mut out, threads)?;
+    Ok(out)
 }
 
 /// The side of `a` that these files hold and nothing else.
@@ -324,7 +836,7 @@ pub fn assemble(a: &Obj, ls: &[Leaf], threads: u32) -> Result<Col, Wrong>
     ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c × specs.Has a.now c × specs.Stores a.now ls.now c [] }
     total_if { 2 < this-call.lock_limit }
 {
-    let (c, end) = read_vals(a, ls, 0, threads)?;
+    let (c, end) = read_vals(a, ls, 0, &None, 0, threads)?;
     if end < ls.len() {
         return Err(Wrong::Left { at: end });
     }
@@ -343,13 +855,19 @@ fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
 {
     let law = match a {
         Obj::One => return Ok(at.saturating_add(1)),
-        Obj::Sum(_, _) => return Err(Wrong::Obj),
+        Obj::Sum(_, _) => {
+            let (c, end) = read_vals(a, ls, at, &None, at, threads)?;
+            return match no_element(a, &c) {
+                Some(row) => Err(Wrong::Sum { at, row }),
+                None => Ok(end),
+            };
+        }
         Obj::Prod(a, b) => {
             let mid = fault(a, ls, at, threads)?;
             return fault(b, ls, mid, threads);
         }
         Obj::Atom(t) => {
-            let (c, end) = read_vals(a, ls, at, threads)?;
+            let (c, end) = read_vals(a, ls, at, &None, at, threads)?;
             let Some(row) = no_element(a, &c) else {
                 return Ok(end);
             };
@@ -370,7 +888,7 @@ fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
             Law::Length(*n)
         }
     };
-    let (c, end) = read_vals(a, ls, at, threads)?;
+    let (c, end) = read_vals(a, ls, at, &None, at, threads)?;
     let Some(row) = no_element(a, &c) else {
         return Ok(end);
     };
@@ -403,6 +921,8 @@ pub struct File {
     pub side: String,
     pub part: &'static str,
     pub holds: Option<QAtomicType>,
+    /// The column of a summand, which holds a null where the other summand has the row.
+    pub nul: bool,
 }
 
 impl File {
@@ -411,27 +931,32 @@ impl File {
     }
 }
 
-/// The files of a side of `a` stored under `p`, in the order of `laid`. False where it has a sum.
-fn cols(a: &Obj, p: &str, out: &mut Vec<File>) -> bool {
+/// The files of a side of `a` stored under `p`, in the order of `laid`: a summand's where `nul`.
+fn cols(a: &Obj, p: &str, nul: bool, out: &mut Vec<File>) {
+    let mut add = |part: &'static str, holds: Option<QAtomicType>, nul: bool| out.push(File { side: String::from(p), part, holds, nul });
     let b = match a {
-        Obj::One => {
-            out.push(File { side: String::from(p), part: "", holds: None });
-            return true;
+        Obj::One => return add("", None, nul),
+        Obj::Atom(t) => return add("", Some(*t), nul),
+        Obj::Prod(a, b) => {
+            cols(a, format!("{}.1", p).as_str(), nul, out);
+            return cols(b, format!("{}.2", p).as_str(), nul, out);
         }
-        Obj::Atom(t) => {
-            out.push(File { side: String::from(p), part: "", holds: Some(*t) });
-            return true;
+        Obj::Sum(a, b) => {
+            if let Some(t) = band(a, b) {
+                return add("", Some(t), true);
+            }
+            add(".tag", Some(QAtomicType::U1), false);
+            cols(a, format!("{}.l", p).as_str(), true, out);
+            return cols(b, format!("{}.r", p).as_str(), true, out);
         }
-        Obj::Prod(a, b) => return cols(a, format!("{}.1", p).as_str(), out) && cols(b, format!("{}.2", p).as_str(), out),
-        Obj::Sum(_, _) => return false,
         Obj::List(b) => b,
         Obj::Set(b) => b,
         Obj::NonEmpty(b) => b,
         Obj::Vector(_, b) => b,
     };
-    out.push(File { side: String::from(p), part: ".lo", holds: Some(QAtomicType::I64) });
-    out.push(File { side: String::from(p), part: ".hi", holds: Some(QAtomicType::I64) });
-    cols(b, format!("{}.e", p).as_str(), out)
+    add(".lo", Some(QAtomicType::I64), nul);
+    add(".hi", Some(QAtomicType::I64), nul);
+    cols(b, format!("{}.e", p).as_str(), false, out)
 }
 
 /// Why a table is refused, in rel's words.
@@ -475,7 +1000,15 @@ fn told(why: Wrong, dir: &str, files: &[File]) -> Refused {
     Refused::Said(match why {
         Wrong::Missing { at } => format!("{}: no column file of the side", name(at)),
         Wrong::Left { at } => format!("{}: a file past the last part of the side", name(at)),
-        Wrong::Obj => format!("{}: a sum has no column files here", dir),
+        Wrong::Null { at, row } => format!(
+            "{}: row {} is a row this summand owns and holds a null: an atom or list bound of a dense sum's summand is a value where its tag names the summand",
+            name(at), row
+        ),
+        Wrong::Filled { at, row } => format!(
+            "{}: row {} is a row the other summand owns and is filled: a summand of a dense sum is null, and its tag `false`, where its side owns no row",
+            name(at), row
+        ),
+        Wrong::Sum { at, row } => format!("{}: row {} is no element of the sum", name(at), row),
         Wrong::Count { at, n, first, want } => return Refused::File(TableErr::Count { path: name(at), n, first: name(first), want }),
         Wrong::Word { at, row, word, t } => format!(
             "{}: row {} holds the Rel.QAtomicType.{} bit pattern 0x{:x}, which is not canonical (a NaN or -0)",
@@ -496,25 +1029,37 @@ fn told(why: Wrong, dir: &str, files: &[File]) -> Refused {
             Law::Some => format!("{}: row {} is an empty list cell [{}, {})", name(at), row, lo, hi),
             Law::Length(k) => format!("{}: row {} is the cell [{}, {}) of a tuple of {} elements", name(at), row, lo, hi, k),
         },
+        Wrong::Nulled { at, row } => format!("{}: row {} is -2^63 in a summand, whose file holds that word for a null", name(at), row),
+        Wrong::Unfit { at } => format!("{}: the rows have another shape than this part of the declared object", name(at)),
+        Wrong::Many { at } => format!("{}: 2^63 rows or more are together in this part", name(at)),
         Wrong::Refused => format!("{}: the rows are not all elements of the declared object", dir),
     })
 }
 
 /// The files of a side of schema `S` in `dir`.
-fn files(S: &Schema, dir: &str) -> Result<Vec<File>, Refused> {
+fn files(S: &Schema, dir: &str) -> Vec<File> {
     let mut out = Vec::new();
     for c in &S.0 {
-        if !cols(&c.1, format!("{}/{}", dir, c.0).as_str(), &mut out) {
-            return Err(Refused::Said(format!("{}/{}: a side of {}, and a sum has no column files here", dir, c.0, render(&c.1, false))));
-        }
+        cols(&c.1, format!("{}/{}", dir, c.0).as_str(), false, &mut out);
     }
-    Ok(out)
+    out
 }
 
 /// The name of the text column that holds a side's names in their order.
 const dName: &str = ".d";
 
-fn enc(xs: &Stored) -> Result<Arc<Enc>, SinkErr> {
+/// The column of the file, whose words that are a null's are its nulls where `nul`.
+fn enc(xs: &Stored, nul: bool) -> Result<Arc<Enc>, SinkErr> {
+    if nul {
+        let rows = xs.whole(1);
+        let mut bits = vec![0u8; rows.len().div_ceil(8)];
+        for i in 0..rows.len() {
+            if rows[i] == i64::MIN && i / 8 < bits.len() {
+                bits[i / 8] |= 1 << (i % 8);
+            }
+        }
+        return Ok(Arc::new(Sink::new(rows.len())?.no_min("a value of a summand").answer_nul(&Blocks::dense(rows.as_slice()), &bits)?));
+    }
     if let Stored::For(c) = xs {
         if !c.u {
             return Ok(c.clone());
@@ -534,7 +1079,7 @@ pub fn write(S: &Schema, dir: &str, x: &Col, threads: u32) -> Result<(), Refused
     let Some(a) = S.obj() else {
         return Err(Refused::Said(format!("{}: {}", dir, noColumn)));
     };
-    let files = files(S, dir)?;
+    let files = files(S, dir);
     let mut paths = Vec::new();
     for part in [".lo", ".hi", ".e"] {
         paths.push(format!("{}/{}{}", dir, dName, part));
@@ -551,9 +1096,7 @@ pub fn write(S: &Schema, dir: &str, x: &Col, threads: u32) -> Result<(), Refused
     let Some(x) = plain(x, threads) else {
         return Err(Refused::Said(format!("{}: no memory to write each row's list in its own place", dir)));
     };
-    let Some(leaves) = laid(&a, &x, threads) else {
-        return Err(Refused::Said(format!("{}: the rows are no side of {}", dir, render(&a, false))));
-    };
+    let leaves = laid(&a, &x, threads).map_err(|why| told(why, dir, &files))?;
     std::fs::create_dir_all(dir).map_err(|e| os(dir, e))?;
     let mut names: Vec<&[u8]> = Vec::new();
     for c in &S.0 {
@@ -566,7 +1109,7 @@ pub fn write(S: &Schema, dir: &str, x: &Col, threads: u32) -> Result<(), Refused
             (Leaf::One(n), _) => own::own_write_one(path.as_str(), *n as u64),
             (Leaf::Column(xs), t) => {
                 let t = t.unwrap_or(QAtomicType::I64);
-                own::own_write(path.as_str(), t as u8, &*enc(xs).map_err(TableErr::Made)?)
+                own::own_write(path.as_str(), t as u8, &*enc(xs, files[i].nul).map_err(TableErr::Made)?)
             }
         };
         done.map_err(|why| TableErr::File { path, why })?;
@@ -675,13 +1218,17 @@ pub fn readSchema(dir: &str, threads: u32) -> Result<Schema, Refused> {
     }
 }
 
-/// The object that `objOf` reads back from the files of `a`: a set, a non-empty list and a tuple are stored as lists.
+/// The object that `objOf` reads back from the files of `a`: a set, a non-empty list and a tuple are stored as lists,
+/// and a sum of `1` and an atom as that atom.
 pub fn stored(a: &Obj) -> Obj {
     match a {
         Obj::One => Obj::One,
         Obj::Atom(t) => Obj::Atom(*t),
         Obj::Prod(a, b) => Obj::Prod(Box::new(stored(a)), Box::new(stored(b))),
-        Obj::Sum(a, b) => Obj::Sum(Box::new(stored(a)), Box::new(stored(b))),
+        Obj::Sum(a, b) => match band(a, b) {
+            Some(t) => Obj::Atom(t),
+            None => Obj::Sum(Box::new(stored(a)), Box::new(stored(b))),
+        },
         Obj::List(b) => Obj::List(Box::new(stored(b))),
         Obj::Set(b) => Obj::List(Box::new(stored(b))),
         Obj::NonEmpty(b) => Obj::List(Box::new(stored(b))),
@@ -723,18 +1270,40 @@ fn declared(S: &Schema, dir: &str, threads: u32) -> Result<Obj, Refused> {
     S.obj().ok_or_else(|| Refused::Said(format!("{}: {}", dir, noColumn)))
 }
 
+/// The words of the summand's column in the file `path`, a null as `i64::MIN`.
+fn nulled(c: Enc, path: &str, threads: u32) -> Result<Stored, Refused>
+    total_if { 2 < this-call.lock_limit }
+{
+    let bits = c.coc().nuls().unwrap_or(Vec::new());
+    let ws = Stored::For(Arc::new(c)).whole(threads);
+    let mut out = Vec::with_capacity(ws.len());
+    for i in 0..ws.len() {
+        if is_nul(&bits, i) {
+            out.push(i64::MIN);
+        } else if ws[i] == i64::MIN {
+            return Err(Refused::Said(format!("{}: row {} is no null and holds the word of one, -2^63", path, i)));
+        } else {
+            out.push(ws[i]);
+        }
+    }
+    Ok(Stored::Dense(Arc::new(out)))
+}
+
 /// The columns of `S`, whose object is `a`.
 #[partial]
 #[unconfined]
 fn columns(S: &Schema, a: &Obj, dir: &str, threads: u32) -> Result<Col, Refused>
     ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c × specs.Has a.now c }
 {
-    let files = files(S, dir)?;
+    let files = files(S, dir);
     let mut leaves = Vec::with_capacity(files.len());
     for f in &files {
         let path = f.path();
         leaves.push(match f.holds {
-            Some(t) => Leaf::Column(Stored::For(Arc::new(read_enc(threads, t as u8, false, path.as_str())?))),
+            Some(t) => {
+                let c = read_enc(threads, t as u8, f.nul, path.as_str())?;
+                Leaf::Column(if f.nul { nulled(c, path.as_str(), threads)? } else { Stored::For(Arc::new(c)) })
+            }
             None => match own::head_at(path.as_str()) {
                 Ok((None, n)) => Leaf::One(n as usize),
                 Ok((Some(t), _)) => {

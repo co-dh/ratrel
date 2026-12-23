@@ -77,16 +77,16 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 
 The files are the same, byte for byte.
 
-| what                                  | rel                                              | ours                                                                             |
-|---------------------------------------|--------------------------------------------------|----------------------------------------------------------------------------------|
-| a sum in a column                     | `.tag .l .r`, a band sum as one nullable column  | refused by `write` and `readSide`, which name the column; `readSchema` prints it |
-| Bag and fix in a column               | stored                                           | no such object                                                                   |
-| two columns with one file             | the later one overwrites: `a : A×B` beside `a.1` | `write` refuses the schema                                                       |
-| a null in a file                      | refused where the column has none                | the same                                                                         |
-| `write` of rows that are no side      | the type rules it out                            | refused before the first file is written                                         |
-| `rank` of a dictionary                | `writeDict` works it out                         | the caller gives it to `write_dict`, `write_lib` and `writeOwn`                  |
-| `read`, `readKeyed`                   | the schema gives the table's type                | the program gives it: `read::<A>` refuses a schema of another object             |
-| `intern`, `unenum`, `symAsc`, `ofRun` | there                                            | not ported                                                                       |
+| what                                  | rel                                                                      | ours                                                                 |
+|---------------------------------------|--------------------------------------------------------------------------|----------------------------------------------------------------------|
+| Bag and fix in a column               | stored                                                                   | no such object                                                       |
+| a set column at its declared schema   | refused, inside a sum too: `stored` keeps the set, the files give a list | read                                                                 |
+| two columns with one file             | the later one overwrites: `a : A×B` beside `a.1`                         | `write` refuses the schema                                           |
+| a null in a file                      | refused where the column has none                                        | the same                                                             |
+| `write` of rows that are no side      | the type rules it out                                                    | refused before the first file is written                             |
+| `rank` of a dictionary                | `writeDict` works it out                                                 | the caller gives it to `write_dict`, `write_lib` and `writeOwn`      |
+| `read`, `readKeyed`                   | the schema gives the table's type                                        | the program gives it: `read::<A>` refuses a schema of another object |
+| `intern`, `unenum`, `symAsc`, `ofRun` | there                                                                    | not ported                                                           |
 
 ## Our counterpart states less: the general law is absent, its use is proved directly
 
