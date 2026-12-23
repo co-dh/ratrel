@@ -316,6 +316,15 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
   instead of 0.25 MB): make it the parameter of a `NAME/frame` program. A goal left unproved in `X_term` at 29000 nodes
   passed at 5600.
 - `Simd` compiles to AVX2 and its shuffles of 64-bit lanes are slow: AVX-512 is only in proved `asm fn`s.
+- An `asm fn` can't be generic: share one term, prove it over numbers (`src : ℕ → ℕ`), and give each element type an
+  `asm fn` with a few lines of proof. Its reference body must not go through the trait method that calls it. A new
+  method of `Elt` adds a case to every `...-allows` and `...-total_if` list.
+- In a proof about asm, `run` stops at a jump: after a branch to a label write `run (...)` again. `omega` can't read a
+  flag: use `(ltb-eq-true_iff _ _).0 h`.
+- Put the test of an asm loop at its end. A loop over 64 bytes takes one more cache line in some builds, by where the
+  function lands: 0.8 cycles a turn.
+- A column that is a line, row `i` = `from + i` or `from - i`, is stored as its start and direction. `sd` at 10^7 rows
+  went from 255 to 132 ms and `tk` from 53 to 17 ms, because no pass writes or fetches the row numbers.
 - With scattered writes, keep each `&mut [T]` whole in a `Vec` and count in a `Vec<usize>` beside it
   (`to[v][c[v]] = x`), because cutting a slice for every row stores four words more.
 - `vec![0; n]` gives new 4 KiB pages: good for threads that fill it once, bad for one thread or many random passes (page
@@ -323,6 +332,12 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 - A `Vec` or `Box` that gets no memory stops the program with SIGTRAP (rc 133) and no message, so a step that multiplies
   rows asks first with `std::slot::Slots::try_with_capacity`, which touches no page. It sees `ulimit -v`, not the
   kernel's overcommit.
+- `match room(..) { Ok(_) => ..` keeps the probed vector until the arm ends, so the step needs twice the memory: name it
+  and drop it first. A test of a refusal asks for more than 2^47 bytes, because a machine without `ulimit` grants 2^35.
+- A failure returns its reason, also from a shortcut: "does not apply" is `None`, "found no room" is an error, so a
+  shortcut answers `Result<Option<_>, _>`. A fallback that hides the reason made programs run on lists unseen.
+- A new form of a column makes every `match` on the old one decline: search all readers of the old constructor before
+  the merge, and give each a demo row that asserts an answer.
 - SIGTRAP on a long list is also a function on lists that calls itself for each member: walk a list or a set by `Rest`,
   or take its `members`. A match on `Value::Cons` alone compiles and misses every `Value::Set`.
 
@@ -339,6 +354,11 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
   between two runs, so only the sign over several interleaved runs says something.
 - Find who allocates a column with `gdb -batch -ex 'rbreak ^std::slice::impl-ToVec' -ex run -ex 'bt 6'` where `perf -g`
   shows only `0x1`. `perf record -g` may need `-m 32`.
+
+- Before you call 3% a regression, compare the code of the hot function and its address mod 64 in both builds
+  (`objdump -d`): `sd` was 3% slower where `unpack_add` began at 32 instead of 0, with equal instructions.
+- `bench/engines/src/main.rt` is also built against the old engine, with `bench/engines/old/form.rt`, and `//...` does
+  not build that: change both, and run `bench/engines/table.sh build`.
 
 ## Working beside other lanes
 - Develop in a private copy and publish once it builds. Before you publish a shared file, compare it with the version

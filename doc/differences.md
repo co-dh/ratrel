@@ -159,4 +159,11 @@ sides have other shapes, a column of lists, a column of several shapes. The oper
 | distinct      | no rows                                                            |
 | a literal     | a list that does not end in nil                                    |
 
-A shortcut's own failure is not an answer: the general way runs next and meets every reason that counts.
+A shortcut that does not apply is no answer: the general way runs next. One that finds no room returns `Memory`.
+
+Where no room still ends the program, because the standard library has no form that refuses:
+
+- the stack of a new thread;
+- zeros of more than 4 MiB, if another thread takes the room between the check and the allocation;
+- one node of a list (`Arc::new`), so a long list of the evaluator;
+- `Tab::listed`, a column read back as a list: rel's `Table::listed` returns the list itself and no reason.
