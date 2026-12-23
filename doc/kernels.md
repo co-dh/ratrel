@@ -83,6 +83,22 @@ hash, where rel calls `seen` (`Tab.runsOf`). They give each group's start, not a
 all their readers ask. In `gr`, `ag`, `bysym` and `last` both
 run over the same column.
 
+### scatter.rs blocks: a sum by a key that doesn't ascend
+
+No query of the 29 runs it, and rel's `sumBy` sorts off runs (`byText`), so the rows `agz` and `agp` of
+`bench/engines` were added: `ag` at 1e7 rows by size (2770 keys below 5429) and by price (27305 keys below 9663601).
+Millions of cycles / thousands of cache misses of one run, plain columns:
+
+| what                                  | agz, 1     | agz, 8     | agp, 1     | agp, 8     |
+|---------------------------------------|------------|------------|------------|------------|
+| relcol, the whole query               | 2786/23754 | 3510/30438 | 3769/30408 | 4355/37505 |
+| relk scatter, the sums                | 268/1361   | 514/2365   | 381/1688   | 510/2112   |
+| relk scatter, the sums and first rows | 606/3990   | 1104/4718  | 727/3478   | 1003/3756  |
+
+The scatter's rows were timed outside the engine, in an unproved `-O3` build; what would still follow them is dropping the
+empty cells and ordering the groups by their first rows. relcol's coc counts are 2483/15447, 2670/21562, 3362/26852 and
+3432/38197. It is not connected: relcol has no sum by a key, only the operators that the term of `aggregate` expands to.
+
 ## Items
 
 | file           | crate item                          | status     | ours, proof or reason                  |
