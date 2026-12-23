@@ -53,13 +53,35 @@ has no row.
 | rt.rs          | 0      | 0        | 3          | 0       | 3   |
 | scan.rs        | 51     | 0        | 1          | 0       | 52  |
 | scatter.rs     | 4      | 2        | 0          | 0       | 6   |
-| seen.rs        | 1      | 1        | 0          | 1       | 3   |
+| seen.rs        | 2      | 1        | 0          | 0       | 3   |
 | simd.rs        | 5      | 4        | 0          | 16      | 25  |
 | sort.rs        | 25     | 0        | 0          | 0       | 25  |
 | structural.rs  | 6      | 0        | 0          | 0       | 6   |
 | unpack.rs      | 2      | 0        | 0          | 0       | 2   |
 | why.rs         | 0      | 2        | 0          | 0       | 2   |
-| total          | 265    | 120      | 300        | 34      | 719 |
+| total          | 266    | 120      | 300        | 33      | 719 |
+
+## Kernels without a caller in relcol
+
+By the `use` lines of relcol and of the modules of relk that those reach, so by module: a module in use may hold a
+function that nobody calls.
+
+| crate kernel                  | operator that would call it        | what relcol runs there today   |
+|-------------------------------|------------------------------------|--------------------------------|
+| asc.rs order                  | sort or canon by several columns   | words.rt, grade.rt             |
+| seen.rs blocks                | groups of several sorted columns   | words.rt, sets.rt              |
+| scan.rs kscan                 | sum per list, running sums         | folds.rt, prefix.rt: own loops |
+| scatter.rs blocks             | fold by group numbers in any order | a grade, then groups           |
+| gather.rs enc, of_pos         | a column read at computed places   | col.rt: its own take           |
+| structural.rs enc, flat, runs | a column read at computed places   | col.rt: its own take           |
+| join.rs join1                 | match on keys, one side distinct   | matching.rt, look.rt           |
+| reduce.rs bit_rows            | composition, division of bits      | no such operator               |
+| ew.rs floor64, round_even     | floor, round of f64 (verbs.rt)     | not written for columns        |
+
+An ascending key column is not in the list: `look::groups` and `look::climbing` group it in one pass without a sort or a
+hash, where rel calls `seen` (`Tab.runsOf`). They give each group's start, not a group number for every row, which is
+all their readers ask. In `gr`, `ag`, `bysym` and `last` both
+run over the same column.
 
 ## Items
 
@@ -722,7 +744,7 @@ has no row.
 | scatter.rs     | Side::off                           | ported     | scatter.rt:off, proved                 |
 | scatter.rs     | Side::val                           | ported     | scatter.rt:val, proved                 |
 | seen.rs        | unsorted                            | replaced   | seen.rt:SeenErr                        |
-| seen.rs        | blocks                              | missing    | being ported on its own lane           |
+| seen.rs        | blocks                              | ported     | seen.rt:blocks, proved                 |
 | seen.rs        | Groups::bit                         | ported     | seen.rt:bit, proved                    |
 | simd.rs        | prefetch                            | missing    | a hint, speed only; core has none      |
 | simd.rs        | prefix_add                          | ported     | simd.rt:prefix_add, proved             |
