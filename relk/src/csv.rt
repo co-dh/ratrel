@@ -1298,3 +1298,200 @@ fn word<L: Load>(c: &mut Cache, part: usize, p: usize, m: usize, lg: u32, load: 
     }
     c.ws[p - st]
 }
+
+/// The columns' parts, as every row is read through them: as many as `cnt`, which has each part's length.
+fn row_words<L: Load>(c: &Col, r: usize, f: usize, n: usize, held: &mut [Cache], lg: u32, load: &L) -> (u64, u64)
+    requires place { (r < n) × (f + out.partsOf c.now.shape ≤ length held.old) × (lg < 64) × (c.now.shape ≤ 3) }
+    requires rows { out.Rowed (L-Load.words load.now) n c.now.shape f }
+    requires kept { cols.Kept (L-Load.words load.now) held.old }
+    ensures words {
+        result ≡ (csv.get 0 r (L-Load.words load.now f), out.second (L-Load.words load.now) c.now.shape f r)
+    }
+    ensures kept { cols.Kept (L-Load.words load.now) held.new }
+    ensures same { length held.new ≡ length held.old }
+{
+    let a = word(&mut held[f], f, r, n, lg, load);
+    if c.shape == SH_ATOM { return (a, 0) }
+    (a, word(&mut held[f + 1], f + 1, r, n, lg, load))
+}
+
+/// A field's words, from its row's words and its column's payload, part `part` of `m` words.
+fn field_words<L: Load>(c: &Col, a: u64, b: u64, m: usize, part: usize, held: &mut [Cache], lg: u32, load: &L, ws: &mut Vec<u64>)
+    requires found { (out.lost c.now.shape a b m ≡ none) × (lg < 64) }
+    requires payload {
+        out.partsOf c.now.shape ≡ 3 → (part < length held.old) × (m ≡ length (L-Load.words load.now part))
+    }
+    requires kept { cols.Kept (L-Load.words load.now) held.old }
+    ensures words { ws.new ≡ out.fieldWords c.now.shape a b (L-Load.words load.now part) }
+    ensures kept { cols.Kept (L-Load.words load.now) held.new }
+    ensures same { length held.new ≡ length held.old }
+{
+    ws.clear();
+    if c.shape == SH_NULL {
+        if a == 0 { ws.push(word(&mut held[part], part, b as usize, m, lg, load)) }
+        return;
+    }
+    if c.shape == SH_TEXT {
+        let mut q = a as usize;
+        while q < b as usize {
+            ws.push(word(&mut held[part], part, q, m, lg, load));
+            q += 1;
+        }
+        return;
+    }
+    // a flag other than `0` is the null
+    if c.shape == SH_OPT && b != 0 { return }
+    ws.push(a)
+}
+
+/// Where a refusal stands.
+fn place(s: &mut Vec<u8>, r: usize, c: &Col)
+    ensures { s.new ≡ s.old ++ out.place r (cols.colOf c.now) }
+{
+    s.extend_from_slice(b"row ");
+    push_dec(s, r);
+    s.extend_from_slice(b", column '");
+    s.extend_from_slice(c.name);
+    s.extend_from_slice(b"': ")
+}
+
+/// A row part's length other than the rows' count.
+fn counted(c: &Col, m: usize, n: usize) -> Result<(), Vec<u8>>
+    ensures { result ≡ out.unless (out.counted (cols.colOf c.now) m n) (Ok tt) }
+{
+    if m == n { return Ok(()) }
+    let mut s = Vec::new();
+    s.extend_from_slice(b"column '");
+    s.extend_from_slice(c.name);
+    s.extend_from_slice(b"' holds ");
+    push_dec(&mut s, m);
+    s.extend_from_slice(b" words, not ");
+    push_dec(&mut s, n);
+    Err(s)
+}
+
+/// The first row part that has not `n` words.
+fn counts<L: Load>(schema: &[Col], cnt: &[usize], n: usize, load: &L) -> Result<(), Vec<u8>>
+    requires parts { cols.Parted (L-Load.words load.now) schema.now cnt.now }
+    ensures { result ≡ out.unless (out.miscounted (L-Load.words load.now) n 0 (cols.colsOf schema.now)) (Ok tt) }
+{
+    let mut f = 0;
+    for c in schema {
+        counted(c, cnt[f], n)?;
+        if c.shape != SH_ATOM { counted(c, cnt[f + 1], n)? }
+        f += nparts(c.shape);
+    }
+    Ok(())
+}
+
+/// Why row `r` names no place of a payload, for its first column that does not.
+fn lost_in<L: Load>(schema: &[Col], cnt: &[usize], r: usize, n: usize, held: &mut [Cache], lg: u32, load: &L)
+    -> Result<(), Vec<u8>>
+    requires parts { cols.Parted (L-Load.words load.now) schema.now cnt.now }
+    requires place { (r < n) × (length held.old ≡ length cnt.now) × (lg < 64) }
+    requires rows { out.miscounted (L-Load.words load.now) n 0 (cols.colsOf schema.now) ≡ none }
+    requires kept { cols.Kept (L-Load.words load.now) held.old }
+    ensures answer { result ≡ out.unless (out.lostIn (L-Load.words load.now) r 0 (cols.colsOf schema.now)) (Ok tt) }
+    ensures kept { cols.Kept (L-Load.words load.now) held.new }
+    ensures same { length held.new ≡ length held.old }
+{
+    let mut f = 0;
+    for c in schema {
+        let k = nparts(c.shape);
+        if k == 3 {
+            let (a, b) = row_words(c, r, f, n, held, lg, load);
+            if let Err(why) = at(c, a, b, cnt[f + 2]) {
+                let mut s = Vec::new();
+                place(&mut s, r, c);
+                s.extend_from_slice(why.as_slice());
+                return Err(s);
+            }
+        }
+        f += k;
+    }
+    Ok(())
+}
+
+/// Row `r` after what `o` has, or why a field of it has no text. `ws` and `s` are scratch.
+fn row_out<L: Load>(
+    sep: u8, schema: &[Col], cnt: &[usize], r: usize, n: usize, held: &mut [Cache], lg: u32, load: &L, ws: &mut Vec<u64>,
+    s: &mut Vec<u8>, o: &mut Vec<u8>,
+) -> Result<(), Vec<u8>>
+    requires parts { cols.Parted (L-Load.words load.now) schema.now cnt.now }
+    requires place { (r < n) × (length held.old ≡ length cnt.now) × (lg < 64) }
+    requires rows { out.miscounted (L-Load.words load.now) n 0 (cols.colsOf schema.now) ≡ none }
+    requires found { out.lostIn (L-Load.words load.now) r 0 (cols.colsOf schema.now) ≡ none }
+    requires kept { cols.Kept (L-Load.words load.now) held.old }
+    ensures row {
+        out.rowOut sep (L-Load.words load.now) r 0 true (cols.colsOf schema.now) o.old ≡ out.andThen result (λ _. Ok o.new)
+    }
+    ensures kept { cols.Kept (L-Load.words load.now) held.new }
+    ensures same { length held.new ≡ length held.old }
+{
+    let mut f = 0;
+    let mut start = true;
+    for c in schema {
+        let k = nparts(c.shape);
+        let (a, b) = row_words(c, r, f, n, held, lg, load);
+        let m = if k == 3 { cnt[f + 2] } else { 0 };
+        field_words(c, a, b, m, f + 2, held, lg, load, ws);
+        if !field_text(c, ws.as_slice(), s) {
+            let mut e = Vec::new();
+            place(&mut e, r, c);
+            words_shown(&mut e, ws.as_slice());
+            e.extend_from_slice(b" has no text as ");
+            form_of(&mut e, c);
+            return Err(e);
+        }
+        if !start { o.push(sep) }
+        field_out(s.as_slice(), sep, o);
+        f += k;
+        start = false;
+    }
+    o.push(b'\n');
+    Ok(())
+}
+
+fn names_out(sep: u8, schema: &[Col], o: &mut Vec<u8>)
+    ensures { o.new ≡ out.namesOut sep true (cols.colsOf schema.now) o.old }
+{
+    let mut start = true;
+    for c in schema {
+        if !start { o.push(sep) }
+        field_out(c.name, sep, o);
+        start = false;
+    }
+    o.push(b'\n')
+}
+
+/// The file of a table of `n` rows, or the first reason why it has none, in the crate's order: each row part's length, every
+/// row's positions, then the rows, each field formatted. `cnt` has the parts' lengths and `load` their words, read
+/// `1 << lg` at a time.
+pub fn csv_text<L: Load>(sep: u8, schema: &[Col], cnt: &[usize], n: usize, lg: u32, load: &L) -> Result<Vec<u8>, Vec<u8>>
+    requires parts { cols.Parted (L-Load.words load.now) schema.now cnt.now }
+    requires block { lg < 64 }
+    ensures text { result ≡ out.csvText sep (cols.colsOf schema.now) n (L-Load.words load.now) }
+{
+    counts(schema, cnt, n, load)?;
+    let mut held = Vec::new();
+    let mut k = 0;
+    while k < cnt.len() {
+        held.push(Cache { at: 0, ws: Vec::new() });
+        k += 1;
+    }
+    let mut r = 0;
+    while r < n {
+        lost_in(schema, cnt, r, n, held.as_mut_slice(), lg, load)?;
+        r += 1;
+    }
+    let mut o = Vec::new();
+    names_out(sep, schema, &mut o);
+    let mut ws = Vec::new();
+    let mut s = Vec::new();
+    r = 0;
+    while r < n {
+        row_out(sep, schema, cnt, r, n, held.as_mut_slice(), lg, load, &mut ws, &mut s, &mut o)?;
+        r += 1;
+    }
+    Ok(o)
+}
