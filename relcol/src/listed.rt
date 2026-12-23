@@ -1,0 +1,154 @@
+//! One number for each list, in the order of the lists, from numbers for their members.
+use crate::calc::made;
+use crate::grade::{bounds, order};
+use crate::keys::both;
+use crate::nums::{Nums, Stored};
+use crate::power::widest;
+use crate::runs::Runs;
+use relk::enc::Producer;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use pos, ℤ, ◌-ℤ◌, ◌<ℤ◌ };
+ghost { from native.List use get_or, length };
+ghost { from std.List use List };
+ghost { from Rattle.relk.specs.Sort use Grade };
+
+/// The member at `p` of each of the first `n` lists that `at` names.
+#[derive(Clone, Copy)]
+struct Heads<'a> {
+    ends: &'a [usize],
+    at: &'a [usize],
+    ks: &'a [i64],
+    p: usize,
+    n: usize,
+    ghost listed: { n ≤ length at.now },
+    ghost inside: {
+        (j : ℕ) → j < n → (get_or at.now j 0 < length ends.now) × (get_or ends.now (get_or at.now j 0) 0 + p < length ks.now)
+    },
+}
+
+impl Producer<i64> for Heads<'_> {
+    ghost rows = { λ s. specs.heads s.ends.now s.at.now s.ks.now s.p s.n };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut i = 0;
+        while i < nb {
+            buf[i] = self.ks[self.ends[self.at[lo + i]] + self.p];
+            i += 1;
+        }
+        Some(&buf[..nb])
+    }
+}
+
+/// The numbers `t`, then `nil` up to `n` of them.
+#[derive(Clone, Copy)]
+struct Tails<'a> {
+    t: &'a [i64],
+    nil: i64,
+    n: usize,
+}
+
+impl Producer<i64> for Tails<'_> {
+    ghost rows = { λ s. specs.tails s.t.now s.nil s.n };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut i = 0;
+        while i < nb {
+            buf[i] = if lo + i < self.t.len() { self.t[lo + i] } else { self.nil };
+            i += 1;
+        }
+        Some(&buf[..nb])
+    }
+}
+
+/// `t` with a number below all of its own for each list that has ended. None where an `i64` has no such number.
+fn ended(t: &Stored, n: usize, threads: u32) -> Option<Stored>
+    ensures {
+        (c : List ℤ) → result ≡ Some c
+          → (nil : ℤ) × ((i : ℕ) → i < length t.now → nil <ℤ specs.num t.now i) × (c ≡ specs.tails t.now nil n)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let nil = bounds(t).0.checked_sub(1)?;
+    t.fits();
+    made(&Tails { t: &t.whole(threads), nil, n }, n, false, threads)
+}
+
+/// The length of each run below zero, so that the longest comes first in ascending order.
+fn backs(ends: &[usize]) -> Option<Vec<i64>>
+    requires { (m : ℕ) × specs.Cuts ends.now m }
+    ensures {
+        (ws : List ℤ) → result ≡ Some ws
+          → (length ws ≡ length ends.now - 1) × ((i : ℕ) → i < length ends.now - 1 → specs.num ws i ≡ pos 0 -ℤ pos (specs.width ends.now i))
+    }
+{
+    let mut out = Vec::with_capacity(ends.len());
+    let mut i = 0;
+    while i < ends.len() - 1 {
+        let w = ends[i + 1] - ends[i];
+        if w > i64::MAX as usize {
+            return None;
+        }
+        out.push(0 - w as i64);
+        i += 1;
+    }
+    Some(out)
+}
+
+/// How many of the lists have a member at `p`, where the first `from` do and `at` has the longest first.
+fn reaching(ends: &[usize], at: &[usize], p: usize, from: usize) -> usize
+    requires { specs.Longest ends.now at.now × (from ≤ length at.now) × ((j : ℕ) → j < from → p < specs.width ends.now (get_or at.now j 0)) }
+    ensures { (from ≤ result) × specs.Reach ends.now at.now p result }
+{
+    let mut n = from;
+    while n < at.len() && ends[at[n] + 1] - ends[at[n]] > p {
+        n += 1;
+    }
+    n
+}
+
+/// Each number at the place that `at` has for it.
+fn placed(at: &[usize], t: &[i64]) -> Vec<i64>
+    requires {
+        (length t.now ≡ length at.now) × ((j : ℕ) → j < length at.now → get_or at.now j 0 < length at.now)
+          × ((i j : ℕ) → i < j → j < length at.now → get_or at.now i 0 ≢ get_or at.now j 0)
+    }
+    ensures { (length result ≡ length at.now) × ((j : ℕ) → j < length at.now → specs.num result (get_or at.now j 0) ≡ specs.num t.now j) }
+{
+    let mut out = vec![0; at.len()];
+    let mut j = 0;
+    while j < at.len() {
+        out[at[j]] = t[j];
+        j += 1;
+    }
+    out
+}
+
+/// A list's number is made from its end: the rest of it from `p` on goes by its member at `p`, then by the rest from `p + 1` on.
+/// With the longest lists first, the ones that have a member at `p` are always the first ones, so all rounds read each member once.
+pub fn by_members(ends: &Runs, ks: &Nums, threads: u32) -> Option<Nums>
+    requires { specs.Cuts ends.now (length ks.now) }
+    ensures {
+        (out : List ℤ) → result ≡ Some out
+          → (c : specs.Col) → specs.Keyed c (length ks.now) ks.now → specs.Keyed (specs.list ends.now c) (length ends.now - 1) out
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let e = ends.whole();
+    ks.fits();
+    // The members at one place of all lists stand far apart, so they are read at random.
+    let ks = ks.whole(threads);
+    let at = order(&Stored::Dense(Arc::new(backs(&e)?)), threads).ok()?.whole();
+    let mut t = Stored::Dense(Arc::new(Vec::new()));
+    let mut p = widest(&e);
+    let mut n = 0;
+    while p > 0 {
+        p -= 1;
+        let tail = ended(&t, reaching(&e, &at, p, n), threads)?;
+        n = tail.len();
+        let head = made(&Heads { ends: &e, at: &at, ks: &ks, p, n }, n, false, threads)?;
+        t = both(&head, &tail, threads)?;
+    }
+    let all = ended(&t, at.len(), threads)?;
+    Some(Nums::of(placed(&at, &all.whole(threads))))
+}
