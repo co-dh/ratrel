@@ -1,0 +1,924 @@
+//! The reader of rel's CSV (`crate/src/csv.rs`, `Rel/Kernel/Db/Csv.lean`): one pass over the records (`lex`), then each
+//! column's words a block at a time (`fill`), then the first refusal in the model's order (`refusal`). A refusal is
+//! the model's text as bytes. The grammar is stated once, in `specs/Csv.antt`.
+
+use core::str::print_float::{f32_digits, f64_digits};
+
+ghost { from native.Bool use eqb };
+ghost { from native.List use length, get_elem? };
+ghost { from std.List use List, map };
+ghost { from std.Option use none, some };
+ghost { from Rattle.core.specs.Numbers.FloatDigits use digits_of };
+ghost { from Rattle.core.specs.Text.Str use IsAscii };
+ghost { from RattleIntegers.Integer use pos, ◌-ℤ◌ };
+ghost { use Rattle.relk.specs.Csv as csv };
+
+/// `CsvShape`'s constructors: one atom; `V+1` (tag, idx, values, nulls); `[C]` (lo, hi, bytes); `1+V` in band.
+pub const SH_ATOM: u8 = 0;
+pub const SH_NULL: u8 = 1;
+pub const SH_TEXT: u8 = 2;
+pub const SH_OPT: u8 = 3;
+
+/// `QAtomicType`'s constructor indices.
+pub const QT_U1: u8 = 0;
+pub const QT_U8: u8 = 1;
+pub const QT_I16: u8 = 2;
+pub const QT_I32: u8 = 3;
+pub const QT_I64: u8 = 4;
+pub const QT_F32: u8 = 5;
+pub const QT_F64: u8 = 6;
+pub const QT_CHAR: u8 = 7;
+pub const QT_I8: u8 = 8;
+pub const QT_SYM: u8 = 9;
+pub const QT_DATE: u8 = 10;
+pub const QT_DATETIME: u8 = 11;
+pub const QT_GENERAL: u8 = 12;
+pub const QT_NAT: u8 = 13;
+
+/// A column as the schema declares it: header name, shape, atom, and the names of a named-element object.
+pub struct Col<'a> { pub name: &'a [u8], pub shape: u8, pub t: u8, pub names: Vec<&'a [u8]> }
+
+/// The parts a column is stored as, how many hold a word per row, and how many encodings carry them.
+pub fn nparts(shape: u8) -> usize { if shape == SH_NULL || shape == SH_TEXT { 3 } else if shape == SH_OPT { 2 } else { 1 } }
+pub fn row_parts(shape: u8) -> usize { if shape == SH_ATOM { 1 } else { 2 } }
+pub fn encs(shape: u8) -> usize { if shape == SH_OPT { 1 } else { nparts(shape) } }
+
+/// A field: its bytes `lo .. hi` as written (inside the quotes of a quoted one), the byte after its delimiter, and
+/// whether its record ends there.
+#[derive(Clone, Copy)]
+#[derive(Drop)]
+pub struct Field { pub lo: usize, pub hi: usize, pub quoted: bool, pub next: usize, pub end: bool }
+
+/// Decimal digits of `n` appended.
+fn push_dec(s: &mut Vec<u8>, n: usize)
+    ensures { s.new ≡ s.old ++ csv.dec n }
+{
+    if n >= 10 { push_dec(s, n / 10) }
+    s.push(b'0' + (n % 10) as u8);
+}
+
+/// The physical line byte `p` is on, from 1.
+fn line(b: &[u8], p: usize) -> usize
+    ensures { result ≡ csv.lineAt b.now p }
+{
+    let (mut k, mut i) = (1, 0);
+    while i < p && i < b.len() {
+        if b[i] == b'\n' { k += 1 }
+        i += 1;
+    }
+    k
+}
+
+fn hexd(d: u8) -> u8
+    requires { d < 16 }
+    ensures { result ≡ csv.hexd d }
+{
+    if d < 10 { b'0' + d } else { b'a' - 10 + d }
+}
+
+/// A field as an error shows it: printable ASCII as itself, every other byte `\xNN`, cut at 40 bytes.
+pub fn shown(s: &mut Vec<u8>, f: &[u8])
+    ensures { s.new ≡ s.old ++ csv.shown f.now }
+{
+    s.push(b'\'');
+    let mut i = 0;
+    while i < f.len() && i < 40 {
+        let c = f[i];
+        if 32 <= c && c < 127 {
+            s.push(c)
+        } else {
+            s.push(b'\\');
+            s.push(b'x');
+            s.push(hexd(c / 16));
+            s.push(hexd(c % 16));
+        }
+        i += 1;
+    }
+    s.push(b'\'');
+    if f.len() > 40 {
+        s.extend_from_slice(b" (the first 40 of ");
+        push_dec(s, f.len());
+        s.extend_from_slice(b" bytes)");
+    }
+}
+
+fn at_line(b: &[u8], p: usize) -> Vec<u8>
+    ensures { result ≡ csv.atLine b.now p }
+{
+    let mut s = Vec::new();
+    s.extend_from_slice(b"line ");
+    push_dec(&mut s, line(b, p));
+    s.extend_from_slice(b": ");
+    s
+}
+
+fn unclosed(b: &[u8], o: usize) -> Vec<u8>
+    ensures { result ≡ csv.unclosed b.now o }
+{
+    let mut s = Vec::new();
+    s.extend_from_slice(b"a quoted field opened at line ");
+    push_dec(&mut s, line(b, o));
+    s.extend_from_slice(b" is not closed");
+    s
+}
+
+fn lone_cr(b: &[u8], p: usize) -> Vec<u8>
+    ensures { result ≡ csv.loneCr b.now p }
+{
+    let mut s = at_line(b, p);
+    s.extend_from_slice(b"after a closing '\"' comes '\\x0d' with no '\\x0a' after it");
+    s
+}
+
+fn after_quote(b: &[u8], p: usize, c: u8, sep: u8) -> Vec<u8>
+    ensures { result ≡ csv.afterQuote b.now p c sep }
+{
+    let mut s = at_line(b, p);
+    s.extend_from_slice(b"after a closing '\"' comes ");
+    shown(&mut s, &[c]);
+    s.extend_from_slice(b", not ");
+    shown(&mut s, &[sep]);
+    s.extend_from_slice(b" or a record end");
+    s
+}
+
+fn bare_quote(b: &[u8], p: usize) -> Vec<u8>
+    ensures { result ≡ csv.bareQuote b.now p }
+{
+    let mut s = at_line(b, p);
+    s.extend_from_slice(b"a '\"' inside an unquoted field");
+    s
+}
+
+/// The field starting at byte `p`: quoted when it starts with `"`, where `""` is `"`.
+fn field(b: &[u8], p: usize, sep: u8) -> Result<Field, Vec<u8>>
+    requires { (p ≤ length b.now) × (sep ≢ 34) }
+    ensures bounds {
+        (x : _) → result ≡ Ok x
+            → (p ≤ x.lo) × (x.lo ≤ x.hi) × (x.hi ≤ length b.now) × (x.next ≤ length b.now) × (p ≤ x.next)
+                × (x.end ≡ false → p < x.next) × (p < length b.now → p < x.next)
+                × (x.quoted ≡ true → csv.paired (csv.slice b.now x.lo x.hi) ≡ true)
+    }
+    ensures lexed {
+        (x : _) → result ≡ Ok x → (row : _) (st : ℕ) (acc : _) → (p < length b.now) ⊎ (csv.isNil row ≡ false)
+            → csv.lex b.now sep (drop p b.now) csv.plain p [] row st acc
+                ≡ csv.onward b.now sep (csv.fieldBytes b.now x.quoted x.lo x.hi) x.next x.end row st acc
+    }
+    ensures refused {
+        (e : _) → result ≡ Err e → (row : _) (st : ℕ) (acc : _) → csv.lex b.now sep (drop p b.now) csv.plain p [] row st acc ≡ Err e
+    }
+{
+    let n = b.len();
+    if p < n && b[p] == b'"' {
+        let mut q = p + 1;
+        loop {
+            if q >= n { return Err(unclosed(b, p)) }
+            if b[q] == b'"' {
+                if q + 1 < n && b[q + 1] == b'"' { q += 2 } else { break }
+            } else {
+                q += 1
+            }
+        }
+        let (lo, c) = (p + 1, q + 1);
+        if c >= n { return Ok(Field { lo, hi: q, quoted: true, next: c, end: true }) }
+        let x = b[c];
+        if x == sep {
+            Ok(Field { lo, hi: q, quoted: true, next: c + 1, end: false })
+        } else if x == b'\n' {
+            Ok(Field { lo, hi: q, quoted: true, next: c + 1, end: true })
+        } else if x == b'\r' {
+            if c + 1 < n && b[c + 1] == b'\n' {
+                Ok(Field { lo, hi: q, quoted: true, next: c + 2, end: true })
+            } else {
+                Err(lone_cr(b, c + 1))
+            }
+        } else {
+            Err(after_quote(b, c, x, sep))
+        }
+    } else {
+        let mut q = p;
+        loop {
+            if q >= n { return Ok(Field { lo: p, hi: q, quoted: false, next: q, end: true }) }
+            let x = b[q];
+            if x == sep { return Ok(Field { lo: p, hi: q, quoted: false, next: q + 1, end: false }) }
+            if x == b'\n' {
+                let hi = if q > p && b[q - 1] == b'\r' { q - 1 } else { q };
+                return Ok(Field { lo: p, hi, quoted: false, next: q + 1, end: true });
+            }
+            if x == b'"' { return Err(bare_quote(b, q)) }
+            q += 1;
+        }
+    }
+}
+
+/// A field's bytes as the file means them: a quoted one's `""` read as `"`; `tmp` holds them when they differ.
+fn content<'b>(b: &'b [u8], x: &Field, tmp: &'b mut Vec<u8>) -> &'b [u8]
+    requires { (x.now.lo ≤ x.now.hi) × (x.now.hi ≤ length b.now) × (x.now.quoted ≡ true → csv.paired (csv.slice b.now x.now.lo x.now.hi) ≡ true) }
+    ensures { result.now ≡ csv.fieldBytes b.now x.now.quoted x.now.lo x.now.hi }
+{
+    let s = &b[x.lo..x.hi];
+    if !x.quoted || !holds(s, b'"') { return s }
+    tmp.clear();
+    let mut i = 0;
+    while i < s.len() {
+        tmp.push(s[i]);
+        i += if s[i] == b'"' { 2 } else { 1 };
+    }
+    tmp.as_slice()
+}
+
+fn holds(s: &[u8], c: u8) -> bool
+    ensures { result ≡ false → csv.count c s.now ≡ 0 }
+{
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == c { return true }
+        i += 1;
+    }
+    false
+}
+
+/// A field's byte count as the file means it: a quoted one's `""` counted once.
+fn clen(b: &[u8], x: &Field) -> usize
+    requires { (x.now.lo ≤ x.now.hi) × (x.now.hi ≤ length b.now) × (x.now.quoted ≡ true → csv.paired (csv.slice b.now x.now.lo x.now.hi) ≡ true) }
+    ensures { result ≡ length (csv.fieldBytes b.now x.now.quoted x.now.lo x.now.hi) }
+{
+    let s = &b[x.lo..x.hi];
+    if !x.quoted { return s.len() }
+    let (mut q, mut i) = (0, 0);
+    while i < s.len() {
+        if s[i] == b'"' { q += 1 }
+        i += 1;
+    }
+    s.len() - q / 2
+}
+
+/// The record starting at byte `p`: its fields into `out`, then the byte after it.
+fn record(b: &[u8], p: usize, sep: u8, out: &mut Vec<Field>) -> Result<usize, Vec<u8>>
+    requires { (p < length b.now) × (sep ≢ 34) }
+    ensures lexed {
+        (n : _) → result ≡ Ok n → (st : ℕ) (acc : _) → csv.lex b.now sep (drop p b.now) csv.plain p [] [] st acc
+            ≡ csv.lex b.now sep (drop n b.now) csv.plain n [] [] n
+                (acc ++ ((st, map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) out.new) ∷ []))
+    }
+    ensures bounds { (n : _) → result ≡ Ok n → (p < n) × (n ≤ length b.now) }
+    ensures fields {
+        (n : _) → result ≡ Ok n → (i : ℕ) (x : _) → get_elem? out.new i ≡ some x
+            → (x.lo ≤ x.hi) × (x.hi ≤ length b.now)
+                × (x.quoted ≡ true → csv.paired (csv.slice b.now x.lo x.hi) ≡ true)
+    }
+    ensures refused {
+        (e : _) → result ≡ Err e → (st : ℕ) (acc : _)
+            → csv.lex b.now sep (drop p b.now) csv.plain p [] [] st acc ≡ Err e
+    }
+{
+    out.clear();
+    let mut p = p;
+    loop {
+        let x = field(b, p, sep)?;
+        out.push(x);
+        p = x.next;
+        if x.end { return Ok(p) }
+    }
+}
+
+/// What the one sequential pass keeps of the file.
+#[derive(Drop)]
+pub struct Lexed { pub n: usize, pub sep: u8, pub lg: u32, pub starts: Vec<usize>, pub head: Vec<Vec<u8>>, pub short: Option<(usize, usize, usize)>,
+    pub base: Vec<Vec<usize>>, pub tot: Vec<usize>, pub nul: Vec<Vec<u8>> }
+
+/// Bit `i` set.
+fn mark(m: &mut Vec<u8>, i: usize)
+    ensures { m.new ≡ csv.mark m.old i }
+{
+    if m.len() < i / 8 + 1 { m.resize(i / 8 + 1, 0) }
+    m[i / 8] |= 1u8 << (i % 8);
+}
+
+/// One field into its column's size and null flags.
+fn tally_one(b: &[u8], x: &Field, sh: u8, i: usize, tot: &mut usize, nul: &mut Vec<u8>)
+    requires {
+        (x.now.lo ≤ x.now.hi) × (x.now.hi ≤ length b.now)
+            × (x.now.quoted ≡ true → csv.paired (csv.slice b.now x.now.lo x.now.hi) ≡ true)
+            × (tot.old + (x.now.hi - x.now.lo) ≤ length b.now)
+    }
+    ensures sized { tot.new ≡ tot.old + csv.sizeOf sh (length (csv.fieldBytes b.now x.now.quoted x.now.lo x.now.hi)) }
+    ensures flagged {
+        nul.new ≡ cond (eqb sh 3 && eqb (length (csv.fieldBytes b.now x.now.quoted x.now.lo x.now.hi)) 0) (csv.mark nul.old i) nul.old
+    }
+{
+    if sh == SH_NULL {
+        if clen(b, x) > 0 { *tot += 1 }
+    } else if sh == SH_TEXT {
+        *tot += clen(b, x)
+    } else if sh == SH_OPT {
+        if clen(b, x) == 0 { mark(nul, i) }
+    }
+}
+
+/// Data row `i`'s fields into the columns' sizes and null flags.
+fn tally(b: &[u8], cols: &[Col], fs: &[Field], i: usize, p: usize, q: usize, tot: &mut Vec<usize>, nul: &mut Vec<Vec<u8>>)
+    requires {
+        ((k : ℕ) (x : _) → get_elem? fs.now k ≡ some x
+            → (p ≤ x.lo) × (x.lo ≤ x.hi) × (x.hi ≤ q) × (x.quoted ≡ true → csv.paired (csv.slice b.now x.lo x.hi) ≡ true))
+            × (p ≤ q) × (q ≤ length b.now) × (length tot.old ≡ length cols.now) × (length nul.old ≡ length cols.now)
+            × ((k : ℕ) (t : ℕ) → get_elem? tot.old k ≡ some t → t ≤ p)
+    }
+    ensures widths { (length tot.new ≡ length cols.now) × (length nul.new ≡ length cols.now) }
+    ensures sized {
+        (k : ℕ) (c : _) (t : ℕ) → get_elem? cols.now k ≡ some c → get_elem? tot.old k ≡ some t
+            → get_elem? tot.new k
+                ≡ some (t + csv.weight c.shape (map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) fs.now) k)
+    }
+    ensures flagged {
+        (k : ℕ) (c : _) (m : _) → get_elem? cols.now k ≡ some c → get_elem? nul.old k ≡ some m
+            → get_elem? nul.new k
+                ≡ some (cond (csv.nullAt c.shape (map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) fs.now) k) (csv.mark m i) m)
+    }
+{
+    let mut j = 0;
+    while j < fs.len() && j < cols.len() {
+        tally_one(b, &fs[j], cols[j].shape, i, &mut tot[j], &mut nul[j]);
+        j += 1;
+    }
+}
+
+/// The first record's fields as texts.
+fn head_of(b: &[u8], fs: &[Field], head: &mut Vec<Vec<u8>>)
+    requires {
+        (i : ℕ) (x : _) → get_elem? fs.now i ≡ some x
+            → (x.lo ≤ x.hi) × (x.hi ≤ length b.now) × (x.quoted ≡ true → csv.paired (csv.slice b.now x.lo x.hi) ≡ true)
+    }
+    ensures { head.new ≡ head.old ++ map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) fs.now }
+{
+    let mut j = 0;
+    while j < fs.len() {
+        let mut tmp = Vec::new();
+        let s = content(b, &fs[j], &mut tmp);
+        let mut t = Vec::new();
+        t.extend_from_slice(s);
+        head.push(t);
+        j += 1;
+    }
+}
+
+/// A block's first byte and each column's size so far.
+fn block_start(st: usize, starts: &mut Vec<usize>, base: &mut Vec<Vec<usize>>, tot: &[usize])
+    requires { length base.old ≡ length tot.now }
+    ensures starts { starts.new ≡ starts.old ++ (st ∷ []) }
+    ensures width { length base.new ≡ length base.old }
+    ensures pushed {
+        (k : ℕ) (col : _) (t : ℕ) → get_elem? base.old k ≡ some col → get_elem? tot.now k ≡ some t
+            → get_elem? base.new k ≡ some (col ++ (t ∷ []))
+    }
+{
+    starts.push(st);
+    let mut c = 0;
+    while c < tot.len() {
+        base[c].push(tot[c]);
+        c += 1;
+    }
+}
+
+fn hexv(c: u8) -> Option<u64>
+    ensures { result ≡ csv.hexv c }
+{
+    if b'0' <= c && c <= b'9' { Some((c - b'0') as u64) }
+    else if b'a' <= c && c <= b'f' { Some((c - b'a') as u64 + 10) }
+    else if b'A' <= c && c <= b'F' { Some((c - b'A') as u64 + 10) }
+    else { None }
+}
+
+/// `n` decimal digits as a number, held at `2^100` once past it (every caller refuses that far out).
+fn digits(d: &[u8]) -> Option<u128>
+    ensures { result ≡ csv.digits d.now }
+{
+    if d.is_empty() { return None }
+    let (mut a, mut i) = (0u128, 0);
+    while i < d.len() {
+        let c = d[i];
+        if !(b'0' <= c && c <= b'9') { return None }
+        let x = 10 * a + (c - b'0') as u128;
+        a = if x < 1u128 << 100 { x } else { 1u128 << 100 };
+        i += 1;
+    }
+    Some(a)
+}
+
+fn int(f: &[u8]) -> Option<(bool, u128)>
+    ensures { result ≡ csv.int f.now }
+{
+    if let &[b'-', ref d @ ..] = f {
+        match digits(d) { Some(v) => Some((true, v)), None => None }
+    } else {
+        match digits(f) { Some(v) => Some((false, v)), None => None }
+    }
+}
+
+fn mdays(y: u64, m: u64) -> u64
+    ensures { result ≡ csv.mdays y m }
+{
+    if m == 2 {
+        if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 29 } else { 28 }
+    } else if m == 4 || m == 6 || m == 9 || m == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+fn days_from(y: u64, m: u64, d: u64) -> i64
+    requires year { y ≤ 9999 }
+    requires month { m ≤ 12 }
+    requires day { d ≤ 31 }
+    ensures { result ≡ csv.daysFrom y m d }
+{
+    // The years begin in March, so that a leap day is the last.
+    let z = if m <= 2 { y as i64 - 1 } else { y as i64 };
+    let (era, yoe) = (z.div_euclid(400), z.rem_euclid(400) as u64);
+    let doy = (153 * (if m <= 2 { m + 9 } else { m - 3 }) + 2) / 5 + d;
+    era * 146097 + (yoe * 365 + yoe / 4 + doy) as i64 - (yoe / 100 + 719469) as i64
+}
+
+fn num(d: &[u8]) -> Option<u64>
+    requires { length d.now ≤ 9 }
+    ensures value { result ≡ csv.num d.now }
+    ensures small { csv.under result (csv.tens d.now 1) ≡ true }
+{
+    match digits(d) { Some(v) => Some(v as u64), None => None }
+}
+
+/// `yyyy.mm.dd` or `yyyy-mm-dd` (one separator, written twice), a valid day of years 0001-9999, as days since
+/// 1970-01-01 (`ymd`).
+fn ymd(f: &[u8]) -> Option<i64>
+    ensures { result ≡ csv.dayOf f.now }
+{
+    if let &[a, b, c, d, s, e, g, t, h, i] = f {
+        if (s == b'.' || s == b'-') && t == s {
+            let (y, m, dd) = (num(&[a, b, c, d]), num(&[e, g]), num(&[h, i]));
+            if let (Some(y), Some(m), Some(dd)) = (y, m, dd) {
+                if 1 <= y && 1 <= m && m <= 12 && 1 <= dd && dd <= mdays(y, m) { return Some(days_from(y, m, dd)) }
+            }
+        }
+    }
+    None
+}
+
+/// Nothing, or `.` and 1-9 digits: nanoseconds.
+fn frac(r: &[u8]) -> Option<u64>
+    ensures { result ≡ csv.frac r.now }
+{
+    if r.is_empty() { return Some(0) }
+    if r.len() > 10 || r.len() < 2 || r[0] != b'.' { return None }
+    let fr = &r[1..];
+    match num(fr) { Some(v) => Some(v * 10u64.pow((9 - fr.len()) as u32)), None => None }
+}
+
+/// A datetime (`stamp`) as its word, the nanoseconds since 1970-01-01 as an `i64`; none outside `i64`.
+fn stamp(f: &[u8]) -> Option<u64>
+    ensures { result ≡ csv.stamp f.now }
+{
+    if f.len() < 10 { return None }
+    let d = ymd(&f[..10])?;
+    if let &[t, h1, h2, c1, m1, m2, c2, s1, s2, ref r @ ..] = &f[10..] {
+        if !(t == b'D' && c1 == b':' && c2 == b':') { return None }
+        let (hh, mm, ss) = (num(&[h1, h2])?, num(&[m1, m2])?, num(&[s1, s2])?);
+        if hh >= 24 || mm >= 60 || ss >= 60 { return None }
+        let ns = frac(r)?;
+        let x = (((d as i128 * 24 + hh as i128) * 60 + mm as i128) * 60 + ss as i128) * 1_000_000_000 + ns as i128;
+        if 0 <= x && x < 1i128 << 63 { return Some(x as u64) }
+        if -(1i128 << 63) <= x && x < 0 { return Some((x + (1i128 << 64)) as u64) }
+    }
+    None
+}
+
+/// `n` appended in at least `k` digits.
+fn pad(s: &mut Vec<u8>, n: u64, k: u32)
+    ensures { s.new ≡ s.old ++ csv.pad k n }
+{
+    if k <= 1 {
+        push_dec(s, n as usize)
+    } else {
+        pad(s, n / 10, k - 1);
+        s.push(b'0' + (n % 10) as u8);
+    }
+}
+
+/// The day `z` days after 1970-01-01 as year, month, day (`civil_from_days`).
+fn civil(z: i32) -> (i64, u64, u64)
+    ensures year { result.0 ≡ (csv.civil z).year }
+    ensures month { result.1 ≡ (csv.civil z).month }
+    ensures day { result.2 ≡ (csv.civil z).day }
+{
+    let z = z as i64 + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (d, m) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    (yoe as i64 + era * 400 + if m <= 2 { 1 } else { 0 }, m, d)
+}
+
+fn date_text(s: &mut Vec<u8>, z: i32)
+    ensures { s.new ≡ s.old ++ csv.dayText z }
+{
+    let (y, m, d) = civil(z);
+    pad(s, if y < 0 { 0 } else { y as u64 }, 4);
+    s.push(b'.');
+    pad(s, m, 2);
+    s.push(b'.');
+    pad(s, d, 2);
+}
+
+/// The low `k` bytes of `w` as a two's complement integer, written.
+fn signed_text(s: &mut Vec<u8>, w: u64, k: u32)
+    requires { 1 ≤ k }
+    requires { k ≤ 8 }
+    ensures { s.new ≡ s.old ++ csv.intText (csv.signedOf k w) }
+{
+    let all = 1u128 << (8 * k);
+    let low = w as u128 % all;
+    if low < 1u128 << (8 * k - 1) {
+        push_dec(s, low as usize)
+    } else {
+        s.push(b'-');
+        push_dec(s, (all - low) as usize)
+    }
+}
+
+/// A datetime's word, nanoseconds since 1970-01-01 as an `i64`, written.
+fn stamp_text(s: &mut Vec<u8>, x: i64)
+    ensures { s.new ≡ s.old ++ csv.stampText x }
+{
+    const DAY: i64 = 86_400_000_000_000;
+    let r = x.rem_euclid(DAY) as u64;
+    date_text(s, x.div_euclid(DAY) as i32);
+    s.push(b'D');
+    pad(s, r / 3_600_000_000_000, 2);
+    s.push(b':');
+    pad(s, r / 60_000_000_000 % 60, 2);
+    s.push(b':');
+    pad(s, r / 1_000_000_000 % 60, 2);
+    s.push(b'.');
+    pad(s, r % 1_000_000_000, 9);
+}
+
+/// The bits of the infinity of an `f64` if it is wide, or else of an `f32`: every finite magnitude is below them.
+fn infinity(wide: bool) -> u64
+    ensures { result ≡ csv.infinity (csv.fractionBits wide) (csv.exponentBits wide) }
+{
+    if wide { 0x7ff0_0000_0000_0000 } else { 0x7f80_0000 }
+}
+
+/// How many digits `f` begins with.
+fn digits_len(f: &[u8]) -> usize
+    ensures { result ≡ csv.digitsLen f.now }
+{
+    let mut i = 0;
+    while i < f.len() && b'0' <= f[i] && f[i] <= b'9' { i += 1 }
+    i
+}
+
+fn zeros_only(f: &[u8]) -> bool
+    ensures { result ≡ csv.all csv.isZero f.now }
+{
+    let mut i = 0;
+    while i < f.len() {
+        if f[i] != b'0' { return false }
+        i += 1;
+    }
+    true
+}
+
+/// The exponent's text after the mantissa: nothing, or `e`/`E`, `+`?, an integer.
+fn power(f: &[u8]) -> Option<(bool, u128)>
+    ensures { result ≡ csv.heldPower f.now }
+{
+    if f.is_empty() { return Some((false, 0)) }
+    if f[0] != b'e' && f[0] != b'E' { return None }
+    int(if f.len() > 1 && f[1] == b'+' { &f[2..] } else { &f[1..] })
+}
+
+/// Where the fraction's digits after `w` whole ones begin and end; none for a point without digits.
+fn fraction(f: &[u8], w: usize) -> Option<(usize, usize)>
+    requires { w ≤ length f.now }
+    ensures { result ≡ csv.fractionAt f.now w }
+{
+    if w == f.len() || f[w] != b'.' { return Some((w, w)) }
+    let k = digits_len(&f[w + 1..]);
+    if k == 0 { None } else { Some((w + 1, w + 1 + k)) }
+}
+
+/// Core's correctly rounded parse of a decimal it reads, as bits.
+fn rounded(f: &[u8], wide: bool) -> u64
+    requires ascii { IsAscii f.now }
+    requires reads { csv.isSome (csv.bitsOf (csv.formatOf wide) f.now) ≡ true }
+    ensures { some result ≡ csv.bitsOf (csv.formatOf wide) f.now }
+{
+    let text = unsafe { core::str::from_utf8_unchecked(f) };
+    if wide {
+        match text.parse::<f64>() { Ok(v) => v.to_bits(), Err(_) => unreachable!() }
+    } else {
+        match text.parse::<f32>() { Ok(v) => v.to_bits() as u64, Err(_) => unreachable!() }
+    }
+}
+
+/// The nearest float of a decimal whose exponent's text is at `hi`. The model's grammar has `e+-1`, core's has not.
+fn nearest(f: &[u8], hi: usize, wide: bool) -> u64
+    requires reads { csv.isSome (csv.unsigned_decimal f.now) ≡ true }
+    requires at { (lo : ℕ) × (csv.fractionAt f.now (csv.digitsLen f.now) ≡ some (lo, hi)) }
+    ensures { some result ≡ csv.nearestBits wide (csv.unsigned_decimal f.now) }
+{
+    if f.len() > 2 && hi < f.len() - 2 && f[hi + 1] == b'+' && f[hi + 2] == b'-' {
+        let mut t = Vec::new();
+        t.extend_from_slice(&f[..hi]);
+        t.push(b'e');
+        t.extend_from_slice(&f[hi + 2..]);
+        rounded(&t, wide)
+    } else {
+        rounded(f, wide)
+    }
+}
+
+/// A decimal without its sign at its nearest float: below `10^-400` it is 0, from `10^400` none, as in the model.
+fn unsigned(f: &[u8], wide: bool) -> Option<u64>
+    ensures { result ≡ csv.unsignedFloat wide f.now }
+{
+    let w = digits_len(f);
+    if w == 0 { return None }
+    let (lo, hi) = fraction(f, w)?;
+    let (neg, x) = power(&f[hi..])?;
+    let (up, down) = if neg { (0, (hi - lo) as u128 + x) } else { (x, (hi - lo) as u128) };
+    if (zeros_only(&f[..w]) && zeros_only(&f[lo..hi])) || (w + (hi - lo)) as u128 + up + 400 <= down { return Some(0) }
+    if down + 400 <= up { return None }
+    let bits = nearest(f, hi, wide);
+    if bits < infinity(wide) { Some(bits) } else { None }
+}
+
+/// A float read (`readFloat`): `0w`, `-0w` or a decimal, a zero of either sign `+0`.
+fn float(f: &[u8], wide: bool) -> Option<u64>
+    ensures { result ≡ csv.floatOf wide f.now }
+{
+    let half = if wide { 1u64 << 63 } else { 1u64 << 31 };
+    if same_bytes(f, b"0w") { return Some(infinity(wide)) }
+    if same_bytes(f, b"-0w") { return Some(half + infinity(wide)) }
+    if f.is_empty() || f[0] != b'-' { return unsigned(f, wide) }
+    match unsigned(&f[1..], wide) { Some(x) => Some(if x == 0 { 0 } else { half + x }), None => None }
+}
+
+fn push_zeros(s: &mut Vec<u8>, n: usize)
+    ensures { s.new ≡ s.old ++ csv.zeros n }
+{
+    if n > 0 {
+        s.push(b'0');
+        push_zeros(s, n - 1)
+    }
+}
+
+/// The integer `a - b`.
+fn push_diff(s: &mut Vec<u8>, a: usize, b: usize)
+    ensures { s.new ≡ s.old ++ csv.intText (pos a -ℤ pos b) }
+{
+    if a < b {
+        s.push(b'-');
+        push_dec(s, b - a)
+    } else {
+        push_dec(s, a - b)
+    }
+}
+
+/// Digits whose last counts `10^(309 - place)`, laid out as the model does (`sci`).
+fn sci(s: &mut Vec<u8>, n: u64, place: usize)
+    requires { place ≤ 634 }
+    ensures { s.new ≡ s.old ++ csv.sci n place }
+{
+    let mut d = Vec::new();
+    push_dec(&mut d, n as usize);
+    let l = d.len();
+    if place <= l + 313 && l + 291 < place {
+        if place <= 309 {
+            s.extend_from_slice(&d);
+            push_zeros(s, 309 - place)
+        } else if place < l + 309 {
+            let k = l + 309 - place;
+            s.extend_from_slice(&d[..k]);
+            s.push(b'.');
+            s.extend_from_slice(&d[k..])
+        } else {
+            s.extend_from_slice(b"0.");
+            push_zeros(s, place - 309 - l);
+            s.extend_from_slice(&d)
+        }
+    } else {
+        s.extend_from_slice(&d[..1]);
+        if l > 1 {
+            s.push(b'.');
+            s.extend_from_slice(&d[1..])
+        }
+        s.push(b'e');
+        push_diff(s, l + 308, place)
+    }
+}
+
+/// Whether `a * 2^s` is `b`.
+fn is_shifted(a: u128, s: usize, b: u128) -> bool
+    requires { 1 ≤ a }
+    ensures { result ≡ eqb (a * 2 ^ s) b }
+{
+    s < 128 && b % (1u128 << s) == 0 && b / (1u128 << s) == a
+}
+
+/// Whether `m * 2^e / 2^1074` is exactly halfway between `n - 1` and `n` digits of this place. Both sides over `10^309`
+/// are a number times a power of two; a power of five past the 27th divides neither number.
+fn halfway(m: u64, e: usize, n: u64, place: usize) -> bool
+    requires { (1 ≤ m) × (m < 2 ^ 53) × (e ≤ 3000) × (1 ≤ n) × (place ≤ 634) }
+    ensures { result ≡ csv.halfway m e n place }
+{
+    let off = if place < 309 { 309 - place } else { place - 309 };
+    if off > 27 { return false }
+    let five = 5u64.pow(off as u32) as u128;
+    let odd = 2 * n as u128 - 1;
+    let (a, b) = if place < 309 { (m as u128, odd * five) } else { (m as u128 * five, odd) };
+    let twos = 3 + e + place;
+    if twos < 1385 { is_shifted(b, 1385 - twos, a) } else { is_shifted(a, twos - 1385, b) }
+}
+
+/// The digits to write (the model's tie rule): core breaks a tie upward, the model to the even digit if it reads back.
+fn even_tie(mag: u64, n: u64, place: usize, wide: bool) -> u64
+    requires { (1 ≤ mag) × (mag < csv.infinity (csv.fractionBits wide) (csv.exponentBits wide)) × (place ≤ 634) }
+    ensures { result ≡ csv.evenTie wide mag n place }
+{
+    if n % 2 == 0 { return n }
+    let (hidden, lift) = if wide { (1u64 << 52, 0) } else { (1u64 << 23, 925) };
+    let (field, low) = (mag / hidden, mag % hidden);
+    let (m, e) = if field == 0 { (low, lift) } else { (hidden + low, (field - 1) as usize + lift) };
+    if !halfway(m, e, n, place) { return n }
+    let mut t = Vec::new();
+    push_dec(&mut t, (n - 1) as usize);
+    t.push(b'e');
+    push_diff(&mut t, 309, place);
+    match float(&t, wide) { Some(x) => if x == mag { n - 1 } else { n }, None => n }
+}
+
+/// The fewest digits nearest to a magnitude, and the place of the last, none for an infinity or a NaN.
+fn shortest(mag: u64, wide: bool) -> Option<(u64, usize)>
+    requires { mag < 2 ^ (csv.fractionBits wide + csv.exponentBits wide) }
+    ensures value { result ≡ digits_of (csv.formatOf wide) mag }
+    ensures bounds { (it : ℕ × ℕ) → result ≡ some it → it.1 ≤ 634 }
+{
+    if wide { f64_digits(f64::from_bits(mag)) } else { f32_digits(f32::from_bits(mag as u32)) }
+}
+
+/// A float written (`fmtFloat`): `0` for a zero of either sign, nothing for a NaN.
+fn float_text(s: &mut Vec<u8>, w: u64, wide: bool)
+    ensures { s.new ≡ s.old ++ csv.floatText wide w }
+{
+    let half = if wide { 1u64 << 63 } else { 1u64 << 31 };
+    let mag = w % half;
+    if mag == 0 { return s.push(b'0') }
+    if mag > infinity(wide) { return }
+    if w / half % 2 == 1 { s.push(b'-') }
+    match shortest(mag, wide) {
+        None => s.extend_from_slice(b"0w"),
+        Some((n, place)) => sci(s, even_tie(mag, n, place, wide), place),
+    }
+}
+
+fn has_text(t: u8) -> bool
+    ensures { result ≡ csv.hasText t }
+{
+    t == QT_U1 || t == QT_U8 || t == QT_I16 || t == QT_I32 || t == QT_I64 || t == QT_F32 || t == QT_F64
+        || t == QT_CHAR || t == QT_I8 || t == QT_DATE || t == QT_DATETIME || t == QT_NAT
+}
+
+/// A word written at an atom (`fmtAtom`): nothing for an atom without a text.
+fn atom_text(t: u8, w: u64, s: &mut Vec<u8>)
+    ensures { s.new ≡ s.old ++ csv.written t w }
+{
+    if t == QT_U1 {
+        s.push(if w == 0 { b'0' } else { b'1' })
+    } else if t == QT_U8 {
+        s.push(hexd((w / 16 % 16) as u8));
+        s.push(hexd((w % 16) as u8))
+    } else if t == QT_CHAR {
+        s.push((w % 256) as u8)
+    } else if t == QT_DATE {
+        let low = w % (1u64 << 32);
+        date_text(s, if low < 1u64 << 31 { low as i32 } else { (-(((1u64 << 32) - low) as i64)) as i32 })
+    } else if t == QT_DATETIME {
+        stamp_text(s, if w < 1u64 << 63 { w as i64 } else { (-(((1u128 << 64) - w as u128) as i128)) as i64 })
+    } else if t == QT_NAT {
+        push_dec(s, w as usize)
+    } else if t == QT_I8 {
+        signed_text(s, w, 1)
+    } else if t == QT_I16 {
+        signed_text(s, w, 2)
+    } else if t == QT_I32 {
+        signed_text(s, w, 4)
+    } else if t == QT_I64 {
+        signed_text(s, w, 8)
+    } else if t == QT_F32 {
+        float_text(s, w, false)
+    } else if t == QT_F64 {
+        float_text(s, w, true)
+    }
+}
+
+/// An integer of `k` bytes read: `-`? digits within its range, as its word.
+fn integer(f: &[u8], k: u32) -> Option<u64>
+    requires { 1 ≤ k }
+    requires { k ≤ 8 }
+    ensures { result ≡ csv.integer k (csv.intOf f.now) }
+{
+    let (neg, v) = int(f)?;
+    let lim = 1u128 << (8 * k - 1);
+    if (neg && v > lim) || (!neg && v >= lim) { return None }
+    if neg && v > 0 { Some(((1u128 << (8 * k)) - v) as u64) } else { Some(v as u64) }
+}
+
+/// A field read at an atom (`readAtom`).
+fn read_atom(t: u8, f: &[u8]) -> Option<u64>
+    ensures { result ≡ csv.readAtom t f.now }
+{
+    if t == QT_U1 {
+        if f.len() == 1 && f[0] == b'0' { Some(0) } else if f.len() == 1 && f[0] == b'1' { Some(1) } else { None }
+    } else if t == QT_U8 {
+        if f.len() != 2 { return None }
+        match (hexv(f[0]), hexv(f[1])) { (Some(a), Some(b)) => Some(16 * a + b), _ => None }
+    } else if t == QT_CHAR {
+        if f.len() == 1 { Some(f[0] as u64) } else { None }
+    } else if t == QT_F32 {
+        float(f, false)
+    } else if t == QT_F64 {
+        float(f, true)
+    } else if t == QT_DATE {
+        match ymd(f) { Some(d) => Some(d.rem_euclid(1i64 << 32) as u64), None => None }
+    } else if t == QT_DATETIME {
+        stamp(f)
+    } else if t == QT_NAT {
+        match digits(f) { Some(v) => if v < 1u128 << 64 { Some(v as u64) } else { None }, None => None }
+    } else if t == QT_I8 {
+        integer(f, 1)
+    } else if t == QT_I16 {
+        integer(f, 2)
+    } else if t == QT_I32 {
+        integer(f, 4)
+    } else if t == QT_I64 {
+        integer(f, 8)
+    } else {
+        None
+    }
+}
+
+fn same_bytes(a: &[u8], b: &[u8]) -> bool
+    ensures { result ≡ csv.bytes_eq a.now b.now }
+{
+    if a.len() != b.len() { return false }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1;
+    }
+    true
+}
+
+fn index_of(names: &[&[u8]], f: &[u8]) -> Option<u64>
+    ensures { result ≡ csv.indexOf f.now 0 (csv.texts names.now) }
+{
+    let mut i = 0;
+    while i < names.len() {
+        if same_bytes(names[i], f) { return Some(i as u64) }
+        i += 1;
+    }
+    None
+}
+
+/// A column's field read (`readCell`): one of its names, the word its index, or else a text of its atom. No
+/// atom is refused.
+pub fn cell(c: &Col, f: &[u8]) -> Result<Option<u64>, Vec<u8>>
+    ensures { result ≡ csv.readNow (csv.texts c.now.names) c.now.t f.now }
+{
+    if !c.names.is_empty() { return Ok(index_of(&c.names, f)) }
+    Ok(read_atom(c.t, f))
+}
+
+/// A column's word written into `s` (the model's `cell`): its name or its atom's text, and only if that reads back as the
+/// word. `Ok(false)` where the word has no such text.
+pub fn text(c: &Col, w: u64, s: &mut Vec<u8>) -> Result<bool, Vec<u8>>
+    ensures answer { csv.textNow (csv.texts c.now.names) c.now.t w ≡ csv.said result s.new }
+{
+    s.clear();
+    if c.names.is_empty() {
+        if !has_text(c.t) { return Ok(false) }
+        atom_text(c.t, w, s)
+    } else {
+        if w >= c.names.len() as u64 { return Ok(false) }
+        s.extend_from_slice(c.names[w as usize])
+    }
+    match cell(c, s) {
+        Ok(Some(v)) => Ok(v == w),
+        Ok(None) => Ok(false),
+        Err(why) => Err(why),
+    }
+}
