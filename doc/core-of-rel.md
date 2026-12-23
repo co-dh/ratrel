@@ -482,7 +482,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.graph_map                                                                                                      | Core.Initial.graph_map                        | same                                                                                                            |
 | Rel.graph_simple                                                                                                   | Core.Cat.RelOver.graph_simple                 | same                                                                                                            |
 | Rel.graph_entire                                                                                                   | Core.Cat.RelOver.graph_entire                 | same                                                                                                            |
-| Rel.graph_comp_recip_of_injective                                                                                  | Core.Allegory.graph_comp_recip_of_injective   | same                                                                                                            |
+| Rel.graph_comp_recip_of_injective                                                                                  | Core.Rel.graph_comp_recip_of_injective        | same                                                                                                            |
 | Rel.junc_graph                                                                                                     | Core.Initial.junc_graph                       | same                                                                                                            |
 | Rel.graph_comp                                                                                                     | Core.Allegory.graph_comp                      | same                                                                                                            |
 | Rel.rpair_graph                                                                                                    | Core.Allegory.rpair_graph                     | same                                                                                                            |
@@ -750,11 +750,11 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Counts
 
-| what                                                        | count |
-|-------------------------------------------------------------|------:|
-| same                                                        | 472   |
-| the statement differs                                       | 149   |
-| no counterpart                                              | 64    |
-| constructors, which Lean makes                              | 18    |
-| other declarations that Lean makes, with no place in a file | 23    |
-| all that the index has                                      | 726   |
+| what                                                         | count |
+|--------------------------------------------------------------|------:|
+| same                                                         |   472 |
+| the statement differs                                        |   149 |
+| no counterpart                                               |    64 |
+| constructors, which Lean makes                               |    18 |
+| other declarations that Lean makes, with no place in a file  |    23 |
+| all that the index has                                       |   726 |
