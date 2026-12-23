@@ -14,26 +14,26 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.Along
 
-| rel                              | ours                         | statement                                               |
-|----------------------------------|------------------------------|---------------------------------------------------------|
-| Rel.Lang.Tm.allDef_fail_den      | -                            | the term unfolded at a pair; all_rel reads the relation |
-| Rel.Lang.Tm.allDef_den           | Lang.Laws.Along.all_rel      | asks for Decided P                                      |
-| Rel.Lang.Tm.allDef_ldiv_den      | Lang.Laws.Prog.ranLdivSdiff  | asks for Decided P                                      |
-| Rel.Lang.le_id_of_corefl         | -                            | R ≤ 𝟙 is the premise everywhere here                    |
-| Rel.Lang.Tm.pullDef_le_iff       | Core.Along.galois_pull_every | same                                                    |
-| Rel.Lang.Tm.anyDef_le_iff        | Core.Along.galois_any_pull   | same                                                    |
-| Rel.Lang.Tm.anyDef_inter_pullDef | Core.Along.any_inter_pull    | same                                                    |
-| Rel.Lang.Tm.anyDef_pullDef       | Lang.Laws.Prog.ranDomComp    | any and pull written out with ran and dom               |
-| Rel.Lang.Tm.anyDef_comp          | Core.Along.any_comp          | same                                                    |
-| Rel.Lang.Tm.pullDef_comp         | Core.Along.pull_comp         | same                                                    |
-| Rel.Lang.corefl_of_le_uni        | -                            | a bound by the universes of terms                       |
-| Rel.Lang.Tm.allCall_ldiv_den     | Lang.Laws.Prog.ranLdivSdiff  | asks for Decided P                                      |
-| Rel.Lang.Tm.anyCall_pullCall_den | Lang.Laws.Prog.ranDomComp    | any and pull written out with ran and dom               |
-| Rel.Lang.any_rel                 | Lang.Laws.Along.any_rel      | same                                                    |
-| Rel.Lang.pull_rel                | Lang.Laws.Along.pull_rel     | same                                                    |
-| Rel.Lang.all_rel                 | Lang.Laws.Along.all_rel      | same                                                    |
-| Rel.Lang.ran_inf_ldivDen         | -                            | a bound by the universes of terms                       |
-| Rel.Lang.any_pull_rel            | Lang.Laws.Prog.ranDomComp    | any and pull written out with ran and dom               |
+| rel                              | ours                                  | statement                                               |
+|----------------------------------|---------------------------------------|---------------------------------------------------------|
+| Rel.Lang.Tm.allDef_fail_den      | -                                     | the term unfolded at a pair; all_rel reads the relation |
+| Rel.Lang.Tm.allDef_den           | Lang.Laws.Along.all_rel               | asks for Decided P                                      |
+| Rel.Lang.Tm.allDef_ldiv_den      | Lang.Laws.Prog.ranLdivSdiff           | asks for Decided P                                      |
+| Rel.Lang.le_id_of_corefl         | -                                     | R ≤ 𝟙 is the premise everywhere here                    |
+| Rel.Lang.Tm.pullDef_le_iff       | Core.Allegory.Along.galois_pull_every | same                                                    |
+| Rel.Lang.Tm.anyDef_le_iff        | Core.Allegory.Along.galois_any_pull   | same                                                    |
+| Rel.Lang.Tm.anyDef_inter_pullDef | Core.Allegory.Along.any_inter_pull    | same                                                    |
+| Rel.Lang.Tm.anyDef_pullDef       | Lang.Laws.Prog.ranDomComp             | any and pull written out with ran and dom               |
+| Rel.Lang.Tm.anyDef_comp          | Core.Allegory.Along.any_comp          | same                                                    |
+| Rel.Lang.Tm.pullDef_comp         | Core.Allegory.Along.pull_comp         | same                                                    |
+| Rel.Lang.corefl_of_le_uni        | -                                     | a bound by the universes of terms                       |
+| Rel.Lang.Tm.allCall_ldiv_den     | Lang.Laws.Prog.ranLdivSdiff           | asks for Decided P                                      |
+| Rel.Lang.Tm.anyCall_pullCall_den | Lang.Laws.Prog.ranDomComp             | any and pull written out with ran and dom               |
+| Rel.Lang.any_rel                 | Lang.Laws.Along.any_rel               | same                                                    |
+| Rel.Lang.pull_rel                | Lang.Laws.Along.pull_rel              | same                                                    |
+| Rel.Lang.all_rel                 | Lang.Laws.Along.all_rel               | same                                                    |
+| Rel.Lang.ran_inf_ldivDen         | -                                     | a bound by the universes of terms                       |
+| Rel.Lang.any_pull_rel            | Lang.Laws.Prog.ranDomComp             | any and pull written out with ran and dom               |
 
 ## Rel.Lang.Laws.AopA10_1
 
@@ -108,8 +108,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.sumMap_inter_junc_recip        | Core.Allegory.Basic.Coproduct.sumMap_inf_junc_recip | same                                         |
 | Rel.Lang.lamDen_junc                    | Lang.Laws.Prog.lamJunc                              | same                                         |
 | Rel.Lang.Tm.junc_comp_den               | Core.Allegory.junc_comp                             | same                                         |
-| Rel.Lang.Tm.compJoin_den                | Core.Cat.RelOver.comp_sup                           | same                                         |
-| Rel.Lang.Tm.joinComp_den                | Core.Cat.RelOver.sup_comp                           | same                                         |
+| Rel.Lang.Tm.compJoin_den                | Core.Allegory.Division.Joins.comp_sup               | same                                         |
+| Rel.Lang.Tm.joinComp_den                | Core.Allegory.Division.Joins.sup_comp               | same                                         |
 | Rel.Lang.Tm.u1_junc_den                 | Programs.Aop.A5_3.u1JuncLamEps                      | same                                         |
 | Rel.Lang.Tm.u2_junc_den                 | Programs.Aop.A5_3.u2JuncLamEps                      | same                                         |
 | Rel.Lang.Tm.junc_unique_den             | Lang.Laws.Prog.juncUnique                           | same                                         |
@@ -1096,7 +1096,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.pCallAt_den         | -                                                         | the body or the call of a generated term                                                 |
 | Rel.Lang.Tm.pCall_den           | -                                                         | the body or the call of a generated term                                                 |
 | Rel.Lang.pDen_comp              | Lang.Laws.Prog.mapP-comp                                  | same                                                                                     |
-| Rel.Lang.pDen_id                | Lang.Laws.Prog.mapP-id                                    | same                                                                                     |
+| Rel.Lang.pDen_id                | Lang.Laws.Prog.powerRelator                               | its map_id                                                                               |
 | Rel.Lang.Tm.toSet               | -                                                         | the body or the call of a generated term                                                 |
 | Rel.Lang.Tm.fromSet             | -                                                         | the body or the call of a generated term                                                 |
 | Rel.Lang.Tm.toSet_iff_of_asc    | Lang.Laws.Elems.setify_of_asc                             | same                                                                                     |
@@ -1613,8 +1613,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |   796 |
-| the statement differs                                        |   222 |
+| same                                                         |   795 |
+| the statement differs                                        |   223 |
 | no counterpart                                               |   238 |
 | constructors, which Lean makes                               |     7 |
 | other declarations that Lean makes, with no place in a file  |   104 |
