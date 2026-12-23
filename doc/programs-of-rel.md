@@ -532,8 +532,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | rdivDen                              | Core.Cat.RelOver.◌/◌                                      | the operator itself; no domains beside it                                                                            |
 | ldivDen_iff                          | Core.Cat.RelOver.◌\◌                                      | the operator itself; no domains beside it                                                                            |
 | rdivDen_iff                          | Core.Cat.RelOver.◌/◌                                      | the operator itself; no domains beside it                                                                            |
-| ldivDen_dom                          | Lang.Laws.Prog.ldivDen_dom                                | same                                                                                                                 |
-| rdivDen_ran                          | Lang.Laws.Prog.ldivDen_dom                                | under the converse                                                                                                   |
+| ldivDen_dom                          | -                                                         | no proof of ours uses it: a division reads its numerator on the domain of its denominator                            |
+| rdivDen_ran                          | -                                                         | no proof of ours uses it: a division reads its numerator on the domain of its denominator                            |
 | ldivDen_recip_comp_le                | Core.Allegory.Division.DivisionAllegory.rdiv_comp_self_le | at the composites that rel writes out                                                                                |
 | symDivDen                            | Lang.Den.symDivDen                                        | without the two bounds that rel gives its evaluator                                                                  |
 | inU                                  | Core.Allegory.Basic.Allegory.dom                          | as a predicate on points                                                                                             |
@@ -1820,7 +1820,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Bitonic.outcost_cons        | -                                       | true by computation, so a proof unfolds the operator                                                    |
 | Bitonic.incost_cons         | -                                       | true by computation, so a proof unfolds the operator                                                    |
 | Bitonic.cost_dropl          | Lang.TourDen.cost_dropl                 | same                                                                                                    |
-| Bitonic.cost_dropr          | Lang.TourDen.cost_dropr                 | same                                                                                                    |
+| Bitonic.cost_dropr          | Lang.TourDen.cost_dropl                 | at the tour turned round and the cost of the way back                                                   |
 | Bitonic.R                   | Lang.TourDen.R                          | same                                                                                                    |
 | Bitonic.Q                   | Lang.TourDen.Q                          | same                                                                                                    |
 | Bitonic.droplQ              | Lang.TourDen.droplQ                     | same                                                                                                    |
@@ -3913,9 +3913,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |  1726 |
+| same                                                         |  1724 |
 | the statement differs                                        |   269 |
-| no counterpart                                               |   615 |
+| no counterpart                                               |   617 |
 | left out as a whole                                          |  4641 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  | 43653 |
