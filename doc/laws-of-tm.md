@@ -642,7 +642,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.alphaParam_inj       | -                                                    | a step to the initiality of listParam, which is given here by its fold             |
 | Rel.Lang.alphaParam_onto      | -                                                    | a step to the initiality of listParam, which is given here by its fold             |
 | Rel.Lang.paramWf              | -                                                    | Lean's well-founded recursion; the recursion here is on the list                   |
-| Rel.Lang.listParam            | Lang.Laws.Thinning.listParam                         | same                                                                               |
+| Rel.Lang.listParam            | Lang.Laws.Prog.listParam                             | same                                                                               |
 
 ## Rel.Lang.Laws.GreedyFold
 
@@ -923,10 +923,10 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.firstGt_get    | -                                               | no proof of ours uses it: FirstGt read at the places of a list                        |
 | Rel.Prog.nextGt_get     | -                                               | no proof of ours uses it: NextGt read at the places of a list                         |
 | Rel.Prog.nextGt_suffix  | Lang.Laws.NextGreater.nextGt_suffix             | same                                                                                  |
-| Rel.Prog.termCandB_     | Lang.Laws.NextGreater.candB                     | a definition; a local notation in rel                                                 |
-| Rel.Prog.termFirstInB_  | Lang.Laws.NextGreater.firstInB                  | a definition; a local notation in rel                                                 |
-| Rel.Prog.termNextInB_   | Lang.Laws.NextGreater.nextInB                   | a definition; a local notation in rel                                                 |
-| Rel.Prog.termRecsB_     | Lang.Laws.NextGreater.recsB                     | a definition; a local notation in rel                                                 |
+| Rel.Prog.termCandB_     | Lang.Laws.NextGreater.cand                      | a definition; a local notation in rel                                                 |
+| Rel.Prog.termFirstInB_  | Lang.Laws.NextGreater.firstIn                   | a definition; a local notation in rel                                                 |
+| Rel.Prog.termNextInB_   | Lang.Laws.NextGreater.nextIn                    | a definition; a local notation in rel                                                 |
+| Rel.Prog.termRecsB_     | Lang.Laws.NextGreater.recs                      | a definition; a local notation in rel                                                 |
 | Rel.Prog.cand_iff       | Lang.Laws.NextGreater.cand_iff                  | same                                                                                  |
 | Rel.Prog.firstIn_iff    | Lang.Laws.NextGreater.firstIn_iff               | asks for Decided R                                                                    |
 | Rel.Prog.nextIn_iff     | Lang.Laws.NextGreater.nextIn_iff                | asks for Decided R                                                                    |
@@ -1444,94 +1444,94 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.RemoveDup
 
-| rel                              | ours                                                      | statement                                                            |
-|----------------------------------|-----------------------------------------------------------|----------------------------------------------------------------------|
-| Rel.Prog.RemoveDup.key           | -                                                         | Mathlib's WithTop as a key; Least compares the lists themselves here |
-| Rel.Prog.RemoveDup.Lt            | Lang.Laws.RemoveDup.Lists.Lt                              | same                                                                 |
-| Rel.Prog.RemoveDup.Cand          | Lang.Laws.RemoveDup.Lists.Cand                            | same                                                                 |
-| Rel.Prog.RemoveDup.Least         | Lang.Laws.RemoveDup.Lists.Least                           | same                                                                 |
-| Rel.Prog.RemoveDup.before_trans  | Lang.Laws.RemoveDup.Lists.before_trans                    | same                                                                 |
-| Rel.Prog.RemoveDup.before_irrefl | Lang.Laws.RemoveDup.Lists.before_irrefl                   | same                                                                 |
-| Rel.Prog.RemoveDup.before_asymm  | Lang.Laws.RemoveDup.Lists.before_asymm                    | same                                                                 |
-| Rel.Prog.RemoveDup.lt_ext        | Lang.Laws.RemoveDup.Lists.lt_ext                          | same                                                                 |
-| Rel.Prog.RemoveDup.lt_diff       | Lang.Laws.RemoveDup.Lists.lt_diff                         | same                                                                 |
-| Rel.Prog.RemoveDup.shape         | Lang.Laws.RemoveDup.Lists.shape                           | same                                                                 |
-| Rel.Prog.RemoveDup.split_sub     | Lang.Laws.RemoveDup.Lists.split_sub                       | same                                                                 |
-| Rel.Prog.RemoveDup.cand_keep     | Lang.Laws.RemoveDup.Lists.cand_keep                       | same                                                                 |
-| Rel.Prog.RemoveDup.cand_drop     | Lang.Laws.RemoveDup.Lists.cand_drop                       | same                                                                 |
-| Rel.Prog.RemoveDup.least_mem     | Lang.Laws.RemoveDup.Lists.least_mem                       | same                                                                 |
-| Rel.Prog.RemoveDup.least_dom     | Lang.Laws.RemoveDup.Lists.least_dom                       | asks for Decided R                                                   |
-| Rel.Prog.RemoveDup.cand_tops     | Lang.Laws.RemoveDup.Lists.cand_tops                       | same                                                                 |
-| Rel.Prog.RemoveDup.least_sub     | Lang.Laws.RemoveDup.Lists.least_sub                       | same                                                                 |
-| Rel.Prog.RemoveDup.least_self    | Lang.Laws.RemoveDup.Lists.least_self                      | same                                                                 |
-| Rel.Prog.RemoveDup.lex_cons_iff  | -                                                         | Mathlib's List.Lex; Lt is a definition by cases here                 |
-| Rel.Prog.RemoveDup.lex_key       | Lang.Laws.RemoveDup.Lists.lex_key                         | same                                                                 |
-| Rel.Prog.RemoveDup.cand_len      | Lang.Laws.RemoveDup.Lists.cand_len                        | same                                                                 |
-| Rel.Prog.RemoveDup.pairwiseIff   | Lang.Laws.RemoveDup.Lists.pairwiseIff                     | same                                                                 |
-| Rel.Prog.RemoveDup.setifyEq      | Lang.Laws.RemoveDup.Lists.setifyEq                        | same                                                                 |
-| Rel.Prog.RemoveDup.candIff       | Lang.Laws.RemoveDup.Rows.candIff                          | same                                                                 |
-| Rel.Prog.RemoveDup.termCandR     | Lang.Laws.RemoveDup.Rows.candR                            | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termBeforeR   | Lang.Laws.RemoveDup.Rows.beforeR                          | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termLaterR    | Lang.Laws.RemoveDup.Rows.laterR                           | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termGuardR    | Lang.Laws.RemoveDup.Rows.guardR                           | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termGstepR    | Lang.Laws.RemoveDup.Rows.GstepR                           | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termAboveR    | Lang.Laws.RemoveDup.Rows.aboveR                           | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termOnStR     | Lang.Laws.RemoveDup.Rows.onStR                            | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termCutR      | Lang.Laws.AopA7_7_TakeWhile.cutR                          | at aboveR; a local notation in rel                                   |
-| Rel.Prog.RemoveDup.termTopsR     | Lang.Laws.RemoveDup.Rows.topsR                            | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termHR        | Lang.Laws.RemoveDup.Rows.HR                               | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termKeepR     | Lang.Laws.RemoveDup.Rows.keepR                            | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.termInvR      | Lang.Laws.RemoveDup.Rows.invR                             | a definition; a local notation in rel                                |
-| Rel.Prog.RemoveDup.GstepIff      | Lang.Laws.RemoveDup.Rows.GstepIff                         | same                                                                 |
-| Rel.Prog.RemoveDup.catIff        | Lang.Laws.RemoveDup.Rows.catIff                           | same                                                                 |
-| Rel.Prog.RemoveDup.beforeIff     | Lang.Laws.RemoveDup.Rows.beforeIff                        | same                                                                 |
-| Rel.Prog.RemoveDup.tailsIff      | Lang.Laws.RemoveDup.Rows.tailsIff                         | same                                                                 |
-| Rel.Prog.RemoveDup.tails_ne      | Lang.Laws.RemoveDup.Rows.tails_ne                         | same                                                                 |
-| Rel.Prog.RemoveDup.LaterL        | Lang.Laws.RemoveDup.Rows.LaterL                           | same                                                                 |
-| Rel.Prog.RemoveDup.laterIff      | Lang.Laws.RemoveDup.Rows.laterIff                         | same                                                                 |
-| Rel.Prog.RemoveDup.setifyMem     | Lang.Laws.RemoveDup.Rows.setifyMem                        | same                                                                 |
-| Rel.Prog.RemoveDup.setifyTotal   | Lang.Laws.RemoveDup.Rows.setifyTotal                      | same                                                                 |
-| Rel.Prog.RemoveDup.laterL_map    | Lang.Laws.RemoveDup.Rows.laterL_map                       | same                                                                 |
-| Rel.Prog.RemoveDup.laterL_split  | Lang.Laws.RemoveDup.Rows.laterL_split                     | the conclusion says setify (heads zs) R                              |
-| Rel.Prog.RemoveDup.cand_snoc     | Lang.Laws.RemoveDup.Lists.cand_snoc                       | same                                                                 |
-| Rel.Prog.RemoveDup.foldCand      | Lang.Laws.RemoveDup.Rows.foldCand                         | same                                                                 |
-| Rel.Prog.RemoveDup.laterL_total  | Lang.Laws.RemoveDup.Rows.laterL_total                     | same                                                                 |
-| Rel.Prog.RemoveDup.setify_unique | Lang.Laws.RemoveDup.Rows.setify_unique                    | same                                                                 |
-| Rel.Prog.RemoveDup.laterL_unique | Lang.Laws.RemoveDup.Rows.laterL_unique                    | same                                                                 |
-| Rel.Prog.RemoveDup.guardIff      | Lang.Laws.RemoveDup.Rows.guardIff                         | same                                                                 |
-| Rel.Prog.RemoveDup.Inv           | Lang.Laws.RemoveDup.Rows.Inv                              | same                                                                 |
-| Rel.Prog.RemoveDup.candSwap      | Lang.Laws.RemoveDup.Rows.candSwap                         | same                                                                 |
-| Rel.Prog.RemoveDup.candFold      | Lang.Laws.RemoveDup.Rows.candFold                         | same                                                                 |
-| Rel.Prog.RemoveDup.laterSimple   | Lang.Laws.RemoveDup.Rows.laterSimple                      | same                                                                 |
-| Rel.Prog.RemoveDup.laterEntire   | Lang.Laws.RemoveDup.Rows.laterEntire                      | same                                                                 |
-| Rel.Prog.RemoveDup.guardLe       | Lang.Laws.RemoveDup.Rows.guardLe                          | same                                                                 |
-| Rel.Prog.RemoveDup.guardInit     | Lang.Laws.RemoveDup.Rows.guardInit                        | same                                                                 |
-| Rel.Prog.RemoveDup.beforeTotal   | Lang.Laws.RemoveDup.Rows.beforeTotal                      | same                                                                 |
-| Rel.Prog.RemoveDup.beforeTrans   | Lang.Laws.RemoveDup.Rows.beforeTrans                      | same                                                                 |
-| Rel.Prog.RemoveDup.beforeAsymm   | Lang.Laws.RemoveDup.Rows.beforeAsymm                      | same                                                                 |
-| Rel.Prog.RemoveDup.foldNodup     | Lang.Laws.RemoveDup.Rows.foldNodup                        | same                                                                 |
-| Rel.Prog.RemoveDup.nilLam        | Lang.Laws.RemoveDup.Lists.nilLam                          | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.GstepLam      | Lang.Laws.RemoveDup.Rows.GstepLam                         | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.foldLam       | Lang.Laws.RemoveDup.Rows.foldLam                          | at a list whose members are the image, in place of lamDen            |
-| Rel.Prog.RemoveDup.supOneIff     | Lang.Laws.NextGreater.or_out, Lang.Laws.NextGreater.or_in | the two directions                                                   |
-| Rel.Prog.RemoveDup.estStep       | Lang.Laws.RemoveDup.Rows.estStep                          | same                                                                 |
-| Rel.Prog.RemoveDup.greedyMono    | Lang.Laws.RemoveDup.Rows.greedyMono                       | same                                                                 |
-| Rel.Prog.RemoveDup.foldLeast     | Lang.Laws.RemoveDup.Rows.foldLeast                        | same                                                                 |
-| Rel.Prog.RemoveDup.keepIff       | Lang.Laws.RemoveDup.Rows.keepIff                          | same                                                                 |
-| Rel.Prog.RemoveDup.topsIff       | Lang.Laws.AopA7_7_TakeWhile.cutIff                        | at aboveR, the first part of the pair that tops gives                |
-| Rel.Prog.RemoveDup.topsSnocIff   | Lang.Laws.RemoveDup.Rows.topsSnocIff                      | same                                                                 |
-| Rel.Prog.RemoveDup.HIff          | Lang.Laws.RemoveDup.Rows.HIff                             | same                                                                 |
-| Rel.Prog.RemoveDup.topsSnocLam   | Lang.Laws.RemoveDup.Rows.topsSnocLam                      | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.HLam          | Lang.Laws.RemoveDup.Rows.HLam                             | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.keepLam       | Lang.Laws.RemoveDup.Rows.keepLam                          | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.invIff        | Lang.Laws.RemoveDup.Rows.invIff                           | same                                                                 |
-| Rel.Prog.RemoveDup.beforeTr      | Lang.Laws.RemoveDup.Rows.beforeTr                         | same                                                                 |
-| Rel.Prog.RemoveDup.beforeAnti    | Lang.Laws.RemoveDup.Rows.beforeAnti                       | same                                                                 |
-| Rel.Prog.RemoveDup.HGle          | Lang.Laws.RemoveDup.Rows.HGle                             | same                                                                 |
-| Rel.Prog.RemoveDup.GHdom         | Lang.Laws.RemoveDup.Rows.GHdom                            | same                                                                 |
-| Rel.Prog.RemoveDup.topsLam       | Lang.Laws.RemoveDup.Rows.topsLam                          | Listed, a list for each input as data; rel says that there is one    |
-| Rel.Prog.RemoveDup.topsShorter   | Lang.Laws.RemoveDup.Rows.topsShorter                      | same                                                                 |
-| Rel.Prog.RemoveDup.stackInv      | Lang.Laws.RemoveDup.Rows.stackInv                         | same                                                                 |
+| rel                              | ours                                    | statement                                                            |
+|----------------------------------|-----------------------------------------|----------------------------------------------------------------------|
+| Rel.Prog.RemoveDup.key           | -                                       | Mathlib's WithTop as a key; Least compares the lists themselves here |
+| Rel.Prog.RemoveDup.Lt            | Lang.Laws.RemoveDup.Lists.Lt            | same                                                                 |
+| Rel.Prog.RemoveDup.Cand          | Lang.Laws.RemoveDup.Lists.Cand          | same                                                                 |
+| Rel.Prog.RemoveDup.Least         | Lang.Laws.RemoveDup.Lists.Least         | same                                                                 |
+| Rel.Prog.RemoveDup.before_trans  | Lang.Laws.RemoveDup.Lists.before_trans  | same                                                                 |
+| Rel.Prog.RemoveDup.before_irrefl | Lang.Laws.RemoveDup.Lists.before_irrefl | same                                                                 |
+| Rel.Prog.RemoveDup.before_asymm  | Lang.Laws.RemoveDup.Lists.before_asymm  | same                                                                 |
+| Rel.Prog.RemoveDup.lt_ext        | Lang.Laws.RemoveDup.Lists.lt_ext        | same                                                                 |
+| Rel.Prog.RemoveDup.lt_diff       | Lang.Laws.RemoveDup.Lists.lt_diff       | same                                                                 |
+| Rel.Prog.RemoveDup.shape         | Lang.Laws.RemoveDup.Lists.shape         | same                                                                 |
+| Rel.Prog.RemoveDup.split_sub     | Lang.Laws.RemoveDup.Lists.split_sub     | same                                                                 |
+| Rel.Prog.RemoveDup.cand_keep     | Lang.Laws.RemoveDup.Lists.cand_keep     | same                                                                 |
+| Rel.Prog.RemoveDup.cand_drop     | Lang.Laws.RemoveDup.Lists.cand_drop     | same                                                                 |
+| Rel.Prog.RemoveDup.least_mem     | Lang.Laws.RemoveDup.Lists.least_mem     | same                                                                 |
+| Rel.Prog.RemoveDup.least_dom     | Lang.Laws.RemoveDup.Lists.least_dom     | asks for Decided R                                                   |
+| Rel.Prog.RemoveDup.cand_tops     | Lang.Laws.RemoveDup.Lists.cand_tops     | same                                                                 |
+| Rel.Prog.RemoveDup.least_sub     | Lang.Laws.RemoveDup.Lists.least_sub     | same                                                                 |
+| Rel.Prog.RemoveDup.least_self    | Lang.Laws.RemoveDup.Lists.least_self    | same                                                                 |
+| Rel.Prog.RemoveDup.lex_cons_iff  | -                                       | Mathlib's List.Lex; Lt is a definition by cases here                 |
+| Rel.Prog.RemoveDup.lex_key       | Lang.Laws.RemoveDup.Lists.lex_key       | same                                                                 |
+| Rel.Prog.RemoveDup.cand_len      | Lang.Laws.RemoveDup.Lists.cand_len      | same                                                                 |
+| Rel.Prog.RemoveDup.pairwiseIff   | Lang.Laws.RemoveDup.Lists.pairwiseIff   | same                                                                 |
+| Rel.Prog.RemoveDup.setifyEq      | Lang.Laws.RemoveDup.Lists.setifyEq      | same                                                                 |
+| Rel.Prog.RemoveDup.candIff       | Lang.Laws.RemoveDup.Rows.candIff        | same                                                                 |
+| Rel.Prog.RemoveDup.termCandR     | Lang.Laws.RemoveDup.Rows.candR          | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termBeforeR   | Lang.Laws.RemoveDup.Rows.beforeR        | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termLaterR    | Lang.Laws.RemoveDup.Rows.laterR         | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termGuardR    | Lang.Laws.RemoveDup.Rows.guardR         | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termGstepR    | Lang.Laws.RemoveDup.Rows.GstepR         | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termAboveR    | Lang.Laws.RemoveDup.Rows.aboveR         | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termOnStR     | Lang.Laws.RemoveDup.Rows.onStR          | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termCutR      | Lang.Laws.AopA7_7_TakeWhile.cutR        | at aboveR; a local notation in rel                                   |
+| Rel.Prog.RemoveDup.termTopsR     | Lang.Laws.RemoveDup.Rows.topsR          | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termHR        | Lang.Laws.RemoveDup.Rows.HR             | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termKeepR     | Lang.Laws.RemoveDup.Rows.keepR          | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.termInvR      | Lang.Laws.RemoveDup.Rows.invR           | a definition; a local notation in rel                                |
+| Rel.Prog.RemoveDup.GstepIff      | Lang.Laws.RemoveDup.Rows.GstepIff       | same                                                                 |
+| Rel.Prog.RemoveDup.catIff        | Lang.Laws.RemoveDup.Rows.catIff         | same                                                                 |
+| Rel.Prog.RemoveDup.beforeIff     | Lang.Laws.RemoveDup.Rows.beforeIff      | same                                                                 |
+| Rel.Prog.RemoveDup.tailsIff      | Lang.Laws.RemoveDup.Rows.tailsIff       | same                                                                 |
+| Rel.Prog.RemoveDup.tails_ne      | Lang.Laws.RemoveDup.Rows.tails_ne       | same                                                                 |
+| Rel.Prog.RemoveDup.LaterL        | Lang.Laws.RemoveDup.Rows.LaterL         | same                                                                 |
+| Rel.Prog.RemoveDup.laterIff      | Lang.Laws.RemoveDup.Rows.laterIff       | same                                                                 |
+| Rel.Prog.RemoveDup.setifyMem     | Lang.Laws.RemoveDup.Rows.setifyMem      | same                                                                 |
+| Rel.Prog.RemoveDup.setifyTotal   | Lang.Laws.RemoveDup.Rows.setifyTotal    | same                                                                 |
+| Rel.Prog.RemoveDup.laterL_map    | Lang.Laws.RemoveDup.Rows.laterL_map     | same                                                                 |
+| Rel.Prog.RemoveDup.laterL_split  | Lang.Laws.RemoveDup.Rows.laterL_split   | the conclusion says setify (heads zs) R                              |
+| Rel.Prog.RemoveDup.cand_snoc     | Lang.Laws.RemoveDup.Lists.cand_snoc     | same                                                                 |
+| Rel.Prog.RemoveDup.foldCand      | Lang.Laws.RemoveDup.Rows.foldCand       | same                                                                 |
+| Rel.Prog.RemoveDup.laterL_total  | Lang.Laws.RemoveDup.Rows.laterL_total   | same                                                                 |
+| Rel.Prog.RemoveDup.setify_unique | Lang.Laws.RemoveDup.Rows.setify_unique  | same                                                                 |
+| Rel.Prog.RemoveDup.laterL_unique | Lang.Laws.RemoveDup.Rows.laterL_unique  | same                                                                 |
+| Rel.Prog.RemoveDup.guardIff      | Lang.Laws.RemoveDup.Rows.guardIff       | same                                                                 |
+| Rel.Prog.RemoveDup.Inv           | Lang.Laws.RemoveDup.Rows.Inv            | same                                                                 |
+| Rel.Prog.RemoveDup.candSwap      | Lang.Laws.RemoveDup.Rows.candSwap       | same                                                                 |
+| Rel.Prog.RemoveDup.candFold      | Lang.Laws.RemoveDup.Rows.candFold       | same                                                                 |
+| Rel.Prog.RemoveDup.laterSimple   | Lang.Laws.RemoveDup.Rows.laterSimple    | same                                                                 |
+| Rel.Prog.RemoveDup.laterEntire   | Lang.Laws.RemoveDup.Rows.laterEntire    | same                                                                 |
+| Rel.Prog.RemoveDup.guardLe       | Lang.Laws.RemoveDup.Rows.guardLe        | same                                                                 |
+| Rel.Prog.RemoveDup.guardInit     | Lang.Laws.RemoveDup.Rows.guardInit      | same                                                                 |
+| Rel.Prog.RemoveDup.beforeTotal   | Lang.Laws.RemoveDup.Rows.beforeTotal    | same                                                                 |
+| Rel.Prog.RemoveDup.beforeTrans   | Lang.Laws.RemoveDup.Rows.beforeTrans    | same                                                                 |
+| Rel.Prog.RemoveDup.beforeAsymm   | Lang.Laws.RemoveDup.Rows.beforeAsymm    | same                                                                 |
+| Rel.Prog.RemoveDup.foldNodup     | Lang.Laws.RemoveDup.Rows.foldNodup      | same                                                                 |
+| Rel.Prog.RemoveDup.nilLam        | Lang.Laws.RemoveDup.Lists.nilLam        | Listed, a list for each input as data; rel says that there is one    |
+| Rel.Prog.RemoveDup.GstepLam      | Lang.Laws.RemoveDup.Rows.GstepLam       | Listed, a list for each input as data; rel says that there is one    |
+| Rel.Prog.RemoveDup.foldLam       | Lang.Laws.RemoveDup.Rows.foldLam        | at a list whose members are the image, in place of lamDen            |
+| Rel.Prog.RemoveDup.supOneIff     | Lang.Laws.NextGreater.or_one            | asks for a reading that can be decided                               |
+| Rel.Prog.RemoveDup.estStep       | Lang.Laws.RemoveDup.Rows.estStep        | same                                                                 |
+| Rel.Prog.RemoveDup.greedyMono    | Lang.Laws.RemoveDup.Rows.greedyMono     | same                                                                 |
+| Rel.Prog.RemoveDup.foldLeast     | Lang.Laws.RemoveDup.Rows.foldLeast      | same                                                                 |
+| Rel.Prog.RemoveDup.keepIff       | Lang.Laws.RemoveDup.Rows.keepIff        | same                                                                 |
+| Rel.Prog.RemoveDup.topsIff       | Lang.Laws.AopA7_7_TakeWhile.cutIff      | at aboveR, the first part of the pair that tops gives                |
+| Rel.Prog.RemoveDup.topsSnocIff   | Lang.Laws.RemoveDup.Rows.topsSnocIff    | same                                                                 |
+| Rel.Prog.RemoveDup.HIff          | Lang.Laws.RemoveDup.Rows.HIff           | same                                                                 |
+| Rel.Prog.RemoveDup.topsSnocLam   | Lang.Laws.RemoveDup.Rows.topsSnocLam    | Listed, a list for each input as data; rel says that there is one    |
+| Rel.Prog.RemoveDup.HLam          | Lang.Laws.RemoveDup.Rows.HLam           | Listed, a list for each input as data; rel says that there is one    |
+| Rel.Prog.RemoveDup.keepLam       | Lang.Laws.RemoveDup.Rows.keepLam        | Listed, a list for each input as data; rel says that there is one    |
+| Rel.Prog.RemoveDup.invIff        | Lang.Laws.RemoveDup.Rows.invIff         | same                                                                 |
+| Rel.Prog.RemoveDup.beforeTr      | Lang.Laws.RemoveDup.Rows.beforeTr       | same                                                                 |
+| Rel.Prog.RemoveDup.beforeAnti    | Lang.Laws.RemoveDup.Rows.beforeAnti     | same                                                                 |
+| Rel.Prog.RemoveDup.HGle          | Lang.Laws.RemoveDup.Rows.HGle           | same                                                                 |
+| Rel.Prog.RemoveDup.GHdom         | Lang.Laws.RemoveDup.Rows.GHdom          | same                                                                 |
+| Rel.Prog.RemoveDup.topsLam       | Lang.Laws.RemoveDup.Rows.topsLam        | Listed, a list for each input as data; rel says that there is one    |
+| Rel.Prog.RemoveDup.topsShorter   | Lang.Laws.RemoveDup.Rows.topsShorter    | same                                                                 |
+| Rel.Prog.RemoveDup.stackInv      | Lang.Laws.RemoveDup.Rows.stackInv       | same                                                                 |
 
 ## Rel.Lang.Laws.Tree
 

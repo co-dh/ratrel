@@ -3078,7 +3078,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | MonoStack.I          | Programs.MonoStack.I          | same                                                                                     |
 | MonoStack.K          | Programs.MonoStack.K          | same                                                                                     |
 | MonoStack.firstAbove | Programs.MonoStack.firstAbove | same                                                                                     |
-| MonoStack.push       | Programs.MonoStack.push       | same                                                                                     |
+| MonoStack.push       | Lang.Laws.NextGreater.push    | same                                                                                     |
 | MonoStack.nxt        | Programs.MonoStack.nxt        | same                                                                                     |
 | MonoStack.cand       | Programs.MonoStack.cand       | same                                                                                     |
 | MonoStack.firstIn    | Programs.MonoStack.firstIn    | same                                                                                     |
