@@ -787,12 +787,21 @@ pub fn mkdirs(target: &str) -> Result<(), Fail> {
     Ok(())
 }
 
-/// The segments as the whole content of `target`: a temporary in the same directory, then `rename`, so a failed write leaves
-/// `target` as it was. A link is written through as `open` would, and a device, fifo or socket is written in place: the name
-/// is the thing itself and cannot be renamed over.
+/// A new file that is to take the place of another.
+pub struct Draft {
+    pub f: File,
+    real: PathBuf,
+    /// Its name until then; none for a file that is written in place.
+    tmp: Option<PathBuf>,
+    st: Option<std::fs::Metadata>,
+}
+
+/// The draft of `target`: a temporary in the same directory, which `settle` renames, so a failed write leaves `target` as
+/// it was. A link is written through as `open` would, and a device, fifo or socket is written in place: the name is the
+/// thing itself and cannot be renamed over.
 #[partial]
 #[unconfined]
-pub fn replace(target: &str, segs: &[&[u8]]) -> Result<(), Fail> {
+pub fn draft(target: &str) -> Result<Draft, Fail> {
     let st = match std::fs::metadata(target) {
         Ok(s) => Some(s),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
@@ -802,20 +811,16 @@ pub fn replace(target: &str, segs: &[&[u8]]) -> Result<(), Fail> {
     if let Some(s) = &st {
         if !s.is_file() {
             let f = OpenOptions::new().write(true).open(&real)?;
-            let w = write_segs(&f, segs);
-            let c = f.close();
-            w?;
-            c?;
-            return Ok(());
+            return Ok(Draft { f, real, tmp: None, st });
         }
     }
     let (mut serial, mut made) = (0u64, false);
-    let (tmp, f) = loop {
+    loop {
         let mut tmp = real.clone().into_os_string();
         tmp.push(format!(".{}.{}.tmp", std::process::id(), serial).as_str());
         let tmp = PathBuf::from(tmp);
         match OpenOptions::new().write(true).create_new(true).open(&tmp) {
-            Ok(f) => break (tmp, f),
+            Ok(f) => return Ok(Draft { f, real, tmp: Some(tmp), st }),
             // another write of this process holds the name; the crate counts its writes instead
             Err(e) if e.kind() == ErrorKind::AlreadyExists => serial = serial.wrapping_add(1),
             // a missing target may have missing ancestors: made only after the open said so
@@ -825,8 +830,28 @@ pub fn replace(target: &str, segs: &[&[u8]]) -> Result<(), Fail> {
             }
             Err(e) => return Err(Fail::Os(e)),
         }
+    }
+}
+
+/// The draft in its place if the write of it, `w`, went well, with the mode of the file it replaces. It is closed whatever
+/// `w` is, whose error is the one reported when both fail.
+#[partial]
+#[unconfined]
+pub fn settle<E: From<Fail> + Drop>(d: Draft, w: Result<(), E>) -> Result<(), E> {
+    let Draft { f, real, tmp, st } = d;
+    let Some(tmp) = tmp else {
+        let c = f.close();
+        w?;
+        return c.map(|_| ()).map_err(|e| E::from(Fail::Os(e)));
     };
-    let r = filled(f, segs, &st).and_then(|()| Ok(std::fs::rename(&tmp, &real)?));
+    let mut r = w;
+    if let (Ok(()), Some(s)) = (&r, &st) {
+        r = f.set_permissions(s.permissions()).map_err(|e| E::from(Fail::Os(e)));
+    }
+    let c = f.close();
+    if r.is_ok() {
+        r = c.and_then(|_| std::fs::rename(&tmp, &real)).map_err(|e| E::from(Fail::Os(e)));
+    }
     if r.is_err() {
         // the write's error is the one reported; a temporary that also cannot be removed stays behind
         let _ = std::fs::remove_file(&tmp);
@@ -834,19 +859,13 @@ pub fn replace(target: &str, segs: &[&[u8]]) -> Result<(), Fail> {
     r
 }
 
-/// `segs` written into the new file `f` with the mode of the file `st` that it replaces. It is closed whatever the write
-/// says, whose error is the one reported when both fail.
+/// The segments as the whole content of `target`.
 #[partial]
 #[unconfined]
-fn filled(f: File, segs: &[&[u8]], st: &Option<std::fs::Metadata>) -> Result<(), Fail> {
-    let mut w = write_segs(&f, segs);
-    if let (Ok(()), Some(s)) = (&w, st) {
-        w = f.set_permissions(s.permissions()).map_err(Fail::Os);
-    }
-    let c = f.close();
-    w?;
-    c?;
-    Ok(())
+pub fn replace(target: &str, segs: &[&[u8]]) -> Result<(), Fail> {
+    let d = draft(target)?;
+    let w = write_segs(&d.f, segs);
+    settle(d, w)
 }
 
 /// The column file of `parts`, in the layout the note above describes. No `ensures`: `std::fs` has no contract; the bytes
