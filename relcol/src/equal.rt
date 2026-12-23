@@ -1,0 +1,127 @@
+//! Whether rows of one column are equal to rows of another, where the rows are lists.
+use crate::app::matched;
+use crate::col::{gather, Col};
+use crate::places::extend;
+use crate::runs::{places, steps};
+ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌≤◌ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use cond, false, true };
+
+/// The number of its run for each place.
+pub fn owner(ends: &[usize]) -> Vec<usize>
+    requires { (m : ℕ) × specs.Cuts ends.now m }
+    ensures { specs.Owned ends.now result (length ends.now - 1) }
+{
+    let mut own = Vec::new();
+    let mut i = 0;
+    while i < ends.len() - 1 {
+        while own.len() < ends[i + 1] {
+            own.push(i);
+        }
+        i += 1;
+    }
+    own
+}
+
+/// Unmarks the pairs of lists whose lengths differ, and gives the members of the others side by side, with their ends.
+fn lined(e: &[usize], l: &[usize], f: &[usize], r: &[usize], out: &mut [bool]) -> (Vec<usize>, Vec<usize>, Vec<usize>)
+    requires cuts { (m : ℕ) × (k : ℕ) × specs.Cuts e.now m × specs.Cuts f.now k }
+    requires long { (length l.now ≡ length out.old) × (length r.now ≡ length out.old) }
+    requires inside { (j : ℕ) → j < length out.old → (suc (get_or l.now j 0) < length e.now) × (suc (get_or r.now j 0) < length f.now) }
+    ensures long { length out.new ≡ length out.old }
+    ensures rows { specs.Lined e.now l.now f.now r.now out.old out.new result.0 result.1 result.2 (length out.old) }
+{
+    let mut cut = Vec::with_capacity(out.len() + 1);
+    let mut ls = Vec::new();
+    let mut rs = Vec::new();
+    cut.push(0);
+    let mut i = 0;
+    while i < out.len() {
+        let (p, q) = (l[i], r[i]);
+        let (lo, hi) = (e[p], e[p + 1]);
+        let (from, to) = (f[q], f[q + 1]);
+        let live = out[i] && hi - lo == to - from;
+        out[i] = live;
+        if live {
+            extend(&mut ls, lo, hi);
+            extend(&mut rs, from, to);
+        }
+        cut.push(ls.len());
+        i += 1;
+    }
+    (cut, ls, rs)
+}
+
+/// Unmarks the runs that have a place without a mark.
+fn every(cut: &[usize], marks: &[bool], out: &mut [bool])
+    requires { specs.Cuts cut.now (length marks.now) × (length cut.now ≡ suc (length out.old)) }
+    ensures long { length out.new ≡ length out.old }
+    ensures rows {
+        (j : ℕ) → j < length out.old → get_or out.new j false
+          ≡ cond (get_or out.old j false) (specs.wholly (λ k. get_or marks.now k false) (get_or cut.now j 0) (specs.width cut.now j)) false
+    }
+{
+    let mut i = 0;
+    while i < out.len() {
+        let mut k = cut[i];
+        let hi = cut[i + 1];
+        let mut all = out[i];
+        while k < hi {
+            all = all && marks[k];
+            k += 1;
+        }
+        out[i] = all;
+        i += 1;
+    }
+}
+
+/// Unmarks each `j` where row `l[j]` of `a` isn't row `r[j]` of `b`. Lists are compared member by member, so no list is sorted, and
+/// none is copied for a row of another length. False claims nothing: the two columns have no such pass.
+pub fn equal(a: &Col, l: &[usize], b: &Col, r: &[usize], out: &mut [bool], threads: u32) -> bool
+    requires fine { specs.Fine a.now × specs.Fine b.now }
+    requires long { (length l.now ≡ length out.old) × (length r.now ≡ length out.old) }
+    requires inside { (j : ℕ) → j < length out.old → (get_or l.now j 0 < specs.size a.now) × (get_or r.now j 0 < specs.size b.now) }
+    ensures long { length out.new ≡ length out.old }
+    ensures value { result ≡ true → specs.Equalled a.now l.now b.now r.now out.old out.new }
+    total_if { 2 < this-call.lock_limit }
+{
+    match (a, b) {
+        (Col::One(_), Col::One(_)) => return true,
+        (Col::Long(_), Col::Long(_)) => {
+            if let (Col::Long(x), Col::Long(y)) = (gather(a, l, threads), gather(b, r, threads)) {
+                matched(&steps(out.len()).whole(), &x.stored(threads), &y.stored(threads), 0, out, threads);
+                return true;
+            }
+        }
+        (Col::Pair(x, y), Col::Pair(z, w)) => {
+            if equal(x, l, z, r, out, threads) {
+                return equal(y, l, w, r, out, threads);
+            }
+        }
+        (Col::List(e, c), Col::List(f, d)) => {
+            let (cut, ls, rs) = lined(&e.whole(), l, &f.whole(), r, out);
+            let mut marks = vec![true; ls.len()];
+            if equal(c, &ls, d, &rs, &mut marks, threads) {
+                every(&cut, &marks, out);
+                return true;
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
+/// `app::members` for any columns: each row of `ks` beside the row of `xs` whose run it is in.
+pub fn by_owner(ends: &[usize], ks: &Col, xs: &Col, out: &mut [bool], threads: u32) -> bool
+    requires {
+        specs.Fine ks.now × specs.Fine xs.now × specs.Cuts ends.now (specs.size ks.now) × (length ends.now ≡ suc (specs.size xs.now))
+          × (length out.old ≡ specs.size ks.now)
+    }
+    ensures long { length out.new ≡ length out.old }
+    ensures value { result ≡ true → specs.Unmarked ends.now ks.now xs.now 0 (specs.size ks.now) out.old out.new }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = out.len();
+    let rows = places(n);
+    equal(ks, &rows[..n], xs, &owner(ends), out, threads)
+}

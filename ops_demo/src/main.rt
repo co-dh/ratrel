@@ -3,10 +3,12 @@
 
 #![dialect(Rust)]
 
-use rel::{Tm, Value};
-use relcol::col::{copy, Col};
+use core::num::MaybeNan;
+use rel::{rank_at, Format, Obj, Op, QAtomicType, Tm, Unary, Value, Verb};
+use relcol::col::{copy, gather, Col};
 use relcol::evaluate::batch;
 use relcol::leaves::Known;
+use relcol::lists::by_number;
 use relcol::nums::Nums;
 use relcol::runs::Runs;
 use relcol::tables::rows;
@@ -42,10 +44,45 @@ impl Mix {
         (out, end)
     }
 
+    /// Floats of either format as their ranks: quarters around zero, so that many lie halfway between two whole numbers,
+    /// some from where every float is whole, and -0.
+    fn reals(&mut self, n: usize, f: Format) -> Col {
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n {
+            let x = match i % 16 {
+                0 => -0.0,
+                1 => 4503599627370496.0 + self.next(9) as f64,
+                _ => (self.next(81) as f64 - 40.0) / 4.0,
+            };
+            out.push(rank_at(f, MaybeNan::new(x)).unwrap());
+        }
+        Col::Long(Nums::of(out))
+    }
+
     fn lists(&mut self, n: usize, below: u64) -> Col {
         let (ends, m) = self.ends(n, below);
         Col::List(Runs::of(ends), Box::new(self.longs(m, 1000)))
     }
+}
+
+/// Texts, of which about one in 12 is no day of the calendar and one in 12 no text of ten numbers.
+fn dates(mix: &mut Mix, n: usize) -> Col {
+    let mut ends = Vec::with_capacity(n + 1);
+    let mut text = Vec::with_capacity(10 * n);
+    ends.push(0);
+    for _ in 0..n {
+        let (y, m, d) = (1 + mix.next(9999), 1 + mix.next(13), 1 + mix.next(28));
+        let mark = if mix.next(2) == 0 { '-' } else { '.' };
+        let mut t = format!("{:04}{}{:02}{}{:02}", y, mark, m, mark, d);
+        if mix.next(12) == 0 {
+            t.push('0');
+        }
+        for c in t.bytes() {
+            text.push(c as i64);
+        }
+        ends.push(text.len());
+    }
+    Col::List(Runs::of(ends), Box::new(Col::Long(Nums::of(text))))
 }
 
 fn equal(v: &Value, w: &Value) -> bool {
@@ -55,6 +92,27 @@ fn equal(v: &Value, w: &Value) -> bool {
         (Value::Pair(a, b), Value::Pair(c, d)) | (Value::Cons(a, b), Value::Cons(c, d)) => equal(a, c) && equal(b, d),
         _ => false,
     }
+}
+
+fn then(r: Tm, s: Tm) -> Tm {
+    Tm::Comp(Box::new(r), Box::new(s))
+}
+
+/// `x` in the list on the left that stand in every list on the right.
+fn in_all() -> Tm {
+    Tm::Div(Box::new(then(Tm::Outl, Tm::Mem)), Box::new(then(Tm::Outr, Tm::Mem)), Box::new(Tm::Mem))
+}
+
+/// The members that some run 0, 1, 2, .. of members leads up to: a list with a gap loses one more in every round.
+fn runs_up() -> Tm {
+    let more = then(Tm::Pair(Box::new(Tm::Mem), Box::new(Tm::Lit(Value::Int(1)))), Tm::Plus);
+    Tm::Nu(Box::new(Tm::Join(Box::new(Tm::Lit(Value::Int(0))), Box::new(more))))
+}
+
+/// The edges that a walk without a beginning passes.
+fn walks() -> Tm {
+    let ends = || Box::new(then(Tm::Mem, Tm::Outr));
+    Tm::Nu(Box::new(Tm::Pair(ends(), ends())))
 }
 
 fn both(a: Col, b: Col) -> Col {
@@ -74,6 +132,7 @@ fn listed(t: &Tm, xs: &[Value]) -> (Vec<Vec<Value>>, u64) {
 fn show(name: &str, t: Tm, xs: Col, n: usize) {
     let sources = rows(&xs);
     let (want, lists) = listed(&t, &sources);
+    let ours: relcol::tab::Tm = rel::over(&t);
     let mut line = format!("{:<12} lists {:>9} us  columns", name, lists);
     for threads in [1u32, 8, 24] {
         let known = Known { made: Vec::new(), threads };
@@ -81,7 +140,7 @@ fn show(name: &str, t: Tm, xs: Col, n: usize) {
         for _ in 0..3 {
             let input = copy(&xs);
             let start = std::time::Instant::now();
-            let answer = batch(&t, &input, &known);
+            let answer = batch(&ours, &input, &known);
             least = least.min(start.elapsed().as_micros() as u64);
             let (ends, ys) = answer.unwrap();
             let (ends, ys) = (ends.whole(), rows(&ys));
@@ -97,6 +156,14 @@ fn show(name: &str, t: Tm, xs: Col, n: usize) {
     println!("{} us at 1, 8, 24 threads", line);
 }
 
+/// `n` rows with one of the few lists each, which stay in one copy.
+fn few(mix: &mut Mix, lists: &Col, count: u64, n: usize) -> Col {
+    let ix: Vec<usize> = (0..n).map(|_| mix.next(count) as usize).collect();
+    let c = gather(lists, &ix, 1);
+    assert!(by_number(&c).is_some());
+    c
+}
+
 fn comp(r: Tm, s: Tm) -> Tm {
     Tm::Comp(Box::new(r), Box::new(s))
 }
@@ -107,6 +174,41 @@ fn by_key(one: Tm, other: Tm, test: Tm) -> Tm {
     Tm::Est(Box::new(Tm::Dom(Box::new(comp(sides, test)))))
 }
 
+fn long(t: QAtomicType) -> Obj {
+    Obj::Atom(t)
+}
+
+fn words(mix: &mut Mix, n: usize) {
+    let cast = || Tm::Op(Op::Cast(QAtomicType::I64, QAtomicType::F64));
+    let real = |u| Tm::Op(Op::Unary(Format::Binary64, u));
+    let xs = both(mix.longs(n, 1000000), mix.longs(n, 5));
+    show("add", Tm::Op(Op::Verb(Verb::Add)), copy(&xs), n);
+    show("idiv", Tm::Op(Op::Verb(Verb::Idiv)), copy(&xs), n);
+    show("inl", Tm::Op(Op::Inl), copy(&xs), n);
+    show("unl", comp(Tm::Op(Op::Inl), Tm::Op(Op::Unl)), copy(&xs), n);
+    show("unr none", comp(Tm::Op(Op::Inl), Tm::Op(Op::Unr)), xs, n);
+    let xs = mix.longs(n, 1000);
+    show("mix", Tm::Op(Op::Mix), copy(&xs), n);
+    show("cast", cast(), copy(&xs), n);
+    show("exp", comp(cast(), real(Unary::Exp)), copy(&xs), n);
+    show("log", comp(cast(), real(Unary::Log)), copy(&xs), n);
+    show("log of sin", comp(comp(cast(), real(Unary::Sin)), real(Unary::Log)), copy(&xs), n);
+    let floats = || Tm::Pair(Box::new(cast()), Box::new(comp(cast(), real(Unary::Sin))));
+    show("divide", comp(floats(), Tm::Op(Op::Real(Format::Binary64, Verb::Divide))), copy(&xs), n);
+    show("power", comp(floats(), Tm::Op(Op::Power(Format::Binary64))), copy(&xs), n);
+    show("to i64", Tm::Op(Op::To(long(QAtomicType::I64))), copy(&xs), n);
+    show("to u8", Tm::Op(Op::To(long(QAtomicType::U8))), xs, n);
+    let lists = mix.lists(n, 9);
+    let some = Obj::NonEmpty(Box::new(long(QAtomicType::I64)));
+    show("to nonempty", Tm::Op(Op::To(some)), copy(&lists), n);
+    show("to list u8", Tm::Op(Op::To(Obj::List(Box::new(long(QAtomicType::U8))))), copy(&lists), n);
+    show("to vector", Tm::Op(Op::To(Obj::Vector(4, Box::new(long(QAtomicType::I64))))), copy(&lists), n);
+    show("splits", Tm::Op(Op::Splits), lists, n);
+    show("splits nil", Tm::Op(Op::Splits), Col::List(Runs::of(vec![0; n + 1]), Box::new(Col::Long(Nums::of(Vec::new())))), n);
+    show("ymd", Tm::Op(Op::Ymd), dates(mix, n), n);
+    show("ymd none", Tm::Op(Op::Ymd), mix.lists(n, 9), n);
+}
+
 fn main() {
     let n = match std::env::args().nth(1) {
         Some(n) => n.parse().ok().unwrap(),
@@ -114,6 +216,7 @@ fn main() {
     };
     let mut mix = Mix { state: 7 };
     println!("{} rows", n);
+    words(&mut mix, n);
     let xs = both(mix.longs(n, 1000), mix.lists(n, 9));
     show("cons long", Tm::Cons, xs, n);
     let (ends, m) = mix.ends(n, 9);
@@ -152,4 +255,74 @@ fn main() {
     show("est by key", by_key(Tm::Outl, Tm::Outr, Tm::Geq), copy(&xs), n);
     show("est key least", by_key(Tm::Outr, Tm::Outl, Tm::Geq), copy(&xs), n);
     show("est key lt", by_key(Tm::Outl, Tm::Outr, Tm::Lt), xs, n);
+    // Each row's own pairs, about one of four at the row's value.
+    let (ends, m) = mix.ends(n, 9);
+    let set = Col::List(Runs::of(ends), Box::new(both(mix.longs(m, 4), mix.longs(m, 1000000))));
+    show("app", Tm::App, both(set, mix.longs(n, 4)), n);
+    let (ends, m) = mix.ends(n, 9);
+    let set = Col::List(Runs::of(ends), Box::new(both(both(mix.longs(m, 2), mix.longs(m, 2)), mix.longs(m, 1000000))));
+    show("app pair", Tm::App, both(set, both(mix.longs(n, 2), mix.longs(n, 2))), n);
+    let (ends, m) = mix.ends(n, 9);
+    let set = Col::List(Runs::of(ends), Box::new(both(mix.lists(m, 2), mix.longs(m, 1000000))));
+    show("app list", Tm::App, both(set, mix.lists(n, 2)), n);
+    // Lists of pairs of a number and a list.
+    let deep = |mix: &mut Mix, n: usize| {
+        let (ends, m) = mix.ends(n, 1);
+        Col::List(Runs::of(ends), Box::new(both(mix.longs(m, 2), mix.lists(m, 1))))
+    };
+    let (ends, m) = mix.ends(n, 9);
+    let set = Col::List(Runs::of(ends), Box::new(both(deep(&mut mix, m), mix.longs(m, 1000000))));
+    show("app deep", Tm::App, both(set, deep(&mut mix, n)), n);
+    // One row's set has all the pairs.
+    let set = Col::List(Runs::of(vec![0, 10 * n]), Box::new(both(mix.longs(10 * n, 1000), mix.longs(10 * n, 1000000))));
+    show("app one", Tm::App, both(set, mix.longs(1, 1000)), 1);
+    for (name, f, k) in [
+        ("floor f64", Format::Binary64, Unary::Floor),
+        ("round f64", Format::Binary64, Unary::Round),
+        ("floor f32", Format::Binary32, Unary::Floor),
+        ("round f32", Format::Binary32, Unary::Round),
+    ] {
+        show(name, Tm::Op(Op::Unary(f, k)), mix.reals(n, f), n);
+    }
+    // Up to 8 candidates and 3 divisors of up to 11 images each, numbers below 8, so that some candidates stay.
+    let (ends, m) = mix.ends(n, 9);
+    let heads = Col::List(Runs::of(ends), Box::new(mix.longs(m, 8)));
+    let (outer, k) = mix.ends(n, 4);
+    let (ends, m) = mix.ends(k, 12);
+    let tails = Col::List(Runs::of(outer), Box::new(Col::List(Runs::of(ends), Box::new(mix.longs(m, 8)))));
+    show("div near", in_all(), both(heads, tails), n);
+    // The same with pairs, one side of them far apart, whose keys are ranked first.
+    let (ends, m) = mix.ends(n, 9);
+    let far = Col::Long(Nums::of((0..m).map(|_| mix.next(3) as i64 * 4000000000000).collect()));
+    let heads = Col::List(Runs::of(ends), Box::new(both(mix.longs(m, 2), far)));
+    let (outer, k) = mix.ends(n, 4);
+    let (ends, m) = mix.ends(k, 12);
+    let far = Col::Long(Nums::of((0..m).map(|_| mix.next(3) as i64 * 4000000000000).collect()));
+    let tails = Col::List(Runs::of(outer), Box::new(Col::List(Runs::of(ends), Box::new(both(mix.longs(m, 2), far)))));
+    show("div far", in_all(), both(heads, tails), n);
+    let (ends, m) = mix.ends(n, 25);
+    show("nu runs", runs_up(), Col::List(Runs::of(ends), Box::new(mix.longs(m, 10))), n);
+    let (ends, m) = mix.ends(n, 13);
+    let edges = both(mix.longs(m, 9), mix.longs(m, 9));
+    show("nu walks", walks(), Col::List(Runs::of(ends), Box::new(edges)), n);
+    // 20 lists beside all the rows.
+    let lists = mix.lists(20, 60);
+    show("few mem", Tm::Mem, few(&mut mix, &lists, 20, n), n);
+    show("few est", Tm::Est(Box::new(Tm::Geq)), few(&mut mix, &lists, 20, n), n);
+    show("few cons", Tm::Cons, both(mix.longs(n, 1000), few(&mut mix, &lists, 20, n)), n);
+    show("few copy", Tm::Pair(Box::new(Tm::Outr), Box::new(Tm::Outl)), both(mix.longs(n, 1000), few(&mut mix, &lists, 20, n)), n);
+    let small = Col::List(Runs::of(vec![0, 9, 20, 24]), Box::new(mix.longs(24, 9)));
+    show("few nu", runs_up(), few(&mut mix, &small, 3, n), n);
+    let (ends, m) = mix.ends(20, 60);
+    let sets = Col::List(Runs::of(ends), Box::new(both(mix.longs(m, 40), mix.longs(m, 1000000))));
+    show("few app", Tm::App, both(few(&mut mix, &sets, 20, n), mix.longs(n, 40)), n);
+    let (ends, m) = mix.ends(20, 60);
+    let sets = Col::List(Runs::of(ends), Box::new(both(both(mix.longs(m, 7), mix.longs(m, 7)), mix.longs(m, 1000000))));
+    show("few app pair", Tm::App, both(few(&mut mix, &sets, 20, n), both(mix.longs(n, 7), mix.longs(n, 7))), n);
+    // 2^40 pairs have no room in any memory: the columns give None before they ask for it.
+    let wide = Col::List(Runs::of(vec![0, 1 << 20]), Box::new(mix.longs(1 << 20, 1000)));
+    let pairs: Tm = Tm::Pair(Box::new(Tm::Mem), Box::new(Tm::Mem));
+    let pairs: relcol::tab::Tm = rel::over(&pairs);
+    assert!(batch(&pairs, &wide, &Known { made: Vec::new(), threads: 1 }).is_none());
+    println!("2^40 pairs: None");
 }
