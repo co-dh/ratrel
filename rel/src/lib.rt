@@ -8,6 +8,7 @@ mod csv;
 mod floats;
 pub mod native;
 pub mod program;
+mod tab;
 mod typed;
 mod value;
 mod words;
@@ -17,7 +18,8 @@ pub use csv::ymd;
 pub use floats::{cast_rank, image, number, power_rank, rank_at, verbed, widen_rank, within};
 pub use typed::{list, Atom, Described, Element, Float, Float32, List, NonEmpty, Object, Pair, Program, Set, Shared, Sum, Unit};
 pub use typed::{Char, Date, Datetime, Long, Sym, I16, I32, I8, U1, U8};
-pub use value::{collect, cons, copy, members, pair, Rest, Value};
+pub use tab::{Held, Pairs, Table};
+pub use value::{collect, cons, copy, members, packed, pair, Rest, Value};
 pub use words::{answer, mixed, said, Op, Unary, Verb};
 use core::cmp::Ordering;
 use core::marker::Model;
@@ -27,12 +29,12 @@ ghost { from std.Bool use cond, not };
 ghost { from RattleIntegers.Integer use pos, ◌+ℤ◌, ◌-ℤ◌ };
 ghost { from Rattle.rel.specs.Run.Core use ◌⊕◌ };
 
-use value::{compare, contains, found, is_list, look, packed, sorted, starts};
+use value::{compare, contains, found, is_list, look, sorted, starts};
 
 /// A relation program. `run` gives a value's images.
 #[derive(Drop)]
 #[total]
-pub enum Tm {
+pub enum Tm<T: Table = Arc<Value>> {
     /// Every value to this one.
     Lit(Value),
     Id,
@@ -46,40 +48,40 @@ pub enum Tm {
     Lt,
     /// A list or a set to each member.
     Mem,
-    Comp(Box<Tm>, Box<Tm>),
-    Join(Box<Tm>, Box<Tm>),
+    Comp(Box<Tm<T>>, Box<Tm<T>>),
+    Join(Box<Tm<T>>, Box<Tm<T>>),
     /// A value to the pairs of an image under each.
-    Pair(Box<Tm>, Box<Tm>),
+    Pair(Box<Tm<T>>, Box<Tm<T>>),
     /// A value to the set of its images.
-    Lam(Box<Tm>),
+    Lam(Box<Tm<T>>),
     /// A list to those members whose pair with each other member the test keeps.
-    Est(Box<Tm>),
+    Est(Box<Tm<T>>),
     /// The right fold: the images of `One` under the first at `Nil`, and the second's of `(x, u)` at `Cons`.
-    Foldr(Box<Tm>, Box<Tm>),
+    Foldr(Box<Tm<T>>, Box<Tm<T>>),
     /// A value to the images under both.
-    Meet(Box<Tm>, Box<Tm>),
+    Meet(Box<Tm<T>>, Box<Tm<T>>),
     /// A value to the images under the first that are none under the second.
-    Diff(Box<Tm>, Box<Tm>),
+    Diff(Box<Tm<T>>, Box<Tm<T>>),
     /// Every value to the numbers from the first to the second.
     Range(i64, i64),
     /// A value to those images under the first that the third gives to every image under the second.
-    Div(Box<Tm>, Box<Tm>, Box<Tm>),
+    Div(Box<Tm<T>>, Box<Tm<T>>, Box<Tm<T>>),
     /// A set to the members of the greatest fixed point inside it.
-    Nu(Box<Tm>),
+    Nu(Box<Tm<T>>),
     /// A finite relation held as a set of pairs, and a value beside it, to its images.
     App,
     /// A finite relation, held as the list of its pairs. A program names its frame many times, so the uses share it.
-    Tab(Arc<Value>),
+    Tab(Held<T>),
     /// The relation backwards. Its images are values of the object, which the relation starts from.
-    Conv(Obj, Box<Tm>),
+    Conv(Obj, Box<Tm<T>>),
     /// A value to itself, if it has an image.
-    Dom(Box<Tm>),
+    Dom(Box<Tm<T>>),
     /// A pair of numbers to its difference, if an `i64` holds it.
     Minus,
     /// A pair of a member and a list to the longer list.
     Cons,
     /// The left fold: the images of `One` under the first at the start, and the second's of `(u, x)` for each member.
-    Foldl(Box<Tm>, Box<Tm>),
+    Foldl(Box<Tm<T>>, Box<Tm<T>>),
     /// A list to its member at this position.
     At(u64),
     /// A pair of a list and a number to the first so many members and the rest.
@@ -87,16 +89,16 @@ pub enum Tm {
     /// A list to its last member.
     Last,
     /// A position to the member at it, of the values of the object that have an image, ascending.
-    Asc(Obj, Box<Tm>),
+    Asc(Obj, Box<Tm<T>>),
     /// A function of `words`.
     Op(Op),
     /// The left fold of `(v, xs)` from `v`.
-    Loop(Box<Tm>),
+    Loop(Box<Tm<T>>),
     /// The right fold of `(xs, v)` from `v`.
-    Loopr(Box<Tm>),
+    Loopr(Box<Tm<T>>),
 }
 
-impl Model for Tm {
+impl<T: Table> Model for Tm<T> {
     ghost Value = { specs.Tm };
     ghost Lit = { specs.lit };
     ghost Id = { specs.id };
@@ -637,7 +639,7 @@ fn table(t: &Tm) -> Result<Vec<Value>, Failed>
     ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.table t.now) }
 {
     match t {
-        Tm::Tab(v) => Ok(members(v)),
+        Tm::Tab(v) => Ok(members(v.get())),
         Tm::Conv(a, r) => {
             let ps = table(r)?;
             Ok(swapped(a, &ps))
@@ -754,7 +756,7 @@ pub fn eval(t: &Tm, x: &Value) -> Result<Vec<Value>, Failed>
                 return rounds(body, members(x));
             }
         }
-        Tm::Tab(v) => return Ok(look(x, v)),
+        Tm::Tab(v) => return Ok(look(x, v.get())),
         Tm::Conv(a, r) => {
             let ps = table(r)?;
             return Ok(look_among(x, &swapped(a, &ps)));
@@ -812,12 +814,11 @@ pub fn eval(t: &Tm, x: &Value) -> Result<Vec<Value>, Failed>
     Ok(Vec::new())
 }
 
-/// The same program with every part that can be listed replaced by its table, so that a run lists each part once.
-/// A part whose listing fails stays as it is.
-pub fn settle(t: &Tm) -> Tm
-    ensures { result ≡ specs.settle t.now }
+/// The same program, its tables held in another way.
+pub fn over<T: Table, U: Table>(t: &Tm<T>) -> Tm<U>
+    ensures { result ≡ t.now }
 {
-    let out = match t {
+    match t {
         Tm::Lit(v) => Tm::Lit(copy(v)),
         Tm::Id => Tm::Id,
         Tm::Outl => Tm::Outl,
@@ -826,6 +827,40 @@ pub fn settle(t: &Tm) -> Tm
         Tm::Geq => Tm::Geq,
         Tm::Lt => Tm::Lt,
         Tm::Mem => Tm::Mem,
+        Tm::Comp(r, s) => program::comp(over(r), over(s)),
+        Tm::Join(r, s) => program::join(over(r), over(s)),
+        Tm::Pair(r, s) => program::pair(over(r), over(s)),
+        Tm::Lam(r) => program::lam(over(r)),
+        Tm::Est(r) => program::est(over(r)),
+        Tm::Foldr(r, s) => program::foldr(over(r), over(s)),
+        Tm::Meet(r, s) => program::meet(over(r), over(s)),
+        Tm::Diff(r, s) => program::diff(over(r), over(s)),
+        Tm::Range(lo, hi) => Tm::Range(*lo, *hi),
+        Tm::Div(v, r, s) => program::div(over(v), over(r), over(s)),
+        Tm::Nu(r) => program::nu(over(r)),
+        Tm::App => Tm::App,
+        Tm::Tab(v) => Tm::Tab(Held::new(U::of(v.get().listed()))),
+        Tm::Conv(a, r) => program::conv(a.clone(), over(r)),
+        Tm::Dom(r) => program::dom(over(r)),
+        Tm::Minus => Tm::Minus,
+        Tm::Cons => Tm::Cons,
+        Tm::Foldl(r, s) => program::foldl(over(r), over(s)),
+        Tm::At(i) => Tm::At(*i),
+        Tm::SplitAt => Tm::SplitAt,
+        Tm::Last => Tm::Last,
+        Tm::Asc(a, r) => program::asc(a.clone(), over(r)),
+        Tm::Op(o) => Tm::Op(o.clone()),
+        Tm::Loop(r) => program::step_left(over(r)),
+        Tm::Loopr(r) => program::step_right(over(r)),
+    }
+}
+
+/// The same program with every part that can be listed replaced by its table, so that a run lists each part once.
+/// A part whose listing fails stays as it is.
+pub fn settle(t: &Tm) -> Tm
+    ensures { result ≡ specs.settle t.now }
+{
+    let out = match t {
         Tm::Comp(r, s) => program::comp(settle(r), settle(s)),
         Tm::Join(r, s) => program::join(settle(r), settle(s)),
         Tm::Pair(r, s) => program::pair(settle(r), settle(s)),
@@ -834,23 +869,17 @@ pub fn settle(t: &Tm) -> Tm
         Tm::Foldr(r, s) => program::foldr(settle(r), settle(s)),
         Tm::Meet(r, s) => program::meet(settle(r), settle(s)),
         Tm::Diff(r, s) => program::diff(settle(r), settle(s)),
-        Tm::Range(lo, hi) => Tm::Range(*lo, *hi),
         Tm::Div(v, r, s) => program::div(settle(v), settle(r), settle(s)),
         Tm::Nu(r) => program::nu(settle(r)),
-        Tm::App => Tm::App,
-        Tm::Tab(v) => return Tm::Tab(v.clone()),
         Tm::Conv(a, r) => program::conv(a.clone(), settle(r)),
         Tm::Dom(r) => program::dom(settle(r)),
-        Tm::Minus => Tm::Minus,
-        Tm::Cons => Tm::Cons,
         Tm::Foldl(r, s) => program::foldl(settle(r), settle(s)),
-        Tm::At(i) => Tm::At(*i),
-        Tm::SplitAt => Tm::SplitAt,
-        Tm::Last => Tm::Last,
         Tm::Asc(a, r) => program::asc(a.clone(), settle(r)),
-        Tm::Op(o) => Tm::Op(o.clone()),
         Tm::Loop(r) => program::step_left(settle(r)),
         Tm::Loopr(r) => program::step_right(settle(r)),
+        Tm::Lit(_) | Tm::Id | Tm::Outl | Tm::Outr | Tm::Plus | Tm::Geq | Tm::Lt | Tm::Mem
+        | Tm::Range(_, _) | Tm::App | Tm::Minus | Tm::Cons | Tm::At(_) | Tm::SplitAt | Tm::Last | Tm::Op(_) => over(t),
+        Tm::Tab(v) => return Tm::Tab(v.again()),
     };
     match table(&out) {
         Ok(pairs) => program::tab(collect(&pairs)),
