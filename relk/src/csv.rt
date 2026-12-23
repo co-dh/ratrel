@@ -5,13 +5,15 @@
 use core::str::print_float::{f32_digits, f64_digits};
 
 ghost { from native.Bool use eqb };
-ghost { from native.List use length, get_elem? };
+ghost { from native.List use length, get_elem?, drop, take };
 ghost { from std.List use List, map };
 ghost { from std.Option use none, some };
 ghost { from Rattle.core.specs.Numbers.FloatDigits use digits_of };
 ghost { from Rattle.core.specs.Text.Str use IsAscii };
 ghost { from RattleIntegers.Integer use pos, ◌-ℤ◌ };
 ghost { use Rattle.relk.specs.Csv as csv };
+ghost { use Rattle.relk.specs.CsvCols as cols };
+ghost { use Rattle.relk.specs.CsvOut as out };
 
 /// `CsvShape`'s constructors: one atom; `V+1` (tag, idx, values, nulls); `[C]` (lo, hi, bytes); `1+V` in band.
 pub const SH_ATOM: u8 = 0;
@@ -39,9 +41,21 @@ pub const QT_NAT: u8 = 13;
 pub struct Col<'a> { pub name: &'a [u8], pub shape: u8, pub t: u8, pub names: Vec<&'a [u8]> }
 
 /// The parts a column is stored as, how many hold a word per row, and how many encodings carry them.
-pub fn nparts(shape: u8) -> usize { if shape == SH_NULL || shape == SH_TEXT { 3 } else if shape == SH_OPT { 2 } else { 1 } }
-pub fn row_parts(shape: u8) -> usize { if shape == SH_ATOM { 1 } else { 2 } }
-pub fn encs(shape: u8) -> usize { if shape == SH_OPT { 1 } else { nparts(shape) } }
+pub fn nparts(shape: u8) -> usize
+    ensures { result ≡ out.partsOf shape }
+{
+    if shape == SH_NULL || shape == SH_TEXT { 3 } else if shape == SH_OPT { 2 } else { 1 }
+}
+pub fn row_parts(shape: u8) -> usize
+    ensures { result ≡ out.rowPartsOf shape }
+{
+    if shape == SH_ATOM { 1 } else { 2 }
+}
+pub fn encs(shape: u8) -> usize
+    ensures { result ≡ out.encsOf shape }
+{
+    if shape == SH_OPT { 1 } else { nparts(shape) }
+}
 
 /// A field: its bytes `lo .. hi` as written (inside the quotes of a quoted one), the byte after its delimiter, and
 /// whether its record ends there.
@@ -921,4 +935,227 @@ pub fn text(c: &Col, w: u64, s: &mut Vec<u8>) -> Result<bool, Vec<u8>>
         Ok(None) => Ok(false),
         Err(why) => Err(why),
     }
+}
+
+// ---- The writer
+
+/// The words of a table's parts, as the writer asks for them: `out.len()` of part `part` from `lo`. The crate takes a
+/// closure, whose answers no clause could name.
+pub trait Load {
+    ghost words: { Self → ℕ → List ℕ };
+
+    fn load(&self, part: usize, lo: usize, out: &mut [u64])
+        requires { lo + length out.old ≤ length (words self.now part) }
+        ensures { out.new ≡ take (length out.old) (drop lo (words self.now part)) };
+}
+
+/// What an atom's field must be, as an error names it.
+fn form_atom(s: &mut Vec<u8>, t: u8)
+    ensures { s.new ≡ s.old ++ csv.formAtom t }
+{
+    if t == QT_U1 {
+        s.extend_from_slice(b"u1: 0 or 1")
+    } else if t == QT_U8 {
+        s.extend_from_slice(b"u8: two hex digits")
+    } else if t == QT_CHAR {
+        s.extend_from_slice(b"char: one byte")
+    } else if t == QT_I8 {
+        s.extend_from_slice(b"i8: an integer from -128 to 127")
+    } else if t == QT_I16 {
+        s.extend_from_slice(b"i16: an integer from -32768 to 32767")
+    } else if t == QT_I32 {
+        s.extend_from_slice(b"i32: an integer from -2147483648 to 2147483647")
+    } else if t == QT_I64 {
+        s.extend_from_slice(b"i64: an integer from -9223372036854775808 to 9223372036854775807")
+    } else if t == QT_F32 {
+        s.extend_from_slice(b"f32: a finite decimal, 0w or -0w")
+    } else if t == QT_F64 {
+        s.extend_from_slice(b"f64: a finite decimal, 0w or -0w")
+    } else if t == QT_DATE {
+        s.extend_from_slice(b"date: yyyy.mm.dd in years 0001-9999")
+    } else if t == QT_DATETIME {
+        s.extend_from_slice(b"datetime: yyyy.mm.ddDhh:mm:ss, up to 9 fraction digits, within i64 nanoseconds of 1970-01-01")
+    } else if t == QT_NAT {
+        s.extend_from_slice(b"nat: an integer from 0 to 18446744073709551615")
+    } else {
+        s.extend_from_slice(b"no text")
+    }
+}
+
+/// The same of a column, by its names if it has any (`form`).
+fn form(s: &mut Vec<u8>, c: &Col)
+    ensures { s.new ≡ s.old ++ csv.form (cols.colOf c.now) }
+{
+    if c.names.is_empty() { return form_atom(s, c.t) }
+    s.extend_from_slice(b"one of ");
+    let mut start = true;
+    for name in c.names.as_slice() {
+        if !start { s.extend_from_slice(b", ") }
+        s.extend_from_slice(name);
+        start = false;
+    }
+}
+
+/// What a column's field must be, as an error names it (`formOf`).
+fn form_of(s: &mut Vec<u8>, c: &Col)
+    ensures { s.new ≡ s.old ++ csv.formOf (cols.colOf c.now) }
+{
+    if c.shape == SH_NULL || c.shape == SH_OPT {
+        form(s, c);
+        s.extend_from_slice(b", or the empty field (the null)")
+    } else if c.shape == SH_TEXT {
+        s.extend_from_slice(b"text: any bytes")
+    } else {
+        form(s, c)
+    }
+}
+
+/// The schema's names as the errors list them (`names`).
+fn names(s: &mut Vec<u8>, schema: &[Col])
+    ensures { s.new ≡ s.old ++ csv.nameList (cols.colsOf schema.now) }
+{
+    s.extend_from_slice(b"[");
+    let mut start = true;
+    for c in schema {
+        if !start { s.extend_from_slice(b", ") }
+        s.extend_from_slice(c.name);
+        start = false;
+    }
+    s.extend_from_slice(b"]")
+}
+
+/// The writer is given `k` encodings, as many as the schema's columns are stored in.
+pub fn arity(schema: &[Col], k: usize) -> Result<(), Vec<u8>>
+    requires { out.encsIn (cols.colsOf schema.now) < 2 ^ 64 }
+    ensures { result ≡ out.unless (out.arity (cols.colsOf schema.now) k) (Ok tt) }
+{
+    let mut m = 0;
+    for c in schema { m += encs(c.shape) }
+    if k == m { return Ok(()) }
+    let mut s = Vec::new();
+    push_dec(&mut s, k);
+    s.extend_from_slice(b" word columns, the schema ");
+    names(&mut s, schema);
+    s.extend_from_slice(b" is stored as ");
+    push_dec(&mut s, m);
+    Err(s)
+}
+
+/// Why a row's words `a`, `b` name no place of a payload of `m` words (`fieldAt`'s refusals).
+fn at(c: &Col, a: u64, b: u64, m: usize) -> Result<(), Vec<u8>>
+    ensures { result ≡ out.unless (out.lost c.now.shape a b m) (Ok tt) }
+{
+    if c.shape == SH_NULL {
+        if a == 0 {
+            if b < m as u64 { return Ok(()) }
+            let mut s = Vec::new();
+            s.extend_from_slice(b"position ");
+            push_dec(&mut s, b as usize);
+            s.extend_from_slice(b" past the ");
+            push_dec(&mut s, m);
+            s.extend_from_slice(b" values of its left side");
+            return Err(s);
+        }
+        // the right side is `1`: a null's position reads its one value, whatever it is
+        if a == 1 { return Ok(()) }
+        let mut s = Vec::new();
+        s.extend_from_slice(b"tag ");
+        push_dec(&mut s, a as usize);
+        s.extend_from_slice(b", not 0 or 1");
+        return Err(s);
+    }
+    if c.shape != SH_TEXT || (a <= b && b <= m as u64) { return Ok(()) }
+    let mut s = Vec::new();
+    s.extend_from_slice(b"cell [");
+    push_dec(&mut s, a as usize);
+    s.extend_from_slice(b", ");
+    push_dec(&mut s, b as usize);
+    s.extend_from_slice(b") outside the ");
+    push_dec(&mut s, m);
+    s.extend_from_slice(b" bytes");
+    Err(s)
+}
+
+fn special(sep: u8, f: &[u8]) -> bool
+    ensures { result ≡ csv.find (out.special sep) f.now }
+{
+    for &c in f {
+        if c == sep || c == b'"' || c == b'\r' || c == b'\n' { return true }
+    }
+    false
+}
+
+/// A field as written: quoted iff it holds the separator, `"`, `\r` or `\n`, a `"` inside doubled.
+fn field_out(f: &[u8], sep: u8, o: &mut Vec<u8>)
+    ensures { o.new ≡ o.old ++ out.quoted sep f.now }
+{
+    if !special(sep, f) { return o.extend_from_slice(f) }
+    o.push(b'"');
+    for &c in f {
+        o.push(c);
+        if c == b'"' { o.push(b'"') }
+    }
+    o.push(b'"')
+}
+
+/// A field's words written into `s`, only if the text reads back as them; `false` where they have none.
+fn field_text(c: &Col, ws: &[u64], s: &mut Vec<u8>) -> bool
+    ensures { out.fieldText (cols.colOf c.now) ws.now ≡ cond result (some s.new) none }
+{
+    if c.shape == SH_TEXT {
+        s.clear();
+        for &w in ws {
+            if w >= 256 { return false }
+            s.push(w as u8);
+        }
+        return true;
+    }
+    let nullable = c.shape == SH_NULL || c.shape == SH_OPT;
+    if ws.is_empty() {
+        s.clear();
+        return nullable;
+    }
+    if ws.len() != 1 { return false }
+    match text(c, ws[0], s) { Ok(true) => !(nullable && s.is_empty()), _ => false }
+}
+
+/// The words as an error names them.
+fn words_shown(s: &mut Vec<u8>, ws: &[u64])
+    ensures { s.new ≡ s.old ++ out.wordsShown ws.now }
+{
+    if ws.len() == 1 {
+        s.extend_from_slice(b"the word ");
+        return push_dec(s, ws[0] as usize);
+    }
+    s.extend_from_slice(b"the words [");
+    let mut start = true;
+    for &w in ws {
+        if !start { s.extend_from_slice(b", ") }
+        push_dec(s, w as usize);
+        start = false;
+    }
+    s.extend_from_slice(b"]")
+}
+
+/// A part's words, the block of `1 << lg` words last read; none are held where `ws` is empty.
+#[derive(Drop)]
+struct Cache {
+    at: usize,
+    ws: Vec<u64>,
+}
+
+/// Word `p` of part `part`, which has `m` words, through its cache.
+fn word<L: Load>(c: &mut Cache, part: usize, p: usize, m: usize, lg: u32, load: &L) -> u64
+    requires place { (p < m) × (m ≡ length (L-Load.words load.now part)) × (lg < 64) }
+    requires held { out.Held (L-Load.words load.now part) c.old.at c.old.ws }
+    ensures word { result ≡ csv.get 0 p (L-Load.words load.now part) }
+    ensures held { out.Held (L-Load.words load.now part) c.new.at c.new.ws }
+{
+    let st = (p >> lg) << lg;
+    if st != c.at || p - st >= c.ws.len() {
+        c.ws.resize((m - st).min(1 << lg), 0);
+        c.at = st;
+        load.load(part, st, c.ws.as_mut_slice());
+    }
+    c.ws[p - st]
 }
