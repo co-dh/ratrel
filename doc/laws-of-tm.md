@@ -222,11 +222,11 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopA6_6e_Quicksort
 
-| rel                      | ours                             | statement                                |
-|--------------------------|----------------------------------|------------------------------------------|
-| Rel.Lang.Tm.corDef       | -                                | the body or the call of a generated term |
-| Rel.Lang.Tm.corCall_den  | Lang.PreludeLeanDen.dom_comp_cor | past a map; at 𝟙 it is rel's             |
-| Rel.Lang.rdivDen_mem_iff | -                                | the row of the division read at a pair   |
+| rel                      | ours                          | statement                                |
+|--------------------------|-------------------------------|------------------------------------------|
+| Rel.Lang.Tm.corDef       | -                             | the body or the call of a generated term |
+| Rel.Lang.Tm.corCall_den  | Lang.PreludeLaws.dom_comp_cor | past a map; at 𝟙 it is rel's             |
+| Rel.Lang.rdivDen_mem_iff | -                             | the row of the division read at a pair   |
 
 ## Rel.Lang.Laws.AopA6_TreeTip
 
@@ -620,7 +620,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.foldSeed_den         | -                                   | the seed of a fold is a relation from one here, without ran                        |
 | Rel.Lang.pairComp_den         | Core.Relator.rpair_comp_eq_rprodMap | same                                                                               |
 | Rel.Lang.fold1StepDen         | Lang.Laws.Prog.from-last            | same                                                                               |
-| Rel.Lang.fold1Den             | Programs.Prelude.Lean.fold1         | same                                                                               |
+| Rel.Lang.fold1Den             | Programs.Prelude.Words.fold1        | same                                                                               |
 | Rel.Lang.fold1StepDen_iff     | Lang.Laws.Prog.fold1Row             | same                                                                               |
 | Rel.Lang.fold1Den_inl         | Lang.Laws.Prog.fold1Tag             | one statement for every list                                                       |
 | Rel.Lang.fold1Den_nil         | Lang.Laws.Prog.fold1Tag             | one statement for every list                                                       |
@@ -665,7 +665,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | rel                             | ours                                  | statement                                       |
 |---------------------------------|---------------------------------------|-------------------------------------------------|
 | Rel.Prog.range_self_iff         | Lang.Laws.Iasc.range_iff              | off the diagonal too                            |
-| Rel.Prog.dom_self_iff           | Lang.PreludeLeanDen.domIff            | same                                            |
+| Rel.Prog.dom_self_iff           | Lang.PreludeLaws.domIff               | same                                            |
 | Rel.Prog.ran_self_iff           | -                                     | unfolding ran; no proof here names it           |
 | Rel.Prog.lam_elems_comp         | -                                     | one step inside grade_iff here, with lam_iff    |
 | Rel.Prog.gtRel                  | Lang.Laws.Iasc.gtRel                  | same                                            |
@@ -766,7 +766,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.fold1UP_den       | Lang.Laws.Prog.fold1UP                               | same                                                        |
 | List.Forall₂.split_append     | Lang.Den.maps-split                                  | same                                                        |
 | Rel.Lang.Tm.catNat_den        | Lang.Laws.Prog.catNat                                | same                                                        |
-| Rel.Lang.Tm.concatFold_den    | Lang.PreludeLeanDen.concat_graph                     | same                                                        |
+| Rel.Lang.Tm.concatFold_den    | Lang.PreludeLaws.concat_graph                        | same                                                        |
 | Rel.Lang.Tm.mapAll2           | -                                                    | unfolds the denotation of a row                             |
 | Rel.Lang.Tm.headLax_den       | Lang.Laws.Prog.atLax                                 | at the position 0                                           |
 | Rel.Lang.Tm.dropOneLax_den    | Lang.Laws.Prog.tailLax                               | same                                                        |
@@ -1034,7 +1034,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.tally_fun      | Lang.Laws.PartyGuestsSem.tight_fun                               | of the tight pair, which the fold lies in; asks for Decided B and Decided r |
 | Rel.Lang.guestsBest_sem | Programs.Aop.A7_3_Party.guestsBest                               | one inclusion; asks for Decided B and Decided r                             |
 | Rel.Lang.QC             | Lang.Laws.PartyCostSem.Costs                                     | same                                                                        |
-| Rel.Lang.estR           | Programs.Prelude.Lean.est                                        | at R r °                                                                    |
+| Rel.Lang.estR           | Programs.Prelude.Words.est                                       | at R r °                                                                    |
 | Rel.Lang.PK             | Lang.Laws.PartyCostSem.pick                                      | same                                                                        |
 | Rel.Lang.SG             | Lang.Laws.PartyCostSem.greedy-step                               | same                                                                        |
 | Rel.Lang.termFB_1       | -                                                                | a local notation in Lean                                                    |
@@ -1080,8 +1080,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | rel                  | ours                        | statement |
 |----------------------|-----------------------------|-----------|
-| Rel.Lang.permDen     | Programs.Prelude.Lean.perm  | same      |
-| Rel.Lang.permDen_iff | Lang.PreludeLeanDen.permIff | same      |
+| Rel.Lang.permDen     | Programs.Prelude.Words.perm | same      |
+| Rel.Lang.permDen_iff | Lang.PreludeLaws.permIff    | same      |
 
 ## Rel.Lang.Laws.Power
 
@@ -1119,7 +1119,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.lpMap_inl           | -                                                         | the body or the call of a generated term                                                 |
 | Rel.Lang.Tm.lpMap_inr           | -                                                         | the body or the call of a generated term                                                 |
 | Rel.Lang.Tm.lpMapLamDom_den     | Lang.Laws.Power.lpMapLamDom                               | same                                                                                     |
-| Rel.Lang.Tm.pairTest_den        | Lang.PreludeLeanDen.dom_comp_cor                          | at a pair                                                                                |
+| Rel.Lang.Tm.pairTest_den        | Lang.PreludeLaws.dom_comp_cor                             | at a pair                                                                                |
 | Rel.Lang.Tm.collect             | -                                                         | the body or the call of a generated term                                                 |
 | Rel.Lang.Tm.collect_iff         | Lang.Laws.Prog.lam_iff                                    | at ∋                                                                                     |
 

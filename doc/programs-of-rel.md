@@ -51,7 +51,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | chess.Sq   | Programs.Chess.Sq   | same                                                                              |
 | chess.Sq.U | Programs.Chess.Sq-U | same                                                                              |
 | chess.Pc   | Programs.Chess.Pc   | same                                                                              |
-| chess.Pc.U | Programs.Chess.Pc-U | same                                                                              |
+| chess.Pc.U | -                   | no program or proof of ours reads this order; it is that of long                  |
 | chess.Bd   | Programs.Chess.Bd   | same                                                                              |
 | chess.on   | Programs.Chess.on   | same                                                                              |
 | chess.h    | Programs.Chess.h    | same                                                                              |
@@ -584,11 +584,11 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | foldDen_iff                          | Lang.Laws.Prog.foldL_iff                                  | the run is an inductive type, where rel has the list or the function of its states                                   |
 | foldrChain_cons                      | -                                                         | a step from the kernel loop to the fold; ours is defined by recursion on the list                                    |
 | foldrDen_iff                         | Lang.Laws.Prog.foldR_iff                                  | the run is an inductive type, where rel has the list or the function of its states                                   |
-| foldIDen                             | Programs.Prelude.Lean.foldI                               | same                                                                                                                 |
-| foldIDen_iff                         | Programs.Prelude.Lean.foldI                               | ours is the relation itself: the statement is its unfolding                                                          |
-| flatDen                              | Programs.Prelude.Lean.flat                                | same                                                                                                                 |
-| flatDen_iff                          | Programs.Prelude.Lean.flat                                | ours is the relation itself: the statement is its unfolding                                                          |
-| flatDen_le                           | Lang.PreludeLeanDen.flatDen_le                            | same                                                                                                                 |
+| foldIDen                             | Programs.Prelude.Words.foldI                              | same                                                                                                                 |
+| foldIDen_iff                         | Programs.Prelude.Words.foldI                              | ours is the relation itself: the statement is its unfolding                                                          |
+| flatDen                              | Programs.Prelude.Words.flat                               | same                                                                                                                 |
+| flatDen_iff                          | Programs.Prelude.Words.flat                               | ours is the relation itself: the statement is its unfolding                                                          |
+| flatDen_le                           | Lang.PreludeLaws.flatDen_le                               | same                                                                                                                 |
 | listMem                              | Lang.Den.memDen                                           | same                                                                                                                 |
 | memDen                               | Lang.Den.memDen                                           | same                                                                                                                 |
 | qtDen                                | -                                                         | a step from the kernel loop to the fold; ours is defined by recursion on the list                                    |
@@ -614,7 +614,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | fsumDen_seed                         | Lang.Den.sumDen                                           | at f64                                                                                                               |
 | inDom                                | Core.Allegory.Basic.Allegory.dom                          | as a predicate on points                                                                                             |
 | nulAt                                | -                                                         | how the kernel holds a null, a NaN and a rounded float in 64 bits; our float words are stated on Float               |
-| catDen                               | Programs.Prelude.Lean.catMaybes                           | same                                                                                                                 |
+| catDen                               | Programs.Prelude.Words.catMaybes                          | same                                                                                                                 |
 | sumDen                               | Lang.Den.sumDen                                           | one relation for each kind of number, by instance; rel has one function over all types, empty where it means nothing |
 | sumsDen                              | Lang.Den.sumsDen                                          | same                                                                                                                 |
 | sumsAt                               | Lang.Den.sumsAt                                           | one relation for each kind of number, by instance; rel has one function over all types, empty where it means nothing |
@@ -625,8 +625,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | sumByDen                             | Lang.Den.sumByDen                                         | same                                                                                                                 |
 | groupsDen                            | Lang.Den.groupDen                                         | the group of a row; rel lists the whole group                                                                        |
 | EDen                                 | -                                                         | the meaning of a term, with its substitutions and valuations; our words are the relations themselves                 |
-| frontDen                             | Programs.Prelude.Lean.front                               | defined by Λ and difference                                                                                          |
-| frontDen_iff                         | Programs.Prelude.Lean.front                               | defined by Λ and difference                                                                                          |
+| frontDen                             | Programs.Prelude.Words.front                              | defined by Λ and difference                                                                                          |
+| frontDen_iff                         | Programs.Prelude.Words.front                              | defined by Λ and difference                                                                                          |
 | Sem.one                              | -                                                         | the meaning of a term, with its substitutions and valuations; our words are the relations themselves                 |
 | Sem.two                              | -                                                         | the meaning of a term, with its substitutions and valuations; our words are the relations themselves                 |
 | Val.args                             | -                                                         | the meaning of a term, with its substitutions and valuations; our words are the relations themselves                 |
@@ -699,16 +699,16 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | stepOn                               | Lang.Den.stepOn                                           | one relation for each kind of number, by instance; rel has one function over all types, empty where it means nothing |
 | succOn                               | Lang.Den.succOn                                           | one relation for each kind of number, by instance; rel has one function over all types, empty where it means nothing |
 | mixOn                                | Lang.Hom.Row.mixOn                                        | one relation for each kind of number, by instance; rel has one function over all types, empty where it means nothing |
-| ordDen                               | Lang.Hom.Row.ltOn                                         | the strict one; ≤ is leq                                                                                             |
-| ordDen_iff                           | Lang.Hom.Row.ltOn                                         | the strict one; ≤ is leq                                                                                             |
+| ordDen                               | Lang.Den.ltOn                                             | the strict one; ≤ is leq                                                                                             |
+| ordDen_iff                           | Lang.Den.ltOn                                             | the strict one; ≤ is leq                                                                                             |
 | ordRelDen                            | Lang.Laws.Prog.ordRelDen_le                               | for ≤; ltRelDen_le for <                                                                                             |
 | RowDen                               | -                                                         | the row that the compiler has for a primitive, and its code; our words are the relations themselves                  |
-| splitDen                             | Programs.Prelude.Lean.suffix                              | suffix and prefix are the parts of a cut                                                                             |
-| splitDen_iff                         | Programs.Prelude.Lean.suffix                              | suffix and prefix are the parts of a cut                                                                             |
+| splitDen                             | Programs.Prelude.Words.suffix                             | suffix and prefix are the parts of a cut                                                                             |
+| splitDen_iff                         | Programs.Prelude.Words.suffix                             | suffix and prefix are the parts of a cut                                                                             |
 | loopDen                              | Lang.Laws.Count.loop_iff                                  | ours is the word itself; the law named here reads it on a list                                                       |
 | loopDen_iff                          | Lang.Laws.Count.loop_iff                                  | the run is an inductive type, where rel has the list or the function of its states                                   |
-| lengthDen                            | Lang.PreludeLeanDen.Counts.lengthWord_iff                 | ours is the word itself; the law named here reads it on a list                                                       |
-| lengthDen_iff                        | Lang.PreludeLeanDen.Counts.lengthWord_iff                 | the bound is part of the type long                                                                                   |
+| lengthDen                            | Lang.PreludeLaws.Counts.lengthWord_iff                    | ours is the word itself; the law named here reads it on a list                                                       |
+| lengthDen_iff                        | Lang.PreludeLaws.Counts.lengthWord_iff                    | the bound is part of the type long                                                                                   |
 | rowDens                              | -                                                         | the row that the compiler has for a primitive, and its code; our words are the relations themselves                  |
 | Prim.den                             | -                                                         | the meaning of a term, with its substitutions and valuations; our words are the relations themselves                 |
 | Prim.den_of_sym                      | -                                                         | the row that the compiler has for a primitive, and its code; our words are the relations themselves                  |
@@ -810,7 +810,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | ordRelDen_le                         | Lang.Laws.Prog.ordRelDen_le                               | for ≤; ltRelDen_le for <                                                                                             |
 | foldr_le                             | Lang.Den.foldr_le                                         | same                                                                                                                 |
 | fold_le                              | Lang.Den.fold_le                                          | same                                                                                                                 |
-| foldI_le                             | Lang.PreludeLeanDen.foldI_le                              | same                                                                                                                 |
+| foldI_le                             | Lang.PreludeLaws.foldI_le                                 | same                                                                                                                 |
 | Sems.le                              | -                                                         | the meaning of a term, with its substitutions and valuations; our words are the relations themselves                 |
 | Sems.le.objs                         | -                                                         | the meaning of a term, with its substitutions and valuations; our words are the relations themselves                 |
 | Sems.sle                             | -                                                         | the meaning of a term, with its substitutions and valuations; our words are the relations themselves                 |
@@ -937,47 +937,47 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Obj.F                                                            | -                                     | an abbreviation for A ⊕ (A ⊗ X), which ours writes out                                              |
 | Rel.Prog.uni                                                         | -                                     | a bound by the universes of terms                                                                   |
 | Rel.Prog.uni_one                                                     | -                                     | a bound by the universes of terms                                                                   |
-| Rel.Prog.Row.τ                                                       | Programs.Prelude.Lean.τ               | same                                                                                                |
-| Rel.Prog.Row.nil                                                     | Programs.Prelude.Lean.nil             | same                                                                                                |
+| Rel.Prog.Row.τ                                                       | Programs.Prelude.Words.τ              | same                                                                                                |
+| Rel.Prog.Row.nil                                                     | Programs.Prelude.Words.nil            | same                                                                                                |
 | Rel.Prog.Row.length                                                  | Lang.Hom.Row.length                   | same                                                                                                |
 | Rel.Prog.Row.succ                                                    | Lang.Hom.succ                         | same                                                                                                |
 | Rel.Prog.Row.at                                                      | Lang.Hom.at                           | same                                                                                                |
 | Rel.Prog.Row.splitAt                                                 | Lang.Hom.Row.splitAt                  | same                                                                                                |
 | Rel.Prog.Row.rsplitAt                                                | Lang.Hom.Row.rsplitAt                 | same                                                                                                |
-| Rel.Prog.Row.cat                                                     | Programs.Prelude.Lean.cat             | same                                                                                                |
-| Rel.Prog.Row.uncat                                                   | Programs.Prelude.Lean.cat             | its converse                                                                                        |
+| Rel.Prog.Row.cat                                                     | Programs.Prelude.Words.cat            | same                                                                                                |
+| Rel.Prog.Row.uncat                                                   | Programs.Prelude.Words.cat            | its converse                                                                                        |
 | Rel.Prog.Row.snoc                                                    | Lang.Hom.Row.snoc                     | same                                                                                                |
 | Rel.Prog.Row.unsnoc                                                  | Lang.Laws.Prog.unsnoc                 | same                                                                                                |
 | Rel.Prog.Row.uncons                                                  | Programs.Prelude.Typed.uncons         | same                                                                                                |
-| Rel.Prog.Row.concat                                                  | Programs.Prelude.Lean.concat          | same                                                                                                |
-| Rel.Prog.Row.star                                                    | Programs.Prelude.Lean.star            | same                                                                                                |
+| Rel.Prog.Row.concat                                                  | Programs.Prelude.Words.concat         | same                                                                                                |
+| Rel.Prog.Row.star                                                    | Programs.Prelude.Words.star           | same                                                                                                |
 | Rel.Prog.Row.est                                                     | Lang.Hom.Row.est                      | same                                                                                                |
-| Rel.Prog.Row.tails                                                   | Programs.Prelude.Lean.tails           | same                                                                                                |
-| Rel.Prog.Row.prefix                                                  | Programs.Prelude.Lean.prefix          | same                                                                                                |
-| Rel.Prog.Row.setify                                                  | Programs.Prelude.Lean.setify          | same                                                                                                |
-| Rel.Prog.Row.loop                                                    | Programs.Prelude.Lean.loop            | same                                                                                                |
-| Rel.Prog.Row.foldI                                                   | Programs.Prelude.Lean.foldI           | same                                                                                                |
+| Rel.Prog.Row.tails                                                   | Programs.Prelude.Words.tails          | same                                                                                                |
+| Rel.Prog.Row.prefix                                                  | Programs.Prelude.Words.prefix         | same                                                                                                |
+| Rel.Prog.Row.setify                                                  | Programs.Prelude.Words.setify         | same                                                                                                |
+| Rel.Prog.Row.loop                                                    | Programs.Prelude.Words.loop           | same                                                                                                |
+| Rel.Prog.Row.foldI                                                   | Programs.Prelude.Words.foldI          | same                                                                                                |
 | Rel.Prog.Row.«≤»                                                     | Lang.Hom.leq                          | same                                                                                                |
-| Rel.Prog.Row.pull                                                    | Programs.Prelude.Lean.pull            | same                                                                                                |
-| Rel.Prog.Row.filter                                                  | Programs.Prelude.Lean.filter          | same                                                                                                |
-| Rel.Prog.Row.takewhile                                               | Programs.Prelude.Lean.takewhile       | same                                                                                                |
-| Rel.Prog.Row.thinL                                                   | Programs.Prelude.Lean.thinL           | same                                                                                                |
-| Rel.Prog.Row.merge                                                   | Programs.Prelude.Lean.merge           | same                                                                                                |
-| Rel.Prog.Row.positions                                               | Programs.Prelude.Lean.positions       | same                                                                                                |
+| Rel.Prog.Row.pull                                                    | Programs.Prelude.Words.pull           | same                                                                                                |
+| Rel.Prog.Row.filter                                                  | Programs.Prelude.Words.filter         | same                                                                                                |
+| Rel.Prog.Row.takewhile                                               | Programs.Prelude.Words.takewhile      | same                                                                                                |
+| Rel.Prog.Row.thinL                                                   | Programs.Prelude.Words.thinL          | same                                                                                                |
+| Rel.Prog.Row.merge                                                   | Programs.Prelude.Words.merge          | same                                                                                                |
+| Rel.Prog.Row.positions                                               | Programs.Prelude.Words.positions      | same                                                                                                |
 | Rel.Prog.Row.asc                                                     | Lang.Hom.Row.asc                      | same                                                                                                |
 | Rel.Prog.Row.iasc                                                    | Lang.Hom.Row.iasc                     | same                                                                                                |
 | Rel.Prog.Row.distinct                                                | Lang.Hom.Row.distinct                 | same                                                                                                |
 | Rel.Prog.Row.lastBy                                                  | Lang.Hom.Row.lastBy                   | same                                                                                                |
 | Rel.Prog.Row.sumBy                                                   | Lang.Hom.Row.sumBy                    | same                                                                                                |
 | Rel.Prog.Row.groups                                                  | Lang.Den.groupDen                     | the group of a row; rel lists the whole group                                                       |
-| Rel.Prog.Row.sum                                                     | Programs.Prelude.Lean.sum             | same                                                                                                |
+| Rel.Prog.Row.sum                                                     | Programs.Prelude.Words.sum            | same                                                                                                |
 | Rel.Prog.Row.sums                                                    | Lang.Hom.Row.sums                     | same                                                                                                |
-| Rel.Prog.Row.inits                                                   | Programs.Prelude.Lean.inits           | same                                                                                                |
-| Rel.Prog.Row.suffix                                                  | Programs.Prelude.Lean.suffix          | same                                                                                                |
-| Rel.Prog.Row.flat                                                    | Programs.Prelude.Lean.flat            | same                                                                                                |
+| Rel.Prog.Row.inits                                                   | Programs.Prelude.Words.inits          | same                                                                                                |
+| Rel.Prog.Row.suffix                                                  | Programs.Prelude.Words.suffix         | same                                                                                                |
+| Rel.Prog.Row.flat                                                    | Programs.Prelude.Words.flat           | same                                                                                                |
 | Rel.Prog.Row.«$»                                                     | Lang.Hom.Row.$                        | same                                                                                                |
 | Rel.Prog.Row.ymd                                                     | Lang.Hom.Row.ymd                      | at L char and date as in rel: a code, and a day count                                               |
-| Rel.Prog.Row.front                                                   | Programs.Prelude.Lean.front           | same                                                                                                |
+| Rel.Prog.Row.front                                                   | Programs.Prelude.Words.front          | same                                                                                                |
 | Rel.Prog.Row.mix                                                     | Lang.Hom.Row.mix                      | same                                                                                                |
 | Rel.Prog.symDiv                                                      | Lang.Hom.symDiv                       | same                                                                                                |
 | Rel.Prog.foldL                                                       | Lang.Hom.foldL                        | same                                                                                                |
@@ -1178,7 +1178,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | companyParty.inE            | -                                   | a step of the proofs of A7_3, on the tree without its bounds; ours proves the laws on the bounded one |
 | companyParty.EU_eq          | -                                   | a step of the proofs of A7_3, on the tree without its bounds; ours proves the laws on the bounded one |
 | companyParty.ranNilIff      | -                                   | a step of the proofs of A7_3, on the tree without its bounds; ours proves the laws on the bounded one |
-| companyParty.concatIff      | Lang.PreludeLeanDen.concat_iff      | same                                                                                                  |
+| companyParty.concatIff      | Lang.PreludeLaws.concat_iff         | same                                                                                                  |
 | companyParty.subseqIff      | Lang.Laws.RemoveDup.Lists.subseqIff | same                                                                                                  |
 | companyParty.LIff           | -                                   | a step of the proofs of A7_3, on the tree without its bounds; ours proves the laws on the bounded one |
 | companyParty.stepEq         | -                                   | a step of the proofs of A7_3, on the tree without its bounds; ours proves the laws on the bounded one |
@@ -1233,110 +1233,110 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.PreludeLeanDen
 
-| rel                           | ours                                        | statement                                                                                   |
-|-------------------------------|---------------------------------------------|---------------------------------------------------------------------------------------------|
-| Rel.Prelude.permBag           | Lang.PreludeLeanDen.Lists.permBag           | same                                                                                        |
-| Rel.Prelude.lengthWord_iff    | Lang.PreludeLeanDen.Counts.lengthWord_iff   | same                                                                                        |
-| Rel.Prelude.lengthSimple      | Lang.PreludeLeanDen.Counts.lengthSimple     | same                                                                                        |
-| Rel.Prelude.lengthRange       | Lang.PreludeLeanDen.Counts.lengthRange      | same                                                                                        |
-| Rel.Prelude.mapLength         | Lang.PreludeLeanDen.Counts.mapLength        | same                                                                                        |
-| Rel.Prelude.mapDomLength      | Lang.PreludeLeanDen.Counts.mapDomLength     | without rel's hypotheses on f                                                               |
-| Rel.Prelude.split_eq          | Programs.Prelude.Lean.split                 | by definition                                                                               |
-| Rel.Prelude.rsplit_eq         | Programs.Prelude.Lean.rsplit                | by definition                                                                               |
-| Rel.Prelude.nilMem            | Lang.PreludeLeanDen.Lists.nilMem            | same                                                                                        |
-| Rel.Prelude.idLePerm          | Lang.PreludeLeanDen.idLePerm                | same                                                                                        |
-| Rel.Prelude.nilEntire         | Lang.PreludeLeanDen.nilEntire               | same                                                                                        |
-| Rel.Prelude.nilSimple         | Lang.PreludeLeanDen.nilSimple               | same                                                                                        |
-| Rel.Prelude.nilRdivMem        | Lang.PreludeLeanDen.Lists.nilRdivMem        | same                                                                                        |
-| Rel.Prelude.pairNilCorEntire  | Lang.PreludeLeanDen.Lists.pairNilCorEntire  | same                                                                                        |
-| Rel.Prelude.tauEntire         | Lang.PreludeLeanDen.tauEntire               | same                                                                                        |
-| Rel.Prelude.baseSimple        | Lang.PreludeLeanDen.Lists.baseSimple        | same                                                                                        |
-| Rel.Prelude.baseCorFst        | Lang.PreludeLeanDen.Lists.baseCorFst        | same                                                                                        |
-| Rel.Prelude.baseCorSnd        | Lang.PreludeLeanDen.Lists.baseCorSnd        | same                                                                                        |
-| Rel.Prelude.catNilL           | Lang.PreludeLeanDen.catNilL                 | same                                                                                        |
-| Rel.Prelude.catNilR           | Lang.PreludeLeanDen.catNilR                 | same                                                                                        |
-| Rel.Prelude.consCat           | Lang.PreludeLeanDen.Lists.consCat           | same                                                                                        |
-| Rel.Prelude.catConsPerm       | Lang.PreludeLeanDen.Lists.catConsPerm       | same                                                                                        |
-| Rel.Prelude.permMem           | Lang.PreludeLeanDen.permMem                 | same                                                                                        |
-| Rel.Prelude.consPerm          | Lang.PreludeLeanDen.consPerm                | same                                                                                        |
-| Rel.Prelude.permRecip         | Lang.PreludeLeanDen.permRecip               | same                                                                                        |
-| Rel.Prelude.permTrans         | Lang.PreludeLeanDen.permTrans               | same                                                                                        |
-| Rel.Prelude.corProdComm       | Lang.PreludeLeanDen.Lists.corProdComm       | same                                                                                        |
-| Rel.Prelude.consRdiv          | Lang.PreludeLeanDen.Lists.consRdiv          | same                                                                                        |
-| Rel.Prelude.snocCatEntire     | Lang.PreludeLeanDen.Lists.snocCatEntire     | same                                                                                        |
-| Rel.Prelude.snocCatSimple     | Lang.PreludeLeanDen.Lists.snocCatSimple     | same                                                                                        |
-| Rel.Prelude.consSnocCat       | Lang.PreludeLeanDen.Lists.consSnocCat       | same                                                                                        |
-| Rel.Prelude.snocCatCons       | Lang.PreludeLeanDen.Lists.snocCatCons       | same                                                                                        |
-| Rel.Prelude.consCheckFst      | Lang.PreludeLeanDen.Lists.consCheckFst      | same                                                                                        |
-| Rel.Prelude.consCheckSnd      | Lang.PreludeLeanDen.Lists.consCheckSnd      | same                                                                                        |
-| Rel.Prelude.sndPairEta        | Lang.PreludeLeanDen.Lists.sndPairEta        | same                                                                                        |
-| Rel.Prelude.consJoinRecip     | Lang.PreludeLeanDen.Lists.consJoinRecip     | same                                                                                        |
-| Rel.Prelude.consJoinRecipPerm | Lang.PreludeLeanDen.Lists.consJoinRecipPerm | same                                                                                        |
-| Rel.Prelude.corPerm           | Lang.PreludeLeanDen.Lists.corPerm           | same                                                                                        |
-| Rel.Prelude.permTripleRecip   | Lang.PreludeLeanDen.Lists.permTripleRecip   | same                                                                                        |
-| Rel.Prelude.permCorFst        | Lang.PreludeLeanDen.Lists.permCorFst        | same                                                                                        |
-| Rel.Prelude.permCorSnd        | Lang.PreludeLeanDen.Lists.permCorSnd        | same                                                                                        |
-| Rel.Prelude.filter_row        | -                                           | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
-| Rel.Prelude.catMaybes_long    | -                                           | long has no null here, so nothing is dropped and sum is the fold itself                     |
-| Rel.Prelude.sumAt_long        | -                                           | long has no null here, so nothing is dropped and sum is the fold itself                     |
-| Rel.Prelude.tau_den           | Lang.Laws.Prog.tauRow                       | same                                                                                        |
-| Rel.Prelude.tauDen            | -                                           | a rewriting procedure of Lean: the law that it applies is Lang.Laws.Prog.tauRow             |
-| Rel.Prelude.consTail          | Lang.PreludeLeanDen.Lists.consTail          | same                                                                                        |
-| Rel.Prelude.tailsSimple       | Lang.PreludeLeanDen.Lists.tailsSimple       | same                                                                                        |
-| Rel.Prelude.tailsHead         | Lang.PreludeLeanDen.Lists.tailsHead         | same                                                                                        |
-| Rel.Prelude.tailsUnfold       | Lang.PreludeLeanDen.tailsUnfold             | same                                                                                        |
-| Rel.Prelude.filterSpec        | Lang.Laws.ListThinning.filter-members       | the members of the filtered list, for any p; rel states it against its record of sorting    |
-| Rel.Prelude.sum_long_iff      | -                                           | long has no null here, so nothing is dropped and sum is the fold itself                     |
-| Rel.Prelude.toInt_sum_nonneg  | Lang.PreludeLeanDen.Counts.toInt_sum_nonneg | of the word sum on a relation whose values are natural numbers                              |
-| Rel.Prelude.foldSum_iff       | Lang.Laws.MssSafe.foldAdd_facts             | one direction, for any start: the value is the sum in ℤ; the bound is part of the type long |
-| Rel.Prelude.foldIRow          | -                                           | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
-| Rel.Prelude.loopRow           | -                                           | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
-| Rel.Prelude.mergeRow          | -                                           | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
-| Rel.Prelude.mergeCongr        | Lang.Laws.ListThinning.merge-members        | says the members; needs no order                                                            |
-| Rel.Prelude.mergeSpecOn       | Lang.Laws.ListThinning.merge-members        | says the members; needs no order                                                            |
-| Rel.Prelude.mergeSpec         | Lang.Laws.ListThinning.merge-members        | says the members; needs no order                                                            |
-| Rel.Prelude.thinLSpecOn       | Lang.Laws.ListThinning.thin-members         | at a predicate V that holds on the list                                                     |
-| Rel.Prelude.thinLSpec         | Lang.Laws.ListThinning.thin-members         | at a predicate V that holds on the list                                                     |
-| Rel.Prelude.thinningFold      | Lang.PreludeLeanDen.Folds.thinningFold      | same                                                                                        |
-| Rel.Prelude.lamBagifyRecipDom | Lang.Laws.Orderings.lamBagifyRecipDom       | same                                                                                        |
-| Rel.Prelude.lamSnagRecipDom   | Lang.Laws.Orderings.lamSnagRecipDom         | same                                                                                        |
-| Rel.Prelude.nilIff            | Lang.PreludeLeanDen.nilIff                  | same                                                                                        |
-| Rel.Prelude.snocIff           | Lang.PreludeLeanDen.snoc_graph              | same                                                                                        |
-| Rel.Prelude.cplRow            | Lang.Laws.Count.cpl_graph                   | same                                                                                        |
-| Rel.Prelude.cplSimple         | Lang.PreludeLeanDen.Counts.cplSimple        | same                                                                                        |
-| Rel.Prelude.cpFRow            | Lang.Laws.ListThinning.cpF-cands            | says the members; rel says the list                                                         |
-| Rel.Prelude.cplLen            | Lang.PreludeLeanDen.Counts.cplLen           | same                                                                                        |
-| Rel.Prelude.cplLength         | Lang.PreludeLeanDen.Counts.cplLength        | same                                                                                        |
-| Rel.Prelude.cplNat            | Lang.PreludeLeanDen.Counts.cplNat           | same                                                                                        |
-| Rel.Prelude.mapFstLength      | Lang.PreludeLeanDen.Counts.mapFstLength     | same                                                                                        |
-| Rel.Prelude.mapDomFstLength   | Lang.PreludeLeanDen.Counts.mapDomFstLength  | without rel's hypotheses on f                                                               |
-| Rel.Prelude.domMapCplDom      | Lang.PreludeLeanDen.Counts.domMapCplDom     | same                                                                                        |
-| Rel.Prelude.cplMapBranch      | Lang.PreludeLeanDen.Counts.cplMapBranch     | same                                                                                        |
-| Rel.Prelude.minusIff          | Lang.Den.stepOn                             | at minus: the integer difference by definition                                              |
-| Rel.Prelude.lamMinusEst       | Lang.PreludeLeanDen.Folds.lamMinusEst       | asks Decided f and Decided R, which hold of every relation in rel                           |
-| Rel.Prelude.foldAllIff        | Lang.PreludeLeanDen.Folds.foldAllIff        | same                                                                                        |
-| Rel.Prelude.interMem          | Lang.PreludeLeanDen.Folds.interMem          | asks Decided F, which holds of every relation in rel                                        |
-| Rel.Prelude.pairIdFoldAll     | Lang.PreludeLeanDen.Folds.pairIdFoldAll     | same                                                                                        |
-| Rel.Prelude.forall₂Graph      | -                                           | a private step of the count laws; ours is in Lang.PreludeLeanDen.Counts                     |
-| Rel.Prelude.sumIte            | -                                           | a private step of the count laws; ours is in Lang.PreludeLeanDen.Counts                     |
-| Rel.Prelude.domIff            | Lang.PreludeLeanDen.domIff                  | same                                                                                        |
-| Rel.Prelude.complDomIff       | -                                           | a private step of the count laws; ours is in Lang.PreludeLeanDen.Counts                     |
-| Rel.Prelude.litIff            | -                                           | a private step of the count laws; ours is in Lang.PreludeLeanDen.Counts                     |
-| Rel.Prelude.oneZeroIff        | -                                           | a private step of the count laws; ours is in Lang.PreludeLeanDen.Counts                     |
-| Rel.Prelude.countCompl        | Lang.PreludeLeanDen.Counts.countCompl       | asks Decided (dom T), which holds of every relation in rel                                  |
-| Rel.Prelude.countRange        | Lang.PreludeLeanDen.Counts.countRange       | same                                                                                        |
-| Rel.Prelude.foldAllCount      | Lang.PreludeLeanDen.Folds.foldAllCount      | same                                                                                        |
-| Rel.Prelude.countCplDom       | Lang.PreludeLeanDen.Counts.countCplDom      | asks Decided (dom T), which holds of every relation in rel                                  |
-| Rel.Prelude.lamMinusEstDom    | Lang.PreludeLeanDen.Folds.lamMinusEstDom    | asks Decided R, which holds of every relation in rel                                        |
-| Rel.Prelude.maxIff            | Lang.Laws.MaxRange.maxIff                   | ours has no null: long is a bounded number                                                  |
-| Rel.Prelude.leqRangeIff       | Lang.Laws.MaxRange.leqRangeIff              | same                                                                                        |
-| Rel.Prelude.rangeGe           | Lang.Laws.MaxRange.rangeGe                  | same                                                                                        |
-| Rel.Prelude.leqTrans          | Lang.Laws.MaxRange.leqTrans                 | same                                                                                        |
-| Rel.Prelude.maxComm           | Lang.Laws.MaxRange.maxComm                  | same                                                                                        |
-| Rel.Prelude.maxAbsorb         | Lang.Laws.MaxRange.maxAbsorb                | without a bound on lo: our max has no null                                                  |
-| Rel.Prelude.maxIdem           | Lang.Laws.MaxRange.maxIdem                  | without a bound on lo: our max has no null                                                  |
-| Rel.Prelude.maxMono           | Lang.Laws.MaxRange.maxMono                  | without a bound on lo: our max has no null                                                  |
-| Rel.Prelude.maxMonoGe         | Lang.Laws.MaxRange.maxMonoGe                | without a bound on lo: our max has no null                                                  |
+| rel                           | ours                                     | statement                                                                                   |
+|-------------------------------|------------------------------------------|---------------------------------------------------------------------------------------------|
+| Rel.Prelude.permBag           | Lang.PreludeLaws.Lists.permBag           | same                                                                                        |
+| Rel.Prelude.lengthWord_iff    | Lang.PreludeLaws.Counts.lengthWord_iff   | same                                                                                        |
+| Rel.Prelude.lengthSimple      | Lang.PreludeLaws.Counts.lengthSimple     | same                                                                                        |
+| Rel.Prelude.lengthRange       | Lang.PreludeLaws.Counts.lengthRange      | same                                                                                        |
+| Rel.Prelude.mapLength         | Lang.PreludeLaws.Counts.mapLength        | same                                                                                        |
+| Rel.Prelude.mapDomLength      | Lang.PreludeLaws.Counts.mapDomLength     | without rel's hypotheses on f                                                               |
+| Rel.Prelude.split_eq          | Programs.Prelude.Words.split             | by definition                                                                               |
+| Rel.Prelude.rsplit_eq         | Programs.Prelude.Words.rsplit            | by definition                                                                               |
+| Rel.Prelude.nilMem            | Lang.PreludeLaws.Lists.nilMem            | same                                                                                        |
+| Rel.Prelude.idLePerm          | Lang.PreludeLaws.idLePerm                | same                                                                                        |
+| Rel.Prelude.nilEntire         | Lang.PreludeLaws.nilEntire               | same                                                                                        |
+| Rel.Prelude.nilSimple         | Lang.PreludeLaws.nilSimple               | same                                                                                        |
+| Rel.Prelude.nilRdivMem        | Lang.PreludeLaws.Lists.nilRdivMem        | same                                                                                        |
+| Rel.Prelude.pairNilCorEntire  | Lang.PreludeLaws.Lists.pairNilCorEntire  | same                                                                                        |
+| Rel.Prelude.tauEntire         | Lang.PreludeLaws.tauEntire               | same                                                                                        |
+| Rel.Prelude.baseSimple        | Lang.PreludeLaws.Lists.baseSimple        | same                                                                                        |
+| Rel.Prelude.baseCorFst        | Lang.PreludeLaws.Lists.baseCorFst        | same                                                                                        |
+| Rel.Prelude.baseCorSnd        | Lang.PreludeLaws.Lists.baseCorSnd        | same                                                                                        |
+| Rel.Prelude.catNilL           | Lang.PreludeLaws.catNilL                 | same                                                                                        |
+| Rel.Prelude.catNilR           | Lang.PreludeLaws.catNilR                 | same                                                                                        |
+| Rel.Prelude.consCat           | Lang.PreludeLaws.Lists.consCat           | same                                                                                        |
+| Rel.Prelude.catConsPerm       | Lang.PreludeLaws.Lists.catConsPerm       | same                                                                                        |
+| Rel.Prelude.permMem           | Lang.PreludeLaws.permMem                 | same                                                                                        |
+| Rel.Prelude.consPerm          | Lang.PreludeLaws.consPerm                | same                                                                                        |
+| Rel.Prelude.permRecip         | Lang.PreludeLaws.permRecip               | same                                                                                        |
+| Rel.Prelude.permTrans         | Lang.PreludeLaws.permTrans               | same                                                                                        |
+| Rel.Prelude.corProdComm       | Lang.PreludeLaws.Lists.corProdComm       | same                                                                                        |
+| Rel.Prelude.consRdiv          | Lang.PreludeLaws.Lists.consRdiv          | same                                                                                        |
+| Rel.Prelude.snocCatEntire     | Lang.PreludeLaws.Lists.snocCatEntire     | same                                                                                        |
+| Rel.Prelude.snocCatSimple     | Lang.PreludeLaws.Lists.snocCatSimple     | same                                                                                        |
+| Rel.Prelude.consSnocCat       | Lang.PreludeLaws.Lists.consSnocCat       | same                                                                                        |
+| Rel.Prelude.snocCatCons       | Lang.PreludeLaws.Lists.snocCatCons       | same                                                                                        |
+| Rel.Prelude.consCheckFst      | Lang.PreludeLaws.Lists.consCheckFst      | same                                                                                        |
+| Rel.Prelude.consCheckSnd      | Lang.PreludeLaws.Lists.consCheckSnd      | same                                                                                        |
+| Rel.Prelude.sndPairEta        | Lang.PreludeLaws.Lists.sndPairEta        | same                                                                                        |
+| Rel.Prelude.consJoinRecip     | Lang.PreludeLaws.Lists.consJoinRecip     | same                                                                                        |
+| Rel.Prelude.consJoinRecipPerm | Lang.PreludeLaws.Lists.consJoinRecipPerm | same                                                                                        |
+| Rel.Prelude.corPerm           | Lang.PreludeLaws.Lists.corPerm           | same                                                                                        |
+| Rel.Prelude.permTripleRecip   | Lang.PreludeLaws.Lists.permTripleRecip   | same                                                                                        |
+| Rel.Prelude.permCorFst        | Lang.PreludeLaws.Lists.permCorFst        | same                                                                                        |
+| Rel.Prelude.permCorSnd        | Lang.PreludeLaws.Lists.permCorSnd        | same                                                                                        |
+| Rel.Prelude.filter_row        | -                                        | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
+| Rel.Prelude.catMaybes_long    | -                                        | long has no null here, so nothing is dropped and sum is the fold itself                     |
+| Rel.Prelude.sumAt_long        | -                                        | long has no null here, so nothing is dropped and sum is the fold itself                     |
+| Rel.Prelude.tau_den           | Lang.Laws.Prog.tauRow                    | same                                                                                        |
+| Rel.Prelude.tauDen            | -                                        | a rewriting procedure of Lean: the law that it applies is Lang.Laws.Prog.tauRow             |
+| Rel.Prelude.consTail          | Lang.PreludeLaws.Lists.consTail          | same                                                                                        |
+| Rel.Prelude.tailsSimple       | Lang.PreludeLaws.Lists.tailsSimple       | same                                                                                        |
+| Rel.Prelude.tailsHead         | Lang.PreludeLaws.Lists.tailsHead         | same                                                                                        |
+| Rel.Prelude.tailsUnfold       | Lang.PreludeLaws.tailsUnfold             | same                                                                                        |
+| Rel.Prelude.filterSpec        | Lang.Laws.ListThinning.filter-members    | the members of the filtered list, for any p; rel states it against its record of sorting    |
+| Rel.Prelude.sum_long_iff      | -                                        | long has no null here, so nothing is dropped and sum is the fold itself                     |
+| Rel.Prelude.toInt_sum_nonneg  | Lang.PreludeLaws.Counts.toInt_sum_nonneg | of the word sum on a relation whose values are natural numbers                              |
+| Rel.Prelude.foldSum_iff       | Lang.Laws.MssSafe.foldAdd_facts          | one direction, for any start: the value is the sum in ℤ; the bound is part of the type long |
+| Rel.Prelude.foldIRow          | -                                        | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
+| Rel.Prelude.loopRow           | -                                        | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
+| Rel.Prelude.mergeRow          | -                                        | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
+| Rel.Prelude.mergeCongr        | Lang.Laws.ListThinning.merge-members     | says the members; needs no order                                                            |
+| Rel.Prelude.mergeSpecOn       | Lang.Laws.ListThinning.merge-members     | says the members; needs no order                                                            |
+| Rel.Prelude.mergeSpec         | Lang.Laws.ListThinning.merge-members     | says the members; needs no order                                                            |
+| Rel.Prelude.thinLSpecOn       | Lang.Laws.ListThinning.thin-members      | at a predicate V that holds on the list                                                     |
+| Rel.Prelude.thinLSpec         | Lang.Laws.ListThinning.thin-members      | at a predicate V that holds on the list                                                     |
+| Rel.Prelude.thinningFold      | Lang.PreludeLaws.Folds.thinningFold      | same                                                                                        |
+| Rel.Prelude.lamBagifyRecipDom | Lang.Laws.Orderings.lamBagifyRecipDom    | same                                                                                        |
+| Rel.Prelude.lamSnagRecipDom   | Lang.Laws.Orderings.lamSnagRecipDom      | same                                                                                        |
+| Rel.Prelude.nilIff            | Lang.PreludeLaws.nilIff                  | same                                                                                        |
+| Rel.Prelude.snocIff           | Lang.PreludeLaws.snoc_graph              | same                                                                                        |
+| Rel.Prelude.cplRow            | Lang.Laws.Count.cpl_graph                | same                                                                                        |
+| Rel.Prelude.cplSimple         | Lang.PreludeLaws.Counts.cplSimple        | same                                                                                        |
+| Rel.Prelude.cpFRow            | Lang.Laws.ListThinning.cpF-cands         | says the members; rel says the list                                                         |
+| Rel.Prelude.cplLen            | Lang.PreludeLaws.Counts.cplLen           | same                                                                                        |
+| Rel.Prelude.cplLength         | Lang.PreludeLaws.Counts.cplLength        | same                                                                                        |
+| Rel.Prelude.cplNat            | Lang.PreludeLaws.Counts.cplNat           | same                                                                                        |
+| Rel.Prelude.mapFstLength      | Lang.PreludeLaws.Counts.mapFstLength     | same                                                                                        |
+| Rel.Prelude.mapDomFstLength   | Lang.PreludeLaws.Counts.mapDomFstLength  | without rel's hypotheses on f                                                               |
+| Rel.Prelude.domMapCplDom      | Lang.PreludeLaws.Counts.domMapCplDom     | same                                                                                        |
+| Rel.Prelude.cplMapBranch      | Lang.PreludeLaws.Counts.cplMapBranch     | same                                                                                        |
+| Rel.Prelude.minusIff          | Lang.Den.stepOn                          | at minus: the integer difference by definition                                              |
+| Rel.Prelude.lamMinusEst       | Lang.PreludeLaws.Folds.lamMinusEst       | asks Decided f and Decided R, which hold of every relation in rel                           |
+| Rel.Prelude.foldAllIff        | Lang.PreludeLaws.Folds.foldAllIff        | same                                                                                        |
+| Rel.Prelude.interMem          | Lang.PreludeLaws.Folds.interMem          | asks Decided F, which holds of every relation in rel                                        |
+| Rel.Prelude.pairIdFoldAll     | Lang.PreludeLaws.Folds.pairIdFoldAll     | same                                                                                        |
+| Rel.Prelude.forall₂Graph      | -                                        | a private step of the count laws; ours is in Lang.PreludeLaws.Counts                        |
+| Rel.Prelude.sumIte            | -                                        | a private step of the count laws; ours is in Lang.PreludeLaws.Counts                        |
+| Rel.Prelude.domIff            | Lang.PreludeLaws.domIff                  | same                                                                                        |
+| Rel.Prelude.complDomIff       | -                                        | a private step of the count laws; ours is in Lang.PreludeLaws.Counts                        |
+| Rel.Prelude.litIff            | -                                        | a private step of the count laws; ours is in Lang.PreludeLaws.Counts                        |
+| Rel.Prelude.oneZeroIff        | -                                        | a private step of the count laws; ours is in Lang.PreludeLaws.Counts                        |
+| Rel.Prelude.countCompl        | Lang.PreludeLaws.Counts.countCompl       | asks Decided (dom T), which holds of every relation in rel                                  |
+| Rel.Prelude.countRange        | Lang.PreludeLaws.Counts.countRange       | same                                                                                        |
+| Rel.Prelude.foldAllCount      | Lang.PreludeLaws.Folds.foldAllCount      | same                                                                                        |
+| Rel.Prelude.countCplDom       | Lang.PreludeLaws.Counts.countCplDom      | asks Decided (dom T), which holds of every relation in rel                                  |
+| Rel.Prelude.lamMinusEstDom    | Lang.PreludeLaws.Folds.lamMinusEstDom    | asks Decided R, which holds of every relation in rel                                        |
+| Rel.Prelude.maxIff            | Lang.Laws.MaxRange.maxIff                | ours has no null: long is a bounded number                                                  |
+| Rel.Prelude.leqRangeIff       | Lang.Laws.MaxRange.leqRangeIff           | same                                                                                        |
+| Rel.Prelude.rangeGe           | Lang.Laws.MaxRange.rangeGe               | same                                                                                        |
+| Rel.Prelude.leqTrans          | Lang.Laws.MaxRange.leqTrans              | same                                                                                        |
+| Rel.Prelude.maxComm           | Lang.Laws.MaxRange.maxComm               | same                                                                                        |
+| Rel.Prelude.maxAbsorb         | Lang.Laws.MaxRange.maxAbsorb             | without a bound on lo: our max has no null                                                  |
+| Rel.Prelude.maxIdem           | Lang.Laws.MaxRange.maxIdem               | without a bound on lo: our max has no null                                                  |
+| Rel.Prelude.maxMono           | Lang.Laws.MaxRange.maxMono               | without a bound on lo: our max has no null                                                  |
+| Rel.Prelude.maxMonoGe         | Lang.Laws.MaxRange.maxMonoGe             | without a bound on lo: our max has no null                                                  |
 
 ## Rel.Lang.TestCmpMeet
 
@@ -2038,8 +2038,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 |---------------------|---------------------------------------------------|-----------|
 | Aop.prodNiProjSlide | Programs.Aop.A5_6_ListCombinators.prodNiProjSlide | same      |
 | Aop.botSimple       | Programs.Aop.A5_6_ListCombinators.botSimple       | same      |
-| Aop.nilSimple       | Lang.PreludeLeanDen.nilSimple                     | same      |
-| Aop.nilEntire       | Lang.PreludeLeanDen.nilEntire                     | same      |
+| Aop.nilSimple       | Lang.PreludeLaws.nilSimple                        | same      |
+| Aop.nilEntire       | Lang.PreludeLaws.nilEntire                        | same      |
 | Aop.subseqAlgLam    | Programs.Aop.A5_6_ListCombinators.subseqAlgLam    | same      |
 | Aop.cupDef          | Programs.Aop.A5_6_ListCombinators.cupDef          | same      |
 | Aop.lamProdNiProj   | Programs.Aop.A5_6_ListCombinators.lamProdNiProj   | same      |
@@ -2356,7 +2356,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | chess.Sq   | Programs.Chess.Sq   | same                                                                              |
 | chess.Sq.U | Programs.Chess.Sq-U | same                                                                              |
 | chess.Pc   | Programs.Chess.Pc   | same                                                                              |
-| chess.Pc.U | Programs.Chess.Pc-U | same                                                                              |
+| chess.Pc.U | -                   | no program or proof of ours reads this order; it is that of long                  |
 | chess.Bd   | Programs.Chess.Bd   | same                                                                              |
 | chess.on   | Programs.Chess.on   | same                                                                              |
 | chess.h    | Programs.Chess.h    | same                                                                              |
@@ -3149,7 +3149,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | rel                      | ours                              | statement                                                                         |
 |--------------------------|-----------------------------------|-----------------------------------------------------------------------------------|
 | OddEvenJump.I            | Programs.OddEvenJump.I            | same                                                                              |
-| OddEvenJump.I.U          | Programs.OddEvenJump.I-U          | same                                                                              |
+| OddEvenJump.I.U          | -                                 | no program or proof of ours reads this order; it is that of long                  |
 | OddEvenJump.A            | Programs.OddEvenJump.A            | same                                                                              |
 | OddEvenJump.Cnt          | Programs.OddEvenJump.Cnt          | same                                                                              |
 | OddEvenJump.zero         | Programs.OddEvenJump.zero         | same                                                                              |
@@ -3374,85 +3374,85 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | rel                        | ours                              | statement                                                  |
 |----------------------------|-----------------------------------|------------------------------------------------------------|
-| Rel.Prelude.pull           | Programs.Prelude.Lean.pull        | same                                                       |
-| Rel.Prelude.any            | Programs.Prelude.Lean.any         | same                                                       |
-| Rel.Prelude.all            | Programs.Prelude.Lean.all         | same                                                       |
-| Rel.Prelude.nil            | Programs.Prelude.Lean.nil         | same                                                       |
-| Rel.Prelude.τ              | Programs.Prelude.Lean.τ           | same                                                       |
-| Rel.Prelude.front          | Programs.Prelude.Lean.front       | same                                                       |
-| Rel.Prelude.foldI          | Programs.Prelude.Lean.foldI       | same                                                       |
-| Rel.Prelude.loop           | Programs.Prelude.Lean.loop        | same                                                       |
-| Rel.Prelude.length         | Programs.Prelude.Lean.length      | same                                                       |
-| Rel.Prelude.ne             | Programs.Prelude.Lean.ne          | same                                                       |
-| Rel.Prelude.add            | Programs.Prelude.Lean.add         | same                                                       |
-| Rel.Prelude.cor            | Programs.Prelude.Lean.cor         | same                                                       |
-| Rel.Prelude.flat           | Programs.Prelude.Lean.flat        | same                                                       |
-| Rel.Prelude.In             | Programs.Prelude.Lean.In          | same                                                       |
-| Rel.Prelude.star           | Programs.Prelude.Lean.star        | same                                                       |
-| Rel.Prelude.est            | Programs.Prelude.Lean.est         | same                                                       |
-| Rel.Prelude.iasc           | Programs.Prelude.Lean.iasc        | same                                                       |
-| Rel.Prelude.asc            | Programs.Prelude.Lean.asc         | same                                                       |
+| Rel.Prelude.pull           | Programs.Prelude.Words.pull       | same                                                       |
+| Rel.Prelude.any            | Programs.Prelude.Words.any        | same                                                       |
+| Rel.Prelude.all            | Programs.Prelude.Words.all        | same                                                       |
+| Rel.Prelude.nil            | Programs.Prelude.Words.nil        | same                                                       |
+| Rel.Prelude.τ              | Programs.Prelude.Words.τ          | same                                                       |
+| Rel.Prelude.front          | Programs.Prelude.Words.front      | same                                                       |
+| Rel.Prelude.foldI          | Programs.Prelude.Words.foldI      | same                                                       |
+| Rel.Prelude.loop           | Programs.Prelude.Words.loop       | same                                                       |
+| Rel.Prelude.length         | Programs.Prelude.Words.length     | same                                                       |
+| Rel.Prelude.ne             | Programs.Prelude.Words.ne         | same                                                       |
+| Rel.Prelude.add            | Programs.Prelude.Words.add        | same                                                       |
+| Rel.Prelude.cor            | Programs.Prelude.Words.cor        | same                                                       |
+| Rel.Prelude.flat           | Programs.Prelude.Words.flat       | same                                                       |
+| Rel.Prelude.In             | Programs.Prelude.Words.In         | same                                                       |
+| Rel.Prelude.star           | Programs.Prelude.Words.star       | same                                                       |
+| Rel.Prelude.est            | Programs.Prelude.Words.est        | same                                                       |
+| Rel.Prelude.iasc           | Programs.Prelude.Words.iasc       | same                                                       |
+| Rel.Prelude.asc            | Programs.Prelude.Words.asc        | same                                                       |
 | Rel.Prelude.iasc_count     | Lang.Laws.Iasc.iasc_count         | asks Decided (dom c), which holds of every relation in rel |
 | Rel.Prelude.iasc_perm      | Lang.Laws.Iasc.iasc_perm          | same                                                       |
 | Rel.Prelude.iasc_iasc_perm | Lang.Laws.Iasc.iasc_iasc_perm     | same                                                       |
 | Rel.Prelude.asc_corefl     | Lang.Laws.Iasc.asc_corefl         | same                                                       |
 | Rel.Prelude.iasc_isPerm    | Lang.Laws.Iasc.iasc_isPerm        | same                                                       |
 | Rel.Prelude.iasc_iasc      | Lang.Laws.Iasc.iasc_iasc          | same                                                       |
-| Rel.Prelude.iasc_simple    | Programs.Prelude.Lean.iasc_simple | without rel's bound on dom c                               |
-| Rel.Prelude.iasc_inj       | Programs.Prelude.Lean.iasc_inj    | without rel's bound on dom c                               |
+| Rel.Prelude.iasc_simple    | Programs.Prelude.Iasc.iasc_simple | without rel's bound on dom c                               |
+| Rel.Prelude.iasc_inj       | Programs.Prelude.Iasc.iasc_inj    | without rel's bound on dom c                               |
 | Rel.Prelude.iasc_count_ran | Lang.Laws.Iasc.iasc_count_ran     | same                                                       |
-| Rel.Prelude.iasc_key       | Programs.Prelude.Lean.iasc_key    | without rel's bound on dom c                               |
-| Rel.Prelude.unenum         | Programs.Prelude.Lean.unenum      | same                                                       |
-| Rel.Prelude.rank           | Programs.Prelude.Lean.rank        | same                                                       |
-| Rel.Prelude.cat            | Programs.Prelude.Lean.cat         | same                                                       |
-| Rel.Prelude.snoc           | Programs.Prelude.Lean.snoc        | same                                                       |
-| Rel.Prelude.cpl            | Programs.Prelude.Lean.cpl         | same                                                       |
-| Rel.Prelude.cpF            | Programs.Prelude.Lean.cpF         | same                                                       |
-| Rel.Prelude.fold1          | Programs.Prelude.Lean.fold1       | same                                                       |
-| Rel.Prelude.nonEmpty       | Programs.Prelude.Lean.nonEmpty    | same                                                       |
-| Rel.Prelude.prefix         | Programs.Prelude.Lean.prefix      | same                                                       |
-| Rel.Prelude.suffix         | Programs.Prelude.Lean.suffix      | same                                                       |
-| Rel.Prelude.last           | Programs.Prelude.Lean.last        | same                                                       |
-| Rel.Prelude.tail           | Programs.Prelude.Lean.tail        | same                                                       |
-| Rel.Prelude.sized          | Programs.Prelude.Lean.sized       | same                                                       |
-| Rel.Prelude.split          | Programs.Prelude.Lean.split       | same                                                       |
-| Rel.Prelude.rsplit         | Programs.Prelude.Lean.rsplit      | same                                                       |
-| Rel.Prelude.take           | Programs.Prelude.Lean.take        | same                                                       |
-| Rel.Prelude.drop           | Programs.Prelude.Lean.drop        | same                                                       |
-| Rel.Prelude.rtake          | Programs.Prelude.Lean.rtake       | same                                                       |
-| Rel.Prelude.rdrop          | Programs.Prelude.Lean.rdrop       | same                                                       |
-| Rel.Prelude.inits          | Programs.Prelude.Lean.inits       | same                                                       |
-| Rel.Prelude.setify         | Programs.Prelude.Lean.setify      | same                                                       |
-| Rel.Prelude.snag           | Programs.Prelude.Lean.snag        | same                                                       |
+| Rel.Prelude.iasc_key       | Programs.Prelude.Iasc.iasc_key    | without rel's bound on dom c                               |
+| Rel.Prelude.unenum         | Programs.Prelude.Words.unenum     | same                                                       |
+| Rel.Prelude.rank           | Programs.Prelude.Words.rank       | same                                                       |
+| Rel.Prelude.cat            | Programs.Prelude.Words.cat        | same                                                       |
+| Rel.Prelude.snoc           | Programs.Prelude.Words.snoc       | same                                                       |
+| Rel.Prelude.cpl            | Programs.Prelude.Words.cpl        | same                                                       |
+| Rel.Prelude.cpF            | Programs.Prelude.Words.cpF        | same                                                       |
+| Rel.Prelude.fold1          | Programs.Prelude.Words.fold1      | same                                                       |
+| Rel.Prelude.nonEmpty       | Programs.Prelude.Words.nonEmpty   | same                                                       |
+| Rel.Prelude.prefix         | Programs.Prelude.Words.prefix     | same                                                       |
+| Rel.Prelude.suffix         | Programs.Prelude.Words.suffix     | same                                                       |
+| Rel.Prelude.last           | Programs.Prelude.Words.last       | same                                                       |
+| Rel.Prelude.tail           | Programs.Prelude.Words.tail       | same                                                       |
+| Rel.Prelude.sized          | Programs.Prelude.Words.sized      | same                                                       |
+| Rel.Prelude.split          | Programs.Prelude.Words.split      | same                                                       |
+| Rel.Prelude.rsplit         | Programs.Prelude.Words.rsplit     | same                                                       |
+| Rel.Prelude.take           | Programs.Prelude.Words.take       | same                                                       |
+| Rel.Prelude.drop           | Programs.Prelude.Words.drop       | same                                                       |
+| Rel.Prelude.rtake          | Programs.Prelude.Words.rtake      | same                                                       |
+| Rel.Prelude.rdrop          | Programs.Prelude.Words.rdrop      | same                                                       |
+| Rel.Prelude.inits          | Programs.Prelude.Words.inits      | same                                                       |
+| Rel.Prelude.setify         | Programs.Prelude.Words.setify     | same                                                       |
+| Rel.Prelude.snag           | Programs.Prelude.Words.snag       | same                                                       |
 | Rel.Prelude.estSet         | Lang.Laws.Est.estSet              | same                                                       |
-| Rel.Prelude.estList        | Programs.Prelude.Lean.estList     | same                                                       |
-| Rel.Prelude.cup            | Programs.Prelude.Lean.cup         | same                                                       |
-| Rel.Prelude.union          | Programs.Prelude.Lean.union       | same                                                       |
+| Rel.Prelude.estList        | Programs.Prelude.Words.estList    | same                                                       |
+| Rel.Prelude.cup            | Programs.Prelude.Words.cup        | same                                                       |
+| Rel.Prelude.union          | Programs.Prelude.Words.union      | same                                                       |
 | Rel.Prelude.P              | Lang.Hom.mapP                     | same                                                       |
-| Rel.Prelude.lplus          | Programs.Prelude.Lean.lplus       | same                                                       |
-| Rel.Prelude.N              | Programs.Prelude.Lean.N           | same                                                       |
-| Rel.Prelude.zipN           | Programs.Prelude.Lean.zipN        | same                                                       |
-| Rel.Prelude.zipF           | Programs.Prelude.Lean.zipF        | same                                                       |
-| Rel.Prelude.setInsert      | Programs.Prelude.Lean.setInsert   | same                                                       |
-| Rel.Prelude.trans          | Programs.Prelude.Lean.trans       | same                                                       |
-| Rel.Prelude.cp             | Programs.Prelude.Lean.cp          | same                                                       |
-| Rel.Prelude.setifyN        | Programs.Prelude.Lean.setifyN     | same                                                       |
-| Rel.Prelude.concat         | Programs.Prelude.Lean.concat      | same                                                       |
-| Rel.Prelude.subseq         | Programs.Prelude.Lean.subseq      | same                                                       |
-| Rel.Prelude.tails          | Programs.Prelude.Lean.tails       | same                                                       |
-| Rel.Prelude.filter         | Programs.Prelude.Lean.filter      | same                                                       |
-| Rel.Prelude.nonNull        | Programs.Prelude.Lean.nonNull     | same                                                       |
-| Rel.Prelude.catMaybes      | Programs.Prelude.Lean.catMaybes   | same                                                       |
-| Rel.Prelude.sum            | Programs.Prelude.Lean.sum         | same                                                       |
-| Rel.Prelude.takewhile      | Programs.Prelude.Lean.takewhile   | same                                                       |
-| Rel.Prelude.thinL          | Programs.Prelude.Lean.thinL       | same                                                       |
-| Rel.Prelude.positions      | Programs.Prelude.Lean.positions   | same                                                       |
-| Rel.Prelude.merge          | Programs.Prelude.Lean.merge       | same                                                       |
-| Rel.Prelude.perm           | Programs.Prelude.Lean.perm        | same                                                       |
-| Rel.Prelude.ok             | Programs.Prelude.Lean.ok          | same                                                       |
-| Rel.Prelude.pairwise       | Programs.Prelude.Lean.pairwise    | same                                                       |
-| Rel.Prelude.sort           | Programs.Prelude.Lean.sort        | same                                                       |
-| Rel.Prelude.simple         | Programs.Prelude.Lean.simple      | same                                                       |
+| Rel.Prelude.lplus          | Programs.Prelude.Words.lplus      | same                                                       |
+| Rel.Prelude.N              | Programs.Prelude.Words.N          | same                                                       |
+| Rel.Prelude.zipN           | Programs.Prelude.Words.zipN       | same                                                       |
+| Rel.Prelude.zipF           | Programs.Prelude.Words.zipF       | same                                                       |
+| Rel.Prelude.setInsert      | Programs.Prelude.Words.setInsert  | same                                                       |
+| Rel.Prelude.trans          | Programs.Prelude.Words.trans      | same                                                       |
+| Rel.Prelude.cp             | Programs.Prelude.Words.cp         | same                                                       |
+| Rel.Prelude.setifyN        | Programs.Prelude.Words.setifyN    | same                                                       |
+| Rel.Prelude.concat         | Programs.Prelude.Words.concat     | same                                                       |
+| Rel.Prelude.subseq         | Programs.Prelude.Words.subseq     | same                                                       |
+| Rel.Prelude.tails          | Programs.Prelude.Words.tails      | same                                                       |
+| Rel.Prelude.filter         | Programs.Prelude.Words.filter     | same                                                       |
+| Rel.Prelude.nonNull        | Programs.Prelude.Words.nonNull    | same                                                       |
+| Rel.Prelude.catMaybes      | Programs.Prelude.Words.catMaybes  | same                                                       |
+| Rel.Prelude.sum            | Programs.Prelude.Words.sum        | same                                                       |
+| Rel.Prelude.takewhile      | Programs.Prelude.Words.takewhile  | same                                                       |
+| Rel.Prelude.thinL          | Programs.Prelude.Words.thinL      | same                                                       |
+| Rel.Prelude.positions      | Programs.Prelude.Words.positions  | same                                                       |
+| Rel.Prelude.merge          | Programs.Prelude.Words.merge      | same                                                       |
+| Rel.Prelude.perm           | Programs.Prelude.Words.perm       | same                                                       |
+| Rel.Prelude.ok             | Programs.Prelude.Words.ok         | same                                                       |
+| Rel.Prelude.pairwise       | Programs.Prelude.Words.pairwise   | same                                                       |
+| Rel.Prelude.sort           | Programs.Prelude.Words.sort       | same                                                       |
+| Rel.Prelude.simple         | Programs.Prelude.Words.simple     | same                                                       |
 
 ## Rel.Programs.Prelude.Lean.Compile
 
@@ -3913,9 +3913,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |  1733 |
+| same                                                         |  1730 |
 | the statement differs                                        |   266 |
-| no counterpart                                               |   611 |
+| no counterpart                                               |   614 |
 | left out as a whole                                          |  4641 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  | 43653 |
