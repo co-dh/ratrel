@@ -15,7 +15,6 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | Prog.lamEst_iff, lamLongEntire, lamFlatEntire, lamBoundEntire    | Decided R                                  |
 | Prog.lamSimpleEntire                                             | Decided (dom R)                            |
 | Lang.lamDen_of_flat (ours: lamFlatEntire)                        | Decided S                                  |
-| Prog.lamEstIff (ours: lamEst_iff_of)                             | a set of the images at the point           |
 | Prog.ranLdivSdiff                                                | Decided P                                  |
 | Prog.nuLdivFix                                                   | A and B flat; s, U, V, R, S decided        |
 | Prog.firstIn_iff, nextIn_iff, stackCons                          | Decided R                                  |
@@ -26,11 +25,10 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | Prelude.iasc_count, Prog.gradeAscCol                             | Decided (dom c)                            |
 | Paragraph.paraDom                                                | Decided (dom ok)                           |
 | Lang.orderedDef_iff, orderedCata (AopA6_6b_SortConcrete)         | Decided Q                                  |
-| Lang.PF.alphaDen_mu                                              | Decided (α ° ≫ φ (μ …))                    |
 | Lang.forest_ind, forest_unfold                                   | flat A, K deterministic, K and S listed    |
 | Prog.scanFold_iff                                                | dom ⦇ e │ f ⦈ʳ ≡ 𝟙                         |
-| Prog.firstGt_iff, RemoveDup.least_dom                            | Decided R                                  |
-| Lang.safeG, safeComp (ours at any sum Sm)                        | Decided (dom Sm)                           |
+| Prog.firstGt_iff                                                 | Decided R                                  |
+| Lang.safeG (ours at any sum Sm)                                  | Decided (dom Sm)                           |
 | Lang.partySet_sem, forest_inv, forest_ofSet and the under_* laws | Decided B                                  |
 
 ## Weaker in one hypothesis, stronger in another
@@ -38,7 +36,6 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | name              | ours adds                                           | ours does without              |
 |-------------------|-----------------------------------------------------|--------------------------------|
 | Lang.lamDen_total | T decided at the point; the bound holds the members | equal keys give equal elements |
-| Lang.estUnion_den | Decided T                                           | the premise hex                |
 
 ## Stronger
 
@@ -90,12 +87,11 @@ The files are the same, byte for byte.
 
 ## Our counterpart states less: the general law is absent, its use is proved directly
 
-| names                                            | ours                                    |
-|--------------------------------------------------|-----------------------------------------|
-| Relator.powerOf and its laws                     | mapP; powerMembership and lamLax        |
-| Prog.foldRP_fusion, foldRP_fmapFusion, foldRP_up | catRP_graph, their one use              |
-| Prog.gradeAsc                                    | iasc_count, at positions only           |
-| Prog and Prelude helpers of Domino               | the steps inside its proof, at elements |
+| names                              | ours                                    |
+|------------------------------------|-----------------------------------------|
+| Relator.powerOf and its laws       | mapP; powerMembership and lamLax        |
+| Prog.gradeAsc                      | iasc_count, at positions only           |
+| Prog and Prelude helpers of Domino | the steps inside its proof, at elements |
 
 ## Defects
 
