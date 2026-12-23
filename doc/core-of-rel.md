@@ -38,8 +38,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | PowerAllegory.lam                                                                          | Core.Allegory.Structures.PowerObjects.lam                              | same                                                                                                             |
 | PowerAllegory.lam_entire                                                                   | Core.Allegory.Structures.PowerAllegory.lam_entire                      | same                                                                                                             |
 | PowerAllegory.lam_simple                                                                   | Core.Allegory.Structures.PowerObjects.lam_simple                       | same                                                                                                             |
-| PowerAllegory.Λ_eps_eq                                                                     | Core.Allegory.Basic.PowerObjects.Λ_eps_eq                              | Λ entire is a premise: a finite set need not hold all images                                                     |
-| PowerAllegory.eq_lam                                                                       | Core.Allegory.Basic.PowerObjects.eq_lam                                | same                                                                                                             |
+| PowerAllegory.Λ_eps_eq                                                                     | Core.Allegory.Power.Λ_eps_eq                                           | Λ entire is a premise: a finite set need not hold all images                                                     |
+| PowerAllegory.eq_lam                                                                       | Core.Allegory.Power.eq_lam                                             | same                                                                                                             |
 | Allegory.«_aux_Rel_Core_Allegory___macroRules_Rel_Core_Allegory_term_°_1»                  | -                                                                      | the expansion of a Lean notation: ours is the operator itself                                                    |
 | Allegory.«term_°»                                                                          | -                                                                      | a Lean notation: ours is the operator itself                                                                     |
 | Allegory.recip_id                                                                          | Core.Allegory.Basic.Allegory.recip_id                                  | same                                                                                                             |
@@ -750,11 +750,11 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Counts
 
-| what                                                         | count |
-|--------------------------------------------------------------|------:|
-| same                                                         |   472 |
-| the statement differs                                        |   149 |
-| no counterpart                                               |    64 |
-| constructors, which Lean makes                               |    18 |
-| other declarations that Lean makes, with no place in a file  |    23 |
-| all that the index has                                       |   726 |
+| what                                                        | count |
+|-------------------------------------------------------------|------:|
+| same                                                        | 472   |
+| the statement differs                                       | 149   |
+| no counterpart                                              | 64    |
+| constructors, which Lean makes                              | 18    |
+| other declarations that Lean makes, with no place in a file | 23    |
+| all that the index has                                      | 726   |
