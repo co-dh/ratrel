@@ -1,5 +1,5 @@
 //! A table directory, as rel's Table.lean lays it out: a directory is a table and a file one column.
-use crate::col::{all, size, take, Col};
+use crate::col::{all, append, Col, copy, size, take};
 use crate::lists::plain;
 use crate::nums::{Nums, Reader, Stored};
 use crate::prefix::same_obj;
@@ -320,13 +320,13 @@ fn write_vals(a: &Obj, c: &Col, out: &mut Vec<Leaf>, threads: u32) -> bool
         (Obj::Set(b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
         (Obj::NonEmpty(b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
         (Obj::Vector(_, b), Col::List(ends, m)) => write_cells(b, &ends.whole(), m, out, threads),
-        (Obj::Sum(_, _), _) => {
+        // A sum, or rows in two shapes.
+        _ => {
             let own = vec![true; size(c)];
             let mut ix = Vec::with_capacity(own.len());
             extend(&mut ix, 0, own.len());
             write_own(a, c, &own, &ix, out, threads)
         }
-        _ => false,
     }
 }
 
@@ -427,30 +427,40 @@ fn seat_bounds(xs: &[usize], own: &[bool]) -> Option<Vec<i64>>
     Some(out)
 }
 
-/// Where the rows `own` are in the summand `b` of rows of two shapes. None where one of them is in the other summand.
-fn moved(side: &[bool], places: &[usize], own: &[bool], ix: &[usize], b: bool) -> Option<Vec<usize>>
+/// Of rows in two shapes, those of the rows `own` in shape `b`, and where they are in it.
+fn part(side: &[bool], places: &[usize], own: &[bool], ix: &[usize], b: bool) -> (Vec<bool>, Vec<usize>)
     requires { specs.Within-rows own.now ix.now (length side.now) × (length places.now ≡ length side.now) }
-    ensures {
-        (at : List ℕ) → result ≡ Some at
-          → (length at ≡ length own.now)
-              × ((i : ℕ) → i < length own.now → get_or own.now i false ≡ true
-                  → (get_or side.now (get_or ix.now i 0) false ≡ b) × (get_or at i 0 ≡ get_or places.now (get_or ix.now i 0) 0))
-    }
+    ensures { specs.Shape-rows side.now places.now own.now ix.now b result.0 result.1 }
 {
-    let mut out = Vec::with_capacity(own.len());
+    let mut mine = Vec::with_capacity(own.len());
+    let mut at = Vec::with_capacity(own.len());
     let mut i = 0;
     while i < own.len() {
-        out.push(if own[i] {
-            if side[ix[i]] != b {
-                return None;
-            }
-            places[ix[i]]
-        } else {
-            0
-        });
+        let here = own[i] && side[ix[i]] == b;
+        mine.push(here);
+        at.push(if here { places[ix[i]] } else { 0 });
         i += 1;
     }
-    Some(out)
+    (mine, at)
+}
+
+/// Where the rows are in one column of `n` rows and then others: `to[i]` is among the others where `right[i]`.
+fn united(right: &[bool], at: &[usize], to: &[usize], n: usize) -> Vec<usize>
+    requires {
+        (m : ℕ) × specs.Within-rows right.now to.now m × (n + m < 9223372036854775808) × (length at.now ≡ length right.now)
+    }
+    ensures {
+        (length result ≡ length right.now)
+          × ((i : ℕ) → i < length right.now → get_or result i 0 ≡ cond (get_or right.now i false) (n + get_or to.now i 0) (get_or at.now i 0))
+    }
+{
+    let mut out = Vec::with_capacity(right.len());
+    let mut i = 0;
+    while i < right.len() {
+        out.push(if right[i] { n + to[i] } else { at[i] });
+        i += 1;
+    }
+    out
 }
 
 /// The rows of the right summand, by the tags `xs` of the column of the sum. None where one is no tag.
@@ -481,26 +491,34 @@ fn rights(xs: &Stored, own: &[bool], ix: &[usize]) -> Option<Vec<bool>>
     Some(out)
 }
 
-/// The summand of `c` that has the rows `own`, and where they are in it, while `c` has rows of two shapes. None where both have some.
-fn shape<'a>(c: &'a Col, own: &[bool], ix: &[usize]) -> Option<(&'a Col, Vec<usize>)>
+/// The rows `own` in one shape, and where they are in it: rows of `c` in two shapes are appended. None where they are too many.
+fn shape(c: &Col, own: &[bool], ix: &[usize], threads: u32) -> Option<(Col, Vec<usize>)>
     requires { specs.Fine c.now × specs.Within-rows own.now ix.now (specs.size c.now) }
     ensures {
         (r : _) → result ≡ Some r
-          → specs.Fine r.0.now × specs.Within-rows own.now r.1 (specs.size r.0.now)
-              × ((i : ℕ) → i < length own.now → get_or own.now i false ≡ true
-                  → specs.at r.0.now (get_or r.1 i 0) ≡ specs.at c.now (get_or ix.now i 0))
+          → specs.Fine r.0 × specs.Within-rows own.now r.1 (specs.size r.0) × specs.Same-rows own.now r.1 r.0 ix.now c.now
     }
+    total_if { 2 < this-call.lock_limit }
 {
     let Col::Mixed(side, places, x, y) = c else {
-        return Some((c, ix.to_vec()));
+        return Some((copy(c), ix.to_vec()));
     };
-    if let Some(at) = moved(side, places, own, ix, false) {
-        return shape(x, own, &at);
+    let (left, at) = part(side, places, own, ix, false);
+    let (right, to) = part(side, places, own, ix, true);
+    if all(&right, false) {
+        return shape(x, &left, &at, threads);
     }
-    match moved(side, places, own, ix, true) {
-        Some(at) => shape(y, own, &at),
-        None => None,
+    if all(&left, false) {
+        return shape(y, &right, &to, threads);
     }
+    let (x, at) = shape(x, &left, &at, threads)?;
+    let (y, to) = shape(y, &right, &to, threads)?;
+    let n = size(&x);
+    if n.saturating_add(size(&y)) >= 9223372036854775808 {
+        return None;
+    }
+    let out = united(&right, &at, &to, n);
+    Some((append(&x, &y, threads), out))
 }
 
 /// The files of a summand of type `a`: its row `i` is row `ix[i]` of `c` where it is its `own`, and else a null.
@@ -515,10 +533,10 @@ fn write_own(a: &Obj, c: &Col, own: &[bool], ix: &[usize], out: &mut Vec<Leaf>, 
         blank(a, own.len(), out);
         return true;
     }
-    let Some((c, ix)) = shape(c, own, ix) else {
+    let Some((c, ix)) = shape(c, own, ix, threads) else {
         return false;
     };
-    match (a, c) {
+    match (a, &c) {
         (Obj::One, Col::One(_)) => {
             out.push(Leaf::One(own.len()));
             true
