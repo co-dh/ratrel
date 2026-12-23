@@ -1,4 +1,5 @@
 //! The rows of a table that have a key, for many keys at once.
+use crate::failed::Failed;
 use crate::grade;
 use crate::nums::{Nums, Stored};
 use crate::picks::{self, compared, Picks};
@@ -452,75 +453,81 @@ fn near(least: i64, most: i64, rows: usize) -> bool
 }
 
 /// The order of the rows by key, and the groups of the keys in that order. None where the keys lie too far apart for `rows`.
-fn sorted(ks: &Stored, rows: usize, threads: u32) -> Option<(Places, Vec<usize>, Vec<i64>)>
+fn sorted(ks: &Stored, rows: usize, threads: u32) -> Result<Option<(Places, Vec<usize>, Vec<i64>)>, Failed>
     requires { 0 < length ks.now }
-    ensures { (t : List ℕ × List ℕ × List ℤ) → result ≡ Some t → specs.Sorted ks.now t.2 t.0 t.1 }
+    ensures { (t : List ℕ × List ℕ × List ℤ) → result ≡ Ok (Some t) → specs.Sorted ks.now t.2 t.0 t.1 }
     total_if { 2 < this-call.lock_limit }
 {
     if let Some((at, vals)) = groups(ks) {
-        return Some((Places::Span(0, ks.len()), at, vals));
+        return Ok(Some((Places::Span(0, ks.len()), at, vals)));
     }
     let (least, most) = grade::bounds(ks);
     if !near(least, most, rows) {
-        return None;
+        return Ok(None);
     }
-    grade::graded(ks, threads).ok()?
+    Ok(Some(grade::graded(ks, threads)?))
 }
 
 /// The order of the rows by key, where each key starts in it, and the least and the greatest key. None where the keys lie too far
 /// apart for `rows`. A column that ascends needs neither a sort nor its groups.
-fn tabled(ks: &Stored, rows: usize, threads: u32) -> Option<(Places, Vec<usize>, i64, i64)>
+fn tabled(ks: &Stored, rows: usize, threads: u32) -> Result<Option<(Places, Vec<usize>, i64, i64)>, Failed>
     requires { 0 < length ks.now }
-    ensures { (t : List ℕ × List ℕ × ℤ × ℤ) → result ≡ Some t → specs.Table ks.now t.0 t.1 t.2 t.3 }
+    ensures { (t : List ℕ × List ℕ × ℤ × ℤ) → result ≡ Ok (Some t) → specs.Table ks.now t.0 t.1 t.2 t.3 }
     total_if { 2 < this-call.lock_limit }
 {
     let n = ks.len();
     let (least, most) = (ks.get(0), ks.get(n - 1));
     if near(least, most, rows) {
         if let Some(st) = climbing(ks, least, most) {
-            return Some((Places::Span(0, n), st, least, most));
+            return Ok(Some((Places::Span(0, n), st, least, most)));
         }
     }
-    let (order, at, vals) = sorted(ks, rows, threads)?;
+    let Some((order, at, vals)) = sorted(ks, rows, threads)? else {
+        return Ok(None);
+    };
     let (least, most) = (vals[0], vals[vals.len() - 1]);
     if !near(least, most, rows) {
-        return None;
+        return Ok(None);
     }
-    let st = parted(&at, &vals, least, most)?;
-    Some((order, st, least, most))
+    let Some(st) = parted(&at, &vals, least, most) else {
+        return Ok(None);
+    };
+    Ok(Some((order, st, least, most)))
 }
 
 /// For each key of `xs`, the rows of `ks` that have it, in order. None where the keys of `ks` lie too far apart, or there is no
 /// memory for the rows.
-pub fn look(ks: &Nums, xs: &Nums, threads: u32) -> Option<(Runs, Places)>
+pub fn look(ks: &Nums, xs: &Nums, threads: u32) -> Result<Option<(Runs, Places)>, Failed>
     requires { length ks.now + length xs.now < 9223372036854775808 }
-    ensures { (at : List ℕ × List ℕ) → result ≡ Some at → specs.Looked ks.now xs.now at.0 at.1 (length xs.now) }
+    ensures { (at : List ℕ × List ℕ) → result ≡ Ok (Some at) → specs.Looked ks.now xs.now at.0 at.1 (length xs.now) }
     total_if { 2 < this-call.lock_limit }
 {
     if let Nums::Stored(Stored::Pos(n)) = ks {
-        return Some(among(*n, xs, threads));
+        return Ok(Some(among(*n, xs, threads)));
     }
     if ks.len() == 0 {
-        return Some((Runs::of(vec![0; xs.len() + 1]), Places::Span(0, 0)));
+        return Ok(Some((Runs::of(vec![0; xs.len() + 1]), Places::Span(0, 0))));
     }
     let all = ks.len() + xs.len();
-    let (order, st, least, most) = tabled(&ks.stored(threads), all, threads)?;
+    let Some((order, st, least, most)) = tabled(&ks.stored(threads), all, threads)? else {
+        return Ok(None);
+    };
     let xs = xs.stored(threads);
     // Each place as a key: where all the table's rows have one, the runs are its rows as they are sorted.
     if let Stored::Pos(m) = xs {
         if least >= 0 {
             let ends = cuts(&st, least, most, m);
             if ends[m] == order.len() {
-                return Some((Runs::of(ends), order));
+                return Ok(Some((Runs::of(ends), order)));
             }
         }
     }
-    if let Some(ix) = through(&xs, Single { order: &order, st: &st, least, most }, threads) {
-        return Some((steps(xs.len()), Places::Of(ix)));
+    if let Some(ix) = through(&xs, Single { order: &order, st: &st, least, most }, threads)? {
+        return Ok(Some((steps(xs.len()), Places::Of(ix))));
     }
     if !fits(&st, least, most, &xs) {
-        return None;
+        return Err(Failed::Memory);
     }
     let (ends, out) = rows(&order, &st, least, most, &xs);
-    Some((Runs::of(ends), out))
+    Ok(Some((Runs::of(ends), out)))
 }

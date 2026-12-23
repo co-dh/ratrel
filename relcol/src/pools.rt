@@ -1,4 +1,5 @@
 //! The rows of a column of mixed shapes, by the shape of their value, so that the rows of each shape have keys of their own.
+use crate::failed::Failed;
 use crate::col::{append, copy, size, Col};
 use crate::keys::chosen;
 use crate::places::extend;
@@ -51,68 +52,74 @@ pub fn ranked(c: &Col) -> Vec<i64>
 }
 
 /// The places of a mixed column's rows in the pool of both sides, where the first side's pool has `past` rows.
-fn shifted(side: &[bool], ix: &[usize], x: &[usize], y: &[usize], past: usize) -> Option<Vec<usize>>
+fn shifted(side: &[bool], ix: &[usize], x: &[usize], y: &[usize], past: usize) -> Result<Vec<usize>, Failed>
     requires {
         (length ix.now ≡ length side.now)
           × ((i : ℕ) → i < length side.now → get_or ix.now i 0 < cond (get_or side.now i false) (length y.now) (length x.now))
     }
-    ensures { (out : List ℕ) → result ≡ Some out → specs.Shifted side.now ix.now x.now y.now past out (length side.now) }
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.Shifted side.now ix.now x.now y.now past out (length side.now) }
 {
     let mut out = Vec::with_capacity(side.len());
     let mut i = 0;
     while i < side.len() {
         let j = if side[i] { y[ix[i]] } else { x[ix[i]] };
-        out.push(if side[i] && j > 0 { j.checked_add(past)? } else { j });
+        let j = if side[i] && j > 0 { j.checked_add(past) } else { Some(j) };
+        let Some(j) = j else {
+            return Err(Failed::Memory);
+        };
+        out.push(j);
         i += 1;
     }
-    Some(out)
+    Ok(out)
 }
 
 /// The pools of both sides as one, and the place where the second begins. None where they have no room, or no common shape.
-fn merged(p: Option<Col>, q: Option<Col>, k: usize, threads: u32) -> Option<(usize, Option<Col>)>
+fn merged(p: Option<Col>, q: Option<Col>, k: usize, threads: u32) -> Result<(usize, Option<Col>), Failed>
     requires { (m : ℕ) × (n : ℕ) × specs.Pool k m p × specs.Pool k n q }
-    ensures rows { (r : ℕ × Option specs.Col) → result ≡ Some r → specs.Merged p q r.1 r.0 }
-    ensures pool { (r : ℕ × Option specs.Col) → result ≡ Some r → (m n : ℕ) → specs.Pool k m p → specs.Pool k n q → specs.Pool k (m + n + 1) r.1 }
+    ensures rows { (r : ℕ × Option specs.Col) → result ≡ Ok r → specs.Merged p q r.1 r.0 }
+    ensures pool { (r : ℕ × Option specs.Col) → result ≡ Ok r → (m n : ℕ) → specs.Pool k m p → specs.Pool k n q → specs.Pool k (m + n + 1) r.1 }
     total_if { 2 < this-call.lock_limit }
 {
     match (p, q) {
         (Some(a), Some(b)) => {
             let past = size(&a);
-            if past.checked_add(size(&b))? >= 9223372036854775808 {
-                return None;
+            if past >= 9223372036854775808 || size(&b) >= 9223372036854775808 - past {
+                return Err(Failed::Memory);
             }
             let c = append(&a, &b, threads);
             if form(&c) != k {
-                return None;
+                return Err(Failed::Missing { operator: "keys", case: "members of several shapes" });
             }
-            Some((past, Some(c)))
+            Ok((past, Some(c)))
         }
-        (None, q) => Some((0, q)),
-        (p, None) => Some((0, p)),
+        (None, q) => Ok((0, q)),
+        (p, None) => Ok((0, p)),
     }
 }
 
 /// The rows of the kind `k` as one column, and for each row 0 or one more than its place there.
-pub fn pool(c: &Col, k: usize, threads: u32) -> Option<(Vec<usize>, Option<Col>)>
+pub fn pool(c: &Col, k: usize, threads: u32) -> Result<(Vec<usize>, Option<Col>), Failed>
     requires { specs.Fine c.now × (k < 4) }
-    ensures rows { (r : List ℕ × Option specs.Col) → result ≡ Some r → specs.Pooled k c.now r.0 r.1 }
-    ensures pool { (r : List ℕ × Option specs.Col) → result ≡ Some r → specs.Pool k (specs.weight c.now) r.1 }
+    ensures rows { (r : List ℕ × Option specs.Col) → result ≡ Ok r → specs.Pooled k c.now r.0 r.1 }
+    ensures pool { (r : List ℕ × Option specs.Col) → result ≡ Ok r → specs.Pool k (specs.weight c.now) r.1 }
     total_if { 2 < this-call.lock_limit }
 {
     if let Col::Mixed(side, ix, a, b) = c {
         let (x, p) = pool(a, k, threads)?;
         let (y, q) = pool(b, k, threads)?;
         let (past, r) = merged(p, q, k, threads)?;
-        return Some((shifted(side, ix, &x, &y, past)?, r));
+        return Ok((shifted(side, ix, &x, &y, past)?, r));
     }
     let n = size(c);
     if form(c) != k {
-        return Some((vec![0; n], None));
+        return Ok((vec![0; n], None));
     }
-    let end = n.checked_add(1)?;
+    let Some(end) = n.checked_add(1) else {
+        return Err(Failed::Memory);
+    };
     let mut at = Vec::with_capacity(n);
     extend(&mut at, 1, end);
-    Some((at, Some(copy(c))))
+    Ok((at, Some(copy(c))))
 }
 
 /// Gives the rows of one pool their numbers.

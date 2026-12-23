@@ -1,6 +1,7 @@
 //! What the images of a column's rows lie within, as the numbers of its blocks tell it: rows are read only where a column is short,
 //! or is an order's key without such numbers. That each row has an image is all that the sources of a relation ask, so its right ends
 //! need not be made.
+use crate::failed::{missing, spare, Failed};
 use crate::col::{copy, size, Col};
 use crate::evaluate::{batch, table, tabled};
 use crate::grade::bounds;
@@ -182,7 +183,7 @@ fn told(t: &Tm, xs: Told, known: &Known) -> Option<Told>
 {
     let h = match xs {
         Told::Row(c) => {
-            let (_ends, ys) = batch(t, &c, known)?;
+            let (_ends, ys) = spare(batch(t, &c, known))?;
             if size(&ys) == 1 {
                 return Some(Told::Row(ys));
             }
@@ -221,7 +222,7 @@ fn told_parts(t: &Tm, h: &Hull, known: &Known) -> Option<Told>
 {
     match t {
         Tm::Id => return Some(Told::In(same(h))),
-        Tm::Lit(v) => return Some(Told::Row(nodes::constant(v, 1, 1)?)),
+        Tm::Lit(v) => return Some(Told::Row(spare(nodes::constant(v, 1, 1))?)),
         Tm::Outl => {
             if let Hull::Pair(a, _) = h {
                 return Some(Told::In(same(a)));
@@ -253,15 +254,15 @@ fn told_parts(t: &Tm, h: &Hull, known: &Known) -> Option<Told>
 }
 
 /// What `edge` answers from a whole table.
-fn held(c: Col) -> Option<(Col, Option<Told>, Option<Col>, usize)>
+fn held(c: Col) -> Result<(Col, Option<Told>, Option<Col>, usize), Failed>
     requires { specs.Fine c }
-    ensures fine { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Some e → specs.Fine e.0 }
+    ensures fine { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → specs.Fine e.0 }
     ensures whole {
-        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Some e → (c : specs.Col) → e.2 ≡ some c → specs.Fine (specs.pair e.0 c)
+        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → (c : specs.Col) → e.2 ≡ some c → specs.Fine (specs.pair e.0 c)
     }
-    ensures sound { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Some e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
+    ensures sound { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
     ensures value {
-        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Some e → (t : raw.Tm) → specs.Tables (raw.table t) c
+        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → (t : raw.Tm) → specs.Tables (raw.table t) c
           → specs.Edges (raw.table t) e.0 e.1 × specs.Behind t e.3 e.0 e.2
     }
 {
@@ -270,60 +271,64 @@ fn held(c: Col) -> Option<(Col, Option<Told>, Option<Col>, usize)>
             Some(h) => Some(Told::In(h)),
             None => None,
         };
-        return Some((*a, h, Some(*b), 0));
+        return Ok((*a, h, Some(*b), 0));
     }
-    None
+    Err(missing("dom", &c))
 }
 
 /// The relation's table, from the table `a`, `b` of the relation `k` compositions before it, which is made here where `b` is not given.
-fn made(t: &Tm, a: Col, b: Option<Col>, k: usize, known: &Known) -> Option<Col>
+fn made(t: &Tm, a: Col, b: Option<Col>, k: usize, known: &Known) -> Result<Col, Failed>
     requires { ((c : specs.Col) → b ≡ some c → specs.Fine (specs.pair a c)) × specs.AllFine known.now.made }
-    ensures fine { (c : specs.Col) → result ≡ Some c → specs.Fine c }
-    ensures value { (c : specs.Col) → result ≡ Some c → specs.Converted known.now.made → specs.Behind t.now k a b → specs.Tables (raw.table t.now) c }
+    ensures fine { (c : specs.Col) → result ≡ Ok c → specs.Fine c }
+    ensures value { (c : specs.Col) → result ≡ Ok c → specs.Converted known.now.made → specs.Behind t.now k a b → specs.Tables (raw.table t.now) c }
     total_if { 2 < this-call.lock_limit }
 {
     if k == 0 {
         return match b {
-            Some(b) => Some(Col::Pair(Box::new(a), Box::new(b))),
+            Some(b) => Ok(Col::Pair(Box::new(a), Box::new(b))),
             None => table(t, known),
         };
     }
     if let Tm::Comp(r, s) = t {
-        if let Col::Pair(a, b) = made(r, a, b, k - 1, known)? {
+        let c = made(r, a, b, k - 1, known)?;
+        if let Col::Pair(a, b) = c {
             let (ends, ys) = batch(s, &b, known)?;
-            return Some(onward(&a, &ends, ys, known.threads));
+            return Ok(onward(&a, &ends, ys, known.threads));
         }
+        return Err(missing("composition", &c));
     }
-    None
+    table(t, known)
 }
 
 /// The left ends of the relation's table and what the right ones lie within, then the right ends of the relation so many compositions
 /// before it: the later ones are made only where they are read, and what was evaluated for a hull is never evaluated again. An order
 /// gives none: its rows are sorted only where they are read.
-pub fn edge(t: &Tm, known: &Known) -> Option<(Col, Option<Told>, Option<Col>, usize)>
+pub fn edge(t: &Tm, known: &Known) -> Result<(Col, Option<Told>, Option<Col>, usize), Failed>
     requires { specs.AllFine known.now.made }
-    ensures fine { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Some e → specs.Fine e.0 }
+    ensures fine { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → specs.Fine e.0 }
     ensures whole {
-        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Some e → (c : specs.Col) → e.2 ≡ some c → specs.Fine (specs.pair e.0 c)
+        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → (c : specs.Col) → e.2 ≡ some c → specs.Fine (specs.pair e.0 c)
     }
-    ensures sound { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Some e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
+    ensures sound { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
     ensures value {
-        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Some e → specs.Converted known.now.made
+        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → specs.Converted known.now.made
           → specs.Edges (raw.table t.now) e.0 e.1 × specs.Behind t.now e.3 e.0 e.2
     }
     total_if { 2 < this-call.lock_limit }
 {
     if let Some(o) = noted(known, t) {
-        return Some((Col::Long(Nums::Stored(Stored::Pos(o.n))), Some(Told::In(o.hull())), None, 0));
+        return Ok((Col::Long(Nums::Stored(Stored::Pos(o.n))), Some(Told::In(o.hull())), None, 0));
     }
     if let Tm::Comp(r, s) = t {
         // A table that is made already is read. Right ends that a later part has to read are made at once, not left out and made again.
         if find(known, t).is_none() && cased(s, known).is_some() {
             let (a, h, b, k) = edge(r, known)?;
-            let k = k.checked_add(1)?;
+            let Some(k) = k.checked_add(1) else {
+                return Err(Failed::Memory);
+            };
             if let Some(h) = h {
                 if let Some(g) = images(s, h, known) {
-                    return Some((a, Some(g), b, k));
+                    return Ok((a, Some(g), b, k));
                 }
             }
             return held(made(t, a, b, k, known)?);
