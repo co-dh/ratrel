@@ -8,6 +8,7 @@ use crate::picks::Picks;
 use crate::places::{counted, extend, Places};
 use crate::runs::{climb, Runs};
 use crate::through::{through, By};
+use std::slot::Slots;
 use rel::{cons, pair, Value};
 use relk::blocks::Blocks;
 use relk::enc::Producer;
@@ -101,7 +102,7 @@ pub fn picked<T: Copy>(xs: &[T], ix: &[usize]) -> Vec<T>
     out
 }
 
-fn all(side: &[bool], b: bool) -> bool
+pub fn all(side: &[bool], b: bool) -> bool
     ensures { result ≡ true → (i : ℕ) → i < length side.now → get_or side.now i false ≡ b }
 {
     let mut i = 0;
@@ -114,11 +115,15 @@ fn all(side: &[bool], b: bool) -> bool
     true
 }
 
-/// The column, stored where so many of its rows are read that a walk to each would cost more.
+/// The column, stored where so many of its rows are read that a walk to each would cost more, and dense where each is read again and
+/// again: beside the answer such a column is short.
 fn near(xs: &Nums, many: usize, threads: u32) -> Nums
     ensures { result ≡ xs.now }
     total_if { 2 < this-call.lock_limit }
 {
+    if many / 8 >= xs.len() {
+        return Nums::Stored(Stored::Dense(xs.whole(threads)));
+    }
     if !matches!(xs, Nums::Stored(_)) && many > xs.len() / 8 { Nums::Stored(xs.stored(threads)) } else { xs.share() }
 }
 
@@ -138,8 +143,58 @@ fn pick(xs: &Nums, ix: &[usize], threads: u32) -> Nums
     Nums::of(rows(&Spots { xs, ix }, ix.len(), threads).unwrap())
 }
 
-/// The rows of `c` at these positions.
-pub fn gather(c: &Col, ix: &[usize], threads: u32) -> Col
+/// How many members the lists `ix` have in all.
+fn spread(ends: &[usize], ix: &[usize]) -> usize
+    requires { (p : ℕ) → p < length ix.now → suc (get_or ix.now p 0) < length ends.now }
+{
+    let mut n: usize = 0;
+    let mut p = 0;
+    while p < ix.len() {
+        n = n.saturating_add(ends[ix[p] + 1].saturating_sub(ends[ix[p]]));
+        p += 1;
+    }
+    n
+}
+
+/// How many words a row of a column takes. The members of a list aren't in it.
+pub fn words(c: &Col) -> usize
+{
+    match c {
+        Col::One(_) => 0,
+        Col::Long(_) => 1,
+        Col::List(_, _) => 1,
+        Col::Mixed(_, _, _, _) => 2,
+        Col::Pair(a, b) => words(a).saturating_add(words(b)),
+    }
+}
+
+/// Whether the machine has memory for this many rows of this many words. A vector that gets none stops the program without a
+/// message, so a step that multiplies rows asks here first, and gives None.
+pub fn room(rows: usize, words: usize) -> bool
+{
+    Slots::<u64>::try_with_capacity(rows.saturating_mul(words)).is_ok()
+}
+
+/// The rows of `c` at these positions, where every list has members of its own. None where there is no memory for them.
+pub fn apart(c: &Col, ix: &[usize], threads: u32) -> Option<Col>
+    requires fine { specs.Fine c.now }
+    requires inside { (p : ℕ) → p < length ix.now → get_or ix.now p 0 < specs.size c.now }
+    ensures {
+        (d : specs.Col) → result ≡ Some d → (specs.Fine d × (specs.size d ≡ length ix.now))
+          × ((p : ℕ) → p < length ix.now → specs.at d p ≡ specs.at c.now (get_or ix.now p 0))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Col::List(ends, m) = c {
+        if !room(spread(&ends.whole(), ix), words(m).saturating_add(1)) {
+            return None;
+        }
+    }
+    Some(drawn(c, ix, false, threads))
+}
+
+/// The rows of `c` at these positions. With `once`, lists that would take more members than `c` has stay where they are.
+pub fn drawn(c: &Col, ix: &[usize], once: bool, threads: u32) -> Col
     requires fine { specs.Fine c.now }
     requires inside { (p : ℕ) → p < length ix.now → get_or ix.now p 0 < specs.size c.now }
     ensures fine { specs.Fine result × (specs.size result ≡ length ix.now) }
@@ -149,29 +204,45 @@ pub fn gather(c: &Col, ix: &[usize], threads: u32) -> Col
     match c {
         Col::One(_) => Col::One(ix.len()),
         Col::Long(xs) => Col::Long(pick(xs, ix, threads)),
-        Col::Pair(a, b) => Col::Pair(Box::new(gather(a, ix, threads)), Box::new(gather(b, ix, threads))),
+        Col::Pair(a, b) => Col::Pair(Box::new(drawn(a, ix, once, threads)), Box::new(drawn(b, ix, once, threads))),
         Col::List(ends, m) => {
-            // All the lists as they stand: their members aren't copied.
-            if ix.len() == size(c) && climb(ix) {
-                copy(c)
-            } else {
-                let (new, at) = spans(&ends.whole(), ix);
-                Col::List(Runs::of(new), Box::new(gather(m, &at, threads)))
+            if once {
+                // All the lists as they stand: their members aren't copied.
+                if ix.len() == size(c) && climb(ix) {
+                    return copy(c);
+                }
+                // Lists that the places repeat stay in one copy, and each row has the number of its own.
+                if spread(&ends.whole(), ix) > size(m) {
+                    return Col::Mixed(vec![false; ix.len()], ix.to_vec(), Box::new(copy(c)), Box::new(Col::One(0)));
+                }
             }
+            let (new, at) = spans(&ends.whole(), ix);
+            Col::List(Runs::of(new), Box::new(drawn(m, &at, once, threads)))
         }
         Col::Mixed(side, places, a, b) => {
             let s = picked(side, ix);
             let at = picked(places, ix);
             // Rows of one shape go back to a plain column, which the other nodes take.
             if all(&s, false) {
-                return gather(a, &at, threads);
+                return drawn(a, &at, once, threads);
             }
             if all(&s, true) {
-                return gather(b, &at, threads);
+                return drawn(b, &at, once, threads);
             }
             Col::Mixed(s, at, Box::new(copy(a)), Box::new(copy(b)))
         }
     }
+}
+
+/// The rows of `c` at these positions.
+pub fn gather(c: &Col, ix: &[usize], threads: u32) -> Col
+    requires fine { specs.Fine c.now }
+    requires inside { (p : ℕ) → p < length ix.now → get_or ix.now p 0 < specs.size c.now }
+    ensures fine { specs.Fine result × (specs.size result ≡ length ix.now) }
+    ensures rows { (p : ℕ) → p < length ix.now → specs.at result p ≡ specs.at c.now (get_or ix.now p 0) }
+    total_if { 2 < this-call.lock_limit }
+{
+    drawn(c, ix, true, threads)
 }
 
 /// `gather` at places in either form: all the rows are the column itself.

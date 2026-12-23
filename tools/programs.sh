@@ -114,7 +114,7 @@ shown() {
 
 {
     printf '//! Written by tools/programs.sh from the specs of this crate.\n\n'
-    printf '#![targets("x86_64-linux")]\n#![total]\n\nuse rel::{object, program, Program, Shared, Tm, Value};\nuse std::sync::Arc;\n\nghost { from Rattle.rel.specs.Typed use erase };\nghost { use Rattle.rel.specs.Typed as typed };\n'
+    printf '#![targets("x86_64-linux")]\n#![total]\n\nuse rel::{object, program, Held, Program, Shared, Table, Tm, Value};\n\nghost { from Rattle.rel.specs.Typed use erase };\nghost { use Rattle.rel.specs.Typed as typed };\n'
     for word in "${programs[@]}"; do
         parameters "$word"
         term=$(shown "listed-$name")
@@ -125,31 +125,37 @@ shown() {
         values= shares= given= tables= arguments= binders=
         for i in "${frames[@]}"; do
             type=$(shown "frame$i-$name")
-            values+=", frame$i: &Arc<Value>" shares+=", frame$i: &Shared<object!($type)>" arguments+=", frame$i.value()"
+            values+=", frame$i: &Held<T>" shares+=", frame$i: &Shared<object!($type), T>" arguments+=", frame$i.table()"
             given+="(ok$i : _) " tables+=" (typed.tab frame$i.now ok$i)" binders+=" frame$i ok$i"
         done
+        # What holds the frames is open: a program on lists and one on an engine's columns are the same text.
+        over= on=
+        ((${#frames[@]} == 0)) || over='<T: Table>' on=T
         term=${term#"λ$binders. "} meant="result ≡ erase specs.$name"
         [[ -z $tables ]] || meant="$given→ result ≡ erase (specs.$name$tables)"
-        printf '\nfn %s_term(%s) -> Tm\n    ensures { %s }\n{\n    program!(%s)\n}\n' "$name" "${values#, }" "$meant" "$term"
-        printf '\npub fn %s(%s) -> Program<object!(%s), object!(%s)>\n    ensures { %s }\n{\n    Program::new(%s_term(%s))\n}\n' \
-            "$name" "${shares#, }" "$from" "$to" "$meant" "$name" "${arguments#, }"
+        printf '\nfn %s_term%s(%s) -> Tm%s\n    ensures { %s }\n{\n    program!(%s)\n}\n' "$name" "$over" "${values#, }" "${on:+<$on>}" "$meant" "$term"
+        printf '\npub fn %s%s(%s) -> Program<object!(%s), object!(%s)%s>\n    ensures { %s }\n{\n    Program::new(%s_term(%s))\n}\n' \
+            "$name" "$over" "${shares#, }" "$from" "$to" "${on:+, $on}" "$meant" "$name" "${arguments#, }"
     done
 } > "$out"
 
 {
     printf 'from RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\n\n'
-    printf 'from Rattle.core.specs.Lemmas.Auto use auto\nuse Rattle.rel.specs.Typed as typed\nuse Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as specs\n' "$crate" "$crate"
+    printf 'from Rattle.core.specs.Lemmas.Auto use auto\nfrom Rattle.rel.contracts use typed-Program-kept_invariants-Hidden, typed-Program-read-Hidden, typed-Shared-kept_invariants-Hidden, typed-Shared-read-Hidden\nuse Rattle.rel.specs.Typed as typed\nuse Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as specs\n' "$crate" "$crate"
     printf '\npub ruleset default_tactic = (auto)\n'
     for word in "${programs[@]}"; do
         parameters "$word"
-        printf '\npub %s-new-requires {𝓁} : needs.%s-new-requires-goal {𝓁}\n' "$name" "$name"
+        # A program over any table is one over the types that hold it, which the goal takes as they are.
+        hidden=
+        ((${#frames[@]} == 0)) || hidden='⦃shared : typed-Shared-read-Hidden {𝓁}⦄ ⦃shared-kept : typed-Shared-kept_invariants-Hidden {𝓁}⦄ ⦃program : typed-Program-read-Hidden {𝓁}⦄ ⦃program-kept : typed-Program-kept_invariants-Hidden {𝓁}⦄ → '
+        printf '\npub %s-new-requires {𝓁} : %sneeds.%s-new-requires-goal {𝓁}\n' "$name" "$hidden" "$name"
         # A shared frame knows that its value has the object, which `tab` asks for.
         if ((${#frames[@]})); then
             typed= tables= oks=
             for i in "${frames[@]}"; do
-                typed+="let ok$i = known.value${i:+-$i}.ensures.has in " tables+=" (typed.tab known.value${i:+-$i}.result.now ok$i)" oks+=" ok$i"
+                typed+="let ok$i = known.table${i:+-$i}.ensures.has in " tables+=" (typed.tab known.table${i:+-$i}.result.now ok$i)" oks+=" ok$i"
             done
-            printf '%s-new-requires known =\n  %s∣ (specs.%s%s, known.%s_term.ensures.value%s) ∣₁\n' "$name" "$typed" "$name" "$tables" "$name" "$oks"
+            printf '%s-new-requires _ known =\n  %s∣ (specs.%s%s, known.%s_term.ensures.value%s) ∣₁\n' "$name" "$typed" "$name" "$tables" "$name" "$oks"
             continue
         fi
         printf '%s-new-requires known = ∣ (specs.%s, known.%s_term.ensures.value) ∣₁\n' "$name" "$name" "$name"

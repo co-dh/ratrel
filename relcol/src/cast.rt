@@ -1,0 +1,249 @@
+//! The rows of a column that are values of an object.
+use crate::calc::made;
+use crate::col::{copy, gather, size, Col};
+use crate::nodes::{split, stay};
+use crate::nums::{Nums, Reader, Stored};
+use crate::picks::{compared, marked, Picks};
+use crate::runs::{nested, steps, Runs};
+use crate::tables::{row, settled};
+use rel::{limits, ymd, Obj, QAtomicType};
+use relk::enc::Producer;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Typed as typed };
+ghost { use Rattle.rel.specs.Words as words };
+ghost { use Rattle.rel.specs.Kernel.Db.Csv as csv };
+ghost { from native.List use length };
+ghost { from std.Bool use cond, true };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from std.List use List, [], ◌++◌, ◌∷◌ };
+ghost { from std.Option use some };
+
+/// The rows of `p` that are elements of the atom. A block whose ends lie among them is not read.
+fn atoms(t: QAtomicType, xs: &Nums, p: &Arc<Picks>) -> Arc<Picks>
+    requires { length xs.now ≡ p.now.n }
+    ensures { specs.Own (typed.atom t) (specs.long xs.now) p.now result }
+{
+    let Some((lo, hi)) = limits(t) else {
+        xs.fits();
+        return p.clone();
+    };
+    let low = compared(false, xs, Some(lo), xs, p);
+    Arc::new(compared(true, xs, Some(hi), xs, &low))
+}
+
+/// Whether `p` picks all rows from `lo` to `hi`.
+fn through(p: &Picks, lo: usize, hi: usize) -> bool
+    requires { (lo ≤ hi) × (hi ≤ p.now.n) }
+    ensures { result ≡ specs.each-in (specs.pick p.now) lo (hi - lo) }
+{
+    if p.full() {
+        return true;
+    }
+    let mut k = hi;
+    while lo < k {
+        k -= 1;
+        if !p.has(k) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a list with `n` members can be a value of `a`.
+fn long_as(a: &Obj, n: usize) -> bool
+    ensures { result ≡ specs.long-in a.now n }
+{
+    match a {
+        Obj::NonEmpty(_) => 0 < n,
+        Obj::Vector(k, _) => n as u64 == *k,
+        _ => true,
+    }
+}
+
+/// The rows of `p` whose lists are values of `a`, where `m` picks the members that are values of its object.
+fn lists(a: &Obj, ends: &[usize], m: &Picks, p: &Picks) -> Vec<bool>
+    requires { specs.Cuts ends.now m.now.n × (length ends.now - 1 ≡ p.now.n) }
+    ensures { specs.Kept-lists a.now ends.now m.now p.now result }
+{
+    let n = ends.len() - 1;
+    let mut mask = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        let (lo, hi) = (ends[i], ends[i + 1]);
+        mask.push(p.has(i) && long_as(a, hi - lo) && through(m, lo, hi));
+        i += 1;
+    }
+    mask
+}
+
+/// The rows of `p` that are values of `a`, each made a value.
+fn asked(a: &Obj, c: &Col, p: &Picks) -> Vec<bool>
+    requires { specs.Fine c.now × (specs.size c.now ≡ p.now.n) }
+    ensures { specs.Asked a.now c.now p.now result }
+{
+    let whole = settled(c);
+    let n = size(c);
+    let mut mask = Vec::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        mask.push(p.has(i) && rel::has(a, &row(&whole, i)));
+        i += 1;
+    }
+    mask
+}
+
+/// The rows of `p` that are values of `a`.
+fn own(a: &Obj, c: &Col, p: &Arc<Picks>) -> Arc<Picks>
+    requires { specs.Fine c.now × (specs.size c.now ≡ p.now.n) }
+    ensures { specs.Own a.now c.now p.now result }
+{
+    match (a, c) {
+        (Obj::One, Col::One(_)) => p.clone(),
+        (Obj::Atom(t), Col::Long(xs)) => atoms(*t, xs, p),
+        (Obj::Prod(a, b), Col::Pair(x, y)) => own(b, y, &own(a, x, p)),
+        (Obj::List(b) | Obj::NonEmpty(b) | Obj::Vector(_, b), Col::List(ends, m)) => {
+            let every = own(b, m, &Arc::new(Picks::all(size(m))));
+            Arc::new(marked(&lists(a, &ends.whole(), &every, p)))
+        }
+        _ => Arc::new(marked(&asked(a, c, p))),
+    }
+}
+
+/// The rows that are values of `a`.
+pub fn to(a: &Obj, xs: &Col, threads: u32) -> (Runs, Col)
+    requires { specs.Fine xs.now }
+    ensures { specs.Answers (λ x. some (cond (typed.has a.now x) [ x ] [])) xs.now result.0 result.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = size(xs);
+    let p = Arc::new(Picks::all(n));
+    let r = own(a, xs, &p);
+    if r.full() {
+        return (steps(n), copy(xs));
+    }
+    stay(p, r, xs, threads)
+}
+
+/// Appends row `i` once for each place where its `w` members can be cut, and those places.
+fn places(i: usize, w: usize, own: &mut Vec<usize>, ks: &mut Vec<i64>)
+    requires { w < 9223372036854775807 }
+    ensures { (own.new ≡ own.old ++ specs.range (λ _. i) 0 (suc w)) × (ks.new ≡ ks.old ++ specs.range pos 0 (suc w)) }
+{
+    let mut k = 0;
+    while k <= w {
+        own.push(i);
+        ks.push(k as i64);
+        k += 1;
+    }
+}
+
+/// Each list once for each place where it can be cut, with the place, and the ends of each list's run.
+fn placed(ends: &[usize]) -> (Vec<usize>, Vec<usize>, Vec<i64>)
+    requires { (m : ℕ) × specs.Cuts ends.now m × (m < 4611686018427387904) }
+    ensures { specs.Placings ends.now result.0 result.1 result.2 }
+{
+    let n = ends.len() - 1;
+    let mut new = Vec::with_capacity(ends.len());
+    let (mut own, mut ks) = (Vec::new(), Vec::new());
+    new.push(0);
+    let mut i = 0;
+    while i < n {
+        places(i, ends[i + 1] - ends[i], &mut own, &mut ks);
+        new.push(own.len());
+        i += 1;
+    }
+    (new, own, ks)
+}
+
+/// Each list's cuts in two.
+pub fn splits(xs: &Col, threads: u32) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now }
+    ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (λ x. some (words.split x)) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Col::List(ends, m) = xs else {
+        return None;
+    };
+    if size(m) >= 4611686018427387904 {
+        return None;
+    }
+    let (new, own, ks) = placed(&ends.whole());
+    if own.len() >= 4611686018427387904 {
+        return None;
+    }
+    let rows = Col::Pair(Box::new(gather(xs, &own, threads)), Box::new(Col::Long(Nums::of(ks))));
+    let (inner, out) = split(&rows, threads)?;
+    Some((nested(&Runs::of(new), &inner), out))
+}
+
+/// What `Days` writes for a text that is no day: a number below them all.
+const NO_DAY: i64 = -719473;
+
+/// The day of text `i`.
+fn day(ends: &[usize], x: &mut Reader, i: usize) -> i64
+    requires { specs.Cuts ends.now (length (specs.elements x.old.xs)) × (suc i < length ends.now) }
+    ensures { (result ≡ specs.day-or (csv.ymd (specs.text ends.now (specs.elements x.old.xs) i))) × (x.new.xs ≡ x.old.xs) }
+{
+    let lo = ends[i];
+    if ends[i + 1] - lo != 10 {
+        return NO_DAY;
+    }
+    let mut t = [0i64; 10];
+    let mut k = 0;
+    while k < 10 {
+        t[k] = x.at(lo + k);
+        k += 1;
+    }
+    match ymd(&t) {
+        Some(d) => d,
+        None => NO_DAY,
+    }
+}
+
+/// The day of each text, read a block at a time.
+#[derive(Clone, Copy)]
+struct Days<'a> {
+    ends: &'a [usize],
+    xs: &'a Stored,
+    ghost cuts: { specs.Cuts ends.now (length xs.now) },
+}
+
+impl Producer<i64> for Days<'_> {
+    ghost rows = { λ s. specs.days s.ends.now s.xs.now };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut x = Reader::on(self.xs, self.ends[lo]);
+        let mut j = 0;
+        while j < nb {
+            buf[j] = day(self.ends, &mut x, lo + j);
+            j += 1;
+        }
+        Some(&buf[..nb])
+    }
+}
+
+/// The texts that are days, each made its number.
+pub fn days(xs: &Col, threads: u32) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now }
+    ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (words.apply words.Op.ymd) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Col::List(ends, m) = xs else {
+        return None;
+    };
+    let Col::Long(text) = &**m else {
+        return None;
+    };
+    let ends = ends.whole();
+    let n = ends.len() - 1;
+    let text = text.stored(threads);
+    let c = Nums::Stored(made(&Days { ends: &ends, xs: &text }, n, true, threads)?);
+    let p = Arc::new(Picks::all(n));
+    // A block with a day in every row, or in none, is told from its ends.
+    let r = Arc::new(compared(false, &c, Some(NO_DAY + 1), &c, &p));
+    if r.full() {
+        return Some((steps(n), Col::Long(c)));
+    }
+    Some(stay(p, r, &Col::Long(c), threads))
+}

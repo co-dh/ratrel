@@ -1,22 +1,24 @@
 //! Table directories. `dir_demo DB OUT`: DB holds the tables `tick` and `ref` as rel wrote them; two queries run on them plainly
 //! and by columns, and both tables go under the new directory OUT. `dir_demo laws OUT` writes a side of every kind of object
 //! there, reads it back, and shows what is refused. `dir_demo schema DIR` prints a schema and the rows; `dir_demo copy DIR OUT`
-//! copies one table and times it.
+//! copies one table and times it. `dir_demo bench DB` times two queries on DB, from its files to the answer, and gives the peak.
 
-use rel::{Described, Long, Obj, Object, Pair, Program, QAtomicType, Set, Shared, Value};
-use relcol::col::{size, Col};
+use rel::{Described, Long, Obj, Object, Pair, Program, QAtomicType, Set, Shared, Table, Value};
+use relcol::col::{gather, size, Col};
 use relcol::nums::Nums;
 use relcol::runs::Runs;
 use relcol::schema::{render, Schema};
 use relcol::table::{self, Refused};
+use relcol::tab::Tab;
 use relcol::tables::{column, rows};
 use relk::blocks::Blocks;
 use relk::sink::Sink;
+use std::sync::Arc;
 use std::time::Instant;
 use tick_programs::{bySym, joined};
 
-type Tick = Shared<Set<Pair<Long, Pair<Pair<Pair<Long, Long>, Long>, Long>>>>;
-type Ref = Shared<Set<Pair<Long, Pair<Long, Long>>>>;
+type Tick = Shared<Set<Pair<Long, Pair<Pair<Pair<Long, Long>, Long>, Long>>>, Tab>;
+type Ref = Shared<Set<Pair<Long, Pair<Long, Long>>>, Tab>;
 
 fn done<T: Drop>(r: Result<T, Refused>) -> T {
     match r {
@@ -63,24 +65,29 @@ fn shown(S: &Schema) -> String {
     parts.join(", ")
 }
 
-fn loaded<A: Described>(db: &str, name: &str) -> Shared<Set<Pair<Long, A>>> {
-    let dir = format!("{}/{}", db, name);
-    let start = Instant::now();
-    let S = done(table::readSchema(dir.as_str(), 8));
-    let t = done(table::read(&S, dir.as_str(), 8));
-    println!("{}: {}; {} rows read in {} ms", name, shown(&S), size(&t), start.elapsed().as_millis());
-    match table::shared(&t) {
-        Some(all) => all,
+/// The columns of a table, which one from disk always has.
+fn held(t: &Tab) -> Col {
+    match t.column() {
+        Some(c) => c,
         None => {
-            eprintln!("{}: not the object of the program", dir);
+            eprintln!("the table makes no column");
             std::process::exit(1)
         }
     }
 }
 
-fn run<B: Object + Drop>(name: &str, p: &Program<Long, B>) {
+fn loaded<A: Described + Drop>(db: &str, name: &str) -> Shared<Set<Pair<Long, A>>, Tab> {
+    let dir = format!("{}/{}", db, name);
     let start = Instant::now();
-    let Ok(plain) = p.table() else {
+    let S = done(table::readSchema(dir.as_str(), 8));
+    let t = done(table::read(&S, dir.as_str(), 8));
+    println!("{}: {}; {} rows read in {} us", name, shown(&S), size(&held(t.value())), start.elapsed().as_micros());
+    t
+}
+
+fn run<B: Object + Drop>(name: &str, p: &Program<Long, B, Tab>) {
+    let start = Instant::now();
+    let Ok(plain) = p.over::<Arc<Value>>().table() else {
         println!("{}: the plain evaluator has no answer", name);
         return;
     };
@@ -90,21 +97,23 @@ fn run<B: Object + Drop>(name: &str, p: &Program<Long, B>) {
         all.push(rel::copy(x.value()));
     }
     let start = Instant::now();
-    match relcol::entry::pairs(p) {
-        Some(fast) => {
+    match relcol::entry::run(p, 1) {
+        Ok(t) => {
+            let took = start.elapsed();
+            let fast = rel::members(&t.listed());
             println!(
                 "{}: {} rows, plain {} us, by columns {} us, {}",
                 name,
                 all.len(),
                 first.as_micros(),
-                start.elapsed().as_micros(),
+                took.as_micros(),
                 if equal(&all, &fast) { "equal" } else { "DIFFERENT" }
             );
             for i in 0..fast.len().min(3) {
                 println!("  {}", show(&fast[i]));
             }
         }
-        None => println!("{}: {} rows, the columns decline", name, all.len()),
+        Err(_) => println!("{}: {} rows, and no answer by columns", name, all.len()),
     }
 }
 
@@ -175,13 +184,18 @@ fn laws(out: &str) {
     let keyed = Col::Pair(Box::new(side(&[int(3), int(1), int(3)])), Box::new(side(&[int(30), int(10), int(30)])));
     let (K, V) = (named(&[("k", *numbers())]), named(&[("v", *numbers())]));
     done(table::writeKeyed(&K, &V, at("keyed").as_str(), &keyed, 8));
-    for v in &rows(&done(table::readKeyed(&K, &V, at("keyed").as_str(), 8))) {
+    let back: Shared<Set<Pair<Long, Long>>, Tab> = done(table::readKeyed(&K, &V, at("keyed").as_str(), 8));
+    for v in &rel::members(&back.value().listed()) {
         println!("keyed: {}", show(v));
     }
+    // a program's type is not the one of the files
+    refused(table::read::<Pair<Long, Long>>(&V, at("keyed/val").as_str(), 8));
     // what a declared schema refuses of the files that are there
     let lists = named(&[("l", Obj::List(numbers()))]);
     let cells = lists_of(&[0, 2, 2, 4], numbered(&[2, 1, 4, 5]));
     round(&lists, at("cells").as_str(), &cells);
+    // rows that hold two lists by number
+    round(&lists, at("few").as_str(), &gather(&cells, &[0, 2, 0, 2, 0], 8));
     refused(table::readSide(&named(&[("l", Obj::Set(numbers()))]), at("cells").as_str(), 8));
     refused(table::readSide(&named(&[("l", Obj::NonEmpty(numbers()))]), at("cells").as_str(), 8));
     refused(table::readSide(&named(&[("l", Obj::Vector(2, numbers()))]), at("cells").as_str(), 8));
@@ -228,6 +242,48 @@ fn copy(dir: &str, out: &str) {
     round(&S, out, &x);
 }
 
+/// The peak resident set of this process so far, in MiB.
+fn peak() -> usize {
+    let text = match std::fs::read_to_string("/proc/self/status") {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("/proc/self/status: {}", e);
+            std::process::exit(1)
+        }
+    };
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() == Some("VmHWM:") {
+            if let Some(Ok(kb)) = words.next().map(|n| n.parse::<usize>()) {
+                return kb / 1024;
+            }
+        }
+    }
+    eprintln!("/proc/self/status: no VmHWM");
+    std::process::exit(1)
+}
+
+fn timed<B: Object + Drop>(name: &str, p: &Program<Long, B, Tab>) {
+    let start = Instant::now();
+    match relcol::entry::run(p, 1) {
+        Ok(t) => {
+            let took = start.elapsed();
+            println!("{}: {} rows, {} us, peak {} MiB", name, size(&held(&t)), took.as_micros(), peak());
+        }
+        Err(_) => println!("{}: no answer", name),
+    }
+}
+
+/// Both queries by columns alone, from the files to the answer, with the peak after each step.
+fn bench(db: &str) {
+    let start = Instant::now();
+    let tick: Tick = loaded(db, "tick");
+    let sectors: Ref = loaded(db, "ref");
+    println!("tables: {} us, peak {} MiB", start.elapsed().as_micros(), peak());
+    timed("bySym", &bySym(&tick));
+    timed("joined", &joined(&tick, &sectors));
+}
+
 fn main() {
     let mut args: Vec<String> = Vec::new();
     for a in std::env::args().skip(1) {
@@ -238,12 +294,13 @@ fn main() {
         return;
     }
     if args.len() != 2 {
-        eprintln!("dir_demo DB OUT | dir_demo laws OUT | dir_demo schema DIR | dir_demo copy DIR OUT");
+        eprintln!("dir_demo DB OUT | dir_demo laws OUT | dir_demo schema DIR | dir_demo copy DIR OUT | dir_demo bench DB");
         std::process::exit(2);
     }
     let out = args[1].as_str();
     match args[0].as_str() {
         "laws" => laws(out),
+        "bench" => bench(out),
         "schema" => {
             let S = done(table::readSchema(out, 8));
             let c = done(table::readSide(&S, out, 8));

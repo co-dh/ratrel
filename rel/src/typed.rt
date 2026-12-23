@@ -3,7 +3,7 @@
 use crate::atom::{self, QAtomicType};
 use crate::floats;
 use crate::value::{collect, cons, copy, pair, Value};
-use crate::{eval, settle, table, Failed, Tm};
+use crate::{eval, over, settle, table, Failed, Held, Table, Tm};
 use core::marker::{Model, PhantomData};
 use std::sync::Arc;
 
@@ -390,26 +390,42 @@ impl<A: Object> Element<A> {
     pub fn share(self) -> Shared<A>
         ensures { result ≡ self }
     {
-        Shared { value: Arc::new(self.value), object: PhantomData }
+        Shared::of(Arc::new(self.value))
     }
 }
 
 /// A value of `A` with several owners, on any threads.
 #[derive(Drop)]
-#[keyed_by(Object)]
-pub struct Shared<A: Object> {
-    value: Arc<Value>,
+#[keyed_by(Object, Table)]
+pub struct Shared<A: Object, T: Table = Arc<Value>> {
+    value: Held<T>,
     object: PhantomData<A>,
     ghost has: { has A-Object.obj value ≡ true },
 }
 
-impl<A: Object> Model for Shared<A> {
+impl<A: Object, T: Table> Model for Shared<A, T> {
     ghost Value = { specs.Val };
     ghost Shared = { λ value object. value };
 }
 
-impl<A: Object> Shared<A> {
-    pub fn value(&self) -> &Arc<Value>
+impl<A: Object, T: Table> Shared<A, T> {
+    /// A value that is known to be one of `A`, such as a side that was checked as it was read.
+    pub fn of(value: T) -> Shared<A, T>
+        requires { has A-Object.obj (T-Table.pairs value) ≡ true }
+        ensures { result ≡ T-Table.pairs value }
+    {
+        Shared { value: Held::new(value), object: PhantomData }
+    }
+
+    pub fn value(&self) -> &T
+        ensures { T-Table.pairs result.now ≡ self.now }
+        ensures has { has A-Object.obj (T-Table.pairs result.now) ≡ true }
+    {
+        self.value.get()
+    }
+
+    /// The value as a program takes it.
+    pub fn table(&self) -> &Held<T>
         ensures { result.now ≡ self.now }
         ensures has { has A-Object.obj result.now ≡ true }
     {
@@ -432,33 +448,42 @@ pub fn list(numbers: &[i64]) -> Element<List<Long>>
 
 /// A program from `A` to `B`.
 #[derive(Drop)]
-#[keyed_by(Object)]
-pub struct Program<A: Object, B: Object> {
-    term: Tm,
+#[keyed_by(Object, Table)]
+pub struct Program<A: Object, B: Object, T: Table = Arc<Value>> {
+    term: Tm<T>,
     from: PhantomData<A>,
     to: PhantomData<B>,
     ghost typed: { Typed A-Object.obj B-Object.obj term },
 }
 
-impl<A: Object, B: Object> Model for Program<A, B> {
+impl<A: Object, B: Object, T: Table> Model for Program<A, B, T> {
     ghost Value = { specs.Tm };
     ghost Program = { λ term from to. term };
 }
 
-impl<A: Object, B: Object> Program<A, B> {
-    pub fn new(term: Tm) -> Program<A, B>
+impl<A: Object, B: Object, T: Table> Program<A, B, T> {
+    pub fn new(term: Tm<T>) -> Program<A, B, T>
         requires { Typed A-Object.obj B-Object.obj term }
         ensures { result ≡ term }
     {
         Program { term, from: PhantomData, to: PhantomData }
     }
 
-    pub fn term(&self) -> &Tm
+    pub fn term(&self) -> &Tm<T>
         ensures { result.now ≡ self.now }
     {
         &self.term
     }
 
+    /// The same program, its tables held in another way.
+    pub fn over<U: Table>(&self) -> Program<A, B, U>
+        ensures { result ≡ self.now }
+    {
+        Program::new(over(&self.term))
+    }
+}
+
+impl<A: Object, B: Object> Program<A, B> {
     /// The images of `x`, all of them and nothing else. It fails only if the evaluation meets a sum that no `i64` holds, or
     /// a relation to read backwards or to number that it can't list.
     pub fn run(&self, x: &Element<A>) -> Result<Vec<Element<B>>, Failed>
@@ -501,7 +526,7 @@ impl<A: Object, B: Object> Program<A, B> {
         ensures err { (e : types.Failed) → result ≡ Err e → specs.Fails (specs.table self.now) }
     {
         let values = table(&self.term)?;
-        Ok(Shared { value: Arc::new(collect(&values)), object: PhantomData })
+        Ok(Shared::of(Arc::new(collect(&values))))
     }
 }
 

@@ -1,0 +1,369 @@
+-- What the AVX-512 packer computes in a turn of eight rows of `w` bits: row k begins in byte `k * w / 8` of the `w` bytes.
+
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.core.specs.Numbers.Int use unsigned
+from Rattle.relk.specs.Cols use get_or-span, length-span, span, span-of, span-same, take-drop-span
+from Rattle.relk.specs.Column use digits, nth
+from Rattle.relk.specs.Enc use Residuals, far, words
+from Rattle.relk.specs.Fields use at-one, digits-lt, digits-more, digits-one, fieldOf, fields-same, to-residuals
+from Rattle.relk.specs.Pack use or-above
+from Rattle.relk.specs.Res use Holds
+from Rattle.relk.specs.Stream use Bytes, bits, bits-bits, bits-lt, bits-mod, digit-high, digit-low, number-lt, number-take
+from Rattle.relk.specs.Vectors use Words, bytes-below, bytes-word, each, listed, nth-byte
+from RattleAssembly.Proofs.Lanes use joined-cong, joined-lanes, lane-joined, lane-lane, lane-lt
+from RattleAssembly.Proofs.Running use stored
+from RattleAssembly.State use joined, lane, size64, size8
+from RattleAssembly.Wide use has_bit, lane_of_two, selected
+from RattleIntegers.Integer use ℤ
+from native.Bits use digit_laws, eq_of_test_bit-eq, two-pow-pos
+from native.Bool use eq_of_all_below, ltb
+from native.List use drop, get_elem?, get_or, length, length-map, take
+from native.Nat use mod-add-div, mod-eq_of_lt, mod-lt, mul-le-mul_right
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, ap₂, refl, subst, sym, ◌≡◌, ◌∙◌
+
+-- ---- the bytes that lanes end, side by side
+
+abbrev chosen : (count first : ℕ) → (ℕ → Bool) → (ℕ → ℕ) → ℕ
+chosen zero _ _ _ = 0
+chosen (suc count) first is_set f =
+    let rest = chosen count (suc first) is_set f in cond (is_set first) (f first + 2 ^ 8 * rest) rest
+
+selected-is : (count first mask v : ℕ) (is_set : ℕ → Bool) (f : ℕ → ℕ)
+    → ((k : ℕ) → k < first + count → has_bit mask k ≡ is_set k)
+    → ((k : ℕ) → k < first + count → lane size8 k v ≡ f k)
+    → selected size8 count first mask v ≡ chosen count first is_set f
+unfolding selected
+selected-is zero first mask v is_set f bit byte = refl
+selected-is (suc count) first mask v is_set f bit byte =
+    rw (bit first omega, byte first omega,
+      selected-is count (suc first) mask v is_set f (λ k h. bit k omega) (λ k h. byte k omega)) refl
+
+-- The bytes that row k ends, where its lane begins at the byte that row k begins in.
+abbrev pub ends : (w k : ℕ) → ℕ
+ends w k = (k * w % 8 + w) / 8
+
+-- The row that ends byte j, and where the byte is among the lanes.
+abbrev pub row_of : (w j : ℕ) → ℕ
+row_of w j = (8 * j + 7) / w
+
+abbrev pub place : (w j : ℕ) → ℕ
+place w j = 8 * row_of w j + (j - row_of w j * w / 8)
+
+abbrev in_turn : (n : ℕ) → Bool
+in_turn n = ltb 6 (n / 64) && ltb (n % 64) (n / 64)
+
+placed : (n : ℕ) → n < 3712
+    → cond (in_turn n) (lane size8 (n % 64) (chosen 64 0 (λ k. ltb (k % 8) (ends (n / 64) (k / 8))) (λ k. k)) % 64) 0
+      ≡ cond (in_turn n) (place (n / 64) (n % 64)) 0
+unfolding lane
+placed = eq_of_all_below 3712 _ _ refl
+
+pub picks : (w mask v j : ℕ) → 7 ≤ w → w ≤ 57 → j < w
+    → ((k : ℕ) → k < 64 → has_bit mask k ≡ ltb (k % 8) (ends w (k / 8)))
+    → ((k : ℕ) → k < 64 → lane size8 k v ≡ k)
+    → lane size8 j (selected size8 64 0 mask v) % 64 ≡ place w j
+picks w mask v j wide narrow is_in bit byte =
+    let row : (64 * w + j) / 64 ≡ w = omega in
+    let rest : (64 * w + j) % 64 ≡ j = omega in
+    let six : ltb 6 w ≡ true = grind in
+    let below : ltb j w ≡ true = grind in
+    rw (selected-is 64 0 mask v (λ k. ltb (k % 8) (ends w (k / 8))) (λ k. k) bit byte)
+      (rw (row, rest, six, below) at (placed (64 * w + j) omega))
+
+-- ---- the rows as one number
+
+pub field-of : (w n : ℕ) (f : ℕ → ℕ) (j : ℕ) → ((i : ℕ) → f i < 2 ^ w) → j < n → bits (digits w (span f 0 n)) (j * w) w ≡ f j
+field-of w n f j small h =
+    let d = digits w (span f 0 n) in
+    let after = digits w (span f (suc j) (n - suc j)) in
+    let row : f j < 2 ^ w = small j in
+    let split : d ≡ digits w (span f 0 j) + 2 ^ (j * w) * (f j + 2 ^ w * after) =
+      ap (λ k. digits w (span f 0 k)) {x = n} {y = j + suc (n - suc j)} omega ∙ digits-more w f j (suc (n - suc j)) in
+    ap (λ x. x % 2 ^ w) (ap (λ x. x / 2 ^ (j * w)) split ∙ digit-high (2 ^ (j * w)) (f j + 2 ^ w * after) _ (digits-lt w f j small))
+    ∙ digit-low (2 ^ w) after (f j) row
+
+joins : (n m d s t : ℕ) → d + s + s ≤ t
+    → bit_or (bits n (m + (d + s)) (d + s) * 2 ^ s % 2 ^ t) (bits n m (d + s) / 2 ^ d) ≡ bits n (m + d) (d + s + s)
+joins n m d s t h = eq_of_test_bit-eq _ _ (λ i. grind (digit_laws))
+
+-- A lane: a row above the end of the row before, which begins at bit m.
+pub over : (n m s w : ℕ) → s ≤ w → w + s ≤ 64
+    → bit_or (bits n (m + w) w * 2 ^ s % 2 ^ 64) (bits n m w / 2 ^ (w - s)) ≡ bits n (m + w - s) (w + s)
+over n m s w h k =
+    let whole : w - s + s ≡ w = omega in
+    subst (λ v. bit_or (bits n (m + v) v * 2 ^ s % 2 ^ 64) (bits n m v / 2 ^ (w - s)) ≡ bits n (m + w - s) (w + s)) whole
+      (joins n m (w - s) s 64 omega
+        ∙ ap (λ a. bits n a (w - s + s + s)) {x = m + (w - s)} {y = m + w - s} omega
+        ∙ ap (bits n (m + w - s)) {x = w - s + s + s} {y = w + s} omega)
+
+-- Byte j of the turn that begins at byte `at`.
+pub turned : (n w at j z : ℕ) → 7 ≤ w → w ≤ 57 → j < w
+    → Words z (λ k. bits n (8 * at + k * w - k * w % 8) (w + k * w % 8))
+    → lane size8 (place w j) z ≡ bits n (8 * (at + j)) 8
+unfolding lane
+turned n w at j z wide narrow is_in words =
+    let k = row_of w j in
+    let b = j - k * w / 8 in
+    let split : (8 * j + 7) % w + w * k ≡ 8 * j + 7 = mod-add-div (8 * j + 7) w in
+    let rest : (8 * j + 7) % w < w = mod-lt (8 * j + 7) omega in
+    let eight : k < 8 = 
+      let cases : (k < 8) ⊎ (8 ≤ k) = omega in
+      elim cases [ | inl h ↦ h | inr h ↦ absurd (omega (mul-le-mul_right w h, split, rest, is_in)) ] in
+    sym (lane-lane size8 size64 8 b k z refl omega)
+    ∙ ap (lane size8 b) (words.at k eight)
+    ∙ bits-bits n (8 * at + k * w - k * w % 8) (w + k * w % 8) (8 * b) 8 omega
+    ∙ ap (λ m. bits n m 8) omega
+
+-- A byte of a look-up, from its place.
+pub gathered : {indices z place v : ℕ} (j : ℕ) → j < 64 → lane size8 j indices % 64 ≡ place → lane size8 place z ≡ v
+    → lane size8 j (joined size8 64 λ k. lane size8 (lane size8 k indices % 64) z) ≡ v
+gathered {z = z} j h at is =
+    lane-joined size8 j 64 _ h ∙ mod-eq_of_lt (lane-lt size8 _ z) ∙ ap (λ p. lane size8 p z) at ∙ is
+
+-- Byte k of a word that has the turn's rows.
+pub word-byte : (n w m at k z : ℕ) → z ≡ bits n m (8 * w) → m ≡ 8 * at → k < w → lane size8 k z ≡ bits n (8 * (at + k)) 8
+unfolding lane
+word-byte n w m at k z is start h =
+    ap (λ z. bits z (8 * k) 8) is ∙ bits-bits n m (8 * w) (8 * k) 8 omega ∙ ap (λ m. bits n m 8) (omega start)
+
+-- ---- a store of n bytes of which w count, and one that puts back what was there
+
+pub stored-below : {n : ℕ} (at w v : ℕ) (e g : ℕ → ℕ) → w ≤ n
+    → ((j : ℕ) → j < at → e j ≡ g j)
+    → ((k : ℕ) → k < w → lane size8 k v ≡ g (at + k))
+    → (j : ℕ) → j < at + w → stored size8 at n v e j ≡ g j
+unfolding stored
+stored-below at w v e g narrow before now j h =
+    let cases : (j < at) ⊎ (at ≤ j) = omega in
+    elim cases [
+      | inl low ↦ grind_qf (before j low, low)
+      | inr high ↦
+          let same : at + (j - at) ≡ j = omega in
+          grind_qf (now (j - at) omega ∙ ap g same, high)
+    ]
+
+pub stored-within : {n : ℕ} (at v : ℕ) (e : ℕ → ℕ) (j : ℕ) → at ≤ j → j < at + n → stored size8 at n v e j ≡ lane size8 (j - at) v
+unfolding stored
+stored-within at v e j low high = grind_qf (low, high)
+
+pub stored-above : {n : ℕ} (at v : ℕ) (e : ℕ → ℕ) (j : ℕ) → at + n ≤ j → stored size8 at n v e j ≡ e j
+unfolding stored
+stored-above at v e j h = grind_qf h
+
+-- ---- the bytes of eight words
+
+pub byte_of : {v : ℕ} {f : ℕ → ℕ} → Words v f → (j : ℕ) → j < 64 → lane size8 j v ≡ lane size8 (j % 8) (f (j / 8))
+byte_of {v = v} words j h =
+    ap (λ k. lane size8 k v) {x = j} {y = 8 * (j / 8) + j % 8} omega
+    ∙ sym (lane-lane size8 size64 8 (j % 8) (j / 8) v refl omega) ∙ ap (lane size8 (j % 8)) (words.at (j / 8) omega)
+
+pub places : (n : ℕ) → n < 64 → lane size8 (n % 8) 0x0706_0504_0302_0100 ≡ n % 8
+unfolding lane
+places = eq_of_all_below 64 _ _ refl
+
+sizes : (n : ℕ) → n < 72 → lane size8 (n % 8) (n / 8 * 0x0101_0101_0101_0101) ≡ n / 8
+unfolding lane
+sizes = eq_of_all_below 72 _ _ refl
+
+pub repeated : (e j : ℕ) → e ≤ 8 → j < 8 → lane size8 j (e * 0x0101_0101_0101_0101) ≡ e
+repeated e j h k =
+    let quotient : (8 * e + j) / 8 ≡ e = omega in
+    let rest : (8 * e + j) % 8 ≡ j = omega in
+    rw (quotient, rest) at (sizes (8 * e + j) omega)
+
+pub in_order : (n : ℕ) → n < 64 → lane size8 (n % 8) (n / 8 * 8 * 0x0101_0101_0101_0101 + 0x0706_0504_0302_0100) ≡ n
+unfolding lane
+in_order = eq_of_all_below 64 _ _ refl
+
+pub or-zero : (x : ℕ) → bit_or x 0 ≡ x
+or-zero x = eq_of_test_bit-eq _ _ (λ i. grind (digit_laws))
+
+-- Lane k takes the word that is `by` lanes on, and the first lanes follow the last.
+pub slid : {v : ℕ} {f : ℕ → ℕ} (by : ℕ) → by < 8 → Words v f → ((k : ℕ) → f k < 2 ^ 64)
+    → Words (joined size64 8 λ k. lane_of_two size64 (by + k) v v) λ k. f ((k + by) % 8)
+slid {v = v} {f = f} by fits words small = each λ k h.
+    let cases : (by + k < 8) ⊎ (8 ≤ by + k) = omega in
+    elim cases [
+      | inl low ↦
+          let is : ltb (by + k) 8 ≡ true = grind in
+          let same : (k + by) % 8 ≡ by + k = omega in
+          rw (is, same, words.at (by + k) low) (mod-eq_of_lt (small (by + k)))
+      | inr high ↦
+          let is : ltb (by + k) 8 ≡ false = grind in
+          let same : (k + by) % 8 ≡ by + k - 8 = omega in
+          rw (is, same, words.at (by + k - 8) omega) (mod-eq_of_lt (small (by + k - 8)))
+    ]
+
+-- ---- the rows of a turn in one word
+
+-- The first n rows, each from its bit on.
+ors : (w : ℕ) (q : ℕ → ℕ) (n : ℕ) → ℕ
+ors w q zero = 0
+ors w q (suc n) = bit_or (ors w q n) (q n * 2 ^ (n * w) % 2 ^ 64)
+
+ors-is : (w : ℕ) (q : ℕ → ℕ) (n : ℕ) → ((j : ℕ) → q j < 2 ^ w) → n * w ≤ 64 → ors w q n ≡ digits w (span q 0 n)
+unfolding ors
+ors-is w q zero small fits = refl
+ors-is w q (suc n) small fits =
+    ap (λ x. bit_or x (q n * 2 ^ (n * w) % 2 ^ 64)) (ors-is w q n small omega)
+    ∙ (or-above 64 (digits w (span q 0 n)) (q n) (n * w) w (digits-lt w q n small) (small n) omega).0 ∙ sym (digits-one w q n)
+
+-- Three turns or each lane with the one 4, 2 and 1 lanes on.
+regrouped : (a b c d e f g h : ℕ)
+    → bit_or (bit_or (bit_or a e) (bit_or c g)) (bit_or (bit_or b f) (bit_or d h))
+      ≡ bit_or (bit_or (bit_or (bit_or (bit_or (bit_or (bit_or (bit_or 0 a) b) c) d) e) f) g) h
+regrouped a b c d e f g h = eq_of_test_bit-eq _ _ (λ i. grind (digit_laws))
+
+pub or-eight : (w : ℕ) (q : ℕ → ℕ) → ((j : ℕ) → q j < 2 ^ w) → 8 * w ≤ 64
+    → (let u = λ (k : ℕ). q k * 2 ^ (k * w) % 2 ^ 64 in
+        bit_or (bit_or (bit_or (u 0) (u 4)) (bit_or (u 2) (u 6))) (bit_or (bit_or (u 1) (u 5)) (bit_or (u 3) (u 7)))) ≡ digits w (span q 0 8)
+unfolding ors
+or-eight w q small fits =
+    let u = λ (k : ℕ). q k * 2 ^ (k * w) % 2 ^ 64 in
+    regrouped (u 0) (u 1) (u 2) (u 3) (u 4) (u 5) (u 6) (u 7) ∙ ors-is w q 8 small fits
+
+-- The rows from row j on, out of all.
+pub rows-of : (w n : ℕ) (f : ℕ → ℕ) (j m : ℕ) → ((i : ℕ) → f i < 2 ^ w) → j + m ≤ n
+    → bits (digits w (span f 0 n)) (j * w) (m * w) ≡ digits w (span (λ i. f (j + i)) 0 m)
+rows-of w n f j m small h =
+    let own = digits w (span (λ i. f (j + i)) 0 m) in
+    let rest = digits w (span f (j + m) (n - (j + m))) in
+    let sum : (j + m) * w ≡ j * w + m * w = omega in
+    let low : digits w (span f 0 n) % 2 ^ ((j + m) * w) ≡ digits w (span f 0 (j + m)) =
+      ap (λ x. x % 2 ^ ((j + m) * w)) (ap (λ k. digits w (span f 0 k)) {x = n} {y = j + m + (n - (j + m))} omega ∙ digits-more w f (j + m) (n - (j + m)))
+        ∙ digit-low (2 ^ ((j + m) * w)) rest _ (digits-lt w f (j + m) small) in
+    let split : digits w (span f 0 (j + m)) ≡ digits w (span f 0 j) + 2 ^ (j * w) * own =
+      digits-more w f j m ∙ ap (λ l. digits w (span f 0 j) + 2 ^ (j * w) * digits w l) (span-same f (λ i. f (j + i)) j 0 m λ i h. ap f omega) in
+    sym (bits-mod (digits w (span f 0 n)) ((j + m) * w) (j * w) (m * w) (omega sum))
+    ∙ ap (λ x. x / 2 ^ (j * w) % 2 ^ (m * w)) (low ∙ split)
+    ∙ ap (λ x. x % 2 ^ (m * w)) (digit-high (2 ^ (j * w)) own _ (digits-lt w f j small))
+    ∙ mod-eq_of_lt (digits-lt w (λ i. f (j + i)) m λ i. small (j + i))
+
+-- ---- the bytes that the whole call leaves: those of a number, and after them the old ones
+
+abbrev packed_byte : (d size : ℕ) (old : List ℕ) (j : ℕ) → ℕ
+packed_byte d size old j = cond (ltb j size) (bits d (8 * j) 8) (get_or old j 0)
+
+abbrev pub packed : (d size : ℕ) (old : List ℕ) → List ℕ
+packed d size old = span (packed_byte d size old) 0 (length old)
+
+pub packed-at : (d size : ℕ) (old : List ℕ) (j : ℕ) → j < length old → get_or (packed d size old) j 0 ≡ packed_byte d size old j
+packed-at d size old j h =
+    get_or-span (packed_byte d size old) 0 (length old) j 0 h ∙ ap (packed_byte d size old) {x = 0 + j} {y = j} omega
+
+drop-span : {A : Type 0} (f : ℕ → A) (lo n k : ℕ) → drop k (span f lo n) ≡ span f (lo + k) (n - k)
+drop-span f lo n zero = ap₂ (span f) omega omega
+drop-span f lo zero (suc k) = ap (span f (lo + suc k)) {x = 0} {y = 0 - suc k} omega
+drop-span f lo (suc n) (suc k) = drop-span f (suc lo) n k ∙ ap₂ (span f) omega omega
+
+item-drop : (k : ℕ) (xs : List ℕ) (i : ℕ) → get_elem? (drop k xs) i ≡ get_elem? xs (k + i)
+item-drop zero xs i = ap (get_elem? xs) omega
+item-drop (suc k) [] i = refl
+item-drop (suc k) (x ∷ xs) i = item-drop k xs i ∙ ap (get_elem? (x ∷ xs)) {x = suc (k + i)} {y = suc k + i} omega
+
+number-of : (d size : ℕ) (p : List ℕ) → Bytes p → length p ≡ size → d < 2 ^ (8 * size)
+    → ((j : ℕ) → j < size → get_or p j 0 ≡ bits d (8 * j) 8) → of_little_endian p ≡ d
+unfolding lane
+number-of d size p bytes long small same =
+    let low : of_little_endian p < 2 ^ (8 * size) = subst (λ n. of_little_endian p < 2 ^ (8 * n)) long (number-lt p bytes) in
+    let whole : (x : ℕ) → x < 2 ^ (8 * size) → bits x (8 * 0) (8 * size) ≡ x =
+      λ x h. ap (λ y. y % 2 ^ (8 * size)) {x = x / 1} {y = x} omega ∙ mod-eq_of_lt h in
+    sym (whole _ low) ∙ sym (bytes-word p 0 size bytes omega)
+    ∙ joined-cong size8 size _ (λ j. lane size8 (0 + j) d) (λ j h. same (0 + j) omega) ∙ joined-lanes size8 0 size d ∙ whole d small
+
+packed-holds : (d n size : ℕ) (old : List ℕ) → Bytes old → (n + 7) / 8 ≡ size → size ≤ length old → d < 2 ^ (8 * size)
+    → Holds n d old (packed d size old)
+packed-holds d n size old bytes is room small =
+    let f = packed_byte d size old in
+    let new = packed d size old in
+    let front : take size new ≡ span f 0 size = take-drop-span f 0 (length old) 0 size (omega room) in
+    let is_bytes : Bytes (span f 0 size) = bytes-below _ λ j h.
+      let k : j < size = omega (h, length-span f 0 size) in
+      subst (λ b. b < 2 ^ 8) (sym (get_or-span f 0 size j 0 k)) (grind (bits-lt d (8 * j) 8)) in
+    let low : of_little_endian (take size new) ≡ d =
+      ap of_little_endian front ∙ number-of d size (span f 0 size) is_bytes (length-span f 0 size) small λ j h.
+        get_or-span f 0 size j 0 h ∙ grind_qf h in
+    let own : old ≡ span (λ j. get_or old j 0) 0 (length old) = span-of (λ j. get_or old j 0) 0 old (λ j h.
+      listed old j h ∙ ap (λ i. some (get_or old i 0)) {x = j} {y = 0 + j} omega) in
+    let rest : drop size new ≡ drop size old =
+      drop-span f 0 (length old) size
+      ∙ span-same f (λ j. get_or old j 0) (0 + size) (0 + size) (length old - size) (λ i h. grind_qf)
+      ∙ sym (ap (drop size) own ∙ drop-span (λ j. get_or old j 0) 0 (length old) size) in
+    subst (λ k. (of_little_endian (take k new) ≡ d) × (drop k new ≡ drop k old) × (length new ≡ length old)) (sym is)
+      (low, rest, length-span f 0 (length old))
+
+packed-only : (d n size : ℕ) (old other : List ℕ) → Bytes other → (n + 7) / 8 ≡ size → size ≤ length old
+    → Holds n d old other → other ≡ packed d size old
+packed-only d n size old other bytes is room holds =
+    let (low, rest, long) = subst
+      (λ k. (of_little_endian (take k other) ≡ d) × (drop k other ≡ drop k old) × (length other ≡ length old)) is holds in
+    let number : d ≡ of_little_endian other % 2 ^ (8 * size) = sym low ∙ number-take size other bytes omega in
+    span-of (packed_byte d size old) 0 other (λ j h.
+      let cases : (j < size) ⊎ (size ≤ j) = omega in
+      let is_byte : get_elem? other j ≡ some (packed_byte d size old j) = elim cases [
+        | inl front ↦
+            listed other j h ∙ ap some (nth-byte other j bytes h ∙ sym (bits-mod (of_little_endian other) (8 * size) (8 * j) 8 omega)
+              ∙ ap (λ d. bits d (8 * j) 8) (sym number) ∙ grind_qf front)
+        | inr back ↦
+            let same : size + (j - size) ≡ j = omega in
+            ap (get_elem? other) (sym same) ∙ sym (item-drop size other (j - size)) ∙ ap (λ l. get_elem? l (j - size)) rest
+              ∙ item-drop size old (j - size) ∙ ap (get_elem? old) same ∙ listed old j omega ∙ ap some (grind_qf back)
+      ] in
+      is_byte ∙ ap (λ i. some (packed_byte d size old i)) {x = j} {y = 0 + j} omega)
+    ∙ ap (span (packed_byte d size old) 0) long
+
+-- ---- the rows as the contract has them
+
+nth-words : {T : Type 0} (int : T → ℤ) (d : T) (v : List T) (j : ℕ) → j < length v
+    → nth 0 (words int v) j ≡ unsigned 64 (int (get_or v j d))
+nth-words int d [] j h = absurd omega
+nth-words int d (x ∷ v) zero h = refl
+nth-words int d (x ∷ v) (suc j) h = nth-words int d v j omega
+
+-- `src` has the rows' words as the code reads them.
+mod _ {T : Type 0} (int : T → ℤ) (d : T) (v : List T) (w base : ℕ) (src : ℕ → ℕ)
+    (is : (j : ℕ) → j < length v → unsigned 64 (int (get_or v j d)) ≡ src j) where
+  abbrev residual : ℕ → ℕ
+  residual j = far base (src j) % 2 ^ w
+
+  abbrev pub number : ℕ
+  number = digits w (span residual 0 (length v))
+
+  abbrev pub taken : ℕ
+  taken = length v / 8 * w
+
+  long : length (words int v) ≡ length v
+  long = length-map v (λ x. unsigned 64 (int x))
+
+  same : (j : ℕ) → j < length v → far base (nth 0 (words int v) j) ≡ far base (src j)
+  same j h = ap (far base) (nth-words int d v j h ∙ is j h)
+
+  mod _ (old : List ℕ) (bytes : (i : ℕ) → i < length old → get_or old i 0 < 2 ^ 8) (turns : length v % 8 ≡ 0)
+      (room : length v * w + 64 ≤ 8 * length old) where
+    whole : 8 * taken ≡ length v * w
+    whole = omega (ap (λ n. n * w) {x = 8 * (length v / 8)} {y = length v} (omega turns))
+
+    pub answer-allowed : Residuals w base 1 (words int v) old (packed number taken old)
+    answer-allowed =
+        let small : number < 2 ^ (length v * w) = digits-lt w residual (length v) λ j. mod-lt _ (two-pow-pos w) in
+        to-residuals w base 1 (words int v) (length v) old _ long
+          (fields-same w (length v) residual (fieldOf w base 1 (words int v)) old _
+            (λ j l. ap (λ x. x % 2 ^ w) {x = far base (src j)} {y = far base (nth 0 (words int v) j) / 1} (omega (same j l)))
+            (packed-holds number (length v * w) taken old (bytes-below old bytes) (omega whole) (omega (whole, room))
+              (subst (λ n. number < 2 ^ n) (sym whole) small)))
+
+    pub answer-only : (other : List ℕ) → (length other ≡ length old) × ((i : ℕ) → i < length old → get_or other i 0 < 2 ^ 8)
+        → Residuals w base 1 (words int v) old other → other ≡ packed number taken old
+    answer-only other good h =
+        packed-only number (length v * w) taken old other (bytes-below other (λ i h. good.1 i (omega (h, good.0)))) (omega whole)
+          (omega (whole, room)) (at-one w base (words int v) (λ j. far base (src j)) (length v) old other long same h)
+
+pub packed-bytes : (d size : ℕ) (old : List ℕ) → ((i : ℕ) → i < length old → get_or old i 0 < 2 ^ 8)
+    → (length (packed d size old) ≡ length old) × ((i : ℕ) → i < length old → get_or (packed d size old) i 0 < 2 ^ 8)
+packed-bytes d size old bytes =
+    (length-span _ 0 _, λ i h. subst (λ b. b < 2 ^ 8) (sym (packed-at d size old i h)) (grind only (bits-lt d (8 * i) 8, bytes i h)))
