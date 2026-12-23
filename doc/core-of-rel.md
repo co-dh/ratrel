@@ -676,8 +676,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | MonoRelator.map_mono         | Core.Relator.Basic.MonoRelator.map_mono | same      |
 | Relator                      | Core.Relator.Basic.Relator              | same      |
 | Relator.toMonoRelator        | Core.Relator.Basic.toMonoRelator        | same      |
-| Relator.map_id               | Core.Relator.Basic.Relator.map_id       | same      |
-| Relator.map_comp             | Core.Relator.Basic.Relator.map_comp     | same      |
+| Relator.map_id               | Core.Cat.Category.IsFunctor.map_id      | same      |
+| Relator.map_comp             | Core.Cat.Category.IsFunctor.map_comp    | same      |
 | Relator.map_recip            | Core.Relator.Basic.Relator.map_recip    | same      |
 | Relator.idR                  | Core.Relator.Basic.idR                  | same      |
 | Relator.const                | Core.Relator.Basic.const                | same      |
