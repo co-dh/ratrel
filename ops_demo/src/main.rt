@@ -1,17 +1,18 @@
-//! The operators that came to columns late, each on a column of N rows made here: ops_demo [N [ROW]]. Every answer is compared, row by
-//! row, with rel's list evaluator, at 1 and at 8 threads.
+//! The operators that came to columns late, each on a column of N rows made here: ops_demo [N [ROW]]. That an answer is right is
+//! proved in relcol; a run shows which rows the columns refuse, at 1 or at 8 threads, and fails if one does that should not.
 
 #![dialect(Rust)]
 
 use core::num::MaybeNan;
+use core::sync::atomic::{AtomicBool, Ordering};
 use rel::{rank_at, Format, Obj, Op, QAtomicType, Tm, Unary, Value, Verb};
 use relcol::col::{copy, gather, size, spread, Col};
 use relcol::evaluate::batch;
-use relcol::leaves::Known;
+use relcol::leaves::{leaves, Known};
 use relcol::lists::by_number;
 use relcol::nums::Nums;
 use relcol::runs::Runs;
-use relcol::tables::rows;
+use std::sync::Arc;
 
 /// Numbers below `below` that look random and are the same in each run.
 struct Mix {
@@ -103,20 +104,6 @@ fn dates(mix: &mut Mix, n: usize) -> Col {
     Col::List(Runs::of(ends), Box::new(Col::Long(Nums::of(text))))
 }
 
-fn equal(v: &Value, w: &Value) -> bool {
-    match (v, w) {
-        (Value::One, Value::One) | (Value::Nil, Value::Nil) => true,
-        (Value::Int(m), Value::Int(n)) => m == n,
-        (Value::Pair(a, b), Value::Pair(c, d)) | (Value::Cons(a, b), Value::Cons(c, d)) => equal(a, c) && equal(b, d),
-        // A set holds its members side by side, where the columns give cells.
-        (Value::Set(_), Value::Nil | Value::Cons(_, _) | Value::Set(_)) | (Value::Nil | Value::Cons(_, _), Value::Set(_)) => {
-            let (xs, ys) = (rel::members(v), rel::members(w));
-            xs.len() == ys.len() && (0..xs.len()).all(|i| equal(&xs[i], &ys[i]))
-        }
-        _ => false,
-    }
-}
-
 fn then(r: Tm, s: Tm) -> Tm {
     Tm::Comp(Box::new(r), Box::new(s))
 }
@@ -142,29 +129,24 @@ fn both(a: Col, b: Col) -> Col {
     Col::Pair(Box::new(a), Box::new(b))
 }
 
+/// Whether a row that should have an answer got none.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
 fn show(name: &str, t: Tm, xs: Col, n: usize) {
     if std::env::args().nth(2).is_some_and(|only| only != name) {
         return;
     }
-    let mut want = Vec::with_capacity(n);
-    let mut images = 0;
-    for x in rows(&xs) {
-        let ys = rel::eval(&t, &x).ok().unwrap();
-        images += ys.len();
-        want.push(ys);
-    }
     let ours: relcol::tab::Tm = rel::over(&t);
     for threads in [1u32, 8] {
-        let (ends, ys) = batch(&ours, &copy(&xs), &Known { made: Vec::new(), noted: Vec::new(), threads }).unwrap();
-        let (ends, ys) = (ends.whole(), rows(&ys));
-        assert!(ends.len() == n + 1);
-        for i in 0..n {
-            let own = &ys[ends[i]..ends[i + 1]];
-            let same = own.len() == want[i].len() && (0..own.len()).all(|j| equal(&own[j], &want[i][j]));
-            assert!(same, "{}: row {} differs", name, i);
+        let mut known = Known { made: Vec::new(), noted: Vec::new(), threads };
+        leaves(&ours, false, &mut known);
+        if let Some((_, ys)) = batch(&ours, &xs, &known) {
+            println!("{:<12} {:>9} images of {} rows, {} threads", name, size(&ys), n, threads);
+        } else {
+            println!("{:<12} NONE on {} rows, {} threads", name, n, threads);
+            REFUSED.store(true, Ordering::Relaxed);
         }
     }
-    println!("{:<12} {:>9} images agree", name, images);
 }
 
 /// `n` rows with one of the few lists each, which stay in one copy where the rows have more members than the lists.
@@ -175,6 +157,21 @@ fn few(mix: &mut Mix, lists: &Col, count: u64, n: usize) -> Col {
         assert!(by_number(&c).is_some() == (spread(&ends.whole(), &ix) > size(members)));
     }
     c
+}
+
+fn list(items: Vec<Value>) -> Value {
+    items.into_iter().rev().fold(Value::Nil, |rest, v| rel::cons(v, rest))
+}
+
+/// Values of several shapes: numbers, lists of numbers, pairs with a list, lists of lists.
+fn value(k: i64) -> Value {
+    let short = |n: i64| list((0..n).map(|i| Value::Int(i)).collect());
+    match k % 4 {
+        0 => Value::Int(k),
+        1 => short(k % 7),
+        2 => rel::pair(Value::Int(k), short(k % 5)),
+        _ => list((0..k % 3).map(|i| short(i)).collect()),
+    }
 }
 
 fn comp(r: Tm, s: Tm) -> Tm {
@@ -335,6 +332,14 @@ fn main() {
     let (ends, m) = mix.ends(n, 13);
     let edges = both(mix.longs(m, 9), mix.longs(m, 9));
     show("nu walks", walks(), Col::List(Runs::of(ends), Box::new(edges)), n);
+    // Lists in the values of literals and tables, as images and as what is looked up.
+    show("lit list", Tm::Lit(value(6)), Col::One(n), n);
+    show("lit shapes", Tm::Lit(list((0..50).map(value).collect())), Col::One(n), n);
+    let table = |f: fn(i64) -> Value| Tm::Tab(rel::Held::new(Arc::new(list((0..50).map(|k| rel::pair(Value::Int(k), f(k))).collect()))));
+    show("tab lists", table(|k| value(4 * k + 1)), mix.longs(n, 50), n);
+    show("tab shapes", table(value), mix.longs(n, 50), n);
+    let back = Tm::Tab(rel::Held::new(Arc::new(list((0..50).map(|k| rel::pair(value(k), Value::Int(k))).collect()))));
+    show("tab by shape", comp(table(value), back), mix.longs(n, 50), n);
     // 20 lists beside all the rows.
     let lists = mix.lists(20, 60);
     show("few mem", Tm::Mem, few(&mut mix, &lists, 20, n), n);
@@ -374,4 +379,7 @@ fn main() {
     };
     refused("mem", Tm::Mem, &many);
     refused("range", Tm::Range(0, 1 << 20), &mix.longs(1 << 20, 1000));
+    if REFUSED.load(Ordering::Relaxed) {
+        std::process::exit(1);
+    }
 }

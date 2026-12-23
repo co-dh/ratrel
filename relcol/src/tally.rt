@@ -1,0 +1,214 @@
+//! The sum of the rows of each key in one pass over the keys and the numbers. Keys that lie close together have a cell each, so
+//! the rows are neither sorted nor gathered in lists.
+use crate::grade::bounds;
+use crate::nums::{Nums, Stored};
+use crate::through::{through, By};
+use relk::enc::Producer;
+use relk::old_scan::Op;
+use relk::pool::{run_map, Fill, COST_ARITH};
+use relk::scatter::scatter;
+use relk::BLK;
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use false, true };
+ghost { from std.List use List };
+ghost { from std.Logic use ◌⊎◌ };
+
+/// What some rows add up to for each key, from the least key on, and which keys they have. No sum of some of their numbers is
+/// beyond `room`.
+#[derive(Clone, Drop)]
+pub struct Cells {
+    pub at: Vec<i64>,
+    pub on: Vec<bool>,
+    pub room: u64,
+}
+
+/// The cell of each key, marked in `on`. False where a key has none.
+fn placed(ks: &[i64], lo: i64, at: &mut [usize], on: &mut [bool]) -> bool
+    requires { (length ks.now ≤ length at.old) × (lo +ℤ pos (length on.old) ≤ℤ pos (2 ^ 63)) }
+    ensures same { (length at.new ≡ length at.old) × (length on.new ≡ length on.old) }
+    ensures cells {
+        result ≡ true → (j : ℕ) → j < length ks.now
+          → (get_or at.new j 0 < length on.old) × (specs.num ks.now j ≡ lo +ℤ pos (get_or at.new j 0))
+    }
+    ensures marks {
+        (x : ℕ) → get_or on.new x false ≡ true
+          → (get_or on.old x false ≡ true) ⊎ ((j : ℕ) × (j < length ks.now) × (specs.num ks.now j ≡ lo +ℤ pos x))
+    }
+{
+    let mut j = 0;
+    while j < ks.len() {
+        let x = ks[j].wrapping_sub(lo).cast_unsigned() as usize;
+        if x >= on.len() {
+            return false;
+        }
+        at[j] = x;
+        on[x] = true;
+        j += 1;
+    }
+    true
+}
+
+/// A number that none of `vs` is beyond.
+fn widest(vs: &[i64]) -> u64
+    ensures { (j : ℕ) → j < length vs.now → magnitude (specs.num vs.now j) ≤ result }
+{
+    let mut most = 0;
+    let mut j = 0;
+    while j < vs.len() {
+        most = most.max(vs[j].unsigned_abs());
+        j += 1;
+    }
+    most
+}
+
+/// The rows of a table, `per` blocks of them to a unit. The keys from `lo` on have `n` cells.
+#[derive(Clone, Copy)]
+struct Rows<'a> {
+    ks: &'a Nums,
+    vs: &'a Nums,
+    m: usize,
+    lo: i64,
+    n: usize,
+    per: usize,
+    units: usize,
+    ghost rows: { (length ks.now ≡ m) × (length vs.now ≡ m) },
+    ghost keys: { lo +ℤ pos n ≤ℤ pos (2 ^ 63) },
+    ghost whole: { (m ≤ units * per * 1024) × (units * per * 1024 < 2 ^ 64) },
+}
+
+impl Rows<'_> {
+    /// Rows `from .. to`, which start with a block or are none.
+    fn cells(&self, from: usize, to: usize) -> Option<Cells>
+        requires { (from ≤ to) × (to ≤ self.now.m) × (((b : ℕ) × (from ≡ b * 1024)) ⊎ (from ≡ to)) }
+        ensures {
+            (c : _) → result ≡ Some c → specs.Celled self.now.ks.now self.now.vs.now self.now.lo self.now.n from (to - from) c
+        }
+    {
+        let mut c = Cells { at: vec![0; self.n], on: vec![false; self.n], room: 0 };
+        let (mut r0, mut r1, mut at) = ([0i64; BLK], [0i64; BLK], [0usize; BLK]);
+        let mut row = from;
+        while row < to {
+            let (b, nb) = (row / BLK, (to - row).min(BLK));
+            let k = self.ks.block(b, row, (self.m - row).min(BLK), r0.as_mut_slice())?;
+            let v = self.vs.block(b, row, (self.m - row).min(BLK), r1.as_mut_slice())?;
+            let (k, v) = (&k[..nb], &v[..nb]);
+            c.room = c.room.checked_add(widest(v).checked_mul(nb as u64)?)?;
+            if c.room >= 1 << 63 || !placed(k, self.lo, at.as_mut_slice(), c.on.as_mut_slice()) {
+                return None;
+            }
+            scatter(Op::Add, &at[..nb], v, c.at.as_mut_slice());
+            row += nb;
+        }
+        Some(c)
+    }
+}
+
+impl Fill<Option<Cells>> for Rows<'_> {
+    ghost len = { λ s. s.units };
+    ghost units = { λ s. s.units };
+    ghost start = { λ _ j. j };
+    ghost ready = { λ _. ⊤ };
+    ghost done = {
+        λ s u o. (c : _) → o ≡ Some c
+          → specs.Celled-unit s.ks.now s.vs.now s.lo s.n s.per s.m u c
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Option<Cells>]) {
+        for u in lo..hi {
+            let size = self.per * BLK;
+            out[u - lo] = self.cells((u * size).min(self.m), ((u + 1) * size).min(self.m));
+        }
+    }
+}
+
+/// Adds the cells of the rows behind those of `c`. False where the sums may pass an `i64`.
+fn join(c: &mut Cells, d: &Cells) -> bool
+    ensures {
+        (ks vs : List ℤ) (lo : ℤ) (n a b : ℕ) → result ≡ true → specs.Celled ks vs lo n 0 a c.old → specs.Celled ks vs lo n a b d.now
+          → specs.Celled ks vs lo n 0 (a + b) c.new
+    }
+{
+    c.room = match c.room.checked_add(d.room) {
+        Some(room) if room < 1 << 63 => room,
+        _ => return false,
+    };
+    let mut x = 0;
+    while x < c.at.len() && x < d.at.len() && x < c.on.len() && x < d.on.len() {
+        c.at[x] = c.at[x].wrapping_add(d.at[x]);
+        c.on[x] = c.on[x] || d.on[x];
+        x += 1;
+    }
+    true
+}
+
+/// The sums of all rows. None where a key has no cell, or the sums may pass an `i64`.
+fn summed(ks: &Nums, vs: &Nums, lo: i64, n: usize, threads: u32) -> Option<Cells>
+    requires { (length vs.now ≡ length ks.now) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) × (length ks.now < 4611686018427387904) }
+    ensures { (c : _) → result ≡ Some c → specs.Celled ks.now vs.now lo n 0 (length ks.now) c }
+    total_if { 2 < this-call.lock_limit }
+{
+    let m = ks.len();
+    let blocks = m.div_ceil(BLK);
+    // Each unit has cells of its own, which are added up behind: fewer units where the rows are few beside the cells.
+    let units = (threads as usize).min(m / n.max(1)).max(1);
+    let per = blocks.div_ceil(units);
+    let mut parts: Vec<Option<Cells>> = vec![None; units];
+    run_map(threads, &mut parts, units, 1, COST_ARITH, per * BLK, &Rows { ks, vs, m, lo, n, per, units });
+    let mut all = Cells { at: vec![0; n], on: vec![false; n], room: 0 };
+    let mut u = 0;
+    while u < parts.len() {
+        if !join(&mut all, parts[u].as_ref()?) {
+            return None;
+        }
+        u += 1;
+    }
+    Some(all)
+}
+
+/// The sum of a key's rows in the table of `ks` and `vs`. A key without a row is refused.
+#[derive(Clone, Copy)]
+struct Cell<'a> {
+    lo: i64,
+    of: &'a Cells,
+    ks: &'a Nums,
+    vs: &'a Nums,
+    ghost keys: { lo +ℤ pos (length of.now.at) ≤ℤ pos (2 ^ 63) },
+    ghost sums: { specs.Celled ks.now vs.now lo (length of.now.at) 0 (length ks.now) of.now },
+}
+
+impl By for Cell<'_> {
+    ghost at = { λ s x. specs.tally (specs.has-key s.ks.now x) (specs.num s.vs.now) 0 (length s.ks.now) };
+    ghost shown = { λ s x. specs.Named s.ks.now x };
+
+    fn row(&self, x: i64) -> Option<i64> {
+        let c = x.wrapping_sub(self.lo).cast_unsigned() as usize;
+        if c < self.of.at.len() && c < self.of.on.len() && self.of.on[c] { Some(self.of.at[c]) } else { None }
+    }
+}
+
+/// The sum of the rows of each key of `qs`, where `n` cells from the key `lo` on hold all keys.
+pub fn tallied(ks: &Nums, vs: &Nums, qs: &Stored, lo: i64, n: usize, threads: u32) -> Option<Stored>
+    requires { (length vs.now ≡ length ks.now) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) × (length ks.now < 4611686018427387904) }
+    ensures {
+        (zs : List ℤ) → result ≡ Some zs → specs.Added ks.now vs.now qs.now zs × (specs.reach (specs.num vs.now) 0 (length ks.now) < 2 ^ 63)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = summed(ks, vs, lo, n, threads)?;
+    through(qs, Cell { lo, of: &all, ks, vs }, threads)
+}
+
+/// The least key and the number of cells up to the greatest, where the keys lie close enough for the rows: cells are cheaper
+/// than a sort while most of the rows find theirs in the caches.
+pub fn span(ks: &Stored) -> Option<(i64, usize)>
+    ensures { (at : ℤ × ℕ) → result ≡ Some at → at.0 +ℤ pos at.1 ≤ℤ pos (2 ^ 63) }
+{
+    let (lo, hi) = bounds(ks);
+    if lo > hi {
+        return None;
+    }
+    let n = hi.abs_diff(lo);
+    if n < ks.len() as u64 { Some((lo, n as usize + 1)) } else { None }
+}
