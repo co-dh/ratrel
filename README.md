@@ -13,7 +13,8 @@ ratrel needs a checkout of the Rattle repository beside it, as `../rattle`, whos
 bazel build //...
 ```
 
-A build checks the proofs; one that passes is the verdict. `unproved.sh` builds the demos without proofs.
+A build checks the proofs; one that passes is the verdict. The demos have none: `bazel build
+//sort_demo` builds one without a proof, and so does `unproved.sh sort_demo`, with the script that `ENGINES_BZ` names.
 
 ## Processor
 

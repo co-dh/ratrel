@@ -131,7 +131,7 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - rel's word for every number object is an `abbrev` by cases, `sum {N = long} = …`, `sum {N = f64} = …`.
 - Families of rel (`W⟪mem⟫`): a relation that depends on `E` is a program `E ⊗ A ⟶ B` (`◌⨾◌ fib fam starₑ`).
 - A typed program uses only verbs that `tools/programs.sh` imports. A long literal needs `max_macro_depth` and
-  `max_macro_steps` (values in `unproved.sh`).
+  `max_macro_steps` (values in `.bazelrc`).
 - "no rule matches" at a constructor in `program!`: two imported modules bring the name; import it from one.
 
 ## Proofs
@@ -286,7 +286,6 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 - Several Bazel commands at once: `flock -o LOCK bazel build …`, because two servers on one output base break each
   other's builds and without `-o` the server keeps the lock.
 - "exceeds maximum size of --experimental_ui_max_stdouterr_bytes": add that flag with 50000000, and write to a file.
-- Delete the old binary before `unproved.sh`, because an old one ran and printed success.
 - `tools/programs.sh` outside Bazel: copy the specs with `rsync -aL` to a folder that no `antt-project.json` stands
   above.
 - Bazel builds for AVX-512 (`tools/processor.bzl`), and a proved program then stops with SIGILL on a machine without
@@ -330,7 +329,7 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 ## Measuring
 - Time an `asm fn` only in a proved `rattle_binary` (`bench/decode`, `bench/engines`), because `unproved.sh`, its demos
   and every `proved = False` binary run the Rattle bodies.
-- An unproved program is timed with `-O3 --whole-program` (`unproved.sh` passes it): at the default level a hash join
+- An unproved program is timed with `-O3 --whole-program` (`tools/unproved.bzl` sets it): at the default level a hash join
   ran 1.7-2.2 times slower, because nothing is inlined across crates.
 - Time against the Rust crate built with `-C target-cpu=native`: the generic build is 2 to 4 times slower where blocks
   are packed or unpacked. Set both sides to the same number of threads.
