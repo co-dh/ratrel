@@ -1,6 +1,7 @@
 //! A function of one or two columns of numbers, made a block at a time, and the two ways to keep the rows of a `Producer`.
 use crate::failed::Failed;
-use crate::nums::{Due, Nums, Stored};
+use crate::nums::{lined, Due, Nums, Stored};
+use crate::picks::constant;
 use crate::reals::{by_rows, real_block, unary_block, Casting, Mixing, Powers, Widening};
 use relk::blocks::Blocks;
 use relk::enc::Producer;
@@ -345,6 +346,53 @@ fn sure(k: Verb, x: (i128, i128), y: (i128, i128)) -> bool
     }
 }
 
+/// A column as `from + x`, or `from - x` where it goes `down`, of a stored one `x`.
+pub fn shift(xs: &Nums) -> Option<(i64, bool, Stored)>
+    ensures { (f : ℤ) (down : Bool) (x : List ℤ) → result ≡ Some (f, down, x) → specs.Offset f down x xs.now }
+{
+    match xs {
+        // Where a row wraps, its number is not counted from `from`.
+        Nums::Stored(Stored::Pos { from, down, n }) => {
+            lined(*from, *down, 0, *n)?;
+            Some((*from, *down, Stored::Pos { from: 0, down: false, n: *n }))
+        }
+        Nums::Stored(xs) => Some((0, false, xs.share())),
+        Nums::Due(s) => {
+            let s: &Due = s;
+            match s.k {
+                Op::Verb(Verb::Add) => Some((constant(&s.b)?, false, s.a.share())),
+                Op::Verb(Verb::Sub) => Some((constant(&s.a)?, true, s.b.share())),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The verb's answers as a shift, where one side is one number. None where a sum of the two numbers is no `i64`.
+fn moved(k: &Op, a: &Nums, b: &Nums) -> Option<(i64, bool, Stored)>
+    requires { length b.now ≡ length a.now }
+    ensures { (f : ℤ) (down : Bool) (x : List ℤ) → result ≡ Some (f, down, x) → specs.Moved k.now a.now b.now f down x }
+{
+    match k {
+        Op::Verb(Verb::Add) => {
+            let (c, xs) = if let Some(c) = b.constant() { (c, a) } else { (a.constant()?, b) };
+            let (from, down, x) = shift(xs)?;
+            Some((from.checked_add(c)?, down, x))
+        }
+        Op::Verb(Verb::Sub) => {
+            if let Some(c) = b.constant() {
+                let (from, down, x) = shift(a)?;
+                return Some((from.checked_sub(c)?, down, x));
+            }
+            let c = a.constant()?;
+            let (from, down, x) = shift(b)?;
+            Some((c.checked_sub(from)?, !down, x))
+        }
+        _ => None,
+    }
+}
+
 /// The function on each row. Where the blocks' numbers show that every row has an answer, the answers are made when they are read.
 /// An overflow says that a row has no answer that an `i64` holds.
 pub fn calc(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Result<Nums, Failed>
@@ -353,7 +401,27 @@ pub fn calc(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Result<Nums, Failed>
     ensures made { (c : List ℤ) → result ≡ Ok c → specs.Worked k.now a.now b.now c }
     total_if { 2 < this-call.lock_limit }
 {
-    let (a, b) = (a.stored(threads)?, b.stored(threads)?);
+    if let Some((from, down, x)) = moved(k, a, b) {
+        if let Stored::Pos { from: 0, down: false, n } = x {
+            if lined(from, down, 0, n).is_some() {
+                return Ok(Nums::Stored(Stored::Pos { from, down, n }));
+            }
+        } else if let (Nums::Due(_), _) | (_, Nums::Due(_)) = (a, b) {
+            // A shift of a shift is one, so no reader makes the first.
+            let c = repeated(from, x.len(), threads)?.stored(threads)?;
+            return if down { worked(&Op::Verb(Verb::Sub), c, x, threads) } else { worked(&Op::Verb(Verb::Add), x, c, threads) };
+        }
+    }
+    worked(k, a.stored(threads)?, b.stored(threads)?, threads)
+}
+
+/// `calc` of two columns that are stored.
+fn worked(k: &Op, a: Stored, b: Stored, threads: u32) -> Result<Nums, Failed>
+    requires { length b ≡ length a }
+    ensures overflow { result ≡ Err types.Overflow → ((i : ℕ) → i < length a → specs.Works k.now a b i) → ⊥ }
+    ensures made { (c : List ℤ) → result ≡ Ok c → specs.Worked k.now a b c }
+    total_if { 2 < this-call.lock_limit }
+{
     let s = Calc { k, a: a.blocks(), b: b.blocks() };
     if let Op::Verb(v) = k {
         if let (Some(x), Some(y)) = (reach(&s.a), reach(&s.b)) {
@@ -368,6 +436,7 @@ pub fn calc(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Result<Nums, Failed>
 /// `n` rows of one number.
 pub fn repeated(v: i64, n: usize, threads: u32) -> Result<Nums, Failed>
     ensures { (c : List ℤ) → result ≡ Ok c → c ≡ replicate n v }
+    ensures room { result ≡ Err types.Overflow → ⊥ }
     total_if { 2 < this-call.lock_limit }
 {
     Ok(Nums::Stored(made(&Repeat { v, n }, n, true, threads)?))
