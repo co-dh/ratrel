@@ -533,7 +533,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | ldivDen_iff                          | Core.Cat.RelOver.◌\◌                                      | the operator itself; no domains beside it                                                                            |
 | rdivDen_iff                          | Core.Cat.RelOver.◌/◌                                      | the operator itself; no domains beside it                                                                            |
 | ldivDen_dom                          | Lang.Laws.Prog.ldivDen_dom                                | same                                                                                                                 |
-| rdivDen_ran                          | Lang.Laws.Prog.rdivDen_ran                                | same                                                                                                                 |
+| rdivDen_ran                          | Lang.Laws.Prog.ldivDen_dom                                | under the converse                                                                                                   |
 | ldivDen_recip_comp_le                | Core.Allegory.Division.DivisionAllegory.rdiv_comp_self_le | at the composites that rel writes out                                                                                |
 | symDivDen                            | Lang.Den.symDivDen                                        | without the two bounds that rel gives its evaluator                                                                  |
 | inU                                  | Core.Allegory.Basic.Allegory.dom                          | as a predicate on points                                                                                             |
@@ -594,7 +594,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | qtDen                                | -                                                         | a step from the kernel loop to the fold; ours is defined by recursion on the list                                    |
 | qtDen_iff                            | -                                                         | a step from the kernel loop to the fold; ours is defined by recursion on the list                                    |
 | estDen                               | Lang.Den.estDen                                           | same                                                                                                                 |
-| estDen_iff                           | Lang.Laws.Vec.est_iff                                     | on sets; on lists by estList                                                                                         |
+| estDen_iff                           | Lang.Laws.Prog.member_iff                                 | the definition of est, read on the members; on lists by estList                                                      |
 | elemsDen                             | Lang.Den.elemsDen                                         | same                                                                                                                 |
 | lamDen                               | Lang.Den.lamDen                                           | same                                                                                                                 |
 | lamDen_iff                           | Lang.Den.lamDen_iff                                       | same                                                                                                                 |
@@ -1288,7 +1288,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prelude.filterSpec        | Lang.Laws.ListThinning.filter-members    | the members of the filtered list, for any p; rel states it against its record of sorting    |
 | Rel.Prelude.sum_long_iff      | -                                        | long has no null here, so nothing is dropped and sum is the fold itself                     |
 | Rel.Prelude.toInt_sum_nonneg  | Lang.PreludeLaws.Counts.toInt_sum_nonneg | of the word sum on a relation whose values are natural numbers                              |
-| Rel.Prelude.foldSum_iff       | Lang.Laws.MssSafe.foldAdd_facts          | one direction, for any start: the value is the sum in ℤ; the bound is part of the type long |
+| Rel.Prelude.foldSum_iff       | Lang.Laws.Ysum.foldL_plus                | one direction, for any start: the value is the sum in ℤ; the bound is part of the type long |
 | Rel.Prelude.foldIRow          | -                                        | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
 | Rel.Prelude.loopRow           | -                                        | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
 | Rel.Prelude.mergeRow          | -                                        | the word is the row that the compiler has for it; ours is Programs.Prelude.Meant            |
@@ -1333,7 +1333,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prelude.rangeGe           | Lang.Laws.MaxRange.rangeGe               | same                                                                                        |
 | Rel.Prelude.leqTrans          | Lang.Laws.MaxRange.leqTrans              | same                                                                                        |
 | Rel.Prelude.maxComm           | Lang.Laws.MaxRange.maxComm               | same                                                                                        |
-| Rel.Prelude.maxAbsorb         | Lang.Laws.MaxRange.maxAbsorb             | without a bound on lo: our max has no null                                                  |
+| Rel.Prelude.maxAbsorb         | -                                        | no proof of ours uses it: maxIff reads both sides as the larger number                      |
 | Rel.Prelude.maxIdem           | Lang.Laws.MaxRange.maxIdem               | without a bound on lo: our max has no null                                                  |
 | Rel.Prelude.maxMono           | Lang.Laws.MaxRange.maxMono               | without a bound on lo: our max has no null                                                  |
 | Rel.Prelude.maxMonoGe         | Lang.Laws.MaxRange.maxMonoGe             | without a bound on lo: our max has no null                                                  |
@@ -1776,7 +1776,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | tex.HSound       | Lang.TexDen.Shortest.HSound    | on integers or the fractions of El Real; rel states it on an i64 with its bounds as hypotheses                   |
 | tex.HStop        | Lang.TexDen.Shortest.HStop     | on integers or the fractions of El Real; rel states it on an i64 with its bounds as hypotheses                   |
 | tex.HShort       | Lang.TexDen.Shortest.HShort    | on integers or the fractions of El Real; rel states it on an i64 with its bounds as hypotheses                   |
-| tex.estIff       | Lang.Laws.Vec.est_iff          | with 𝟙 joined to R, where rel has x = c                                                                          |
+| tex.estIff       | Lang.Laws.Prog.member_iff      | the definition of est, read on the members, with 𝟙 joined to R, where rel has x = c                              |
 | tex.valConsTo    | Lang.Laws.Prog.foldR_cons      | an instance of the step of the fold; rel also bounds the numerator, which is an integer in ours                  |
 | tex.texFive      | Lang.TexDen.texFive            | same                                                                                                             |
 | tex.texT         | Lang.TexDen.texT               | same                                                                                                             |
@@ -1802,7 +1802,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Bitonic.droprEl             | Lang.TourDen.droprEl                    | same                                                                                                    |
 | Bitonic.f₁                  | Programs.Aop.A8_6_Tour.f₁               | same                                                                                                    |
 | Bitonic.f₂                  | Programs.Aop.A8_6_Tour.f₂               | same                                                                                                    |
-| Bitonic.alphaGraph          | Programs.Aop.A8_6_Tour.alphaGraph       | same                                                                                                    |
+| Bitonic.alphaGraph          | Lang.Laws.ListThinning.juncGraph        | at the graphs of wrap and cons                                                                          |
 | Bitonic.replaceHeadGraph    | Programs.Aop.A8_6_Tour.replaceHeadGraph | same                                                                                                    |
 | Bitonic.startGraph          | Programs.Aop.A8_6_Tour.startGraph       | same                                                                                                    |
 | Bitonic.droplGraph          | Lang.TourDen.droplEl                    | the graph is inside its proof                                                                           |
@@ -1990,20 +1990,20 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Programs.Aop.A5_1
 
-| rel                | ours                             | statement |
-|--------------------|----------------------------------|-----------|
-| Aop.mapIsMapEntire | Programs.Aop.A5_1.mapIsMapEntire | same      |
-| Aop.mapIsMapSimple | Programs.Aop.A5_1.mapIsMapSimple | same      |
-| Aop.mapDom         | Programs.Aop.A5_1.mapDom         | same      |
+| rel                | ours                             | statement           |
+|--------------------|----------------------------------|---------------------|
+| Aop.mapIsMapEntire | Core.RelatorCat.Basic.map_entire | at the list relator |
+| Aop.mapIsMapSimple | Programs.Aop.A5_1.mapIsMapSimple | same                |
+| Aop.mapDom         | Programs.Aop.A5_1.mapDom         | same                |
 
 ## Rel.Programs.Aop.A5_2
 
-| rel             | ours                          | statement |
-|-----------------|-------------------------------|-----------|
-| Aop.pairOutlLe  | Programs.Aop.A5_2.pairOutlLe  | same      |
-| Aop.pairOutrLe  | Programs.Aop.A5_2.pairOutrLe  | same      |
-| Aop.pairProdMap | Programs.Aop.A5_2.pairProdMap | same      |
-| Aop.mapCompPair | Programs.Aop.A5_2.mapCompPair | same      |
+| rel             | ours                                                  | statement                    |
+|-----------------|-------------------------------------------------------|------------------------------|
+| Aop.pairOutlLe  | Programs.Aop.A5_2.pairOutlLe                          | same                         |
+| Aop.pairOutrLe  | Programs.Aop.A5_2.pairOutrLe                          | same                         |
+| Aop.pairProdMap | Programs.Aop.A5_2.pairProdMap                         | same                         |
+| Aop.mapCompPair | Core.Allegory.Product.OrderTop.First.simple_comp_pair | at the products of relations |
 
 ## Rel.Programs.Aop.A5_3
 
@@ -2121,7 +2121,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Aop.memLeftDivEq        | Programs.Aop.A7_1.memLeftDivEq        | same                                                       |
 | Aop.estLdiv             | Programs.Aop.A7_1.estLdiv             | same                                                       |
 | Aop.estLb               | Programs.Aop.A7_1.estLb               | same                                                       |
-| Aop.lamCompEst          | Programs.Aop.A7_1.lamCompEst          | same                                                       |
+| Aop.lamCompEst          | Lang.Laws.Prog.lamEst                 | same                                                       |
 | Aop.estMap              | Programs.Aop.A7_1.estMap              | asks Decided (dom S), which holds of every relation in rel |
 | Aop.lamEstEntire        | Programs.Aop.A7_1.lamEstEntire        | same                                                       |
 | Aop.estUnion            | Programs.Aop.A7_1.estUnion            | same                                                       |
@@ -3913,9 +3913,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |  1730 |
-| the statement differs                                        |   266 |
-| no counterpart                                               |   614 |
+| same                                                         |  1726 |
+| the statement differs                                        |   269 |
+| no counterpart                                               |   615 |
 | left out as a whole                                          |  4641 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  | 43653 |
