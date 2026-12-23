@@ -1,20 +1,27 @@
 //! The tables that an evaluation reads: those that the program holds, and those that it makes more than once.
 use crate::calc::made;
 use crate::col::{copy, Col};
-use crate::evaluate::table;
+use crate::evaluate::{sources, table};
 use crate::nums::{Nums, Stored};
+use crate::order::Order;
 use crate::prefix::{equal, grouping};
+use crate::sets::placed;
 use crate::tab::Tm;
+use crate::tables::{counted, set};
 ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Prim.Native.Nat use ℕ };
 ghost { from RattleOwnership.References use RefValue };
+ghost { from native.List use get_elem? };
 ghost { from std.Option use some };
 
-/// What an evaluation goes by: the tables that are made already, each beside its relation, and the threads it may take.
-/// No answer depends on the threads.
+/// What an evaluation goes by: the tables that are made already, each beside its relation; the orders of distinct rows that are
+/// sorted only if they are read for more than a few ranks; and the threads it may take. No answer depends on the threads.
 #[derive(Drop)]
 pub struct Known<'a> {
     pub made: Vec<(&'a Tm, Col)>,
+    pub noted: Vec<(&'a Tm, Order)>,
     pub threads: u32,
+    ghost ordered: { specs.Converted made → (i : ℕ) (p : _) → get_elem? noted i ≡ some p → specs.Numbers (raw.table p.0.now) (specs.laid (specs.only p.1.l)) },
 }
 
 /// The column of this relation's table. None claims nothing.
@@ -30,6 +37,23 @@ pub fn find<'a>(known: &'a Known, t: &Tm) -> Option<&'a Col>
         let (s, c) = &known.made[i];
         if equal(s, t) {
             return Some(c);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The order that this relation numbers. None claims nothing.
+pub fn noted<'a>(known: &'a Known, t: &Tm) -> Option<&'a Order>
+    ensures {
+        (o : RefValue _) → result ≡ Some o → specs.Converted known.now.made → specs.Numbers (raw.table t.now) (specs.laid (specs.only o.now.l))
+    }
+{
+    let mut i = 0;
+    while i < known.noted.len() {
+        let (s, o) = &known.noted[i];
+        if equal(s, t) {
+            return Some(o);
         }
         i += 1;
     }
@@ -54,6 +78,50 @@ fn ordered(t: &Tm) -> bool {
         Tm::Asc(_, _) | Tm::Conv(_, _) => true,
         Tm::Comp(r, s) | Tm::Pair(r, s) => ordered(r) || ordered(s),
         Tm::Dom(r) | Tm::Lam(r) => ordered(r),
+        _ => false,
+    }
+}
+
+/// Notes the orders that are ranked in `t`, or makes their tables where the rows repeat. True where `t` goes through an order: it is
+/// read by rank then, and a table of all of `t` would sort every row. The left ends of one need no row (`edge`).
+fn note<'a>(t: &'a Tm, known: &mut Known<'a>) -> bool
+    requires { specs.AllFine known.old.made }
+    ensures fine { specs.AllFine known.new.made }
+    ensures value { specs.Converted known.old.made → specs.Converted known.new.made }
+    total_if { 2 < this-call.lock_limit }
+{
+    match t {
+        Tm::Asc(a, r) => {
+            if noted(known, t).is_some() {
+                return true;
+            }
+            if find(known, t).is_none() {
+                if let Some(x) = sources(a, r, known) {
+                    // The set of rows that ascend already costs no sort, so an order would put nothing off.
+                    let at = placed(&x, known.threads);
+                    if at.is_none() {
+                        if let Some(o) = Order::of(&x, known.threads) {
+                            known.noted.push((t, o));
+                            return true;
+                        }
+                    }
+                    if let Some(g) = set(&x, at, known.threads) {
+                        if let Some(c) = counted(Box::new(g)) {
+                            known.made.push((t, c));
+                        }
+                    }
+                }
+            }
+            false
+        }
+        Tm::Comp(r, s) | Tm::Pair(r, s) => {
+            let first = note(r, known);
+            note(s, known) || first
+        }
+        Tm::Dom(r) | Tm::Lam(r) | Tm::Conv(_, r) => {
+            note(r, known);
+            false
+        }
         _ => false,
     }
 }
@@ -101,16 +169,29 @@ fn add<'a>(t: &'a Tm, whole: bool, seen: &mut Vec<&'a Tm>, known: &mut Known<'a>
     total_if { 2 < this-call.lock_limit }
 {
     if ordered(t) {
-        if is_seen(seen, t) {
+        if !is_seen(seen, t) {
+            seen.push(t);
+        } else if !note(t, known) {
             if find(known, t).is_none() {
                 if let Some(c) = table(t, known) {
                     known.made.push((t, folded(c, known.threads)));
                 }
             }
             return;
+        } else if matches!(t, Tm::Asc(_, _)) {
+            return;
         }
-        seen.push(t);
     }
+    parts(t, whole, seen, known)
+}
+
+/// `add` for each part of `t`.
+fn parts<'a>(t: &'a Tm, whole: bool, seen: &mut Vec<&'a Tm>, known: &mut Known<'a>)
+    requires { specs.AllFine known.old.made }
+    ensures fine { specs.AllFine known.new.made }
+    ensures value { specs.Converted known.old.made → specs.Converted known.new.made }
+    total_if { 2 < this-call.lock_limit }
+{
     match t {
         Tm::Tab(v) => {
             if find(known, t).is_none() {
