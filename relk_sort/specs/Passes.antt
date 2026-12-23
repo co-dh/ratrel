@@ -1,0 +1,603 @@
+-- The passes of a radix sort: which digits get one, and what the buffers hold between two of them.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Unsigned use div_ceil
+from Rattle.relk.specs.Cols use ceil-covers, ceil-least
+from Rattle.relk_sort.specs.Tallies use
+    Slotted, Slots, tally-at, cnt-same, stable-by, lead, lead-start, place-same, start-same, row-sum, sum-more, sum-none
+from Rattle.relk_sort.specs.Radix use
+    Carries, Order, Undoes, order-none, carried, cnt-full, cnt-perm, cnt-start, dig-at, dig-low, order-pass,
+    order-skips, pass-from, record-dig, record-of
+from Rattle.relk_sort.specs.Sort use Graded, Stable, digit-of, mod-split, place-lt
+from Rattle.relk.specs.Counts use cnt, place, start, start-all, start-up
+from RattleIntegers.Integer use pos, ℤ
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, set
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from native.Nat use div-lt_iff_lt-mul, mod-eq_of_lt, mod-lt, mod-one, mul-le-mul_right, pow-add, suc-mul
+from std.Bool use Bool, false, false≢true, true
+from std.List use List
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, transport, ◌≡◌, ◌∙◌
+
+-- The first `na` of `act` are the digits below `np` that need a pass, in order; every other one is `held` by all rows.
+abbrev pub Active : (held : ℕ → Type 0) (act : List ℕ) (na np : ℕ) → Type 0
+Active held act na np =
+    (na ≤ np) × ((i : ℕ) → i < na → get_or act i 0 < np) × ((i j : ℕ) → i < j → j < na → get_or act i 0 < get_or act j 0)
+      × ((p : ℕ) → p < np → held p ⊎ ((i : ℕ) × (i < na) × (get_or act i 0 ≡ p)))
+
+-- Where digit `v` starts by row `p` of the histogram.
+abbrev pub digit-slot : (c : List ℕ) (nb p v : ℕ) → ℕ
+digit-slot c nb p v = lead (λ _ u. tally-at c nb p u) 1 v
+
+-- After `j` passes: `at p` is the row at place `p`, in the order of the digits below `done`. `ba` holds a record of each place's
+-- key past its `psh` low bits and its row once `packed`, before that the key, its row in `ia`; the last pass writes `out` unless
+-- the records are the answer (`carry`).
+pub record Passing (key : ℕ → ℕ) (n d na jp ixb bits : ℕ) (act : List ℕ) (carry packed : Bool) (j psh : ℕ) (ba ia : List ℕ) (out : List ℤ) : Type 0 where
+  pub done : ℕ
+  pub at : ℕ → ℕ
+  pub to : ℕ → ℕ
+  pub order : Order key n (done * d) at to
+  pub none : j ≡ 0 → (done ≡ 0) × (packed ≡ false) × ((p : ℕ) → at p ≡ p)
+  pub some : (i : ℕ) → j ≡ suc i → done ≡ suc (get_or act i 0)
+  pub low : j < na → psh ≤ get_or act j 0 * d
+  pub fits : packed ≡ true → bits + ixb ≤ 64 + psh
+  pub whole : (packed ≡ false) ⊎ (carry ≡ true) → psh ≡ 0
+  pub first : carry ≡ true → 0 < j → packed ≡ true
+  pub early : packed ≡ false → j ≤ jp
+  pub buffer : 0 < j → (j < na) ⊎ (carry ≡ true) → (length ba ≡ n) × (packed ≡ true → Carries 0 (record-of key psh ixb) n at ba)
+  pub pair : 0 < j → j < na → packed ≡ false → Carries 0 key n at ba × Carries 0 (λ r. r) n at ia × (length ia ≡ n)
+  pub answer : carry ≡ false → j ≡ na → Carries (pos 0) pos n at out
+
+-- The sorted rows as records: each row beside its key, in the fewest bits that hold a row.
+abbrev pub Recorded : (key : ℕ → ℕ) (n : ℕ) (w : List ℕ) → Type 0
+Recorded key n w =
+    (from : ℕ → ℕ) × (x : ℕ) × Stable key n from × (n ≤ 2 ^ x) × (2 ^ (x - 1) < n) × (length w ≡ n)
+      × ((p : ℕ) → p < n → get_or w p 0 ≡ key (from p) * 2 ^ x + from p)
+
+pub active-take : (held : ℕ → Type 0) (act act' : List ℕ) (na na' p p' : ℕ) → Active held act na p → na < length act → act' ≡ set act na p → na' ≡ suc na
+    → p' ≡ suc p → Active held act' na' p'
+active-take held act act' na na' p p' (few, inside, up, all) room is more next = (
+      omega (few, more, next),
+      λ i lt. (let cases : (i ≡ na) ⊎ (i < na) = omega (lt, more) in
+        elim cases [ inl e ↦ omega (new i e, next) | inr less ↦ omega (old i less, inside i less, next) ]),
+      λ i j lt below. (let cases : (j ≡ na) ⊎ (j < na) = omega (below, more) in
+        elim cases [
+          | inl e ↦ omega (new j e, old i (omega (lt, e)), inside i (omega (lt, e)))
+          | inr less ↦ omega (old j less, old i (omega (lt, less)), up i j lt less)
+        ]),
+      λ q lt. (let cases : (q ≡ p) ⊎ (q < p) = omega (lt, next) in
+        elim cases [
+          | inl e ↦ inr (na, omega more, new na refl ∙ sym e)
+          | inr less ↦ elim (all q less) [ inl h ↦ inl h | inr (i, below, at) ↦ inr (i, omega (below, more), old i below ∙ at) ]
+        ])
+    )
+  where
+    new : (i : ℕ) → i ≡ na → get_or act' i 0 ≡ p
+    new i e = ap₂ (λ l i. get_or l i 0) is e ∙ get_or-set_same act na p 0 room
+    old : (i : ℕ) → i < na → get_or act' i 0 ≡ get_or act i 0
+    old i less = ap (λ l. get_or l i 0) is ∙ get_or-set-ne act na i p 0 (λ e. absurd (omega (e, less)))
+
+pub active-skip : (held : ℕ → Type 0) (act : List ℕ) (na p p' : ℕ) → Active held act na p → held p → p' ≡ suc p → Active held act na p'
+active-skip held act na p p' (few, inside, up, all) here next =
+    (omega (few, next), λ i lt. omega (inside i lt, next), up, λ q lt.
+      (let cases : (q ≡ p) ⊎ (q < p) = omega (lt, next) in elim cases [ inl e ↦ inl (subst held (sym e) here) | inr less ↦ all q less ]))
+
+pub lead-same : (h h' : ℕ → ℕ → ℕ) (ch v : ℕ) → ch ≡ 1 → ((u : ℕ) → u < v → h 0 u ≡ h' 0 u) → lead h ch v ≡ lead h' 1 v
+unfolding lead
+lead-same h h' ch zero one same = refl
+lead-same h h' ch (suc v) one same =
+    omega (lead-same h h' ch v one (λ u lt. same u (omega lt)), ap (row-sum h v) one, sum-more h v 0, sum-none h v, sum-more h' v 0, sum-none h' v,
+      same v omega)
+
+-- The slots of a digit whose counts are those of `dv` over `n` rows.
+pub slot-start : (c : List ℕ) (nb p : ℕ) (dv : ℕ → ℕ) (n v : ℕ) → ((u : ℕ) → u < v → tally-at c nb p u ≡ cnt dv u n) → digit-slot c nb p v ≡ start dv n v
+slot-start c nb p dv n v counts =
+    lead-start (λ _ u. tally-at c nb p u) 1 dv n v (λ u lt. omega (sum-more (λ _ u. tally-at c nb p u) u 0, sum-none (λ _ u. tally-at c nb p u) u, counts u lt))
+
+-- What a pass reads, at the digit past the `a` low bits: the rows in the order of those bits, from the source on the first pass,
+-- then from `ba`, and each digit's first slot in `h`.
+pub record Due (key : ℕ → ℕ) (n a d ixb psh : ℕ) (packed : Bool) (j sh : ℕ) (ba ia h : List ℕ) : Type 0 where
+  pub at : ℕ → ℕ
+  pub to : ℕ → ℕ
+  pub order : Order key n a at to
+  pub none : j ≡ 0 → (packed ≡ false) × ((p : ℕ) → at p ≡ p)
+  pub long : 0 < j → length ba ≡ n
+  pub records : 0 < j → packed ≡ true → (sh ≡ a - psh + ixb) × Carries 0 (record-of key psh ixb) n at ba
+  pub keys : 0 < j → packed ≡ false → Carries 0 key n at ba × Carries 0 (λ r. r) n at ia × (length ia ≡ n)
+  pub plain : packed ≡ false → sh ≡ a
+  pub low : psh ≤ a
+  pub rows : n ≤ 2 ^ ixb
+  pub inside : sh < 64
+  pub slots : Slots h (dig-at key a d) n (2 ^ d) 0
+
+-- What a pass leaves: `val r` for each row `r`, in the order of the low `b` bits.
+abbrev pub Went : {A : Type 0} (o : A) (val : ℕ → A) (key : ℕ → ℕ) (n b : ℕ) (dst : List A) → Type 0
+Went o val key n b dst = (at to : ℕ → ℕ) × Order key n b at to × (length dst ≡ n) × Carries o val n at dst
+
+slots-perm : (h : List ℕ) (dv dv' : ℕ → ℕ) (n b : ℕ) (at to : ℕ → ℕ) → Undoes n at to → ((i : ℕ) → i < n → dv' i ≡ dv (at i)) → Slots h dv n b 0
+    → Slots h dv' n b 0
+unfolding start
+slots-perm h dv dv' n b at to both same slots v lt =
+    omega (slots v lt, start-perm v, cnt-start dv v 0 refl, cnt-start dv' v 0 refl)
+  where
+    start-perm : (v : ℕ) → start dv' n v ≡ start dv n v
+    start-perm zero = refl
+    start-perm (suc v) = omega (start-perm v, cnt-same dv' (λ i. dv (at i)) v n same, cnt-perm dv v n at to both)
+
+due-digit : (key : ℕ → ℕ) (n a d ixb psh : ℕ) (packed : Bool) (j sh : ℕ) (ba ia h : List ℕ) (due : Due key n a d ixb psh packed j sh ba ia h)
+    → 0 < j → (i : ℕ) → i < n → digit-of ba sh d i ≡ dig-at key a d (due.at i)
+due-digit key n a d ixb psh true j sh ba ia h due some i lt =
+    let (is, held) = due.records some refl in
+    ap₂ (λ x s. x / 2 ^ s % 2 ^ d) (held i lt) is
+    ∙ record-dig key psh ixb a d (due.at i) (omega ((due.order.0.0 i lt), due.rows)) due.low
+due-digit key n a d ixb psh false j sh ba ia h due some i lt =
+    ap₂ (λ x s. x / 2 ^ s % 2 ^ d) ((due.keys some refl).0 i lt) (due.plain refl)
+
+pub due-slots : (key : ℕ → ℕ) (n a d ixb psh : ℕ) (packed : Bool) (j sh : ℕ) (ba ia h : List ℕ) (due : Due key n a d ixb psh packed j sh ba ia h)
+    → 0 < j → Slots h (digit-of ba sh d) n (2 ^ d) 0
+due-slots key n a d ixb psh packed j sh ba ia h due some =
+    slots-perm h (dig-at key a d) (digit-of ba sh d) n (2 ^ d) due.at due.to due.order.1 (due-digit key n a d ixb psh packed j sh ba ia h due some) due.slots
+
+-- The place of each row after the pass.
+abbrev pub next-from : (key : ℕ → ℕ) (n a d : ℕ) (at : ℕ → ℕ) → ℕ → ℕ
+next-from key n a d at p = at (pass-from key n a d at p)
+
+-- The rows as a pass from the buffer dealt them, and as the first pass did.
+pub due-holds : {A : Type 0} (o : A) (val made : ℕ → A) (key : ℕ → ℕ) (n a d ixb psh : ℕ) (packed : Bool) (j sh : ℕ) (ba ia h : List ℕ)
+    (due : Due key n a d ixb psh packed j sh ba ia h) (dst : List A)
+    → 0 < j → Slotted o (digit-of ba sh d) n made dst n → ((i : ℕ) → i < n → made i ≡ val (due.at i)) → Carries o val n (next-from key n a d due.at) dst
+due-holds o val made key n a d ixb psh packed j sh ba ia h due dst some (long, done) is =
+    let same = due-digit key n a d ixb psh packed j sh ba ia h due some in
+    let dv = λ (i : ℕ). dig-at key a d (due.at i) in
+    carried o val made key n a d due.at dst
+      (long, λ i lt. ap (λ p. get_or dst p o) (sym (place-same (digit-of ba sh d) dv n i same lt)) ∙ done i lt) is
+
+pub first-holds : {A : Type 0} (o : A) (val made : ℕ → A) (key : ℕ → ℕ) (n a d ixb psh : ℕ) (packed : Bool) (j sh : ℕ) (ba ia h : List ℕ)
+    (due : Due key n a d ixb psh packed j sh ba ia h) (dst : List A)
+    → j ≡ 0 → Slotted o (dig-at key sh d) n made dst n → ((i : ℕ) → i < n → made i ≡ val i) → Carries o val n (next-from key n a d due.at) dst
+first-holds o val made key n a d ixb psh packed j sh ba ia h due dst zeroth (long, done) is =
+    let (flat, own) = due.none zeroth in
+    let dv = λ (i : ℕ). dig-at key a d (due.at i) in
+    let same = λ (i : ℕ) (_ : i < n). ap₂ (λ s r. dig-at key s d r) (due.plain flat) (sym (own i)) in
+    carried o val made key n a d due.at dst
+      (long, λ i lt. ap (λ p. get_or dst p o) (sym (place-same (dig-at key sh d) dv n i same lt)) ∙ done i lt)
+      (λ i lt. is i lt ∙ ap val (sym (own i)))
+
+pub went : {A : Type 0} (o : A) (val : ℕ → A) (key : ℕ → ℕ) (n a d ixb psh : ℕ) (packed : Bool) (j sh : ℕ) (ba ia h : List ℕ)
+    (due : Due key n a d ixb psh packed j sh ba ia h) (dst : List A) → length dst ≡ n → Carries o val n (next-from key n a d due.at) dst
+    → Went o val key n (a + d) dst
+went o val key n a d ixb psh packed j sh ba ia h due dst long holds =
+    ((next-from key n a d due.at), (λ r. place (λ i. dig-at key a d (due.at i)) n (due.to r)), order-pass key n a d due.at due.to due.order, long, holds)
+
+-- The keys in their first order, where their low bits ascend.
+pub went-start : (key : ℕ → ℕ) (n b : ℕ) (buf : List ℕ) → length buf ≡ n → ((i : ℕ) → i < n → get_or buf i 0 ≡ key i)
+    → ((i j : ℕ) → i < j → j < n → key i % 2 ^ b ≤ key j % 2 ^ b) → Went 0 key key n b buf
+went-start key n b buf long is up =
+    ((λ p. p), (λ r. r),
+      ((λ p lt. lt, λ p q less lt.
+          let cases : (key p % 2 ^ b < key q % 2 ^ b) ⊎ (key p % 2 ^ b ≡ key q % 2 ^ b) = omega (up p q less lt) in
+          elim cases [ inl low ↦ inl low | inr e ↦ inr (e, less) ]),
+        (λ p lt. (lt, refl), λ r lt. (lt, refl))), long, is)
+
+-- One more pass over the keys themselves.
+pub went-next : (key : ℕ → ℕ) (n a d : ℕ) (buf dst : List ℕ) → Went 0 key key n a buf
+    → Slotted 0 (digit-of buf a d) n (λ i. get_or buf i 0) dst n → Went 0 key key n (a + d) dst
+went-next key n a d buf dst (at, to, order, long, held) (size, done) =
+    let dv = λ (i : ℕ). dig-at key a d (at i) in
+    let same : (i : ℕ) → i < n → digit-of buf a d i ≡ dv i = λ i lt. ap (λ x. x / 2 ^ a % 2 ^ d) (held i lt) in
+    ((next-from key n a d at), (λ r. place dv n (to r)), order-pass key n a d at to order, size,
+      carried 0 key (λ i. get_or buf i 0) key n a d at dst
+        (size, λ i lt. ap (λ p. get_or dst p 0) (sym (place-same (digit-of buf a d) dv n i same lt)) ∙ done i lt) held)
+
+-- The keys and their rows, in the order of the low `b` bits.
+abbrev pub Paired : (key : ℕ → ℕ) (n b : ℕ) (w iw : List ℕ) → Type 0
+Paired key n b w iw =
+    (at to : ℕ → ℕ) × Order key n b at to × (length w ≡ n) × (length iw ≡ n) × Carries 0 key n at w × Carries 0 (λ r. r) n at iw
+
+pub paired : (key : ℕ → ℕ) (n a d ixb psh : ℕ) (packed : Bool) (j sh : ℕ) (ba ia h : List ℕ) (due : Due key n a d ixb psh packed j sh ba ia h)
+    (w iw : List ℕ) → length w ≡ n → length iw ≡ n → Carries 0 key n (next-from key n a d due.at) w
+    → Carries 0 (λ r. r) n (next-from key n a d due.at) iw → Paired key n (a + d) w iw
+paired key n a d ixb psh packed j sh ba ia h due w iw wl il ws is =
+    ((next-from key n a d due.at), (λ r. place (λ i. dig-at key a d (due.at i)) n (due.to r)), order-pass key n a d due.at due.to due.order, wl, il, ws, is)
+
+pub due-went : {A : Type 0} (o : A) (val made : ℕ → A) (key : ℕ → ℕ) (n a d ixb psh : ℕ) (packed : Bool) (j sh : ℕ) (ba ia h : List ℕ)
+    (due : Due key n a d ixb psh packed j sh ba ia h) (dst : List A)
+    → 0 < j → Slotted o (digit-of ba sh d) n made dst n → ((i : ℕ) → i < n → made i ≡ val (due.at i)) → Went o val key n (a + d) dst
+due-went o val made key n a d ixb psh packed j sh ba ia h due dst some dealt is =
+    went o val key n a d ixb psh packed j sh ba ia h due dst dealt.0 (due-holds o val made key n a d ixb psh packed j sh ba ia h due dst some dealt is)
+
+pub first-went : {A : Type 0} (o : A) (val made : ℕ → A) (key : ℕ → ℕ) (n a d ixb psh : ℕ) (packed : Bool) (j sh : ℕ) (ba ia h : List ℕ)
+    (due : Due key n a d ixb psh packed j sh ba ia h) (dst : List A)
+    → j ≡ 0 → Slotted o (dig-at key sh d) n made dst n → ((i : ℕ) → i < n → made i ≡ val i) → Went o val key n (a + d) dst
+first-went o val made key n a d ixb psh packed j sh ba ia h due dst zeroth dealt is =
+    went o val key n a d ixb psh packed j sh ba ia h due dst dealt.0 (first-holds o val made key n a d ixb psh packed j sh ba ia h due dst zeroth dealt is)
+
+-- All rows have the first one's digit `p`.
+abbrev pub Shared : (key : ℕ → ℕ) (n d p : ℕ) → Type 0
+Shared key n d p = (r : ℕ) → r < n → dig-at key (p * d) d r ≡ dig-at key (p * d) d 0
+
+pub active-map : (held held' : ℕ → Type 0) (act : List ℕ) (na np : ℕ) → ((p : ℕ) → p < np → held p → held' p) → Active held act na np → Active held' act na np
+active-map held held' act na np f (few, inside, up, all) = (few, inside, up, λ p lt. elim (all p lt) [ inl h ↦ inl (f p lt h) | inr at ↦ inr at ])
+
+-- The digits below the next one to sort by, or below them all.
+skipped : (held : ℕ → Type 0) (act : List ℕ) (na np j done b : ℕ) → Active held act na np → (j ≡ 0 → done ≡ 0) → ((i : ℕ) → j ≡ suc i → done ≡ suc (get_or act i 0))
+    → ((j < na) × (b ≡ get_or act j 0)) ⊎ ((j ≡ na) × (b ≡ np)) → (done ≤ b) × ((p : ℕ) → done ≤ p → p < b → held p)
+skipped held act na np j done b (few, inside, up, all) none some next = (reach, λ p least most.
+      elim (all p (omega (below, most))) [
+        | inl h ↦ h
+        | inr (i, lt, at) ↦
+            (let cases : (i < j) ⊎ (j ≤ i) = omega in
+            elim cases [
+              | inl before ↦ absurd (omega (past i before, at, least))
+              | inr after ↦ elim next [
+                  | inl (here, is) ↦
+                      (let two : (i ≡ j) ⊎ (j < i) = omega after in
+                      elim two [
+                        | inl e ↦ absurd (omega (ap (λ i. get_or act i 0) e, at, is, most))
+                        | inr more ↦ absurd (omega (up j i more lt, at, is, most))
+                      ])
+                  | inr (end, is) ↦ absurd (omega (end, lt, after))
+                ]
+            ])
+      ])
+  where
+    below : b ≤ np
+    below = elim next [ inl (here, is) ↦ omega (inside j here, is) | inr (end, is) ↦ omega is ]
+    past : (i : ℕ) → i < j → get_or act i 0 < done
+    past i lt = go j refl
+      where
+        go : (k : ℕ) → j ≡ k → get_or act i 0 < done
+        go zero e = absurd (omega (e, lt))
+        go (suc k) e =
+            let cases : (i ≡ k) ⊎ (i < k) = omega (e, lt) in
+            elim cases [
+              | inl same ↦ omega (some k e, ap (λ i. get_or act i 0) same)
+              | inr less ↦ elim next [
+                  | inl (here, _) ↦ omega (some k e, up i k less (omega (e, here)))
+                  | inr (end, _) ↦ omega (some k e, up i k less (omega (e, end)))
+                ]
+            ]
+    reach : done ≤ b
+    reach = go j refl
+      where
+        go : (k : ℕ) → j ≡ k → done ≤ b
+        go zero e = omega (none e)
+        go (suc k) e = elim next [
+            | inl (here, is) ↦ omega (some k e, up k j (omega e) here, is)
+            | inr (end, is) ↦ omega (some k e, inside k (omega (e, end)), is)
+          ]
+
+skip-to : (key : ℕ → ℕ) (n d : ℕ) (act : List ℕ) (na np j done b : ℕ) (at to : ℕ → ℕ) → Active (Shared key n d) act na np → (j ≡ 0 → done ≡ 0)
+    → ((i : ℕ) → j ≡ suc i → done ≡ suc (get_or act i 0)) → ((j < na) × (b ≡ get_or act j 0)) ⊎ ((j ≡ na) × (b ≡ np))
+    → Order key n (done * d) at to → Order key n (b * d) at to
+skip-to key n d act na np j done b at to active none some next order =
+    let (reach, held) = skipped (Shared key n d) act na np j done b active none some next in
+    order-skips key n d at to done (b - done) b (omega reach) held order
+
+-- What a radix sort settles before its first pass: digits of `d` bits, `np` of them over the `bits` bits of a key, their counts in
+-- `c`, those that need a pass in `act`, a row in `ixb` bits, and `jp`, the pass after which a record fits in a word.
+pub record Plan (key : ℕ → ℕ) (n d np na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (c : List ℕ) : Type 0 where
+  pub digit : (0 < d) × (d ≤ 16)
+  pub few : np ≤ 8
+  pub covers : bits ≤ np * d
+  pub below : (p : ℕ) → p < np → p * d < bits
+  pub word : bits ≤ 64
+  pub low : (r : ℕ) → r < n → key r < 2 ^ bits
+  pub some : 0 < n
+  pub rows : (n ≤ 2 ^ ixb) × (2 ^ (ixb - 1) < n) × (ixb < 64)
+  pub active : Active (Shared key n d) act na np
+  pub room : (jp ≤ na) × (jp < na → (suc jp < na) × (bits + ixb ≤ 64 + get_or act (suc jp) 0 * d))
+  pub records : carry ≡ true → bits + ixb ≤ 64
+  pub table : length c ≡ np * 2 ^ d
+  pub counts : (p v : ℕ) → p < np → v < 2 ^ d → tally-at c (2 ^ d) p v ≡ cnt (dig-at key (p * d) d) v n
+
+-- Pass `j`, from what the ones before it left.
+pub passing-due : (key : ℕ → ℕ) (n d na np jp ixb bits : ℕ) (act : List ℕ) (carry packed : Bool) (j psh sh : ℕ) (ba ia h : List ℕ) (out : List ℤ)
+    → Passing key n d na jp ixb bits act carry packed j psh ba ia out → Active (Shared key n d) act na np → j < na → get_or act j 0 * d < bits
+    → bits ≤ 64 → n ≤ 2 ^ ixb → (packed ≡ true → sh ≡ get_or act j 0 * d - psh + ixb) → (packed ≡ false → sh ≡ get_or act j 0 * d - psh)
+    → Slots h (dig-at key (get_or act j 0 * d) d) n (2 ^ d) 0 → Due key n (get_or act j 0 * d) d ixb psh packed j sh ba ia h
+passing-due key n d na np jp ixb bits act carry packed j psh sh ba ia h out s active lt below word rows full bare slots = record {
+      at = s.at;
+      to = s.to;
+      order = skip-to key n d act na np j s.done (get_or act j 0) s.at s.to active (λ e. (s.none e).0) s.some (inl (lt, refl)) s.order;
+      none = λ e. ((s.none e).1, (s.none e).2);
+      long = λ some. (s.buffer some (inl lt)).0;
+      records = λ some yes'. (full yes', (s.buffer some (inl lt)).1 yes');
+      keys = λ some no'. s.pair some lt no';
+      plain = plain;
+      low = s.low lt;
+      rows = rows;
+      inside = inside packed refl;
+      slots = slots;
+    }
+  where
+    plain : packed ≡ false → sh ≡ get_or act j 0 * d
+    plain no' = omega (bare no', s.whole (inl no'))
+    inside : (p : Bool) → packed ≡ p → sh < 64
+    inside true e = omega (full e, s.fits e, s.low lt, below)
+    inside false e = omega (plain e, below, word)
+
+grown : (key : ℕ → ℕ) (n x d : ℕ) (at to : ℕ → ℕ) → Order key n (x * d + d) at to → Order key n (suc x * d) at to
+grown key n x d at to = subst (λ s. Order key n s at to) {x = x * d + d} {y = suc x * d} (omega (suc-mul x d))
+
+-- After the last pass, a pass that writes records, and one that writes keys beside their rows.
+pub passed-out : (key : ℕ → ℕ) (n d na jp ixb bits : ℕ) (act : List ℕ) (carry packed : Bool) (j j' psh : ℕ) (ba ia : List ℕ) (out out' : List ℤ)
+    → Passing key n d na jp ixb bits act carry packed j psh ba ia out → j' ≡ suc j → suc j ≡ na → carry ≡ false → (jp < na → suc jp < na)
+    → Went (pos 0) pos key n (get_or act j 0 * d + d) out' → Passing key n d na jp ixb bits act carry packed j' psh ba ia out'
+passed-out key n d na jp ixb bits act carry packed j j' psh ba ia out out' s next last no' room (at, to, order, long, holds) = record {
+      done = suc (get_or act j 0);
+      at = at;
+      to = to;
+      order = grown key n (get_or act j 0) d at to order;
+      none = λ e. absurd (omega (e, next));
+      some = λ i e. ap (λ i. suc (get_or act i 0)) (omega (e, next));
+      low = λ lt. absurd (omega (lt, next, last));
+      fits = s.fits;
+      whole = s.whole;
+      first = λ yes' _. absurd (false≢true (sym no' ∙ yes'));
+      early = λ flat.
+        (let cases : (jp < na) ⊎ (na ≤ jp) = omega in
+        elim cases [ inl under ↦ absurd (omega (room under, s.early flat, last)) | inr over ↦ omega (over, next, last) ]);
+      buffer = λ _ more. elim more [ inl lt ↦ absurd (omega (lt, next, last)) | inr yes' ↦ absurd (false≢true (sym no' ∙ yes')) ];
+      pair = λ _ lt. absurd (omega (lt, next, last));
+      answer = λ _ _. holds;
+    }
+
+pub passed-records : (key : ℕ → ℕ) (n d na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (j j' p : ℕ) (bb ia : List ℕ) (out : List ℤ)
+    → j' ≡ suc j → (suc j ≢ na) ⊎ (carry ≡ true) → (suc j < na → p ≤ get_or act (suc j) 0 * d) → bits + ixb ≤ 64 + p → (carry ≡ true → p ≡ 0)
+    → Went 0 (record-of key p ixb) key n (get_or act j 0 * d + d) bb → Passing key n d na jp ixb bits act carry true j' p bb ia out
+passed-records key n d na jp ixb bits act carry j j' p bb ia out next more low fits whole (at, to, order, long, holds) = record {
+      done = suc (get_or act j 0);
+      at = at;
+      to = to;
+      order = grown key n (get_or act j 0) d at to order;
+      none = λ e. absurd (omega (e, next));
+      some = λ i e. ap (λ i. suc (get_or act i 0)) (omega (e, next));
+      low = λ lt. subst (λ i. p ≤ get_or act i 0 * d) (sym next) (low (omega (lt, next)));
+      fits = λ _. fits;
+      whole = λ why. elim why [ inl no' ↦ absurd (false≢true (sym no')) | inr yes' ↦ whole yes' ];
+      first = λ _ _. refl;
+      early = λ no'. absurd (false≢true (sym no'));
+      buffer = λ _ _. (long, λ _. holds);
+      pair = λ _ _ no'. absurd (false≢true (sym no'));
+      answer = λ no' end. elim more [ inl ne ↦ absurd (ne (sym next ∙ end)) | inr yes' ↦ absurd (false≢true (sym no' ∙ yes')) ];
+    }
+
+pub passed-paired : (key : ℕ → ℕ) (n d na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (j j' psh : ℕ) (bb ib : List ℕ) (out : List ℤ)
+    → j' ≡ suc j → suc j ≢ na → carry ≡ false → psh ≡ 0 → suc j ≤ jp → Paired key n (get_or act j 0 * d + d) bb ib
+    → Passing key n d na jp ixb bits act carry false j' psh bb ib out
+passed-paired key n d na jp ixb bits act carry j j' psh bb ib out next more no' none early (at, to, order, wl, il, ws, is) = record {
+      done = suc (get_or act j 0);
+      at = at;
+      to = to;
+      order = grown key n (get_or act j 0) d at to order;
+      none = λ e. absurd (omega (e, next));
+      some = λ i e. ap (λ i. suc (get_or act i 0)) (omega (e, next));
+      low = λ _. omega none;
+      fits = λ yes'. absurd (false≢true yes');
+      whole = λ _. none;
+      first = λ yes' _. absurd (false≢true (sym no' ∙ yes'));
+      early = λ _. omega (early, next);
+      buffer = λ _ _. (wl, λ yes'. absurd (false≢true yes'));
+      pair = λ _ _ _. (ws, is, il);
+      answer = λ _ end. absurd (more (sym next ∙ end));
+    }
+
+-- After them all: the grade in `out`, or the records.
+pub passed-all : (key : ℕ → ℕ) (n d na np jp ixb bits : ℕ) (act : List ℕ) (carry packed : Bool) (j psh : ℕ) (ba ia : List ℕ) (out : List ℤ)
+    → Passing key n d na jp ixb bits act carry packed j psh ba ia out → Active (Shared key n d) act na np → j ≡ na → bits ≤ np * d
+    → ((r : ℕ) → r < n → key r < 2 ^ bits) → (carry ≡ false → Graded key n out)
+      × (carry ≡ true → 0 < na → n ≤ 2 ^ ixb → 2 ^ (ixb - 1) < n → Recorded key n ba)
+passed-all key n d na np jp ixb bits act carry packed j psh ba ia out s active end wide low = (
+      λ no'. (s.at, sorted, s.answer no' end),
+      λ yes' some rows least.
+        (let (long, holds) = s.buffer (omega (some, end)) (inr yes') in
+        let none = s.whole (inr yes') in
+        (s.at, ixb, sorted, rows, least, long, λ p lt.
+          holds (s.first yes' (omega (some, end))) p lt
+          ∙ ap (λ m. key (s.at p) / 2 ^ m * 2 ^ ixb + s.at p) none ∙ ap (λ k. k * 2 ^ ixb + s.at p) (omega)))
+    )
+  where
+    full : Order key n (np * d) s.at s.to
+    full = skip-to key n d act na np j s.done np s.at s.to active (λ e. (s.none e).0) s.some (inr (end, refl)) s.order
+    same : (r : ℕ) → r < n → key r % 2 ^ (np * d) ≡ key r
+    same r lt = mod-eq_of_lt (omega (low r lt, two-pow-le-two-pow bits (np * d) wide))
+    sorted : Stable key n s.at
+    sorted = stable-by (λ r. key r % 2 ^ (np * d)) key n s.at
+      (λ i j hi hj. (λ less. omega (same i hi, same j hj, less), λ e. omega (same i hi, same j hj, e))) full.0
+
+-- The first slots of pass `j`'s digit.
+pub plan-slot : (key : ℕ → ℕ) (n d np na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (c : List ℕ) (plan : Plan key n d np na jp ixb bits act carry c)
+    (p v : ℕ) → p < np → v ≤ 2 ^ d → digit-slot c (2 ^ d) p v ≡ start (dig-at key (p * d) d) n v
+plan-slot key n d np na jp ixb bits act carry c plan p v lt le =
+    slot-start c (2 ^ d) p (dig-at key (p * d) d) n v (λ u less. plan.counts p u lt (omega (less, le)))
+
+pub plan-all : (key : ℕ → ℕ) (n d np na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (c : List ℕ) (plan : Plan key n d np na jp ixb bits act carry c)
+    (p : ℕ) → p < np → digit-slot c (2 ^ d) p (2 ^ d) ≡ n
+plan-all key n d np na jp ixb bits act carry c plan p lt =
+    plan-slot key n d np na jp ixb bits act carry c plan p (2 ^ d) lt omega
+    ∙ start-all (dig-at key (p * d) d) n (2 ^ d) (dig-low key n (p * d) d (λ r. r))
+
+pub plan-due : (key : ℕ → ℕ) (n d np na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (c : List ℕ) (plan : Plan key n d np na jp ixb bits act carry c)
+    (packed : Bool) (j psh sh : ℕ) (ba ia h : List ℕ) (out : List ℤ) → Passing key n d na jp ixb bits act carry packed j psh ba ia out → j < na
+    → (packed ≡ true → sh ≡ get_or act j 0 * d - psh + ixb) → (packed ≡ false → sh ≡ get_or act j 0 * d - psh)
+    → ((v : ℕ) → v < 2 ^ d → get_or h v 0 ≡ digit-slot c (2 ^ d) (get_or act j 0) v) → Due key n (get_or act j 0 * d) d ixb psh packed j sh ba ia h
+plan-due key n d np na jp ixb bits act carry c plan packed j psh sh ba ia h out s lt full bare slots =
+    let in-np = plan.active.1 j lt in
+    passing-due key n d na np jp ixb bits act carry packed j psh sh ba ia h out s plan.active lt (plan.below _ in-np) plan.word plan.rows.0 full bare
+      (λ v less. slots v less ∙ plan-slot key n d np na jp ixb bits act carry c plan _ v in-np (omega less)
+        ∙ omega (cnt-start (dig-at key (get_or act j 0 * d) d) v 0 refl))
+
+-- All that the loop over the passes keeps: `Passing`, the lengths of the counters (`hl`) and buffers, and `out` as it was under `carry`.
+pub record Live (key : ℕ → ℕ) (n d na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (out0 : List ℤ) (j : ℕ) (packed : Bool) (psh hl : ℕ)
+    (ba bb ia ib : List ℕ) (out : List ℤ) : Type 0 where
+  pub table : hl ≡ 2 ^ d
+  pub long : length out ≡ n
+  pub words : 2 ≤ na → (length ba ≡ n) × (length bb ≡ n)
+  pub single : j < na → carry ≡ true → length bb ≡ n
+  pub pairs : 0 < jp → 2 ≤ na → (length ia ≡ n) × (length ib ≡ n)
+  pub kept : carry ≡ true → out ≡ out0
+  pub state : Passing key n d na jp ixb bits act carry packed j psh ba ia out
+
+pub live-as : (P : Bool → ℕ → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℤ → Type 0) {packed packed' : Bool} {psh psh' hl hl' : ℕ}
+    {ba ba' bb bb' ia ia' ib ib' : List ℕ} {out out' : List ℤ} → packed' ≡ packed → psh' ≡ psh → hl' ≡ hl → ba' ≡ ba → bb' ≡ bb → ia' ≡ ia
+    → ib' ≡ ib → out' ≡ out → P packed psh hl ba bb ia ib out → P packed' psh' hl' ba' bb' ia' ib' out'
+live-as P e1 e2 e3 e4 e5 e6 e7 e8 =
+    transport (λ i. P (sym e1 i) (sym e2 i) (sym e3 i) (sym e4 i) (sym e5 i) (sym e6 i) (sym e7 i) (sym e8 i))
+
+-- What the loop calls pass `j` with. `x` is the digit's number and `w` what the shift skips of a record.
+pub live-due : (key : ℕ → ℕ) (n d np na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (c : List ℕ) (plan : Plan key n d np na jp ixb bits act carry c)
+    (out0 : List ℤ) (j : ℕ) (packed packed' : Bool) (psh psh' hl x w sh : ℕ) (ba bb ia ib ba' ia' h h' : List ℕ) (out : List ℤ)
+    → Live key n d na jp ixb bits act carry out0 j packed psh hl ba bb ia ib out → j < na → x ≡ get_or act j 0 → sh ≡ x * d - psh + w
+    → (packed ≡ true → w ≡ ixb) → (packed ≡ false → w ≡ 0) → ((v : ℕ) → v < 2 ^ d → get_or h v 0 ≡ digit-slot c (2 ^ d) x v)
+    → packed' ≡ packed → psh' ≡ psh → ba' ≡ ba → ia' ≡ ia → h' ≡ h → Due key n (get_or act j 0 * d) d ixb psh' packed' j sh ba' ia' h'
+live-due key n d np na jp ixb bits act carry c plan out0 j packed packed' psh psh' hl x w sh ba bb ia ib ba' ia' h h' out s lt at is full bare slots
+    e1 e2 e3 e4 e5 =
+    let a : x * d ≡ get_or act j 0 * d = ap (λ x. x * d) at in
+    transport (λ i. Due key n (get_or act j 0 * d) d ixb (sym e2 i) (sym e1 i) j sh (sym e3 i) (sym e4 i) (sym e5 i))
+      (plan-due key n d np na jp ixb bits act carry c plan packed j psh sh ba ia h out s.state lt
+        (λ yes'. omega (is, a, full yes')) (λ no'. omega (is, a, bare no')) (λ v less. slots v less ∙ ap (λ x. digit-slot c (2 ^ d) x v) at))
+
+pub live-out : (key : ℕ → ℕ) (n d np na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (c : List ℕ) (plan : Plan key n d np na jp ixb bits act carry c)
+    (out0 : List ℤ) (j j' : ℕ) (packed : Bool) (psh hl hl' : ℕ) (ba bb ia ib : List ℕ) (out out' : List ℤ)
+    → Live key n d na jp ixb bits act carry out0 j packed psh hl ba bb ia ib out → j' ≡ suc j → suc j ≡ na → carry ≡ false → hl' ≡ 2 ^ d
+    → Went (pos 0) pos key n (get_or act j 0 * d + d) out' → Live key n d na jp ixb bits act carry out0 j' packed psh hl' ba bb ia ib out'
+live-out key n d np na jp ixb bits act carry c plan out0 j j' packed psh hl hl' ba bb ia ib out out' s next last no' table (at, to, order, long, holds) = record {
+      table = table;
+      long = long;
+      words = s.words;
+      single = λ lt. absurd (omega (lt, next, last));
+      pairs = s.pairs;
+      kept = λ yes'. absurd (false≢true (sym no' ∙ yes'));
+      state = passed-out key n d na jp ixb bits act carry packed j j' psh ba ia out out' s.state next last no' (λ lt. (plan.room.1 lt).0) (at, to, order, long, holds);
+    }
+
+pub live-records : (key : ℕ → ℕ) (n d na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (out0 : List ℤ) (j j' : ℕ) (packed : Bool) (psh p hl hl' : ℕ)
+    (ba bb ba' ia ib : List ℕ) (out : List ℤ) → Live key n d na jp ixb bits act carry out0 j packed psh hl ba bb ia ib out → j' ≡ suc j
+    → (suc j ≢ na) ⊎ (carry ≡ true) → (suc j < na → p ≤ get_or act (suc j) 0 * d) → bits + ixb ≤ 64 + p → (carry ≡ true → p ≡ 0) → hl' ≡ 2 ^ d
+    → Went 0 (record-of key p ixb) key n (get_or act j 0 * d + d) ba' → Live key n d na jp ixb bits act carry out0 j' true p hl' ba' ba ia ib out
+live-records key n d na jp ixb bits act carry out0 j j' packed psh p hl hl' ba bb ba' ia ib out s next more low fits whole table (at, to, order, long, holds) =
+    record {
+      table = table;
+      long = s.long;
+      words = λ two. (long, (s.words two).0);
+      single = λ lt _. (s.words (omega (lt, next))).0;
+      pairs = s.pairs;
+      kept = s.kept;
+      state = passed-records key n d na jp ixb bits act carry j j' p ba' ia out next more low fits whole (at, to, order, long, holds);
+    }
+
+pub live-paired : (key : ℕ → ℕ) (n d na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (out0 : List ℤ) (j j' : ℕ) (packed : Bool) (psh hl hl' : ℕ)
+    (ba bb ba' ia ib ia' : List ℕ) (out : List ℤ) → Live key n d na jp ixb bits act carry out0 j packed psh hl ba bb ia ib out → j' ≡ suc j → suc j < na
+    → carry ≡ false → packed ≡ false → j ≢ jp → hl' ≡ 2 ^ d → Paired key n (get_or act j 0 * d + d) ba' ia'
+    → Live key n d na jp ixb bits act carry out0 j' packed psh hl' ba' ba ia' ia out
+live-paired key n d na jp ixb bits act carry out0 j j' packed psh hl hl' ba bb ba' ia ib ia' out s next more no' flat apart table (at, to, order, wl, il, ws, is) =
+    record {
+      table = table;
+      long = s.long;
+      words = λ two. (wl, (s.words two).0);
+      single = λ _ yes'. absurd (false≢true (sym no' ∙ yes'));
+      pairs = λ some two. (il, (s.pairs some two).0);
+      kept = s.kept;
+      state = subst (λ f. Passing key n d na jp ixb bits act carry f j' psh ba' ia' out) (sym flat)
+        (passed-paired key n d na jp ixb bits act carry j j' psh ba' ia' out next (λ e. absurd (omega (e, more))) no' (s.state.whole (inl flat))
+          (omega (s.state.early flat, apart)) (at, to, order, wl, il, ws, is));
+    }
+
+pub live-start : (key : ℕ → ℕ) (n d na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (hl : ℕ) (ba bb ia ib : List ℕ) (out : List ℤ) → 0 < na → hl ≡ 2 ^ d
+    → length out ≡ n → (2 ≤ na → (length ba ≡ n) × (length bb ≡ n)) → (carry ≡ true → length bb ≡ n)
+    → (0 < jp → 2 ≤ na → (length ia ≡ n) × (length ib ≡ n)) → Live key n d na jp ixb bits act carry out 0 false 0 hl ba bb ia ib out
+live-start key n d na jp ixb bits act carry hl ba bb ia ib out some table long words single pairs = record {
+      table = table;
+      long = long;
+      words = words;
+      single = λ _. single;
+      pairs = pairs;
+      kept = λ _. refl;
+      state = record {
+        done = 0;
+        at = λ p. p;
+        to = λ r. r;
+        order = subst (λ s. Order key n s (λ p. p) (λ r. r)) {x = 0} {y = 0 * d} omega (order-none key n);
+        none = λ _. (refl, refl, λ p. refl);
+        some = λ i e. absurd (omega e);
+        low = λ _. omega;
+        fits = λ yes'. absurd (false≢true yes');
+        whole = λ _. refl;
+        first = λ _ lt. absurd (omega lt);
+        early = λ _. omega;
+        buffer = λ lt. absurd (omega lt);
+        pair = λ lt. absurd (omega lt);
+        answer = λ _ e. absurd (omega (e, some));
+      };
+    }
+
+-- A key past its `p` low bits leaves room for a row.
+pub packed-small : (x bits ixb p : ℕ) → x < 2 ^ bits → bits + ixb ≤ 64 + p → ixb ≤ 64 → x / 2 ^ p * 2 ^ ixb < 2 ^ 64
+packed-small x bits ixb p low fits small =
+    let top : 2 ^ (64 - ixb) * 2 ^ p ≡ 2 ^ (64 - ixb + p) = sym (pow-add 2 (64 - ixb) p) in
+    let all : 2 ^ (64 - ixb) * 2 ^ ixb ≡ 2 ^ 64 = sym (pow-add 2 (64 - ixb) ixb) ∙ ap (λ e. 2 ^ e) {x = 64 - ixb + ixb} {y = 64} (omega small) in
+    let rest : x / 2 ^ p < 2 ^ (64 - ixb) =
+      (div-lt_iff_lt-mul (two-pow-pos p)).1 (omega (low, top, two-pow-le-two-pow bits (64 - ixb + p) (omega (fits, small)))) in
+    omega (mul-le-mul_right {m = suc (x / 2 ^ p)} (2 ^ ixb) rest, suc-mul (x / 2 ^ p) (2 ^ ixb), two-pow-pos ixb, all)
+
+-- The low bits `p` that a record drops from its key: none where the records are the answer, else the ones below the next pass.
+pub dropped-bits : (key : ℕ → ℕ) (n d np na jp ixb bits : ℕ) (act : List ℕ) (carry : Bool) (c : List ℕ) (plan : Plan key n d np na jp ixb bits act carry c)
+    (j p : ℕ) → j < na → ((carry ≡ true) × (p ≡ 0)) ⊎ ((carry ≡ false) × (j ≡ jp) × (p ≡ get_or act (suc j) 0 * d))
+    → (p < 64) × (bits + ixb ≤ 64 + p) × (suc j < na → p ≤ get_or act (suc j) 0 * d) × (carry ≡ true → p ≡ 0)
+dropped-bits key n d np na jp ixb bits act carry c plan j p lt why = elim why [
+      | inl (yes', none) ↦ (omega none, omega (none, plan.records yes'), λ _. omega none, λ _. none)
+      | inr (no', at, is) ↦
+          (let (more, fits) = plan.room.1 (omega (at, lt)) in
+          let next : get_or act (suc jp) 0 ≡ get_or act (suc j) 0 = ap (λ i. get_or act (suc i) 0) (sym at) in
+          (omega (is, next, plan.below _ (plan.active.1 (suc j) (omega (more, at))), plan.word),
+            omega (fits, is, ap (λ x. x * d) next), λ _. omega is, λ yes'. absurd (false≢true (sym no' ∙ yes'))))
+    ]
+
+-- The ceiling of `bits / d` digits cover the key, each of them starts inside it, and there are at most 8.
+pub digits-of : (bits d np : ℕ) → np ≡ div_ceil bits d → 8 ≤ d → bits ≤ 64 → (np ≤ 8) × (bits ≤ np * d) × ((p : ℕ) → p < np → p * d < bits)
+digits-of bits d np is wide small = (few, omega (ceil-covers bits d (omega wide), ap (λ m. m * d) is), below)
+  where
+    few : np ≤ 8
+    few = omega (is, ceil-least bits d 8 (omega (wide, small)))
+    below : (p : ℕ) → p < np → p * d < bits
+    below p lt =
+        let cases : (p * d < bits) ⊎ (bits ≤ p * d) = omega in
+        elim cases [ inl l ↦ l | inr h ↦ absurd (omega (ceil-least bits d p h, is, lt)) ]
+
+pub index-small : (n x : ℕ) → n < 2 ^ 63 → 2 ^ (x - 1) < n → x < 64
+index-small n x small least =
+    let cases : (x < 64) ⊎ (63 ≤ x - 1) = omega in
+    elim cases [ inl l ↦ l | inr h ↦ absurd (omega (two-pow-le-two-pow 63 (x - 1) h, small, least)) ]
+
+-- A digit counted `n` times at the first row's value is every row's.
+pub active-shared : (key : ℕ → ℕ) (n d np v0 : ℕ) (c act : List ℕ) (na : ℕ) → 0 < n → v0 ≡ key 0
+    → ((p v : ℕ) → p < np → v < 2 ^ d → tally-at c (2 ^ d) p v ≡ cnt (dig-at key (p * d) d) v n)
+    → Active (λ p. tally-at c (2 ^ d) p (v0 / 2 ^ (p * d) % 2 ^ d) ≡ n) act na np → Active (Shared key n d) act na np
+active-shared key n d np v0 c act na some first counts =
+    active-map (λ p. tally-at c (2 ^ d) p (v0 / 2 ^ (p * d) % 2 ^ d) ≡ n) (Shared key n d) act na np (λ p lt full r less.
+      let v = v0 / 2 ^ (p * d) % 2 ^ d in
+      let all = cnt-full (dig-at key (p * d) d) v n (sym (counts p v lt (mod-lt (v0 / 2 ^ (p * d)) (two-pow-pos d))) ∙ full) in
+      all r less ∙ sym (all 0 some))
+
+-- With every digit shared, every key is the first one.
+pub all-same : (key : ℕ → ℕ) (n d np bits : ℕ) (act : List ℕ) (na : ℕ) → Active (Shared key n d) act na np → na ≡ 0 → 0 < n → bits ≤ np * d
+    → ((r : ℕ) → r < n → key r < 2 ^ bits) → (r : ℕ) → r < n → key r ≡ key 0
+all-same key n d np bits act na (few, inside, up, all) none some wide low r lt = sym (whole r lt) ∙ below np omega ∙ whole 0 some
+  where
+    held : (p : ℕ) → p < np → Shared key n d p
+    held p less = elim (all p less) [ inl h ↦ h | inr (i, under, at) ↦ absurd (omega (under, none)) ]
+    below : (k : ℕ) → k ≤ np → key r % 2 ^ (k * d) ≡ key 0 % 2 ^ (k * d)
+    below zero le =
+        let none : 0 * d ≡ 0 = omega in
+        ap (λ e. key r % 2 ^ e) none ∙ mod-one (key r) ∙ sym (ap (λ e. key 0 % 2 ^ e) none ∙ mod-one (key 0))
+    below (suc k) le =
+        let a = 2 ^ (k * d) in
+        let pow : 2 ^ (suc k * d) ≡ a * 2 ^ d = ap (λ e. 2 ^ e) (suc-mul k d) ∙ pow-add 2 (k * d) d in
+        ap (λ m. key r % m) pow ∙ mod-split (key r) a (2 ^ d)
+        ∙ ap₂ (λ x y. x + a * y) (below k (omega le)) (held k (omega le) r lt)
+        ∙ sym (mod-split (key 0) a (2 ^ d)) ∙ sym (ap (λ m. key 0 % m) pow)
+    whole : (r : ℕ) → r < n → key r % 2 ^ (np * d) ≡ key r
+    whole r less = mod-eq_of_lt (omega (low r less, two-pow-le-two-pow bits (np * d) wide))
+
+pub same-stable : (key : ℕ → ℕ) (n : ℕ) → ((r : ℕ) → r < n → key r ≡ key 0) → Stable key n (λ p. p)
+same-stable key n same = (λ p lt. lt, λ p q up lt. inr (same p (omega (up, lt)) ∙ sym (same q lt), up))
