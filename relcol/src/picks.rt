@@ -1,6 +1,7 @@
 //! Some of the rows of a column, a bit for each, and the comparisons that choose them.
 use crate::calc::repeated;
 use crate::nums::{Nums, Stored};
+use crate::turned::Turned;
 use relk::bitblk::live;
 use relk::enc::Producer;
 use relk::codec::{blk_cmp, mask_blk, mask_fill};
@@ -8,7 +9,7 @@ use relk::cocops::{GE, LT};
 use relk::pod::Elt;
 use relk::BLK;
 use std::sync::Arc;
-ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.relk.specs use Masked, ceil };
 ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
 ghost { from native.Bits use test_bit };
@@ -102,7 +103,7 @@ impl Picks {
 
     /// Word `j`, which exists where a row does.
     #[inline(always)]
-    fn word(&self, j: usize) -> u64
+    pub fn word(&self, j: usize) -> u64
         requires { 64 * j < self.now.n }
         ensures { (i : ℕ) → i < 64 → test_bit result i ≡ specs.live self.now (64 * j + i) }
     {
@@ -141,7 +142,38 @@ pub fn places_of(p: &Picks) -> Vec<usize>
     out
 }
 
-/// Block `b` of the rows of `xs` that are picked. A block of `xs` with few of them is not decoded.
+/// The bits of `w` from bit `k` on.
+#[inline(always)]
+fn above(w: u64, k: usize) -> u64
+    ensures { (i : ℕ) → i < 64 → test_bit result i ≡ (test_bit w i && not (ltb i k)) }
+{
+    if k < 64 { w >> k << k } else { 0 }
+}
+
+/// `out.len()` rows of `xs` from row `i` on: from `x`, the rows from `from` on, or each alone where `x` is empty.
+#[inline(always)]
+fn stretch(xs: &Stored, x: &[i64], from: usize, i: usize, out: &mut [i64])
+    requires inside { (i + length out.old ≤ length xs.now) × (i + length out.old < 2 ^ 64) }
+    requires held {
+        (length x.now ≡ 0)
+          ⊎ ((from ≤ i) × (i + length out.old ≤ from + length x.now) × ((r : ℕ) → r < length x.now → specs.num x.now r ≡ specs.num xs.now (from + r)))
+    }
+    ensures { (r : ℕ) → r < length out.old → specs.num out.new r ≡ specs.num xs.now (i + r) }
+{
+    if x.len() == 0 {
+        let mut q = 0;
+        while q < out.len() {
+            out[q] = xs.get(i + q);
+            q += 1;
+        }
+    } else {
+        let m = out.len();
+        out.copy_from_slice(&x[i - from..i - from + m]);
+    }
+}
+
+/// Block `b` of the rows of `xs` that are picked. A block of `xs` with few of them is not decoded. Rows that follow each other are
+/// copied together: a table in the order of its time keeps long runs.
 pub fn kept(xs: &Stored, p: &Picks, b: usize, nb: usize, out: &mut [i64])
     requires { (p.now.n ≡ length xs.now) × (b * 1024 + nb ≤ p.now.count) × (0 < nb) × (nb ≤ length out.old) }
     ensures { (i : ℕ) → i < nb → specs.num out.new i ≡ specs.num xs.now (get_or (specs.places p.now) (b * 1024 + i) 0) }
@@ -153,18 +185,18 @@ pub fn kept(xs: &Stored, p: &Picks, b: usize, nb: usize, out: &mut [i64])
     while at < lo + nb {
         let k = j / 16;
         let from = k * BLK;
-        let few = p.few(k);
-        let x: &[i64] = if few { &[] } else { c.range(from, (p.n - from).min(BLK), tile.as_mut_slice()) };
+        let x: &[i64] = if p.few(k) { &[] } else { c.range(from, (p.n - from).min(BLK), tile.as_mut_slice()) };
         while j / 16 == k && at < lo + nb {
             let mut w = p.word(j);
             while w != 0 && at < lo + nb {
                 let t = w.trailing_zeros();
-                if at >= lo {
-                    let i = j * 64 + t as usize;
-                    out[at - lo] = if few { xs.get(i) } else { x[i - from] };
+                let m = (w >> t).trailing_ones() as usize;
+                let (s, e) = (lo.saturating_sub(at), m.min(lo + nb - at));
+                if s < e {
+                    stretch(xs, x, from, j * 64 + t as usize + s, &mut out[at + s - lo..at + e - lo]);
                 }
-                at += 1;
-                w ^= 1 << t;
+                at += m;
+                w = above(w, t as usize + m);
             }
             j += 1;
         }
@@ -206,6 +238,20 @@ pub fn marked(mask: &[bool]) -> Picks
         i += 1;
     }
     Picks::of(mask.len(), words)
+}
+
+/// Sets the bits of the rows from `lo` to `hi`, a word at a time.
+pub fn lit(words: &mut [u64], lo: usize, hi: usize)
+    requires { (lo ≤ hi) × (hi ≤ 64 * length words.old) }
+    ensures { (length words.new ≡ length words.old) × ((q : ℕ) → specs.bit words.new q ≡ (specs.bit words.old q || specs.among lo hi q)) }
+{
+    let mut j = lo;
+    while j < hi {
+        let b = j % 64;
+        let m = (64 - b).min(hi - j);
+        words[j / 64] |= (!0u64 >> (64 - m)) << b;
+        j += m;
+    }
 }
 
 /// The rows of `r`, which are some of `p`'s, numbered as `p` picks them.
@@ -262,7 +308,7 @@ pub fn widened(p: &Arc<Picks>, r: &Arc<Picks>) -> Arc<Picks>
 }
 
 /// Two numbers that block `b`'s rows lie between, where the metadata says so.
-fn ends(xs: &Stored, b: usize, nb: usize) -> Option<(i64, i64)>
+pub fn ends(xs: &Stored, b: usize, nb: usize) -> Option<(i64, i64)>
     requires { (0 < nb) × (nb ≤ 1024) × (1024 * b + nb ≤ length xs.now) }
     ensures {
         (lo hi : ℤ) → result ≡ Some (lo, hi) → (j : ℕ) → j < nb
@@ -494,6 +540,10 @@ pub fn taken(xs: &Nums, p: &Picks, r: &Arc<Picks>, threads: u32) -> Nums
             let r = if q.same(p) { r.clone() } else { widened(q, &narrowed(p, r)) };
             placed(c, r)
         }
+        Nums::Turned(t) => {
+            let t: &Turned = t;
+            t.taken(p, r)
+        }
         _ => thinned(&xs.stored(threads), p, r, threads),
     }
 }
@@ -513,7 +563,7 @@ fn thinned(xs: &Stored, p: &Picks, r: &Arc<Picks>, threads: u32) -> Nums
 }
 
 /// The rows of a column that `p` picks. A column with every row picked is the column, which keeps its blocks.
-fn placed(xs: &Stored, p: Arc<Picks>) -> Nums
+pub fn placed(xs: &Stored, p: Arc<Picks>) -> Nums
     requires { p.n ≡ length xs.now }
     ensures { result ≡ map (specs.num xs.now) (specs.places p) }
 {
