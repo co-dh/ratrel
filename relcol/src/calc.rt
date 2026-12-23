@@ -1,10 +1,11 @@
 //! A function of one or two columns of numbers, made a block at a time, and the two ways to keep the rows of a `Producer`.
+use crate::failed::Failed;
 use crate::nums::{Due, Nums, Stored};
 use crate::reals::{by_rows, real_block, unary_block, Casting, Mixing, Powers, Widening};
 use relk::blocks::Blocks;
 use relk::enc::Producer;
 use relk::pool::{cut, worth, COST_ARITH};
-use relk::sink::Sink;
+use relk::sink::{Sink, SinkErr};
 use relk::BLK;
 use rel::{said, Op, QAtomicType, Verb};
 use std::sync::Arc;
@@ -265,27 +266,51 @@ pub fn rows<P: Producer<i64>>(p: &P, n: usize, threads: u32) -> Option<Vec<i64>>
     if ok { Some(out) } else { None }
 }
 
-/// The rows of `p` as a column, encoded or not. None where it refuses a block, or there is no room.
-pub fn made<P: Producer<i64>>(p: &P, n: usize, coc: bool, threads: u32) -> Option<Stored>
+/// The rows of `p` as a column, encoded or not. A refused block is an overflow: that is what a producer refuses.
+pub fn made<P: Producer<i64>>(p: &P, n: usize, coc: bool, threads: u32) -> Result<Stored, Failed>
     requires rows { length (P-Producer.rows p.now) ≡ n }
     requires fits {
         ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) → (i : ℕ) → i < n → fits (specs.num (P-Producer.rows p.now) i) ≡ true
     }
-    ensures { (c : List ℤ) → result ≡ Some c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
+    ensures refused { result ≡ Err types.Overflow → P-Producer.refused p.now }
+    ensures made { (c : List ℤ) → result ≡ Ok c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
     spec {
         λ run. total_if (λ call _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
             (λ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
     }
 {
     if !coc {
-        return Some(Stored::Dense(Arc::new(rows(p, n, threads)?)));
+        return match rows(p, n, threads) {
+            Some(xs) => Ok(Stored::Dense(Arc::new(xs))),
+            None => Err(Failed::Overflow),
+        };
     }
     match Sink::new(n) {
         Ok(s) => match s.on(threads).answer::<i64, P>(p) {
-            Ok(c) => Some(Stored::For(Arc::new(c))),
-            Err(_) => None,
+            Ok(c) => Ok(Stored::For(Arc::new(c))),
+            Err(SinkErr::Producer) => Err(Failed::Overflow),
+            Err(_) => Err(Failed::Memory),
         },
-        Err(_) => None,
+        Err(_) => Err(Failed::Memory),
+    }
+}
+
+/// `made` where a refused block says only that a shortcut has no answer. None where one is refused.
+pub fn offered<P: Producer<i64>>(p: &P, n: usize, coc: bool, threads: u32) -> Result<Option<Stored>, Failed>
+    requires rows { length (P-Producer.rows p.now) ≡ n }
+    requires fits {
+        ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) → (i : ℕ) → i < n → fits (specs.num (P-Producer.rows p.now) i) ≡ true
+    }
+    ensures { (c : List ℤ) → result ≡ Ok (Some c) → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
+    spec {
+        λ run. total_if (λ call _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
+            (λ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+    }
+{
+    match made(p, n, coc, threads) {
+        Ok(c) => Ok(Some(c)),
+        Err(Failed::Overflow) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -321,10 +346,11 @@ fn sure(k: Verb, x: (i128, i128), y: (i128, i128)) -> bool
 }
 
 /// The function on each row. Where the blocks' numbers show that every row has an answer, the answers are made when they are read.
-/// None where a row has no answer that an `i64` holds.
-pub fn calc(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Option<Nums>
+/// An overflow says that a row has no answer that an `i64` holds.
+pub fn calc(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Result<Nums, Failed>
     requires { length b.now ≡ length a.now }
-    ensures { (c : List ℤ) → result ≡ Some c → specs.Worked k.now a.now b.now c }
+    ensures overflow { result ≡ Err types.Overflow → ((i : ℕ) → i < length a.now → specs.Works k.now a.now b.now i) → ⊥ }
+    ensures made { (c : List ℤ) → result ≡ Ok c → specs.Worked k.now a.now b.now c }
     total_if { 2 < this-call.lock_limit }
 {
     let (a, b) = (a.stored(threads), b.stored(threads));
@@ -332,19 +358,19 @@ pub fn calc(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Option<Nums>
     if let Op::Verb(v) = k {
         if let (Some(x), Some(y)) = (reach(&s.a), reach(&s.b)) {
             if sure(*v, x, y) {
-                return Some(Nums::Due(Arc::new(Due { k: Op::Verb(*v), a: a.share(), b: b.share() })));
+                return Ok(Nums::Due(Arc::new(Due { k: Op::Verb(*v), a: a.share(), b: b.share() })));
             }
         }
     }
-    Some(Nums::Stored(made(&s, a.len(), !a.is_dense() && !b.is_dense(), threads)?))
+    Ok(Nums::Stored(made(&s, a.len(), !a.is_dense() && !b.is_dense(), threads)?))
 }
 
 /// `n` rows of one number.
-pub fn repeated(v: i64, n: usize, threads: u32) -> Option<Nums>
-    ensures { (c : List ℤ) → result ≡ Some c → c ≡ replicate n v }
+pub fn repeated(v: i64, n: usize, threads: u32) -> Result<Nums, Failed>
+    ensures { (c : List ℤ) → result ≡ Ok c → c ≡ replicate n v }
     total_if { 2 < this-call.lock_limit }
 {
-    Some(Nums::Stored(made(&Repeat { v, n }, n, true, threads)?))
+    Ok(Nums::Stored(made(&Repeat { v, n }, n, true, threads)?))
 }
 
 /// The rows of `xs`, then those of `ys`.
@@ -359,8 +385,8 @@ pub fn joined(xs: &Nums, ys: &Nums, threads: u32) -> Nums
     let by = Joined { x: xs.blocks(), y: ys.blocks() };
     let n = xs.len() + ys.len();
     Nums::Stored(match made(&by, n, !xs.is_dense() || !ys.is_dense(), threads) {
-        Some(zs) => zs,
+        Ok(zs) => zs,
         // No block is refused, so only the room for the encoded column was missing.
-        None => Stored::Dense(Arc::new(rows(&by, n, threads).unwrap())),
+        Err(_) => Stored::Dense(Arc::new(rows(&by, n, threads).unwrap())),
     })
 }

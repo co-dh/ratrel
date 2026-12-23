@@ -1,6 +1,7 @@
-//! The evaluator: the runs of a program for a column of sources, and the table of a relation. None claims nothing, and the
-//! caller then has rel's evaluator on lists. `known` has the tables that are made already (`leaves`). An answer is safe to read
+//! The evaluator: the runs of a program for a column of sources, and the table of a relation. A failure names
+//! its reason (`failed`). `known` has the tables that are made already (`leaves`). An answer is safe to read
 //! whatever they hold, and is the relation's if each is its own relation's table: a caller may put other rows in a table's place.
+use crate::failed::{missing, spare, Failed};
 use crate::app::app;
 use crate::both;
 use crate::both::met;
@@ -40,18 +41,18 @@ ghost { from std.Option use Option };
 
 /// The images of every row under the program. A row that all the others repeat is run once: without this, a count over the
 /// whole table is made anew for each row, which is quadratic.
-pub fn batch(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+pub fn batch(t: &Tm, xs: &Col, known: &Known) -> Result<(Runs, Col), Failed>
     requires fine { specs.Fine xs.now }
     requires tables { specs.AllFine known.now.made }
-    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
     ensures value {
-        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+        (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Converted known.now.made
           → specs.Answers (raw.run t.now) xs.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
 {
     if let Some(at) = shared(t, xs, known) {
-        return Some(at);
+        return Ok(at);
     }
     let n = size(xs);
     if n > 1 && same(xs, known.threads) {
@@ -93,7 +94,7 @@ fn shared(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
     if !matches!(t, Tm::Comp(_, _) | Tm::Pair(_, _)) || !tabled(t) || size(xs) >= 4611686018427387904 {
         return None;
     }
-    let (ends, ys) = nodes::look(find(known, t)?, xs, known.threads)?;
+    let (ends, ys) = spare(nodes::look(find(known, t)?, xs, known.threads))?;
     if is_steps(&ends) || each(&ends.whole()) {
         return Some((ends, ys));
     }
@@ -114,26 +115,26 @@ fn each(ends: &[usize]) -> bool
     true
 }
 
-fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+fn node(t: &Tm, xs: &Col, known: &Known) -> Result<(Runs, Col), Failed>
     requires fine { specs.Fine xs.now }
     requires tables { specs.AllFine known.now.made }
-    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
     ensures value {
-        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+        (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Converted known.now.made
           → specs.Answers (raw.run t.now) xs.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
 {
     let n = size(xs);
     if n >= 4611686018427387904 {
-        return None;
+        return Err(Failed::Memory);
     }
     match t {
         Tm::Lit(v) => {
             let c = nodes::constant(v, n, known.threads)?;
-            return Some((steps(n), c));
+            return Ok((steps(n), c));
         }
-        Tm::Id => return Some((steps(n), copy(xs))),
+        Tm::Id => return Ok((steps(n), copy(xs))),
         Tm::Outl => return nodes::outl(xs),
         Tm::Outr => return nodes::outr(xs),
         Tm::Plus => return nodes::plus(xs, known.threads),
@@ -151,8 +152,8 @@ fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
         Tm::SplitAt => return nodes::split(xs, known.threads),
         Tm::Comp(r, s) => {
             if let Some((c, a, back, d)) = prefix::parts(r, s) {
-                if let Some(at) = sums(c, a, back, d, xs, known) {
-                    return Some(at);
+                if let Some(at) = sums(c, a, back, d, xs, known)? {
+                    return Ok(at);
                 }
             }
             if let Some(a) = prefix::grouping(r, s) {
@@ -160,21 +161,21 @@ fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
                 return nodes::grouped(&rows, &images, known.threads);
             }
             if let Some(g) = prefix::gathering(r) {
-                if let Some(at) = totals(g, s, xs, known) {
-                    return Some(at);
+                if let Some(at) = totals(g, s, xs, known)? {
+                    return Ok(at);
                 }
             }
             let (outer, ys) = batch(r, xs, known)?;
             let (inner, zs) = batch(s, &ys, known)?;
-            return Some((nested(&outer, &inner), zs));
+            return Ok((nested(&outer, &inner), zs));
         }
         Tm::Pair(r, s) => {
             let (left, ys) = batch(r, xs, known)?;
             let (right, zs) = batch(s, xs, known)?;
             if !nodes::fits(&left, &ys, &right, &zs) {
-                return None;
+                return Err(Failed::Memory);
             }
-            return Some(nodes::pair(left, ys, right, zs, known.threads));
+            return Ok(nodes::pair(left, ys, right, zs, known.threads));
         }
         Tm::Join(r, s) => {
             let (left, ys) = batch(r, xs, known)?;
@@ -201,11 +202,11 @@ fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
             // Every row stays where each is known to have an image.
             if let Some(h) = of(xs) {
                 if images(r, Told::In(h), known).is_some() {
-                    return Some((steps(n), copy(xs)));
+                    return Ok((steps(n), copy(xs)));
                 }
             }
             let (ends, _ys) = batch(r, xs, known)?;
-            return Some(nodes::dom(&ends, xs, known.threads));
+            return Ok(nodes::dom(&ends, xs, known.threads));
         }
         Tm::Tab(_) | Tm::Conv(_, _) | Tm::Asc(_, _) => {
             if let Some(o) = noted(known, t) {
@@ -217,19 +218,23 @@ fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
         Tm::Foldl(start, step) => return foldl(start, step, xs, known.threads),
         Tm::Foldr(start, step) => {
             if !is_nil(start) {
-                return None;
+                return Err(Failed::Missing { operator: "foldr", case: "a start other than nil" });
             }
-            let r = mapped(step)?;
+            let Some(r) = mapped(step) else {
+                return Err(Failed::Missing { operator: "foldr", case: "a step other than cons of an image" });
+            };
             if let Col::List(ends, c) = xs {
                 let (inner, g) = batch(r, c, known)?;
                 if is_steps(&inner) {
-                    return Some((steps(n), Col::List(ends.share(), Box::new(g))));
+                    return Ok((steps(n), Col::List(ends.share(), Box::new(g))));
                 }
+                return Err(Failed::Missing { operator: "foldr", case: "a member without just one image" });
             }
+            return Err(missing("foldr", xs));
         }
-        _ => {}
+        Tm::Loop(_) => return Err(missing("loop", xs)),
+        Tm::Loopr(_) => return Err(missing("loopr", xs)),
     }
-    None
 }
 
 /// The best members of each list by the greatest or the least key, where `q` compares the same key of both sides.
@@ -246,7 +251,7 @@ fn keyed(q: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
         if let Tm::Comp(sides, test) = &**r {
             if let (Tm::Pair(a, b), Tm::Geq) = (&**sides, &**test) {
                 let up = mirror(a, b)?;
-                let (one, key) = batch(a, &Col::Pair(Box::new(copy(c)), Box::new(copy(c))), known)?;
+                let (one, key) = spare(batch(a, &Col::Pair(Box::new(copy(c)), Box::new(copy(c))), known))?;
                 if let Col::Long(ks) = &key {
                     if is_steps(&one) {
                         return Some(leaders(up, ends, c, ks, known.threads));
@@ -259,20 +264,20 @@ fn keyed(q: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
 }
 
 /// The best members of each list: at once for the orders of numbers, else by `q`'s images of all the pairs of a list's members.
-fn best(q: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+fn best(q: &Tm, xs: &Col, known: &Known) -> Result<(Runs, Col), Failed>
     requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) × specs.AllFine known.now.made }
-    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
     ensures value {
-        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+        (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Converted known.now.made
           → specs.Answers (raw.run (raw.est q.now)) xs.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
 {
     if let Some(at) = est(q, xs, known.threads) {
-        return Some(at);
+        return Ok(at);
     }
     if let Some(at) = keyed(q, xs, known) {
-        return Some(at);
+        return Ok(at);
     }
     if let Col::List(ends, c) = xs {
         // Each round faces those still unbeaten with as many more members as they have met: few are left when the rounds are wide.
@@ -289,38 +294,47 @@ fn best(q: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
             bs = left;
             n += w;
         }
-        return Some((be, bs));
+        return Ok((be, bs));
     }
-    None
+    Err(missing("est", xs))
 }
 
 /// The prelude's `sums`, whose parts these are, in one pass over the keys. None where it can't: then the general way has the answer.
-fn sums(c: &Tm, a: &Obj, back: &Tm, d: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+fn sums(c: &Tm, a: &Obj, back: &Tm, d: &Tm, xs: &Col, known: &Known) -> Result<Option<(Runs, Col)>, Failed>
     requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) × specs.AllFine known.now.made }
-    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok (Some at) → specs.Shaped (specs.size xs.now) at.0 at.1 }
     ensures value {
-        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+        (at : List ℕ × specs.Col) → result ≡ Ok (Some at) → specs.Converted known.now.made
           → specs.Answers (raw.run (specs.summing c.now a.now back.now d.now)) xs.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let (inner, _ys) = batch(c, xs, known)?;
-    let table = swapped(a, table(back, known)?, known.threads)?;
+    let Some((inner, _ys)) = spare(batch(c, xs, known)) else {
+        return Ok(None);
+    };
+    let Some(whole) = spare(table(back, known)) else {
+        return Ok(None);
+    };
+    let Some(table) = spare(swapped(a, whole, known.threads)) else {
+        return Ok(None);
+    };
     if let Col::Pair(k, g) = &table {
         if size(k) < 4611686018427387904 {
-            let (one, v) = batch(d, g, known)?;
+            let Some((one, v)) = spare(batch(d, g, known)) else {
+                return Ok(None);
+            };
             return prefix::sums(&inner, xs, k, g, &one, &v, known.threads);
         }
     }
-    None
+    Ok(None)
 }
 
 /// The images under `v` that `s` gives to every image under `r`.
-fn divided(v: &Tm, r: &Tm, s: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+fn divided(v: &Tm, r: &Tm, s: &Tm, xs: &Col, known: &Known) -> Result<(Runs, Col), Failed>
     requires { specs.Fine xs.now × specs.AllFine known.now.made }
-    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
     ensures value {
-        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+        (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Converted known.now.made
           → specs.Answers (raw.shared (raw.run v.now) (raw.run r.now) (raw.run s.now)) xs.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
@@ -333,11 +347,11 @@ fn divided(v: &Tm, r: &Tm, s: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col
 
 /// The greatest fixed point of the program inside every list. A round asks for the images of the lists that lost a member in the
 /// one before, and of no others.
-fn nu(r: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+fn nu(r: &Tm, xs: &Col, known: &Known) -> Result<(Runs, Col), Failed>
     requires { specs.Fine xs.now × specs.AllFine known.now.made }
-    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
     ensures value {
-        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made → specs.Answers (raw.run (raw.nu r.now)) xs.now at.0 at.1
+        (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Converted known.now.made → specs.Answers (raw.run (raw.nu r.now)) xs.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
 {
@@ -354,7 +368,7 @@ fn nu(r: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
         let mut ys = copy(c);
         while live.len() > 0 {
             if live.len() >= 4611686018427387904 {
-                return None;
+                return Err(Failed::Memory);
             }
             let (right, image) = batch(r, &Col::List(ends.share(), Box::new(copy(&ys))), known)?;
             let mask = met(&ends, &ys, &right.whole(), &image, known.threads)?;
@@ -367,7 +381,7 @@ fn nu(r: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
         let lists = Col::List(Runs::of(d), Box::new(gather(c, &done, known.threads)));
         return nodes::mem(&apart(&lists, &rank, known.threads)?);
     }
-    None
+    Err(missing("nu", xs))
 }
 
 /// The numbers of the places `ps` that `f` adds up, where `f` is a sum or a length.
@@ -381,9 +395,9 @@ fn weights(f: &Tm, ps: &Col, known: &Known) -> Option<Nums>
     total_if { 2 < this-call.lock_limit }
 {
     if counts(f) {
-        return repeated(1, size(ps), known.threads);
+        return spare(repeated(1, size(ps), known.threads));
     }
-    let (one, vs) = batch(prefix::added(f)?, ps, known)?;
+    let (one, vs) = spare(batch(prefix::added(f)?, ps, known))?;
     if let Col::Long(vs) = vs {
         if is_steps(&one) {
             return Some(vs);
@@ -393,12 +407,12 @@ fn weights(f: &Tm, ps: &Col, known: &Known) -> Option<Nums>
 }
 
 /// The converse that `g` ends with, and the key that it looks for at each row.
-fn asked<'a>(g: &'a Tm, xs: &Col, known: &Known) -> Option<(&'a Tm, Nums)>
+fn asked<'a>(g: &'a Tm, xs: &Col, known: &Known) -> Result<Option<(&'a Tm, Nums)>, Failed>
     requires { specs.Fine xs.now × specs.AllFine known.now.made }
-    ensures end { (at : _) → result ≡ Some at → specs.Ending g.now at.0.now }
-    ensures long { (at : _) → result ≡ Some at → length at.1 ≡ specs.size xs.now }
+    ensures end { (at : _) → result ≡ Ok (Some at) → specs.Ending g.now at.0.now }
+    ensures long { (at : _) → result ≡ Ok (Some at) → length at.1 ≡ specs.size xs.now }
     ensures value {
-        (at : _) → result ≡ Some at → specs.Converted known.now.made
+        (at : _) → result ≡ Ok (Some at) → specs.Converted known.now.made
           → (i : ℕ) → i < specs.size xs.now → raw.run g.now (specs.at xs.now i) ≡ raw.run at.0.now (int (specs.num at.1 i))
     }
     total_if { 2 < this-call.lock_limit }
@@ -407,70 +421,78 @@ fn asked<'a>(g: &'a Tm, xs: &Col, known: &Known) -> Option<(&'a Tm, Nums)>
         let (one, qs) = batch(r, xs, known)?;
         if let Col::Long(qs) = qs {
             if is_steps(&one) {
-                return Some((back, qs));
+                return Ok(Some((back, qs)));
             }
         }
-        return None;
+        return Ok(None);
     }
     if let Col::Long(qs) = xs {
-        return Some((g, qs.share()));
+        return Ok(Some((g, qs.share())));
     }
-    None
+    Ok(None)
 }
 
 /// What `f` adds up over the images under `g`, by a cell for each key. None where `f` is no sum or length, `g` ends with no converse,
 /// the keys lie too far apart, or a sum may pass an `i64`: the images are then gathered into runs before the sum.
-fn totals(g: &Tm, f: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+fn totals(g: &Tm, f: &Tm, xs: &Col, known: &Known) -> Result<Option<(Runs, Col)>, Failed>
     requires { specs.Fine xs.now × specs.AllFine known.now.made }
-    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok (Some at) → specs.Shaped (specs.size xs.now) at.0 at.1 }
     ensures value {
-        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+        (at : List ℕ × specs.Col) → result ≡ Ok (Some at) → specs.Converted known.now.made
           → specs.Answers (raw.run (specs.gathering g.now f.now)) xs.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let (back, qs) = asked(g, xs, known)?;
+    let Some((back, qs)) = asked(g, xs, known)? else {
+        return Ok(None);
+    };
     if !matches!(back, Tm::Conv(_, _)) {
-        return None;
+        return Ok(None);
     }
-    if let Col::Pair(k, p) = table(back, known)? {
+    if let Some(Col::Pair(k, p)) = spare(table(back, known)) {
         if let (Col::Long(Nums::Stored(ks)), Col::Long(Nums::Stored(ps))) = (&*k, &*p) {
             // The rows of an ascending key lie together already, and the metadata of their blocks answers much of the sum.
             if ks.len() >= 4611686018427387904 || !strict(ps) || groups(ks).is_some() {
-                return None;
+                return Ok(None);
             }
-            let (lo, cells) = tally::span(ks)?;
-            let vs = weights(f, &p, known)?;
-            let zs = tally::tallied(&Nums::Stored(ks.share()), &vs, &qs.stored(known.threads), lo, cells, known.threads)?;
-            return Some((steps(size(xs)), Col::Long(Nums::Stored(zs))));
+            let Some((lo, cells)) = tally::span(ks) else {
+                return Ok(None);
+            };
+            let Some(vs) = weights(f, &p, known) else {
+                return Ok(None);
+            };
+            if let Some(zs) = tally::tallied(&Nums::Stored(ks.share()), &vs, &qs.stored(known.threads), lo, cells, known.threads)? {
+                return Ok(Some((steps(size(xs)), Col::Long(Nums::Stored(zs)))));
+            }
         }
     }
-    None
+    Ok(None)
 }
 
 /// Each pair of `p` and what `f` adds up over the images of its left end under `g`.
-fn forked(p: &Tm, g: &Tm, f: &Tm, known: &Known) -> Option<Col>
+fn forked(p: &Tm, g: &Tm, f: &Tm, known: &Known) -> Result<Option<Col>, Failed>
     requires { specs.AllFine known.now.made }
-    ensures fine { (c : specs.Col) → result ≡ Some c → specs.Fine c }
+    ensures fine { (c : specs.Col) → result ≡ Ok (Some c) → specs.Fine c }
     ensures value {
-        (c : specs.Col) → result ≡ Some c → specs.Converted known.now.made
+        (c : specs.Col) → result ≡ Ok (Some c) → specs.Converted known.now.made
           → specs.Tables (raw.table (raw.pair p.now (specs.gathering g.now f.now))) c
     }
     total_if { 2 < this-call.lock_limit }
 {
     if let Col::Pair(a, b) = table(p, known)? {
-        let (ends, ys) = totals(g, f, &a, known)?;
-        return Some(beside(&a, &b, &ends, ys, known.threads));
+        if let Some((ends, ys)) = totals(g, f, &a, known)? {
+            return Ok(Some(beside(&a, &b, &ends, ys, known.threads)));
+        }
     }
-    None
+    Ok(None)
 }
 
 /// The pairs of the meet, or without `also` of the difference, at the left ends of the first one's table.
-fn reached(also: bool, r: &Tm, s: &Tm, table: Col, known: &Known) -> Option<Col>
+fn reached(also: bool, r: &Tm, s: &Tm, table: Col, known: &Known) -> Result<Col, Failed>
     requires { specs.Fine table × specs.AllFine known.now.made }
-    ensures fine { (c : specs.Col) → result ≡ Some c → specs.Fine c }
+    ensures fine { (c : specs.Col) → result ≡ Ok c → specs.Fine c }
     ensures value {
-        (c : specs.Col) → result ≡ Some c → specs.Converted known.now.made → (o : Option (List Val)) → specs.Tables o table
+        (c : specs.Col) → result ≡ Ok c → specs.Converted known.now.made → (o : Option (List Val)) → specs.Tables o table
           → specs.Tables (follow o (raw.reach (specs.sift also (raw.run r.now) (raw.run s.now)))) c
     }
     total_if { 2 < this-call.lock_limit }
@@ -478,21 +500,21 @@ fn reached(also: bool, r: &Tm, s: &Tm, table: Col, known: &Known) -> Option<Col>
     let c = twins(table, known.threads)?;
     if let Col::Pair(a, b) = c {
         if size(&b) >= 4611686018427387904 {
-            return None;
+            return Err(Failed::Memory);
         }
         let (left, ys) = batch(r, &b, known)?;
         let (right, zs) = batch(s, &b, known)?;
         let (ends, out) = both::sift(also, &left, &ys, &right.whole(), &zs, known.threads)?;
-        return Some(onward(&a, &ends, out, known.threads));
+        return Ok(onward(&a, &ends, out, known.threads));
     }
-    None
+    Err(missing("dom", &c))
 }
 
 /// The rows that `Asc(a, r)` ranks: the left ends of the relation's pairs, repeated as they are.
-pub fn sources(a: &Obj, r: &Tm, known: &Known) -> Option<Col>
+pub fn sources(a: &Obj, r: &Tm, known: &Known) -> Result<Col, Failed>
     requires { specs.AllFine known.now.made }
-    ensures fine { (x : specs.Col) → result ≡ Some x → specs.Fine x }
-    ensures value { (x : specs.Col) → result ≡ Some x → specs.Converted known.now.made → specs.Numbers (raw.table (raw.asc a.now r.now)) x }
+    ensures fine { (x : specs.Col) → result ≡ Ok x → specs.Fine x }
+    ensures value { (x : specs.Col) → result ≡ Ok x → specs.Converted known.now.made → specs.Numbers (raw.table (raw.asc a.now r.now)) x }
     total_if { 2 < this-call.lock_limit }
 {
     if let Tm::Dom(p) = r {
@@ -500,29 +522,30 @@ pub fn sources(a: &Obj, r: &Tm, known: &Known) -> Option<Col>
         if find(known, r).is_none() {
             let (x, _, _, _) = edge(p, known)?;
             if has(a, &x) {
-                return Some(x);
+                return Ok(x);
             }
         }
     }
-    if let Col::Pair(x, y) = table(r, known)? {
+    let c = table(r, known)?;
+    if let Col::Pair(x, y) = c {
         if has(a, &x) {
-            return Some(*x);
+            return Ok(*x);
         }
         let (x, _y) = within(a, x, y, known.threads);
-        return Some(*x);
+        return Ok(*x);
     }
-    None
+    Err(missing("asc", &c))
 }
 
 /// Every pair of the relation, as a column of pairs.
-pub fn table(t: &Tm, known: &Known) -> Option<Col>
+pub fn table(t: &Tm, known: &Known) -> Result<Col, Failed>
     requires { specs.AllFine known.now.made }
-    ensures fine { (c : specs.Col) → result ≡ Some c → specs.Fine c }
-    ensures value { (c : specs.Col) → result ≡ Some c → specs.Converted known.now.made → specs.Tables (raw.table t.now) c }
+    ensures fine { (c : specs.Col) → result ≡ Ok c → specs.Fine c }
+    ensures value { (c : specs.Col) → result ≡ Ok c → specs.Converted known.now.made → specs.Tables (raw.table t.now) c }
     total_if { 2 < this-call.lock_limit }
 {
     if let Some(c) = find(known, t) {
-        return Some(copy(c));
+        return Ok(copy(c));
     }
     if let Some(o) = noted(known, t) {
         return o.table(known.threads);
@@ -539,28 +562,30 @@ pub fn table(t: &Tm, known: &Known) -> Option<Col>
         }
         Tm::Asc(a, r) => {
             let x = sources(a, r, known)?;
-            return counted(Box::new(set(&x, placed(&x, known.threads), known.threads)?));
+            return counted(Box::new(set(&x, placed(&x, known.threads)?, known.threads)?));
         }
         Tm::Comp(r, s) => {
             if let Some((p, q, f)) = prefix::fork(r, s) {
                 if let Some(g) = prefix::gathering(q) {
-                    if let Some(c) = forked(p, g, f, known) {
-                        return Some(c);
+                    if let Some(c) = forked(p, g, f, known)? {
+                        return Ok(c);
                     }
                 }
             }
             let c = table(r, known)?;
             if let Col::Pair(a, b) = c {
                 let (ends, ys) = batch(s, &b, known)?;
-                return Some(onward(&a, &ends, ys, known.threads));
+                return Ok(onward(&a, &ends, ys, known.threads));
             }
+            return Err(missing("composition", &c));
         }
         Tm::Pair(r, s) => {
             let c = table(r, known)?;
             if let Col::Pair(a, b) = c {
                 let (ends, ys) = batch(s, &a, known)?;
-                return Some(beside(&a, &b, &ends, ys, known.threads));
+                return Ok(beside(&a, &b, &ends, ys, known.threads));
             }
+            return Err(missing("pair", &c));
         }
         Tm::Join(r, s) => {
             let c = table(r, known)?;
@@ -579,10 +604,11 @@ pub fn table(t: &Tm, known: &Known) -> Option<Col>
             let c = twins(table(v, known)?, known.threads)?;
             if let Col::Pair(a, b) = c {
                 let (ends, out) = divided(v, r, s, &b, known)?;
-                return Some(onward(&a, &ends, out, known.threads));
+                return Ok(onward(&a, &ends, out, known.threads));
             }
+            return Err(missing("div", &c));
         }
-        _ => {}
+        Tm::Tab(v) => return v.get().column(),
+        _ => return Err(Failed::Infinite),
     }
-    None
 }
