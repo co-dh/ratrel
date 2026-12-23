@@ -1,0 +1,252 @@
+//! What the images of a column's rows lie within, as the numbers of its blocks tell it: no row is read. That each row has an image
+//! is all that the sources of a relation ask, so its right ends need not be made.
+use crate::col::{copy, size, Col};
+use crate::evaluate::{batch, table};
+use crate::leaves::{find, Known};
+use crate::nodes;
+use crate::nums::{Nums, Stored};
+use crate::picks::ends;
+use core::marker::Model;
+use rel::Tm;
+use relk::BLK;
+ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
+ghost { from native.List use length };
+ghost { from std.Bool use Bool, cond };
+ghost { from std.Option use Option, some };
+
+#[derive(Drop)]
+#[total]
+pub enum Hull {
+    One,
+    /// From the first number to the second.
+    Long(i64, i64),
+    Pair(Box<Hull>, Box<Hull>),
+}
+
+impl Model for Hull {
+    ghost Value = { specs.Extent };
+    ghost One = { specs.hull-one };
+    ghost Long = { specs.hull-long };
+    ghost Pair = { specs.hull-pair };
+}
+
+/// What is known of some rows: that all are the one row of a column, or that they lie within a hull.
+#[derive(Drop)]
+#[total]
+pub enum Told {
+    Row(Col),
+    In(Hull),
+}
+
+impl Model for Told {
+    ghost Value = { specs.Told };
+    ghost Row = { specs.told-row };
+    ghost In = { specs.told-in };
+}
+
+/// Two numbers that the rows lie between.
+fn within(xs: &Stored) -> (i64, i64)
+    ensures { (i : ℕ) → i < length xs.now → (result.0 ≤ℤ specs.num xs.now i) × (specs.num xs.now i ≤ℤ result.1) }
+{
+    let n = xs.len();
+    let (mut least, mut most) = (i64::MAX, i64::MIN);
+    let mut b = 0;
+    while b < n.div_ceil(BLK) {
+        let Some((lo, hi)) = ends(xs, b, (n - b * BLK).min(BLK)) else {
+            xs.fits();
+            return (i64::MIN, i64::MAX);
+        };
+        least = least.min(lo);
+        most = most.max(hi);
+        b += 1;
+    }
+    (least, most)
+}
+
+pub fn of(c: &Col) -> Option<Hull>
+    requires { specs.Fine c.now }
+    ensures { (h : specs.Extent) → result ≡ Some h → specs.Held h c.now }
+{
+    match c {
+        Col::One(_) => Some(Hull::One),
+        Col::Long(Nums::Stored(xs)) => {
+            let (lo, hi) = within(xs);
+            Some(Hull::Long(lo, hi))
+        }
+        Col::Long(xs) => {
+            xs.fits();
+            Some(Hull::Long(i64::MIN, i64::MAX))
+        }
+        Col::Pair(a, b) => Some(Hull::Pair(Box::new(of(a)?), Box::new(of(b)?))),
+        _ => None,
+    }
+}
+
+fn same(h: &Hull) -> Hull
+    ensures { result ≡ h.now }
+{
+    match h {
+        Hull::One => Hull::One,
+        Hull::Long(lo, hi) => Hull::Long(*lo, *hi),
+        Hull::Pair(a, b) => Hull::Pair(Box::new(same(a)), Box::new(same(b))),
+    }
+}
+
+fn whole(g: Told) -> Option<Hull>
+    requires { specs.Sound g }
+    ensures { (h : specs.Extent) → result ≡ Some h → (v : Val) → specs.Tells g v → specs.Within h v }
+{
+    match g {
+        Told::Row(c) => of(&c),
+        Told::In(h) => Some(h),
+    }
+}
+
+/// The sum or the difference of two numbers.
+fn summed(plus: bool, h: &Hull) -> Option<Told>
+    ensures sound { (g : specs.Told) → result ≡ Some g → specs.Sound g }
+    ensures value {
+        (g : specs.Told) → result ≡ Some g → specs.Single (raw.run (cond plus raw.plus raw.minus)) (specs.told-in h.now) g
+    }
+{
+    if let Hull::Pair(a, b) = h {
+        if let (Hull::Long(p, q), Hull::Long(r, s)) = (&**a, &**b) {
+            if plus {
+                return Some(Told::In(Hull::Long(p.checked_add(*r)?, q.checked_add(*s)?)));
+            }
+            return Some(Told::In(Hull::Long(p.checked_sub(*s)?, q.checked_sub(*r)?)));
+        }
+    }
+    None
+}
+
+/// Whether `told` has a case for every part of the program, and then whether its images are all one row. That row is computed, so
+/// this is asked first: where a later part has no case the work would be done again. No answer claims anything.
+fn cased(t: &Tm, known: &Known) -> Option<bool>
+    requires { specs.AllFine known.now.made }
+{
+    match t {
+        Tm::Id | Tm::Outl | Tm::Outr | Tm::Plus | Tm::Minus => Some(false),
+        Tm::Lit(_) => Some(true),
+        Tm::Comp(r, s) => if cased(r, known)? { Some(true) } else { cased(s, known) },
+        Tm::Pair(r, s) => {
+            cased(r, known)?;
+            cased(s, known)?;
+            Some(false)
+        }
+        Tm::Dom(r) => {
+            cased(r, known)?;
+            Some(false)
+        }
+        Tm::Tab(_) | Tm::Conv(_, _) | Tm::Asc(_, _) => {
+            find(known, t)?;
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+/// What the images are, where each such value has exactly one.
+pub fn images(t: &Tm, xs: Told, known: &Known) -> Option<Told>
+    requires { specs.Sound xs × specs.AllFine known.now.made }
+    ensures sound { (g : specs.Told) → result ≡ Some g → specs.Sound g }
+    ensures value { (g : specs.Told) → result ≡ Some g → specs.Converted known.now.made → specs.Single (raw.run t.now) xs g }
+    total_if { 2 < this-call.lock_limit }
+{
+    cased(t, known)?;
+    told(t, xs, known)
+}
+
+fn told(t: &Tm, xs: Told, known: &Known) -> Option<Told>
+    requires { specs.Sound xs × specs.AllFine known.now.made }
+    ensures sound { (g : specs.Told) → result ≡ Some g → specs.Sound g }
+    ensures value { (g : specs.Told) → result ≡ Some g → specs.Converted known.now.made → specs.Single (raw.run t.now) xs g }
+    total_if { 2 < this-call.lock_limit }
+{
+    let h = match xs {
+        Told::Row(c) => {
+            let (_ends, ys) = batch(t, &c, known)?;
+            if size(&ys) == 1 {
+                return Some(Told::Row(ys));
+            }
+            return None;
+        }
+        Told::In(h) => h,
+    };
+    match t {
+        Tm::Id => return Some(Told::In(h)),
+        Tm::Lit(v) => return Some(Told::Row(nodes::constant(v, 1, 1)?)),
+        Tm::Outl => {
+            if let Hull::Pair(a, _) = h {
+                return Some(Told::In(*a));
+            }
+        }
+        Tm::Outr => {
+            if let Hull::Pair(_, b) = h {
+                return Some(Told::In(*b));
+            }
+        }
+        Tm::Plus => return summed(true, &h),
+        Tm::Minus => return summed(false, &h),
+        Tm::Comp(r, s) => {
+            let m = told(r, Told::In(h), known)?;
+            return told(s, m, known);
+        }
+        Tm::Pair(r, s) => {
+            let a = told(r, Told::In(same(&h)), known)?;
+            let b = told(s, Told::In(h), known)?;
+            return Some(Told::In(Hull::Pair(Box::new(whole(a)?), Box::new(whole(b)?))));
+        }
+        Tm::Dom(r) => {
+            told(r, Told::In(same(&h)), known)?;
+            return Some(Told::In(h));
+        }
+        Tm::Tab(_) | Tm::Conv(_, _) | Tm::Asc(_, _) => {
+            if let Some(Col::Pair(k, c)) = find(known, t) {
+                if let (Col::Long(Nums::Stored(Stored::Pos(n))), Hull::Long(lo, hi)) = (&**k, &h) {
+                    if *n < 4611686018427387904 && 0 <= *lo && *hi < *n as i64 {
+                        return Some(Told::In(of(c)?));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+/// The left ends of the relation's table, what the right ones lie within, and the right ones where they had to be made.
+pub fn edge(t: &Tm, known: &Known) -> Option<(Col, Option<Told>, Option<Col>)>
+    requires { specs.AllFine known.now.made }
+    ensures fine { (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → specs.Fine e.0 }
+    ensures sound { (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
+    ensures whole { (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → (c : specs.Col) → e.2 ≡ some c → specs.Fine (specs.pair e.0 c) }
+    ensures value {
+        (e : specs.Col × Option specs.Told × Option specs.Col) → result ≡ Some e → specs.Converted known.now.made
+          → specs.Edges (raw.table t.now) e.0 e.1 e.2
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Tm::Comp(r, s) = t {
+        // Right ends that a later part has to read are made at once, not left out and made again.
+        if cased(s, known).is_some() {
+            let (a, h, _) = edge(r, known)?;
+            if let Some(h) = h {
+                if let Some(g) = images(s, h, known) {
+                    return Some((a, Some(g), None));
+                }
+            }
+        }
+    }
+    if let Col::Pair(a, b) = table(t, known)? {
+        let h = match of(&b) {
+            Some(h) => Some(Told::In(h)),
+            None => None,
+        };
+        return Some((*a, h, Some(*b)));
+    }
+    None
+}
