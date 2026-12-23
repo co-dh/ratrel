@@ -636,7 +636,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.alphaNonEmptyEl_onto | Lang.Laws.Prog.alConvAl             | same                                                                               |
 | Rel.Lang.plusF                | -                                   | the polynomial functor and its algebra as codes; summand and comp give the relator |
 | Rel.Lang.plusWf               | -                                   | Lean's well-founded recursion; the recursion here is on the list                   |
-| Rel.Lang.listPlus             | Lang.Laws.Thinning.listPlus         | same                                                                               |
+| Rel.Lang.listPlus             | Lang.Laws.Prog.listPlus             | same                                                                               |
 | Rel.Lang.listPlusCp           | Lang.Laws.FoldUP.listPlusCp         | same                                                                               |
 | Rel.Lang.alphaParam           | Lang.Laws.Thinning.paramEl          | same                                                                               |
 | Rel.Lang.alphaParam_inj       | -                                   | a step to the initiality of listParam, which is given here by its fold             |
