@@ -1,11 +1,14 @@
 //! What the functions on values (`Tm::Op`) do to a whole column. None for one that isn't written for columns.
 use crate::calc::calc;
+use crate::cast::{days, splits, to};
 use crate::col::{copy, size, Col};
 use crate::nodes::keep;
 use crate::nums::{Nums, Reader, Stored};
-use crate::picks::constant;
+use crate::part::parts;
+use crate::picks::{constant, taken, Picks};
 use crate::runs::{steps, Runs};
-use rel::{answer, Op, Verb};
+use rel::Op;
+use std::sync::Arc;
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.rel.specs.Values as values };
@@ -16,42 +19,49 @@ ghost { from std.Bool use false };
 ghost { from std.List use List, [], ◌∷◌ };
 ghost { from std.Option use some };
 
-/// A verb's answers, one run for each row: none where it has no answer. None where an `i64` doesn't hold one.
-fn answers(k: Verb, a: &Stored, b: &Stored) -> Option<(Vec<usize>, Vec<i64>)>
+/// The function on each row of these columns.
+fn worked(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Option<(Runs, Col)>
     requires { length b.now ≡ length a.now }
-    ensures { (at : List ℕ × List ℤ) → result ≡ Some at → specs.Answered k a.now b.now at.0 at.1 (length a.now) }
-{
-    let mut ends = Vec::with_capacity(a.len().saturating_add(1));
-    let mut out = Vec::with_capacity(a.len());
-    ends.push(0);
-    let (mut x, mut y) = (Reader::of(a), Reader::of(b));
-    let mut i = 0;
-    while i < a.len() {
-        if let Some(c) = answer(k, x.at(i), y.at(i)) {
-            if c < i64::MIN as i128 || c > i64::MAX as i128 {
-                return None;
-            }
-            out.push(c as i64);
-        }
-        ends.push(out.len());
-        i += 1;
+    ensures {
+        (xs : specs.Col) (at : List ℕ × specs.Col) → specs.Operands k.now xs a.now b.now → result ≡ Some at
+          → specs.Answers (words.apply k.now) xs at.0 at.1
     }
-    Some((ends, out))
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Some(c) = calc(k, a, b, threads) {
+        return Some((steps(a.len()), Col::Long(c)));
+    }
+    let (r, c) = parts(k, &a.stored(threads), &b.stored(threads), threads)?;
+    let (p, r) = (Arc::new(Picks::all(a.len())), Arc::new(r));
+    let out = taken(&c, &p, &r, threads);
+    Some((Runs::Picked { p, r }, Col::Long(out)))
 }
 
-fn verb(k: Verb, xs: &Col, threads: u32) -> Option<(Runs, Col)>
+fn alone(k: &Op) -> bool
+    ensures { result ≡ words.alone k.now }
+{
+    matches!(k, Op::Mix | Op::Unary(..) | Op::Cast(..))
+}
+
+fn paired(k: &Op) -> bool
+    ensures { result ≡ words.paired k.now }
+{
+    matches!(k, Op::Verb(_) | Op::Real(..) | Op::Power(_))
+}
+
+/// A function from one or two numbers to a number.
+fn numbers(k: &Op, xs: &Col, threads: u32) -> Option<(Runs, Col)>
     requires { specs.Fine xs.now }
-    ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (words.apply (words.Op.verb k)) xs.now at.0 at.1 }
+    ensures { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Answers (words.apply k.now) xs.now at.0 at.1 }
     total_if { 2 < this-call.lock_limit }
 {
     if let Col::Pair(a, b) = xs {
         if let (Col::Long(a), Col::Long(b)) = (&**a, &**b) {
-            if let Some(c) = calc(k, a, b, threads) {
-                return Some((steps(a.len()), Col::Long(c)));
-            }
-            let (ends, out) = answers(k, &a.stored(threads), &b.stored(threads))?;
-            return Some((Runs::of(ends), Col::Long(Nums::of(out))));
+            return if paired(k) { worked(k, a, b, threads) } else { None };
         }
+    }
+    if let Col::Long(a) = xs {
+        return if alone(k) { worked(k, a, a, threads) } else { None };
     }
     None
 }
@@ -105,7 +115,9 @@ pub fn op(o: &Op, xs: &Col, threads: u32) -> Option<(Runs, Col)>
         Op::Inr => Some(tagged(1, xs)),
         Op::Unl => under(0, xs, threads),
         Op::Unr => under(1, xs, threads),
-        Op::Verb(k) => verb(*k, xs, threads),
-        _ => None,
+        Op::To(a) => Some(to(a, xs, threads)),
+        Op::Splits => splits(xs, threads),
+        Op::Ymd => days(xs, threads),
+        _ => numbers(o, xs, threads),
     }
 }

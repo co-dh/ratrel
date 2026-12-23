@@ -1,0 +1,147 @@
+//! Left division on columns, rel's `Run/Div.lean`: the images `c` that stand among the images of every divisor `b`. One word for a
+//! value tells how many of the row's divisors have it, so each number is read once, and nothing is grouped or paired.
+use crate::col::{append, size, Col};
+use crate::grade::bounds;
+use crate::keys::{keys, ranks};
+use crate::nodes::keep;
+use crate::nums::Stored;
+use crate::runs::{nested, Runs};
+use relk::old_enc::less;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.Bool use eqb };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use cond, false, true };
+ghost { from std.List use List };
+ghost { from std.Option use Option };
+
+/// Reads the images `lo .. hi` of divisor `j`: a value whose word is `j` has met the row's divisors before it, and any has that
+/// `first` in its row. The words of earlier rows are no higher than the row's first divisor, so none has to be cleared.
+fn met(need: &mut [usize], ds: &[i64], least: i64, lo: usize, hi: usize, j: usize, first: bool)
+    requires run { (lo ≤ hi) × (hi ≤ length ds.now) }
+    requires small { j < 9223372036854775807 }
+    requires places { specs.Above least (length need.old) ds.now }
+    requires before { (k : ℕ) → k < length need.old → get_or need.old k 0 ≤ j }
+    ensures same { length need.new ≡ length need.old }
+    ensures value {
+        (k : ℕ) → k < length need.old
+          → get_or need.new k 0
+            ≡ specs.counted-on (cond first true (eqb (get_or need.old k 0) j)) (specs.meets least ds.now k lo (hi - lo)) j (get_or need.old k 0)
+    }
+{
+    let mut d = lo;
+    while d < hi {
+        let k = less(ds[d], least) as usize;
+        if first || need[k] == j {
+            need[k] = j + 1;
+        }
+        d += 1;
+    }
+}
+
+/// Reads the images of the divisors `a .. b` of a row: then a value's word is `b` if all of them have it.
+fn covered(need: &mut [usize], inner: &[usize], ds: &[i64], least: i64, a: usize, b: usize)
+    requires inner { specs.Cuts inner.now (length ds.now) }
+    requires run { (a ≤ b) × (b < length inner.now) × (b < 9223372036854775807) }
+    requires places { specs.Above least (length need.old) ds.now }
+    requires before { (k : ℕ) → k < length need.old → get_or need.old k 0 ≤ a }
+    ensures same { length need.new ≡ length need.old }
+    ensures value {
+        (k : ℕ) → k < length need.old
+          → (get_or need.new k 0 ≤ b) × (a < b → eqb (get_or need.new k 0) b ≡ specs.met-all least ds.now inner.now k a (b - a))
+    }
+{
+    let mut j = a;
+    while j < b {
+        met(need, ds, least, inner[j], inner[j + 1], j, j == a);
+        j += 1;
+    }
+}
+
+/// Which of the numbers `cs` stand in every run of their row, each number less than `room` above `least`.
+fn stays(left: &[usize], right: &[usize], inner: &[usize], cs: &[i64], ds: &[i64], least: i64, room: usize) -> Vec<bool>
+    requires left { specs.Cuts left.now (length cs.now) × (length right.now ≡ length left.now) }
+    requires right { specs.Cuts right.now (length inner.now - 1) × (length inner.now ≤ 4611686018427387904) }
+    requires inner { specs.Cuts inner.now (length ds.now) }
+    requires heads { specs.Above least room cs.now }
+    requires tails { specs.Above least room ds.now }
+    ensures same { length result ≡ length cs.now }
+    ensures value { specs.Stays left.now right.now inner.now cs.now ds.now least result (length cs.now) }
+{
+    let mut need = vec![0; room];
+    let mut mask = Vec::with_capacity(cs.len());
+    let mut i = 0;
+    let mut q = 0;
+    while i + 1 < left.len() {
+        let a = right[i];
+        let b = right[i + 1];
+        covered(&mut need, inner, ds, least, a, b);
+        while q < left[i + 1] {
+            let k = less(cs[q], least) as usize;
+            mask.push(a == b || need[k] == b);
+            q += 1;
+        }
+        i += 1;
+    }
+    mask
+}
+
+/// The least number and a room above it that has all, where that isn't much more than there are rows.
+fn close(ks: &Stored) -> Option<(i64, usize)>
+    ensures { (at : ℤ × ℕ) → result ≡ Some at → specs.Above at.0 at.1 ks.now }
+{
+    let (lo, hi) = bounds(ks);
+    let span = hi.abs_diff(lo);
+    // The ends that `bounds` gives for no rows lie the wrong way round.
+    if hi < lo {
+        return Some((0, 0));
+    }
+    // Cheaper than a sort for ranks up to about here: 8 words a row that are touched once.
+    if span / 8 > ks.len() as u64 {
+        return None;
+    }
+    Some((lo, (span as usize).checked_add(1)?))
+}
+
+/// A number for each row, equal for equal rows, close above the least one.
+fn placed(c: &Col, threads: u32) -> Option<(Arc<Vec<i64>>, i64, usize)>
+    requires { specs.Fine c.now }
+    ensures {
+        (at : List ℤ × ℤ × ℕ) → result ≡ Some at
+          → specs.Keyed c.now (specs.size c.now) at.0 × specs.Above at.1 at.2 at.0
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let ks = keys(c, threads)?.stored(threads);
+    if let Some((least, room)) = close(&ks) {
+        return Some((ks.whole(threads), least, room));
+    }
+    let ks = ranks(&ks, threads)?;
+    let (least, room) = close(&ks)?;
+    Some((ks.whole(threads), least, room))
+}
+
+/// The rows of `cs` that stand in every run of `ds` that is a divisor of their row: `right` has the divisors' places in `inner`.
+pub fn division(left: &Runs, cs: &Col, right: &[usize], inner: &[usize], ds: &Col, threads: u32) -> Option<(Runs, Col)>
+    requires {
+        (n k : ℕ) × specs.Shaped n left.now cs.now × specs.Cuts right.now k × (length right.now ≡ suc n) × specs.Shaped k inner.now ds.now
+    }
+    ensures {
+        (at : List ℕ × specs.Col) → result ≡ Some at → (f g h : Val → Option (List Val)) (xs bs : specs.Col)
+          → specs.Answers f xs left.now cs.now → specs.Answers g xs right.now bs → specs.Answers h bs inner.now ds.now
+          → specs.Answers (raw.shared f g h) xs at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let m = size(cs);
+    if m >= 4611686018427387904 || size(ds) >= 4611686018427387904 || inner.len() > 4611686018427387904 {
+        return None;
+    }
+    let (ks, least, room) = placed(&append(cs, ds, threads), threads)?;
+    let mask = stays(&left.whole(), right, inner, &ks[..m], &ks[m..], least, room);
+    let (ends, out) = keep(&mask, cs, threads);
+    Some((nested(left, &ends), out))
+}

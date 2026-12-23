@@ -3,20 +3,26 @@
 //! whatever they hold, and is the relation's if each is its own relation's table: a caller may put other rows in a table's place.
 use crate::app::app;
 use crate::both;
-use crate::col::{copy, gather, size, Col};
+use crate::both::met;
+use crate::col::{apart, copy, gather, size, Col};
+use crate::div::division;
+use crate::fix::strike;
 use crate::folds::{foldl, is_nil, mapped};
 use crate::hull::{edge, images, of, Told};
 use crate::leaves::{find, Known};
 use crate::list::cons;
+use crate::lists::{by_number, dealt};
 use crate::nodes;
-use crate::power::{est, facing, leaders, mirror, unbeaten};
+use crate::places::extend;
+use crate::power::{est, facing, leaders, mirror, step, unbeaten, widest};
 use crate::prefix;
 use crate::range::range;
 use crate::runs::{is_steps, nested, steps, Runs};
 use crate::shared::{again, same};
 use crate::tables::{beside, graded, numbered, onward, swapped, twins};
 use crate::verbs;
-use rel::{Obj, Tm};
+use crate::tab::Tm;
+use rel::Obj;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from Rattle.rel.specs.Untyped use follow };
@@ -45,6 +51,10 @@ pub fn batch(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
     if n > 1 && same(xs, known.threads) {
         let (ends, ys) = node(t, &gather(xs, &[0], known.threads), known)?;
         return Some(again(&ends, &ys, n, known.threads));
+    }
+    if let Some((ix, lists)) = by_number(xs) {
+        let (ends, ys) = node(t, lists, known)?;
+        return Some(dealt(&ends, &ys, ix, known.threads));
     }
     node(t, xs, known)
 }
@@ -148,6 +158,9 @@ fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
         Tm::Pair(r, s) => {
             let (left, ys) = batch(r, xs, known)?;
             let (right, zs) = batch(s, xs, known)?;
+            if !nodes::fits(&left, &ys, &right, &zs) {
+                return None;
+            }
             return Some(nodes::pair(left, ys, right, zs, known.threads));
         }
         Tm::Join(r, s) => {
@@ -165,6 +178,8 @@ fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
             let (right, zs) = batch(s, xs, known)?;
             return both::sift(false, &left, &ys, &right.whole(), &zs, known.threads);
         }
+        Tm::Div(v, r, s) => return divided(v, r, s, xs, known),
+        Tm::Nu(r) => return nu(r, xs, known),
         Tm::Lam(r) => {
             let (ends, ys) = batch(r, xs, known)?;
             return nodes::lam(&ends.whole(), &ys, known.threads);
@@ -243,9 +258,24 @@ fn best(q: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
     if let Some(at) = keyed(q, xs, known) {
         return Some(at);
     }
-    let (pe, ps) = facing(xs, known.threads)?;
-    let (qe, ys) = batch(q, &ps, known)?;
-    unbeaten(xs, &pe, &ps, &qe, &ys, known.threads)
+    if let Col::List(ends, c) = xs {
+        // Each round faces those still unbeaten with as many more members as they have met: few are left when the rounds are wide.
+        let last = widest(&ends.whole());
+        let mut be = ends.share();
+        let mut bs = copy(c);
+        let mut n: usize = 0;
+        while n < last {
+            let w = step(n, size(&bs), last);
+            let (pe, ps) = facing(ends, c, n, w, &be, &bs, known.threads)?;
+            let (qe, ys) = batch(q, &ps, known)?;
+            let (ends, left) = unbeaten(&be, &bs, &pe, &ps, &qe, &ys, known.threads)?;
+            be = ends;
+            bs = left;
+            n += w;
+        }
+        return Some((be, bs));
+    }
+    None
 }
 
 /// The prelude's `sums`, whose parts these are.
@@ -265,6 +295,61 @@ fn sums(c: &Tm, a: &Obj, back: &Tm, d: &Tm, xs: &Col, known: &Known) -> Option<(
             let (one, v) = batch(d, g, known)?;
             return prefix::sums(&inner, xs, k, g, &one, &v, known.threads);
         }
+    }
+    None
+}
+
+/// The images under `v` that `s` gives to every image under `r`.
+fn divided(v: &Tm, r: &Tm, s: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now × specs.AllFine known.now.made }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+          → specs.Answers (raw.shared (raw.run v.now) (raw.run r.now) (raw.run s.now)) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (left, cs) = batch(v, xs, known)?;
+    let (right, bs) = batch(r, xs, known)?;
+    let (inner, ds) = batch(s, &bs, known)?;
+    division(&left, &cs, &right.whole(), &inner.whole(), &ds, known.threads)
+}
+
+/// The greatest fixed point of the program inside every list. A round asks for the images of the lists that lost a member in the
+/// one before, and of no others.
+fn nu(r: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now × specs.AllFine known.now.made }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made → specs.Answers (raw.run (raw.nu r.now)) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Col::List(outer, c) = xs {
+        let n = outer.rows();
+        let mut live = Vec::new();
+        extend(&mut live, 0, n);
+        let mut ix = Vec::new();
+        extend(&mut ix, 0, size(c));
+        let mut rank = vec![0; n];
+        let mut d = vec![0];
+        let mut done = Vec::new();
+        let mut ends = outer.share();
+        let mut ys = copy(c);
+        while live.len() > 0 {
+            if live.len() >= 4611686018427387904 {
+                return None;
+            }
+            let (right, image) = batch(r, &Col::List(ends.share(), Box::new(copy(&ys))), known)?;
+            let mask = met(&ends, &ys, &right.whole(), &image, known.threads)?;
+            let (more, new, at) = strike(&live, &ends.whole(), &ix, &mask, &mut rank, &mut d, &mut done);
+            live = more;
+            ix = at;
+            ys = gather(c, &ix, known.threads);
+            ends = Runs::of(new);
+        }
+        let lists = Col::List(Runs::of(d), Box::new(gather(c, &done, known.threads)));
+        return nodes::mem(&apart(&lists, &rank, known.threads)?);
     }
     None
 }
@@ -345,6 +430,13 @@ pub fn table(t: &Tm, known: &Known) -> Option<Col>
         Tm::Diff(r, s) => {
             let c = table(r, known)?;
             return reached(false, r, s, c, known);
+        }
+        Tm::Div(v, r, s) => {
+            let c = twins(table(v, known)?, known.threads)?;
+            if let Col::Pair(a, b) = c {
+                let (ends, out) = divided(v, r, s, &b, known)?;
+                return Some(onward(&a, &ends, out, known.threads));
+            }
         }
         _ => {}
     }
