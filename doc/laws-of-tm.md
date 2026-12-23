@@ -991,7 +991,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.mapDen_nil_iff  | -                                              | Maps is defined by these equations                                                                    |
 | Rel.Lang.mapDen_cons_iff | -                                              | Maps is defined by these equations                                                                    |
 | Rel.Lang.mapDen_choice   | Lang.Laws.Vec.f2ex                             | same                                                                                                  |
-| Rel.Lang.mapDen_mem      | Lang.Laws.Vec.maps-from                        | same                                                                                                  |
+| Rel.Lang.mapDen_mem      | Lang.Den.maps-from                             | same                                                                                                  |
 | Rel.Lang.mapDen_mem_left | Lang.Laws.Forest.maps-image                    | same                                                                                                  |
 | Rel.Lang.mapDen_corefl   | -                                              | a step to the cost of a list, which costIff takes inside its induction                                |
 | Rel.Lang.mapDen_imp      | Lang.Laws.Forest.maps-on                       | same                                                                                                  |
@@ -1024,27 +1024,27 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.PartyGuestsSem
 
-| rel                     | ours                                                             | statement                                                                   |
-|-------------------------|------------------------------------------------------------------|-----------------------------------------------------------------------------|
-| Rel.Lang.termFB         | -                                                                | a local notation in Lean                                                    |
-| Rel.Lang.termCB         | -                                                                | a local notation in Lean                                                    |
-| Rel.Lang.GP             | Lang.Laws.PartyGuestsSem.Good                                    | for one component at a time                                                 |
-| Rel.Lang.attainG        | Lang.Laws.PartyGuestsSem.parts, Lang.Laws.PartyGuestsSem.members | asks for Decided B and Decided r                                            |
-| Rel.Lang.guests_fold    | Lang.Laws.PartyGuestsSem.guests-good                             | asks for Decided B and Decided r                                            |
-| Rel.Lang.tally_fun      | Lang.Laws.PartyGuestsSem.tight_fun                               | of the tight pair, which the fold lies in; asks for Decided B and Decided r |
-| Rel.Lang.guestsBest_sem | Programs.Aop.A7_3_Party.guestsBest                               | one inclusion; asks for Decided B and Decided r                             |
-| Rel.Lang.QC             | Lang.Laws.PartyCostSem.Costs                                     | same                                                                        |
-| Rel.Lang.estR           | Programs.Prelude.Words.est                                       | at R r °                                                                    |
-| Rel.Lang.PK             | Lang.Laws.PartyCostSem.pick                                      | same                                                                        |
-| Rel.Lang.SG             | Lang.Laws.PartyCostSem.greedy-step                               | same                                                                        |
-| Rel.Lang.termFB_1       | -                                                                | a local notation in Lean                                                    |
-| Rel.Lang.termCB_1       | -                                                                | a local notation in Lean                                                    |
-| Rel.Lang.estR_iff       | Lang.Laws.PartyCostSem.best-iff                                  | asks for Decided B                                                          |
-| Rel.Lang.GQ             | Lang.Laws.PartyCostSem.Greedy                                    | same                                                                        |
-| Rel.Lang.pick_cost      | Lang.Laws.PartyCostSem.pick-top                                  | asks for Decided B and Decided r                                            |
-| Rel.Lang.greedy_list    | Lang.Laws.PartyCostSem.top-flat                                  | same                                                                        |
-| Rel.Lang.greedy_fold    | Lang.Laws.PartyCostSem.gfold-greedy                              | asks for Decided B and Decided r                                            |
-| Rel.Lang.gfoldBest_sem  | Programs.Aop.A7_3_Party.gfoldBest                                | asks for Decided B and Decided r                                            |
+| rel                     | ours                                 | statement                                                                   |
+|-------------------------|--------------------------------------|-----------------------------------------------------------------------------|
+| Rel.Lang.termFB         | -                                    | a local notation in Lean                                                    |
+| Rel.Lang.termCB         | -                                    | a local notation in Lean                                                    |
+| Rel.Lang.GP             | Lang.Laws.PartyGuestsSem.Good        | for one component at a time                                                 |
+| Rel.Lang.attainG        | Lang.Laws.PartyGuestsSem.guests-good | asks for Decided B and Decided r                                            |
+| Rel.Lang.guests_fold    | Lang.Laws.PartyGuestsSem.guests-good | asks for Decided B and Decided r                                            |
+| Rel.Lang.tally_fun      | Lang.Laws.PartyGuestsSem.tight_fun   | of the tight pair, which the fold lies in; asks for Decided B and Decided r |
+| Rel.Lang.guestsBest_sem | Programs.Aop.A7_3_Party.guestsBest   | one inclusion; asks for Decided B and Decided r                             |
+| Rel.Lang.QC             | Lang.Laws.PartyCostSem.Costs         | same                                                                        |
+| Rel.Lang.estR           | Programs.Prelude.Words.est           | at R r °                                                                    |
+| Rel.Lang.PK             | Lang.Laws.PartyCostSem.pick          | same                                                                        |
+| Rel.Lang.SG             | Lang.Laws.PartyCostSem.greedy-step   | same                                                                        |
+| Rel.Lang.termFB_1       | -                                    | a local notation in Lean                                                    |
+| Rel.Lang.termCB_1       | -                                    | a local notation in Lean                                                    |
+| Rel.Lang.estR_iff       | Lang.Laws.PartyCostSem.best-iff      | asks for Decided B                                                          |
+| Rel.Lang.GQ             | Lang.Laws.PartyCostSem.Greedy        | same                                                                        |
+| Rel.Lang.pick_cost      | Lang.Laws.PartyCostSem.pick-top      | asks for Decided B and Decided r                                            |
+| Rel.Lang.greedy_list    | Lang.Laws.PartyCostSem.top-flat      | same                                                                        |
+| Rel.Lang.greedy_fold    | Lang.Laws.PartyCostSem.gfold-greedy  | asks for Decided B and Decided r                                            |
+| Rel.Lang.gfoldBest_sem  | Programs.Aop.A7_3_Party.gfoldBest    | asks for Decided B and Decided r                                            |
 
 ## Rel.Lang.Laws.PartySetSem
 
@@ -1054,7 +1054,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.PlusR         | Lang.Laws.PartySetSem.plus-under   | same                                                   |
 | Rel.Lang.SimpleR       | -                                  | written out as B ° ≫ B ≤ 𝟙                             |
 | Rel.Lang.IndepL        | Lang.Laws.PartySetSem.Indep        | same                                                   |
-| Rel.Lang.under_mono    | Lang.Laws.PartySetSem.below-mono   | asks for Decided B                                     |
+| Rel.Lang.under_mono    | Lang.Laws.MuRounds.star-mono       | the step at any J, here B °; asks for Decided J        |
 | Rel.Lang.under_iff     | Lang.Laws.PartySetSem.under_iff    | asks for Decided B                                     |
 | Rel.Lang.under_refl    | Lang.Laws.PartySetSem.under_refl   | same                                                   |
 | Rel.Lang.under_step    | Lang.Laws.PartySetSem.under_step   | same                                                   |
@@ -1510,7 +1510,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.RemoveDup.beforeTrans   | Lang.Laws.RemoveDup.Rows.beforeTrans    | same                                                                 |
 | Rel.Prog.RemoveDup.beforeAsymm   | Lang.Laws.RemoveDup.Rows.beforeAsymm    | same                                                                 |
 | Rel.Prog.RemoveDup.foldNodup     | Lang.Laws.RemoveDup.Rows.foldNodup      | same                                                                 |
-| Rel.Prog.RemoveDup.nilLam        | Lang.Laws.RemoveDup.Rows.nilLam         | Listed, a list for each input as data; rel says that there is one    |
+| Rel.Prog.RemoveDup.nilLam        | Lang.Laws.RemoveDup.Lists.nilLam        | Listed, a list for each input as data; rel says that there is one    |
 | Rel.Prog.RemoveDup.GstepLam      | Lang.Laws.RemoveDup.Rows.GstepLam       | Listed, a list for each input as data; rel says that there is one    |
 | Rel.Prog.RemoveDup.foldLam       | Lang.Laws.RemoveDup.Rows.foldLam        | at a list whose members are the image, in place of lamDen            |
 | Rel.Prog.RemoveDup.supOneIff     | Lang.Laws.RemoveDup.Rows.supOneIff      | same                                                                 |
