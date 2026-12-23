@@ -1,4 +1,5 @@
 //! The folds of a column of lists: the sum, the number of members, the reverse, and a step on each member.
+use relk::pod::{self, NoRoom};
 use crate::failed::{full, missing, Failed};
 use crate::col::{size, Col};
 use crate::nodes::lengths;
@@ -365,10 +366,10 @@ fn swept<P: Told>(ends: &[usize], p: &P, from: usize, to: usize, r: usize, out: 
 
 /// The sum of each run, block by block, so that a column that is encoded or not yet made is never whole in memory. The sums
 /// that wrap are the answer where no sum on the way can leave the `i64`s; else the rows are added one by one.
-fn totals<P: Told>(ends: &[usize], p: &P, threads: u32) -> Option<Vec<i64>>
+fn totals<P: Told>(ends: &[usize], p: &P, threads: u32) -> Result<Option<Vec<i64>>, NoRoom>
     requires { specs.Cuts ends.now (length (P-Producer.rows p.now)) }
     ensures {
-        (zs : List ℤ) → result ≡ Some zs → (length zs ≡ length ends.now - 1)
+        (zs : List ℤ) → result ≡ Ok (Some zs) → (length zs ≡ length ends.now - 1)
           × ((i : ℕ) → i < length ends.now - 1
               → specs.Sums (pos 0) (P-Producer.rows p.now) (get_or ends.now i 0) (specs.width ends.now i) (specs.num zs i))
     }
@@ -378,34 +379,40 @@ fn totals<P: Told>(ends: &[usize], p: &P, threads: u32) -> Option<Vec<i64>>
     }
 {
     let n = ends[ends.len() - 1];
-    let mut out = vec![0i64; ends.len() - 1];
+    let mut out = pod::zeroed::<i64>("fold", "the sums", ends.len() - 1)?;
     let parts = if worth(threads, n, COST_ARITH, 8) { threads } else { 1 };
     if let Some((_, least, most)) = swept(ends, p, 0, n.div_ceil(BLK), 0, &mut out, parts) {
         if n as i128 * least as i128 >= i64::MIN as i128 && n as i128 * most as i128 <= i64::MAX as i128 {
-            return Some(out);
+            return Ok(Some(out));
         }
     }
     one_by_one(ends, p)
 }
 
 /// `totals` with a test at each row.
-fn one_by_one<P: Producer<i64>>(ends: &[usize], p: &P) -> Option<Vec<i64>>
+fn one_by_one<P: Producer<i64>>(ends: &[usize], p: &P) -> Result<Option<Vec<i64>>, NoRoom>
     requires { specs.Cuts ends.now (length (P-Producer.rows p.now)) }
     ensures {
-        (zs : List ℤ) → result ≡ Some zs → (length zs ≡ length ends.now - 1)
+        (zs : List ℤ) → result ≡ Ok (Some zs) → (length zs ≡ length ends.now - 1)
           × ((i : ℕ) → i < length ends.now - 1
               → specs.Sums (pos 0) (P-Producer.rows p.now) (get_or ends.now i 0) (specs.width ends.now i) (specs.num zs i))
     }
 {
     let n = ends[ends.len() - 1];
     let mut buf = [0i64; BLK];
-    let mut zs = Vec::with_capacity(ends.len());
+    let mut zs = pod::room("fold", "the sums", ends.len())?;
     let mut sum = 0;
     let mut b = 0;
     let mut lo = 0;
     while lo < n {
         let nb = (n - lo).min(BLK);
-        sum = more(ends, p.block(b, lo, nb, buf.as_mut_slice())?, lo, &mut zs, sum)?;
+        let Some(x) = p.block(b, lo, nb, buf.as_mut_slice()) else {
+            return Ok(None);
+        };
+        let Some(s) = more(ends, x, lo, &mut zs, sum) else {
+            return Ok(None);
+        };
+        sum = s;
         lo += nb;
         b += 1;
     }
@@ -413,7 +420,7 @@ fn one_by_one<P: Producer<i64>>(ends: &[usize], p: &P) -> Option<Vec<i64>>
     while zs.len() + 1 < ends.len() {
         zs.push(sum);
     }
-    Some(zs)
+    Ok(Some(zs))
 }
 
 pub fn is_int(t: &Tm, k: i64) -> bool
@@ -500,8 +507,8 @@ pub fn foldl(start: &Tm, step: &Tm, xs: &Col, threads: u32) -> Result<(Runs, Col
         let ends = ends.whole()?;
         if let (Tm::Plus, Col::Long(ks)) = (step, &**c) {
             let zs = match ks {
-                Nums::Stored(s) => totals(&ends, &Numbered::of(s), threads),
-                _ => totals(&ends, ks, threads),
+                Nums::Stored(s) => totals(&ends, &Numbered::of(s), threads)?,
+                _ => totals(&ends, ks, threads)?,
             };
             return match zs {
                 Some(zs) => Ok((steps(ends.len() - 1), Col::Long(Nums::of(zs)))),
@@ -512,7 +519,7 @@ pub fn foldl(start: &Tm, step: &Tm, xs: &Col, threads: u32) -> Result<(Runs, Col
             if size(c) >= 4611686018427387904 {
                 return Err(full("fold", "the members", size(c)));
             }
-            return Ok((steps(ends.len() - 1), Col::Long(Nums::of(lengths(&ends)))));
+            return Ok((steps(ends.len() - 1), Col::Long(Nums::of(lengths(&ends)?))));
         }
         return Err(Failed::Missing { operator: "foldl", case: "a step other than the sum, the count and the reverse" });
     }

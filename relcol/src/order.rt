@@ -13,7 +13,7 @@ use crate::tables::counted;
 use crate::words::{codes, lay, read, sorted, squeeze, Lay};
 use core::sync::SetOnce;
 use relk::bits::less;
-use relk::pod::Scr;
+use relk::pod::{self, NoRoom, Scr};
 use relk::BLK;
 use std::sync::ArcSlice;
 ghost { use Rattle.rel.specs.Untyped as raw };
@@ -95,13 +95,13 @@ fn ends(l: &Lay, b: usize, nb: usize) -> (u64, u64)
 
 /// The blocks, each beside the least number that ranks a row of it: the most promising ones first, so that most of the others can
 /// be left out however the rows lie.
-fn turns(l: &Lay, n: usize, last: bool, all: u64) -> Vec<(u64, usize)>
+fn turns(l: &Lay, n: usize, last: bool, all: u64) -> Result<Vec<(u64, usize)>, NoRoom>
     requires well { specs.Well l.now }
     requires size { (n ≡ specs.size (specs.laid l.now)) × (n < 4611686018427387904) }
     requires room { (specs.bits l.now < 64) × (all ≡ 2 ^ specs.bits l.now - 1) }
-    ensures { specs.Turns result (λ i. specs.by-end last all (specs.code l.now i)) n (div_ceil n 1024) }
+    ensures { (out : _) → result ≡ Ok out → specs.Turns out (λ i. specs.by-end last all (specs.code l.now i)) n (div_ceil n 1024) }
 {
-    let mut out = Vec::with_capacity(n.div_ceil(BLK));
+    let mut out = pod::room("order", "the turns of the blocks", n.div_ceil(BLK))?;
     let mut b = 0;
     while b < n.div_ceil(BLK) {
         let (lo, hi) = ends(l, b, (n - b * BLK).min(BLK));
@@ -109,7 +109,7 @@ fn turns(l: &Lay, n: usize, last: bool, all: u64) -> Vec<(u64, usize)>
         b += 1;
     }
     out.sort_unstable();
-    out
+    Ok(out)
 }
 
 /// Adds those of the words that are at most `top` in the order asked for.
@@ -170,20 +170,20 @@ fn settle(few: &mut Vec<u64>, k: usize, top: u64) -> u64
 
 /// The words of the first `k` ranks, or with `last` those of the last ones from the end on. Only the blocks that may have one of
 /// them are read.
-fn best(l: &Lay, bits: u32, n: usize, k: usize, last: bool) -> Vec<u64>
+fn best(l: &Lay, bits: u32, n: usize, k: usize, last: bool) -> Result<Vec<u64>, NoRoom>
     requires well { specs.Well l.now }
     requires size { (n ≡ specs.size (specs.laid l.now)) × (n < 4611686018427387904) }
     requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
     requires apart { specs.Apart (specs.code l.now) n }
     requires some { (0 < k) × (k ≤ n) }
     ensures {
-        (length result ≡ k) × ((v : ℕ → ℕ) → specs.Rising v n → specs.Same-set (specs.code l.now) n v n
-          → (p : ℕ) → p < k → get_or result p 0 ≡ v (specs.rank last n p))
+        (out : _) → result ≡ Ok out → (length out ≡ k) × ((v : ℕ → ℕ) → specs.Rising v n → specs.Same-set (specs.code l.now) n v n
+          → (p : ℕ) → p < k → get_or out p 0 ≡ v (specs.rank last n p))
     }
 {
     let all = (1u64 << bits) - 1;
-    let turns = turns(l, n, last, all);
-    let mut few = Vec::with_capacity(2 * k + BLK);
+    let turns = turns(l, n, last, all)?;
+    let mut few = pod::room("order", "the least words", 2 * k + BLK)?;
     let mut words = [0u64; 1024];
     let mut top = !0;
     let mut t = 0;
@@ -206,7 +206,7 @@ fn best(l: &Lay, bits: u32, n: usize, k: usize, last: bool) -> Vec<u64>
             p += 1;
         }
     }
-    few
+    Ok(few)
 }
 
 /// The set of a layout's rows. The layout is held with it, so that a reader can see that it is of its own rows.
@@ -264,17 +264,17 @@ fn reach(ix: &Places) -> (usize, usize)
 }
 
 /// The places counted from the last row.
-fn from_end(ix: &Places, n: usize) -> Vec<usize>
+fn from_end(ix: &Places, n: usize) -> Result<Vec<usize>, NoRoom>
     requires { (p : ℕ) → p < length ix.now → get_or ix.now p 0 < n }
-    ensures { (length result ≡ length ix.now) × ((p : ℕ) → p < length ix.now → get_or result p 0 ≡ n - 1 - get_or ix.now p 0) }
+    ensures { (out : _) → result ≡ Ok out → (length out ≡ length ix.now) × ((p : ℕ) → p < length ix.now → get_or out p 0 ≡ n - 1 - get_or ix.now p 0) }
 {
-    let mut out = Vec::with_capacity(ix.len());
+    let mut out = pod::room("order", "the places from the end", ix.len())?;
     let mut i = 0;
     while i < ix.len() {
         out.push(n - 1 - ix.get(i));
         i += 1;
     }
-    out
+    Ok(out)
 }
 
 /// Keeps the rows for `fetched`, where a part of them has their numbers in `x`.
@@ -466,12 +466,12 @@ impl Order {
             let l = &self.l[0];
             let (lo, hi) = reach(&ix);
             if hi < most {
-                let c = read(l, 0, &best(l, self.bits, self.n, hi + 1, false), threads)?;
+                let c = read(l, 0, &best(l, self.bits, self.n, hi + 1, false)?, threads)?;
                 return Ok(take(&c, ix, threads)?);
             }
             if self.n - lo <= most {
-                let c = read(l, 0, &best(l, self.bits, self.n, self.n - lo, true), threads)?;
-                return Ok(take(&c, Places::Each(from_end(&ix, self.n)), threads)?);
+                let c = read(l, 0, &best(l, self.bits, self.n, self.n - lo, true)?, threads)?;
+                return Ok(take(&c, Places::Each(from_end(&ix, self.n)?), threads)?);
             }
         }
         Ok(take(&self.whole(threads)?, ix, threads)?)
