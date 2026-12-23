@@ -1,0 +1,353 @@
+//! What compiled programs are made of: one type for each word of `⇀`, so that a program is a type, and
+//! specialising it makes the loop. `native!` reads the type from the program.
+//! They are no part of `rel`: with one more type in that crate, Rattle refuses the crates that use `rel::Program`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::marker::{Model, PhantomData};
+use core::mem;
+use rel::Overflow;
+
+ghost { from Rattle.rel.types use Overflow-Type as Overflow_Type };
+ghost { from Rattle.rel.specs use Fails, Gives };
+ghost { from Rattle.rel.specs.Native use El, code, go, ◌⇀◌ };
+ghost { use Rattle.rel.specs.Native as words };
+ghost { from Rattle.compiled.specs use Nodes, grown, weight, weights };
+ghost { from Rattle.rel.specs.Run.Core use nodeTree };
+ghost { from Rattle.rel.specs.Typed use L, Obj, long, one, ◌⊗◌ };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { from std.List use map, reverse };
+
+pub fn plus(a: i64, b: i64) -> Result<i64, Overflow>
+    ensures ok { (n : ℤ) → result ≡ Ok n → Gives (words.go words.plus (a, b)) n }
+    ensures err { (e : Overflow_Type) → result ≡ Err e → Fails (words.go words.plus (a, b)) }
+{
+    match a.checked_add(b) {
+        Some(sum) => Ok(sum),
+        None => Err(Overflow { left: a, right: b }),
+    }
+}
+
+pub fn larger(a: i64, b: i64) -> i64
+    ensures { result ≡ words.larger a b }
+{
+    if a < b { b } else { a }
+}
+
+/// A machine value that stands for an element of an object.
+pub trait Data: Drop {
+    type Kind;
+    ghost obj: { Obj };
+    ghost view: { Self → El obj };
+}
+
+impl Data for () {
+    type Kind = ();
+    ghost obj = { one };
+    ghost view = { λ _. tt };
+}
+
+impl Data for i64 {
+    type Kind = ();
+    ghost obj = { long };
+    ghost view = { λ n. n };
+}
+
+impl<A: Data, B: Data> Data for (A, B) {
+    type Kind = ();
+    ghost obj = { A-Data.obj ⊗ B-Data.obj };
+    ghost view = { λ p. (A-Data.view p.0, B-Data.view p.1) };
+}
+
+impl<'a, A: Data> Data for &'a [A] {
+    type Kind = ();
+    ghost obj = { L A-Data.obj };
+    ghost view = { λ xs. map A-Data.view xs.now };
+}
+
+/// A stack, the top at the end.
+impl<A: Data> Data for Vec<A> {
+    type Kind = ();
+    ghost obj = { L A-Data.obj };
+    ghost view = { λ xs. map A-Data.view (reverse xs) };
+}
+
+/// A binary tree with an `A` at each node.
+pub enum Tree<A: Drop> {
+    Null,
+    Fork(Box<Tree<A>>, A, Box<Tree<A>>),
+}
+
+impl<A: Drop> Model for Tree<A> {
+    ghost Value = { Nodes A };
+    ghost Null = { Nodes.none };
+    ghost Fork = { Nodes.some };
+}
+
+impl<A: Drop> Drop for Tree<A> {
+    /// Frees the nodes in a loop: a call for each would need a stack as deep as the tree.
+    fn drop(&mut self) {
+        let mut rest = Vec::new();
+        cut(self, &mut rest);
+        while let Some(mut tree) = rest.pop() {
+            cut(&mut tree, &mut rest);
+        }
+    }
+}
+
+/// Moves the subtrees that are no leaves to `rest`.
+fn cut<A: Drop>(tree: &mut Tree<A>, rest: &mut Vec<Tree<A>>)
+    ensures less { weights rest.new < weights rest.old + weight tree.old }
+    ensures shell { weight tree.new ≤ weight tree.old }
+{
+    if let Tree::Fork(left, _, right) = tree {
+        if let Tree::Fork(_, _, _) = &**left {
+            rest.push(mem::replace(&mut **left, Tree::Null));
+        }
+        if let Tree::Fork(_, _, _) = &**right {
+            rest.push(mem::replace(&mut **right, Tree::Null));
+        }
+    }
+}
+
+impl<A: Data> Data for Tree<A> {
+    type Kind = ();
+    ghost obj = { nodeTree A-Data.obj };
+    ghost view = { grown (λ a. code A-Data.obj (A-Data.view a)) };
+}
+
+/// A compiled program from `A`.
+pub trait Code<A: Data> {
+    type To: Data;
+    ghost word: { A-Data.obj ⇀ Self-To-Data.obj };
+
+    fn run(x: A) -> Result<Self::To, Overflow>
+        ensures ok { (y : _) → result ≡ Ok y → Gives (go word (A-Data.view x)) (Self-To-Data.view y) }
+        ensures err { (e : Overflow_Type) → result ≡ Err e → Fails (go word (A-Data.view x)) };
+}
+
+#[derive(Drop)]
+pub struct Id;
+#[derive(Drop)]
+pub struct Outl;
+#[derive(Drop)]
+pub struct Outr;
+#[derive(Drop)]
+pub struct Plus;
+#[derive(Drop)]
+pub struct Comp<R, S>(PhantomData<R>, PhantomData<S>);
+
+impl<A: Data> Code<A> for Id {
+    type To = A;
+    ghost word = { words.id };
+
+    fn run(x: A) -> Result<A, Overflow> { Ok(x) }
+}
+
+impl<A: Data, B: Data> Code<(A, B)> for Outl {
+    type To = A;
+    ghost word = { words.outl };
+
+    fn run(x: (A, B)) -> Result<A, Overflow> { Ok(x.0) }
+}
+
+impl<A: Data, B: Data> Code<(A, B)> for Outr {
+    type To = B;
+    ghost word = { words.outr };
+
+    fn run(x: (A, B)) -> Result<B, Overflow> { Ok(x.1) }
+}
+
+impl Code<(i64, i64)> for Plus {
+    type To = i64;
+    ghost word = { words.plus };
+
+    fn run(x: (i64, i64)) -> Result<i64, Overflow> { plus(x.0, x.1) }
+}
+
+impl<A: Data, R: Code<A>, S: Code<R::To>> Code<A> for Comp<R, S> {
+    type To = S::To;
+    ghost word = { words.comp R-Code.word S-Code.word };
+
+    fn run(x: A) -> Result<S::To, Overflow> { S::run(R::run(x)?) }
+}
+
+/// The constant `N`.
+#[derive(Drop)]
+pub struct Number<const N: i64>;
+#[derive(Drop)]
+pub struct Both<R, S>(PhantomData<R>, PhantomData<S>);
+#[derive(Drop)]
+pub struct Max<R, S>(PhantomData<R>, PhantomData<S>);
+/// The fold from the end of a list.
+#[derive(Drop)]
+pub struct Foldr<S, E>(PhantomData<S>, PhantomData<E>);
+
+impl<A: Data, const N: i64> Code<A> for Number<N> {
+    type To = i64;
+    ghost word = { words.number N };
+
+    fn run(_x: A) -> Result<i64, Overflow> { Ok(N) }
+}
+
+impl<A: Data + Copy, R: Code<A>, S: Code<A>> Code<A> for Both<R, S> {
+    type To = (R::To, S::To);
+    ghost word = { words.pair R-Code.word S-Code.word };
+
+    fn run(x: A) -> Result<(R::To, S::To), Overflow> { Ok((R::run(x)?, S::run(x)?)) }
+}
+
+impl<A: Data + Copy, R: Code<A, To = i64>, S: Code<A, To = i64>> Code<A> for Max<R, S> {
+    type To = i64;
+    ghost word = { words.max R-Code.word S-Code.word };
+
+    fn run(x: A) -> Result<i64, Overflow> { Ok(larger(R::run(x)?, S::run(x)?)) }
+}
+
+impl<'a, A: Data + Copy, S: Code<()>, E: Code<(A, S::To), To = S::To>> Code<&'a [A]> for Foldr<S, E> {
+    type To = S::To;
+    ghost word = { words.foldr S-Code.word E-Code.word };
+
+    fn run(xs: &'a [A]) -> Result<S::To, Overflow> {
+        let mut u = S::run(())?;
+        let mut i = xs.len();
+        while i > 0 {
+            i -= 1;
+            u = E::run((xs[i], u))?;
+        }
+        Ok(u)
+    }
+}
+
+#[derive(Drop)]
+pub struct Swap;
+/// The empty list of `B`s.
+#[derive(Drop)]
+pub struct Nil<B>(PhantomData<B>);
+#[derive(Drop)]
+pub struct Cons;
+/// The empty tree of `B`s.
+#[derive(Drop)]
+pub struct Null<B>(PhantomData<B>);
+#[derive(Drop)]
+pub struct Fork;
+/// The fold from the first member on.
+#[derive(Drop)]
+pub struct Foldl<S, E>(PhantomData<S>, PhantomData<E>);
+/// Pops what is below a number, and folds it.
+#[derive(Drop)]
+pub struct Popped<S, E>(PhantomData<S>, PhantomData<E>);
+
+impl<A: Data, B: Data> Code<(A, B)> for Swap {
+    type To = (B, A);
+    ghost word = { words.swap };
+
+    fn run(x: (A, B)) -> Result<(B, A), Overflow> { Ok((x.1, x.0)) }
+}
+
+impl<A: Data, B: Data> Code<A> for Nil<B> {
+    type To = Vec<B>;
+    ghost word = { words.nil };
+
+    fn run(_x: A) -> Result<Vec<B>, Overflow> { Ok(Vec::new()) }
+}
+
+impl<A: Data> Code<(A, Vec<A>)> for Cons {
+    type To = Vec<A>;
+    ghost word = { words.cons };
+
+    fn run(x: (A, Vec<A>)) -> Result<Vec<A>, Overflow> {
+        let (first, mut rest) = x;
+        rest.push(first);
+        Ok(rest)
+    }
+}
+
+impl<A: Data, B: Data> Code<A> for Null<B> {
+    type To = Tree<B>;
+    ghost word = { words.null };
+
+    fn run(_x: A) -> Result<Tree<B>, Overflow> { Ok(Tree::Null) }
+}
+
+impl<A: Data> Code<((Tree<A>, A), Tree<A>)> for Fork {
+    type To = Tree<A>;
+    ghost word = { words.fork };
+
+    fn run(x: ((Tree<A>, A), Tree<A>)) -> Result<Tree<A>, Overflow> {
+        let ((left, a), right) = x;
+        Ok(Tree::Fork(Box::new(left), a, Box::new(right)))
+    }
+}
+
+impl<'a, A: Data + Copy, S: Code<()>, E: Code<(S::To, A), To = S::To>> Code<&'a [A]> for Foldl<S, E> {
+    type To = S::To;
+    ghost word = { words.foldl S-Code.word E-Code.word };
+
+    fn run(xs: &'a [A]) -> Result<S::To, Overflow> {
+        let mut u = S::run(())?;
+        for &x in xs {
+            u = E::run((u, x))?;
+        }
+        Ok(u)
+    }
+}
+
+impl<A: Data, S: Code<()>, E: Code<(S::To, A), To = S::To>> Code<Vec<A>> for Foldl<S, E> {
+    type To = S::To;
+    ghost word = { words.foldl S-Code.word E-Code.word };
+
+    fn run(xs: Vec<A>) -> Result<S::To, Overflow> {
+        let mut rest = xs;
+        let mut u = S::run(())?;
+        while let Some(x) = rest.pop() {
+            u = E::run((u, x))?;
+        }
+        Ok(u)
+    }
+}
+
+impl<A: Data, S: Code<()>, E: Code<(S::To, (A, i64)), To = S::To>> Code<(Vec<(A, i64)>, i64)> for Popped<S, E> {
+    type To = ((S::To, i64), Vec<(A, i64)>);
+    ghost word = { words.popped S-Code.word E-Code.word };
+
+    fn run(x: (Vec<(A, i64)>, i64)) -> Result<((S::To, i64), Vec<(A, i64)>), Overflow> {
+        let (mut rest, limit) = x;
+        let mut u = S::run(())?;
+        while let Some(top) = rest.pop() {
+            if top.1 < limit {
+                u = E::run((u, top))?;
+            } else {
+                rest.push(top);
+                return Ok(((u, limit), rest));
+            }
+        }
+        Ok(((u, limit), rest))
+    }
+}
+
+/// The Rattle type of an object, as `antt nf` prints it.
+#[macro_export]
+macro_rules! native_data {
+    (($($t:tt)+)) => { $crate::native_data!($($t)+) };
+    (Unit) => { () };
+    (Long) => { i64 };
+    (Prod $a:tt $b:tt) => { ($crate::native_data!($a), $crate::native_data!($b)) };
+    (Stack $a:tt) => { Vec<$crate::native_data!($a)> };
+    (Tree $a:tt) => { $crate::Tree<$crate::native_data!($a)> };
+    (NoData) => { compile_error!("a compiled program has an object that no Rattle type holds") };
+}
+
+/// A compiled program as `antt nf` prints it, which `tools/programs.sh` passes here.
+#[macro_export]
+macro_rules! native {
+    (($($t:tt)+)) => { $crate::native!($($t)+) };
+    (Number (pos $n:literal)) => { $crate::Number<$n> };
+    (Number (negsuc $n:literal)) => { $crate::Number<{ -1 - $n }> };
+    (NoType) => { compile_error!("a compiled program has a literal that is no number") };
+    (Nil $b:tt) => { $crate::Nil<$crate::native_data!($b)> };
+    (Null $b:tt) => { $crate::Null<$crate::native_data!($b)> };
+    ($word:ident) => { $crate::$word };
+    ($word:ident $r:tt $s:tt) => { $crate::$word<$crate::native!($r), $crate::native!($s)> };
+}

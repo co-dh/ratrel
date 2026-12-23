@@ -115,10 +115,29 @@ if ((${#natives[@]})); then
         cat << 'END'
 use Rattle.rel.specs.Native as words
 from Rattle.rel.specs.Native use ◌⇀◌
-from Rattle.rel.specs.Run.Core use Obj, long
+from Rattle.rel.specs.Run.Core use L, Obj, PF, atom, fix, long, one, ◌⊗◌
 from RattleIntegers.Integer use negsuc, pos, ℤ
+from Prim.Native.Nat use zero
 
--- A program without its objects, which Rattle infers, as native! reads it: the constructors have the names of Rattle's types.
+-- An object as native_data! reads it. The members of a list that a program makes stand in a `Vec`.
+pub data Data : Type 0 where
+  Unit : Data
+  Long : Data
+  Prod : Data → Data → Data
+  Stack : Data → Data
+  Tree : Data → Data
+  -- An object that Rattle has no type for: native_data! refuses it, so the crate does not build.
+  NoData : Data
+
+abbrev pub held : Obj → Data
+held one = Unit
+held long = Long
+held (A ⊗ B) = Prod (held A) (held B)
+held (L A) = Stack (held A)
+held (fix (PF.sum PF.oneF (PF.prod (PF.prod (PF.X zero) (PF.const A)) (PF.X zero)))) = Tree (held A)
+held _ = NoData
+
+-- A program without its objects but those that it makes from nothing, which Rattle can't infer, as native! reads it: the constructors have the names of Rattle's types.
 pub data Native : Type 0 where
   Id : Native
   Number : ℤ → Native
@@ -129,6 +148,13 @@ pub data Native : Type 0 where
   Both : Native → Native → Native
   Max : Native → Native → Native
   Foldr : Native → Native → Native
+  Swap : Native
+  Nil : Data → Native
+  Cons : Native
+  Null : Data → Native
+  Fork : Native
+  Foldl : Native → Native → Native
+  Popped : Native → Native → Native
   -- A literal that Rattle has no type for: native! has no rule for it, so the crate does not build.
   NoType : Native
 
@@ -143,6 +169,13 @@ bare (words.comp r s) = Comp (bare r) (bare s)
 bare (words.pair r s) = Both (bare r) (bare s)
 bare (words.max r s) = Max (bare r) (bare s)
 bare (words.foldr s e) = Foldr (bare s) (bare e)
+bare words.swap = Swap
+bare (words.nil {B = B}) = Nil (held B)
+bare words.cons = Cons
+bare (words.null {B = B}) = Null (held B)
+bare words.fork = Fork
+bare (words.foldl s e) = Foldl (bare s) (bare e)
+bare (words.popped s e) = Popped (bare s) (bare e)
 END
         for name in "${natives[@]}"; do printf '\nabbrev pub listed-%s : Native\nlisted-%s = bare specs.%s\n' "$name" "$name" "$name"; done
     } > "$work/listed/Native.antt"
@@ -187,7 +220,7 @@ shown() { # NAME [FILE]
         printf '\n/// The compiled programs: `<native::NAME as Code<_>>::run` runs one.\npub mod native {\n'
         for name in "${natives[@]}"; do
             term=$(shown "listed-$name" Native)
-            printf '    pub type %s = rel::native!(%s);\n' "$name" "$term"
+            printf '    pub type %s = compiled::native!(%s);\n' "$name" "$term"
         done
         printf '}\n'
     fi

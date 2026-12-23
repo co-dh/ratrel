@@ -32,6 +32,8 @@ The choice is in `tools/BUILD.bazel`.
 | Path                             | What                                                            |
 |----------------------------------|-----------------------------------------------------------------|
 | `rel`                            | the terms, their typed and untyped meaning, the list evaluator  |
+| `compiled`                       | the words of compiled programs, each a loop on machine values   |
+| `max_tree`                       | LeetCode 654: calculated in rel, compiled, proved to its spec   |
 | `relcol`                         | the evaluator on columns                                        |
 | `relk`                           | the kernels and the compressed columns                          |
 | `relk_sort`                      | the sorts of those columns, their groups and the join           |

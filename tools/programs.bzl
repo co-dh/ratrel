@@ -68,5 +68,6 @@ def rel_programs(name, programs, natives = []):
         root = name + ".source",
         srcs = [name + ".source"],
         proofs = [name + ".proofs"],
-        deps = ["//pilot", "//rel", "@rattle//library/std"],
+        # Only compiled programs need the crate of their words.
+        deps = ["//pilot", "//rel", "@rattle//library/std"] + (["//compiled"] if natives else []),
     )
