@@ -1,0 +1,841 @@
+-- What rel's CSV reader answers, after `Rel/Kernel/Db/Csv.lean`: a file is the list of its bytes.
+
+from Prim.Native.Nat use bit_or, suc, zero, ℕ, ◌<◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleGenerated.Prelude use Err, Ok, Result
+pub from Rattle.pilot.specs.Days use isDig, digit, mdays, daysFrom, isDay, dayIn, ymd
+from Rattle.core.specs.Numbers.Decimal use of_natural
+from Rattle.core.specs.Numbers.FloatDigits use digits_of, scale, unit
+from Rattle.core.specs.Numbers.FloatText use float_of
+from RattleIeee.Bits use to_bits
+from RattleIeee.Float use Float, Format, binary32, binary64
+from RattleIeee.Round use round
+from RattleOwnership.References use RefValue
+from RattleIntegers.Integer use floor_div, modulo, negsuc, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_elem?, length, replicate, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], flatten, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+from text.TextBytes use bytes
+
+-- ---- Lists
+
+abbrev pub isNil : {A : Type 0} → List A → Bool
+isNil [] = true
+isNil (_ ∷ _) = false
+
+abbrev pub get : {A : Type 0} → A → ℕ → List A → A
+get d _ [] = d
+get _ zero (x ∷ _) = x
+get d (suc k) (_ ∷ rest) = get d k rest
+
+abbrev pub find : {A : Type 0} → (A → Bool) → List A → Bool
+find _ [] = false
+find p (x ∷ rest) = p x || find p rest
+
+abbrev pub all : {A : Type 0} → (A → Bool) → List A → Bool
+all _ [] = true
+all p (x ∷ rest) = p x && all p rest
+
+abbrev pub count : ℕ → List ℕ → ℕ
+count _ [] = 0
+count c (x ∷ rest) = cond (eqb x c) 1 0 + count c rest
+
+abbrev pub bytes_eq : List ℕ → List ℕ → Bool
+bytes_eq [] [] = true
+bytes_eq (x ∷ xs) (y ∷ ys) = eqb x y && bytes_eq xs ys
+bytes_eq _ _ = false
+
+abbrev pub front : List ℕ → List ℕ
+front [] = []
+front (x ∷ []) = []
+front (x ∷ y ∷ rest) = x ∷ front (y ∷ rest)
+
+abbrev pub ends_in : ℕ → List ℕ → Bool
+ends_in _ [] = false
+ends_in c (x ∷ []) = eqb x c
+ends_in c (_ ∷ y ∷ rest) = ends_in c (y ∷ rest)
+
+-- The strings with `, ` between them.
+abbrev pub comma : List (List ℕ) → List ℕ
+comma [] = []
+comma (x ∷ []) = x
+comma (x ∷ y ∷ rest) = x ++ bytes ", " ++ comma (y ∷ rest)
+
+abbrev pub dec : ℕ → List ℕ
+dec = of_natural
+
+-- ---- Error texts
+
+-- The physical line byte `p` of `all` is on, from 1.
+abbrev pub lineAt : List ℕ → ℕ → ℕ
+lineAt b p = count 10 (take p b) + 1
+
+abbrev pub hexd : ℕ → ℕ
+hexd d = cond (ltb d 10) (48 + d) (87 + d)
+
+abbrev pub shownByte : ℕ → List ℕ
+shownByte c =
+    cond (leb 32 c && ltb c 127) (c ∷ []) (92 ∷ 120 ∷ hexd (c / 16) ∷ hexd (c % 16) ∷ [])
+
+abbrev pub shownAll : List ℕ → List ℕ
+shownAll [] = []
+shownAll (c ∷ r) = shownByte c ++ shownAll r
+
+abbrev pub shown : List ℕ → List ℕ
+shown f =
+    let s : List ℕ = 39 ∷ shownAll (take 40 f) ++ (39 ∷ []) in
+    cond (leb (length f) 40) s (s ++ bytes " (the first 40 of " ++ dec (length f) ++ bytes " bytes)")
+
+abbrev pub unclosed : List ℕ → ℕ → List ℕ
+unclosed b o = bytes "a quoted field opened at line " ++ dec (lineAt b o) ++ bytes " is not closed"
+
+abbrev pub atLine : List ℕ → ℕ → List ℕ
+atLine b p = bytes "line " ++ dec (lineAt b p) ++ bytes ": "
+
+abbrev pub loneCr : List ℕ → ℕ → List ℕ
+loneCr b p = atLine b p ++ bytes "after a closing '\"' comes '\\x0d' with no '\\x0a' after it"
+
+abbrev pub afterQuote : List ℕ → ℕ → ℕ → ℕ → List ℕ
+afterQuote b p c sep =
+    atLine b p ++ bytes "after a closing '\"' comes " ++ shown (c ∷ []) ++ bytes ", not " ++ shown (sep ∷ [])
+      ++ bytes " or a record end"
+
+abbrev pub bareQuote : List ℕ → ℕ → List ℕ
+bareQuote b p = atLine b p ++ bytes "a '\"' inside an unquoted field"
+
+-- ---- Records
+
+-- In an unquoted field (also the start of one), in a quoted field opened at byte `o`, after a `"` in it, or after
+-- that and a `\r`.
+pub data Lx : Type 0 where
+  plain : Lx
+  quoted : ℕ → Lx
+  closed : ℕ → Lx
+  closedCr : Lx
+
+abbrev pub Rec : Type 0
+Rec = ℕ × List (List ℕ)
+
+abbrev pub Recs : Type 0
+Recs = Result (List Rec) (List ℕ)
+
+abbrev pub isPlain : Lx → Bool
+isPlain plain = true
+isPlain (quoted _) = false
+isPlain (closed _) = false
+isPlain closedCr = false
+
+-- What the end of the file makes of the field in hand.
+abbrev pub finish : (b : List ℕ) → Lx → (p : ℕ) (fld : List ℕ) (row : List (List ℕ)) (st : ℕ) → List Rec → Recs
+finish b (quoted o) p fld row st acc = Err (unclosed b o)
+finish b closedCr p fld row st acc = Err (loneCr b p)
+finish b plain p fld row st acc =
+    cond (isNil fld && isNil row) (Ok acc) (Ok (acc ++ ((st, row ++ (fld ∷ [])) ∷ [])))
+finish b (closed _) p fld row st acc = Ok (acc ++ ((st, row ++ (fld ∷ [])) ∷ []))
+
+-- The records from the rest `bs` of `b` at byte `p`: the field so far, the record's fields so far, its first byte
+-- and the records before it.
+abbrev pub lex : (b : List ℕ) (sep : ℕ) → List ℕ → Lx → (p : ℕ) (fld : List ℕ) (row : List (List ℕ)) (st : ℕ)
+    → List Rec → Recs
+lex b sep [] s p fld row st acc = finish b s p fld row st acc
+lex b sep (c ∷ r) (quoted o) p fld row st acc =
+    cond (eqb c 34) (lex b sep r (closed o) (p + 1) fld row st acc)
+      (lex b sep r (quoted o) (p + 1) (fld ++ (c ∷ [])) row st acc)
+lex b sep (c ∷ r) closedCr p fld row st acc =
+    cond (eqb c 10) (lex b sep r plain (p + 1) [] [] (p + 1) (acc ++ ((st, row ++ (fld ∷ [])) ∷ [])))
+      (Err (loneCr b p))
+lex b sep (c ∷ r) (closed o) p fld row st acc =
+    cond (eqb c 34) (lex b sep r (quoted o) (p + 1) (fld ++ (34 ∷ [])) row st acc)
+      (cond (eqb c sep) (lex b sep r plain (p + 1) [] (row ++ (fld ∷ [])) st acc)
+        (cond (eqb c 10) (lex b sep r plain (p + 1) [] [] (p + 1) (acc ++ ((st, row ++ (fld ∷ [])) ∷ [])))
+          (cond (eqb c 13) (lex b sep r closedCr (p + 1) fld row st acc) (Err (afterQuote b p c sep)))))
+lex b sep (c ∷ r) plain p fld row st acc =
+    cond (eqb c sep) (lex b sep r plain (p + 1) [] (row ++ (fld ∷ [])) st acc)
+      (cond (eqb c 10)
+        (lex b sep r plain (p + 1) [] [] (p + 1) (acc ++ ((st, row ++ (cond (ends_in 13 fld) (front fld) fld ∷ [])) ∷ [])))
+        (cond (eqb c 34)
+          (cond (isNil fld) (lex b sep r (quoted p) (p + 1) [] row st acc) (Err (bareQuote b p)))
+          (lex b sep r plain (p + 1) (fld ++ (c ∷ [])) row st acc)))
+
+-- A quoted field's bytes with `""` read as `"`.
+abbrev pub unq : List ℕ → List ℕ
+unq [] = []
+unq (c ∷ []) = c ∷ []
+unq (c ∷ d ∷ r) = cond (eqb c 34) (c ∷ unq r) (c ∷ unq (d ∷ r))
+
+-- Quotes come in pairs, as between the quotes of a quoted field.
+abbrev pub paired : List ℕ → Bool
+paired [] = true
+paired (c ∷ []) = cond (eqb c 34) false true
+paired (c ∷ d ∷ r) = cond (eqb c 34) (eqb d 34 && paired r) (paired (d ∷ r))
+
+-- The bytes `lo .. hi`.
+abbrev pub slice : List ℕ → ℕ → ℕ → List ℕ
+slice b lo hi = take (hi - lo) (drop lo b)
+
+abbrev pub fieldBytes : (b : List ℕ) → Bool → ℕ → ℕ → List ℕ
+fieldBytes b q lo hi = cond q (unq (slice b lo hi)) (slice b lo hi)
+
+-- What `lex` goes on to do after a field `f` whose delimiter ends before byte `next`.
+abbrev pub onward : (b : List ℕ) (sep : ℕ) → (f : List ℕ) → (next : ℕ) → Bool → List (List ℕ) → ℕ → List Rec → Recs
+onward b sep f next end row st acc =
+    cond end (lex b sep (drop next b) plain next [] [] next (acc ++ ((st, row ++ (f ∷ [])) ∷ [])))
+      (lex b sep (drop next b) plain next [] (row ++ (f ∷ [])) st acc)
+
+abbrev pub records : (b : List ℕ) (sep : ℕ) → Recs
+records b sep = lex b sep b plain 0 [] [] 0 []
+
+-- The records from byte `p`, between records, are `rows`, whatever came before.
+abbrev pub At : (b : List ℕ) (sep p : ℕ) (rows : List Rec) → Type 0
+At b sep p rows = (acc : List Rec) → lex b sep (drop p b) plain p [] [] p acc ≡ Ok (acc ++ rows)
+
+-- ---- Atoms
+
+abbrev pub natOf : ℕ → List ℕ → ℕ
+natOf a [] = a
+natOf a (c ∷ rest) = natOf (10 * a + (c - 48)) rest
+
+abbrev pub isDigit : ℕ → Bool
+isDigit c = leb 48 c && leb c 57
+
+-- At least one digit and only digits.
+abbrev pub isNum : List ℕ → Bool
+isNum d = not (isNil d) && all isDigit d
+
+-- `-`? digits: the sign and the magnitude.
+abbrev pub intOf : List ℕ → Option (Bool × ℕ)
+intOf (c ∷ d) =
+    cond (eqb c 45) (cond (isNum d) (some (true, natOf 0 d)) none)
+      (cond (isNum (c ∷ d)) (some (false, natOf 0 (c ∷ d))) none)
+intOf [] = none
+
+-- A magnitude held at `2^100`, past which every width refuses.
+abbrev pub capped : ℕ → ℕ
+capped n = cond (ltb n (2 ^ 100)) n (2 ^ 100)
+
+abbrev pub digits : List ℕ → Option ℕ
+digits d = cond (isNum d) (some (capped (natOf 0 d))) none
+
+abbrev pub signedDigits : Bool → Option ℕ → Option (Bool × ℕ)
+signedDigits neg none = none
+signedDigits neg (some v) = some (neg, v)
+
+abbrev pub int : List ℕ → Option (Bool × ℕ)
+int [] = signedDigits false (digits [])
+int (c ∷ d) = cond (eqb c 45) (signedDigits true (digits d)) (signedDigits false (digits (c ∷ d)))
+
+abbrev pub num : List ℕ → Option ℕ
+num d = cond (isNum d) (some (natOf 0 d)) none
+
+-- `p` times ten for each byte: what a number of those digits after `p` stays under.
+abbrev pub tens : List ℕ → ℕ → ℕ
+tens [] p = p
+tens (_ ∷ rest) p = tens rest (10 * p)
+
+-- A number that is there is under `n`.
+abbrev pub under : Option ℕ → ℕ → Bool
+under none _ = true
+under (some v) n = ltb v n
+
+-- The integer as a word of `w` bytes, two's complement, none outside the range.
+abbrev pub intWord : (w : ℕ) → Bool → ℕ → Option ℕ
+intWord w neg k =
+    cond (ltb k (2 ^ (8 * w - 1)) || (neg && eqb k (2 ^ (8 * w - 1))))
+      (some (cond neg ((2 ^ (8 * w) - k) % (2 ^ (8 * w))) k)) none
+
+abbrev pub hexv : ℕ → Option ℕ
+hexv c =
+    cond (isDigit c) (some (c - 48))
+      (cond (leb 97 c && leb c 102) (some (c - 87)) (cond (leb 65 c && leb c 70) (some (c - 55)) none))
+
+abbrev pub digitsLen : List ℕ → ℕ
+digitsLen [] = 0
+digitsLen (c ∷ rest) = cond (isDigit c) (1 + digitsLen rest) 0
+
+-- The exponent's text after the mantissa: nothing, or `e`/`E`, `+`?, an integer.
+abbrev pub power : List ℕ → Option (Bool × ℕ)
+power [] = some (false, 0)
+power (e ∷ rest) =
+    cond (eqb e 101 || eqb e 69)
+      (intOf (cond (eqb (get 0 0 rest) 43) (drop 1 rest) rest)) none
+
+-- The value `m * 10 ^ up / 10 ^ down` of `len` mantissa digits.
+pub record Decimal : Type 0 where
+  pub m : ℕ
+  pub up : ℕ
+  pub down : ℕ
+  pub len : ℕ
+
+abbrev pub scaled : (whole fraction : List ℕ) → Option (Bool × ℕ) → Option Decimal
+scaled _ _ none = none
+scaled whole fraction (some x) =
+    some (record {
+      m = natOf 0 (whole ++ fraction);
+      up = cond x.0 0 x.1;
+      down = length fraction + cond x.0 x.1 0;
+      len = length whole + length fraction;
+    })
+
+abbrev pub mantissa : (whole rest : List ℕ) → Option Decimal
+mantissa whole (c ∷ t) =
+    cond (eqb c 46)
+      (cond (eqb (digitsLen t) 0) none (scaled whole (take (digitsLen t) t) (power (drop (digitsLen t) t))))
+      (scaled whole [] (power (c ∷ t)))
+mantissa whole [] = scaled whole [] (power [])
+
+abbrev pub unsigned_decimal : List ℕ → Option Decimal
+unsigned_decimal f = cond (eqb (digitsLen f) 0) none (mantissa (take (digitsLen f) f) (drop (digitsLen f) f))
+
+abbrev pub infinity : (mb eb : ℕ) → ℕ
+infinity mb eb = (2 ^ eb - 1) * 2 ^ mb
+
+-- The bits of the nearest float (ties to even), none past the largest; the two tests skip what they decide.
+abbrev pub magnitude : Format → (mb eb : ℕ) → Decimal → Option ℕ
+magnitude format mb eb d =
+    cond (eqb d.m 0 || leb (d.len + d.up + 400) d.down) (some 0)
+      (cond (leb (d.down + 400) d.up) none
+        (let x : ℕ = to_bits format (round format false (d.m * 10 ^ d.up) (10 ^ d.down)) in
+         cond (ltb x (infinity mb eb)) (some x) none))
+
+abbrev pub signed_float : (mb eb : ℕ) → Bool → Option ℕ → Option ℕ
+signed_float mb eb neg none = none
+signed_float mb eb neg (some x) = some (cond (neg && not (eqb x 0)) (2 ^ (mb + eb) + x) x)
+
+abbrev pub decimal_float : Format → (mb eb : ℕ) → Bool → Option Decimal → Option ℕ
+decimal_float format mb eb neg none = none
+decimal_float format mb eb neg (some d) = signed_float mb eb neg (magnitude format mb eb d)
+
+abbrev pub readFloat : Format → (mb eb : ℕ) → List ℕ → Option ℕ
+readFloat format mb eb f =
+    cond (bytes_eq f (bytes "0w")) (some (infinity mb eb))
+      (cond (bytes_eq f (bytes "-0w")) (some (2 ^ (mb + eb) + infinity mb eb))
+        (cond (eqb (get 0 0 f) 45) (decimal_float format mb eb true (unsigned_decimal (drop 1 f)))
+          (decimal_float format mb eb false (unsigned_decimal f))))
+
+-- An `f64` if it is wide, or else an `f32`, and how many bits its fraction and its exponent have.
+abbrev pub formatOf : Bool → Format
+formatOf wide = cond wide binary64 binary32
+
+abbrev pub fractionBits : Bool → ℕ
+fractionBits wide = cond wide 52 23
+
+abbrev pub exponentBits : Bool → ℕ
+exponentBits wide = cond wide 11 8
+
+abbrev pub floatOf : Bool → List ℕ → Option ℕ
+floatOf wide f = readFloat (formatOf wide) (fractionBits wide) (exponentBits wide) f
+
+abbrev pub unsignedFloat : Bool → List ℕ → Option ℕ
+unsignedFloat wide f = decimal_float (formatOf wide) (fractionBits wide) (exponentBits wide) false (unsigned_decimal f)
+
+-- The nearest float's bits, whatever the size.
+abbrev pub nearestBits : Bool → Option Decimal → Option ℕ
+nearestBits wide none = none
+nearestBits wide (some d) = some (to_bits (formatOf wide) (round (formatOf wide) false (d.m * 10 ^ d.up) (10 ^ d.down)))
+
+abbrev pub isZero : ℕ → Bool
+isZero c = eqb c 48
+
+-- `power` with its magnitude held at `2^100`.
+abbrev pub heldPower : List ℕ → Option (Bool × ℕ)
+heldPower [] = some (false, 0)
+heldPower (e ∷ rest) =
+    cond (eqb e 101 || eqb e 69) (int (cond (eqb (get 0 0 rest) 43) (drop 1 rest) rest)) none
+
+-- Where the digits of the fraction after `w` whole ones begin and end.
+abbrev pub fractionAt : List ℕ → ℕ → Option (ℕ × ℕ)
+fractionAt f w =
+    cond (eqb (get 0 w f) 46)
+      (cond (eqb (digitsLen (drop (w + 1) f)) 0) none (some (w + 1, w + 1 + digitsLen (drop (w + 1) f)))) (some (w, w))
+
+-- What core's parser makes of a text, as bits.
+abbrev pub bitsIn : Format → Option Float → Option ℕ
+bitsIn format none = none
+bitsIn format (some v) = some (to_bits format v)
+
+abbrev pub bitsOf : Format → List ℕ → Option ℕ
+bitsOf format f = bitsIn format (float_of format f)
+
+-- The word of an `i32` day.
+abbrev pub dayWord : ℤ → ℕ
+dayWord d = modulo d 4294967296
+
+abbrev pub word64 : ℤ → Option ℕ
+word64 (pos x) = cond (ltb x (2 ^ 63)) (some x) none
+word64 (negsuc x) = cond (ltb x (2 ^ 63)) (some (2 ^ 64 - (x + 1))) none
+
+abbrev pub frac : List ℕ → Option ℕ
+frac [] = some 0
+frac (c ∷ d) =
+    cond (eqb c 46 && (isNum d && leb (length d) 9)) (some (natOf 0 d * 10 ^ (9 - length d))) none
+
+abbrev pub dayOf : List ℕ → Option ℤ
+dayOf f = ymd (map pos f)
+
+abbrev pub stampAt : ℤ → ℕ → Option ℕ → Option ℕ
+stampAt d secs none = none
+stampAt d secs (some ns) = word64 (d *ℤ pos 86400000000000 +ℤ pos (secs * 1000000000 + ns))
+
+abbrev pub clock : ℤ → List ℕ → Option ℕ
+clock d (t ∷ h1 ∷ h2 ∷ c1 ∷ m1 ∷ m2 ∷ c2 ∷ s1 ∷ s2 ∷ r) =
+    cond
+      (eqb t 68 && (eqb c1 58 && (eqb c2 58 && (all isDigit (h1 ∷ h2 ∷ m1 ∷ m2 ∷ s1 ∷ s2 ∷ [])
+        && (ltb (natOf 0 (h1 ∷ h2 ∷ [])) 24 && (ltb (natOf 0 (m1 ∷ m2 ∷ [])) 60
+          && ltb (natOf 0 (s1 ∷ s2 ∷ [])) 60))))))
+      (stampAt d ((natOf 0 (h1 ∷ h2 ∷ []) * 60 + natOf 0 (m1 ∷ m2 ∷ [])) * 60 + natOf 0 (s1 ∷ s2 ∷ [])) (frac r))
+      none
+clock d _ = none
+
+abbrev pub stampRest : Option ℤ → List ℕ → Option ℕ
+stampRest none _ = none
+stampRest (some d) r = clock d r
+
+abbrev pub stamp : List ℕ → Option ℕ
+stamp f = stampRest (dayOf (take 10 f)) (drop 10 f)
+
+-- ---- Written atoms
+
+-- `n` in at least `k` digits.
+abbrev pub pad : ℕ → ℕ → List ℕ
+pad zero n = dec n
+pad (suc zero) n = dec n
+pad (suc (suc k)) n = pad (suc k) (n / 10) ++ ((48 + n % 10) ∷ [])
+
+-- The day `z` days after 1970-01-01 as year, month, day (`civil_from_days`).
+pub record Civil : Type 0 where
+  pub year : ℤ
+  pub month : ℕ
+  pub day : ℕ
+
+abbrev pub civil : ℤ → Civil
+civil z =
+    let shifted : ℤ = z +ℤ pos 719468 in
+    let doe : ℕ = modulo shifted 146097 in
+    let yoe : ℕ = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365 in
+    let doy : ℕ = doe - (365 * yoe + yoe / 4 - yoe / 100) in
+    let mp : ℕ = (5 * doy + 2) / 153 in
+    let m : ℕ = cond (ltb mp 10) (mp + 3) (mp - 9) in
+    record {
+      year = pos yoe +ℤ floor_div shifted 146097 *ℤ pos 400 +ℤ cond (leb m 2) (pos 1) (pos 0);
+      month = m;
+      day = doy - (153 * mp + 2) / 5 + 1;
+    }
+
+abbrev pub natPart : ℤ → ℕ
+natPart (pos n) = n
+natPart (negsuc _) = 0
+
+-- A day written `yyyy.mm.dd`.
+abbrev pub dayText : ℤ → List ℕ
+dayText z =
+    let c : Civil = civil z in
+    pad 4 (natPart c.year) ++ (46 ∷ pad 2 c.month) ++ (46 ∷ pad 2 c.day)
+
+-- The low `k` bytes of `w` as a two's complement integer.
+abbrev pub signedOf : ℕ → ℕ → ℤ
+signedOf k w =
+    let low : ℕ = w % 2 ^ (8 * k) in
+    cond (ltb low (2 ^ (8 * k - 1))) (pos low) (negsuc (2 ^ (8 * k) - low - 1))
+
+abbrev pub intText : ℤ → List ℕ
+intText (pos n) = dec n
+intText (negsuc n) = 45 ∷ dec (n + 1)
+
+abbrev pub stampText : ℤ → List ℕ
+stampText x =
+    let r : ℕ = modulo x 86400000000000 in
+    dayText (floor_div x 86400000000000) ++ (68 ∷ pad 2 (r / 3600000000000)) ++ (58 ∷ pad 2 (r / 60000000000 % 60))
+      ++ (58 ∷ pad 2 (r / 1000000000 % 60)) ++ (46 ∷ pad 9 (r % 1000000000))
+
+abbrev pub zeros : ℕ → List ℕ
+zeros zero = []
+zeros (suc n) = 48 ∷ zeros n
+
+-- `n` digits whose last counts `10 ^ (309 - place)` (the model's `sci`): plain for a decimal exponent from -5 to 16.
+abbrev pub sci : (n place : ℕ) → List ℕ
+sci n place =
+    let s : List ℕ = dec n in
+    let l : ℕ = length s in
+    cond (leb place (l + 313) && ltb (l + 291) place)
+      (cond (leb place 309) (s ++ zeros (309 - place))
+        (cond (ltb place (l + 309)) (take (l + 309 - place) s ++ (46 ∷ drop (l + 309 - place) s))
+          (bytes "0." ++ zeros (place - 309 - l) ++ s)))
+      (take 1 s ++ cond (ltb 1 l) (46 ∷ drop 1 s) [] ++ (101 ∷ intText (pos (l + 308) -ℤ pos place)))
+
+-- The magnitude's bits stand for `significand * 2 ^ twos / 2 ^ 1074`.
+abbrev pub significand : Bool → ℕ → ℕ
+significand wide mag =
+    cond (eqb (mag / 2 ^ fractionBits wide) 0) (mag % 2 ^ fractionBits wide)
+      (2 ^ fractionBits wide + mag % 2 ^ fractionBits wide)
+
+abbrev pub twos : Bool → ℕ → ℕ
+twos wide mag = mag / 2 ^ fractionBits wide - 1 + cond wide 0 925
+
+-- `m * 2 ^ e / 2 ^ 1074` is exactly halfway between `n - 1` and `n` digits of this place.
+abbrev pub halfway : (m e n place : ℕ) → Bool
+halfway m e n place = eqb (8 * m * scale e place) ((2 * n - 1) * unit)
+
+abbrev pub isWord : ℕ → Option ℕ → Bool
+isWord w none = false
+isWord w (some v) = eqb v w
+
+-- Core's shortest digits break a tie upward, the model to the even digit if that reads back too.
+abbrev pub evenTie : Bool → (mag n place : ℕ) → ℕ
+evenTie wide mag n place =
+    cond (eqb (n % 2) 1 && (halfway (significand wide mag) (twos wide mag) n place
+        && isWord mag (floatOf wide (dec (n - 1) ++ (101 ∷ intText (pos 309 -ℤ pos place))))))
+      (n - 1) n
+
+-- A magnitude's text after its sign, given core's shortest digits: none are an infinity's or a NaN's.
+abbrev pub unsignedText : Bool → (mag : ℕ) → Option (ℕ × ℕ) → List ℕ
+unsignedText wide mag none = bytes "0w"
+unsignedText wide mag (some it) = sci (evenTie wide mag it.0 it.1) it.1
+
+-- A float's word written (`fmtFloat`): a zero without its sign, so that -0 has no text, and nothing for a NaN.
+abbrev pub floatText : Bool → ℕ → List ℕ
+floatText wide w =
+    let half : ℕ = 2 ^ (fractionBits wide + exponentBits wide) in
+    let mag : ℕ = w % half in
+    cond (eqb mag 0) (48 ∷ [])
+      (cond (ltb (infinity (fractionBits wide) (exponentBits wide)) mag) []
+        (cond (eqb (w / half % 2) 1) (45 ∷ []) [] ++ unsignedText wide mag (digits_of (formatOf wide) mag)))
+
+-- The atoms with a written text: all but sym and general.
+abbrev pub hasText : ℕ → Bool
+hasText t =
+    eqb t 0 || (eqb t 1 || (eqb t 2 || (eqb t 3 || (eqb t 4 || (eqb t 5 || (eqb t 6 || (eqb t 7 || (eqb t 8 || (eqb t 10 || (eqb t 11 || eqb t 13))))))))))
+
+-- A word written at an atom (`fmtAtom`); nothing where `hasText` is false.
+abbrev pub written : ℕ → ℕ → List ℕ
+written t w =
+    cond (eqb t 0) (cond (eqb w 0) (48 ∷ []) (49 ∷ []))
+      (cond (eqb t 1) (hexd (w / 16 % 16) ∷ hexd (w % 16) ∷ [])
+        (cond (eqb t 7) (w % 256 ∷ [])
+          (cond (eqb t 10) (dayText (signedOf 4 w))
+            (cond (eqb t 11) (stampText (signedOf 8 w))
+              (cond (eqb t 13) (dec w)
+                (cond (eqb t 8) (intText (signedOf 1 w))
+                  (cond (eqb t 2) (intText (signedOf 2 w))
+                    (cond (eqb t 3) (intText (signedOf 4 w))
+                      (cond (eqb t 4) (intText (signedOf 8 w))
+                        (cond (eqb t 5) (floatText false w) (cond (eqb t 6) (floatText true w) [])))))))))))
+
+-- ---- Columns
+
+abbrev pub daySome : Option ℤ → Option ℕ
+daySome none = none
+daySome (some d) = some (dayWord d)
+
+abbrev pub bit : List ℕ → Option ℕ
+bit f = cond (bytes_eq f (48 ∷ [])) (some 0) (cond (bytes_eq f (49 ∷ [])) (some 1) none)
+
+abbrev pub hexPair : Option ℕ → Option ℕ → Option ℕ
+hexPair (some a) (some b) = some (16 * a + b)
+hexPair none _ = none
+hexPair (some _) none = none
+
+abbrev pub byteWord : List ℕ → Option ℕ
+byteWord (a ∷ b ∷ []) = hexPair (hexv a) (hexv b)
+byteWord _ = none
+
+abbrev pub charWord : List ℕ → Option ℕ
+charWord (c ∷ []) = some c
+charWord _ = none
+
+abbrev pub integer : ℕ → Option (Bool × ℕ) → Option ℕ
+integer w none = none
+integer w (some x) = intWord w x.0 x.1
+
+abbrev pub natWord : List ℕ → Option ℕ
+natWord f = cond (isNum f && ltb (natOf 0 f) (2 ^ 64)) (some (natOf 0 f)) none
+
+-- A field read at an atom (`QAtomicType`'s constructor index); none where it is no text of the atom.
+abbrev pub readAtom : ℕ → List ℕ → Option ℕ
+readAtom t f =
+    cond (eqb t 0) (bit f)
+      (cond (eqb t 1) (byteWord f)
+        (cond (eqb t 7) (charWord f)
+          (cond (eqb t 5) (floatOf false f)
+            (cond (eqb t 6) (floatOf true f)
+              (cond (eqb t 10) (daySome (dayOf f))
+                (cond (eqb t 11) (stamp f)
+                  (cond (eqb t 13) (natWord f)
+                    (cond (eqb t 8) (integer 1 (intOf f))
+                      (cond (eqb t 2) (integer 2 (intOf f))
+                        (cond (eqb t 3) (integer 4 (intOf f))
+                          (cond (eqb t 4) (integer 8 (intOf f)) none)))))))))))
+
+-- A column as the schema declares it.
+pub record Col : Type 0 where
+  pub name : List ℕ
+  pub shape : ℕ
+  pub t : ℕ
+  pub names : List (List ℕ)
+
+abbrev pub indexOf : (List ℕ) → ℕ → List (List ℕ) → Option ℕ
+indexOf f i [] = none
+indexOf f i (x ∷ rest) = cond (bytes_eq x f) (some i) (indexOf f (suc i) rest)
+
+abbrev pub readNames : List (List ℕ) → ℕ → List ℕ → Option ℕ
+readNames names t f = cond (isNil names) (readAtom t f) (indexOf f 0 names)
+
+abbrev pub readCell : Col → List ℕ → Option ℕ
+readCell c f = readNames c.names c.t f
+
+-- The bytes of borrowed names.
+abbrev pub texts : List (RefValue (List ℕ)) → List (List ℕ)
+texts [] = []
+texts (r ∷ rest) = r.now ∷ texts rest
+
+-- A column's field read: every atom answers.
+abbrev pub readNow : List (List ℕ) → ℕ → List ℕ → Result (Option ℕ) (List ℕ)
+readNow names t f = Ok (readNames names t f)
+
+abbrev pub nth : ℕ → List (List ℕ) → Option (List ℕ)
+nth _ [] = none
+nth zero (x ∷ _) = some x
+nth (suc k) (_ ∷ rest) = nth k rest
+
+-- The text a word would be written as, before it is read back: its name, or its atom's.
+abbrev pub candidate : List (List ℕ) → ℕ → ℕ → Option (List ℕ)
+candidate [] t w = cond (hasText t) (some (written t w)) none
+candidate (n ∷ ns) t w = nth w (n ∷ ns)
+
+-- Only a text that reads back as the word (`cell` of the model).
+abbrev pub keep : List (List ℕ) → ℕ → ℕ → Option (List ℕ) → Option (List ℕ)
+keep names t w none = none
+keep names t w (some s) = cond (isWord w (readNames names t s)) (some s) none
+
+-- What `text` answers, its bytes in hand, as `textNow` says it.
+abbrev pub said : Result Bool (List ℕ) → List ℕ → Result (Option (List ℕ)) (List ℕ)
+said (Ok true) s = Ok (some s)
+said (Ok false) s = Ok none
+said (Err why) s = Err why
+
+-- A column's word written: every atom answers.
+abbrev pub textNow : List (List ℕ) → ℕ → ℕ → Result (Option (List ℕ)) (List ℕ)
+textNow names t w = Ok (keep names t w (candidate names t w))
+
+abbrev pub one : Option ℕ → Option (List ℕ)
+one none = none
+one (some w) = some (w ∷ [])
+
+-- A field read at a column's shape, as its words.
+abbrev pub readField : Col → List ℕ → Option (List ℕ)
+readField c f =
+    cond (eqb c.shape 2) (some f)
+      (cond ((eqb c.shape 1 || eqb c.shape 3) && isNil f) (some []) (one (readCell c f)))
+
+abbrev pub formAtom : ℕ → List ℕ
+formAtom t =
+    cond (eqb t 0) (bytes "u1: 0 or 1")
+      (cond (eqb t 1) (bytes "u8: two hex digits")
+        (cond (eqb t 7) (bytes "char: one byte")
+          (cond (eqb t 8) (bytes "i8: an integer from -128 to 127")
+            (cond (eqb t 2) (bytes "i16: an integer from -32768 to 32767")
+              (cond (eqb t 3) (bytes "i32: an integer from -2147483648 to 2147483647")
+                (cond (eqb t 4) (bytes "i64: an integer from -9223372036854775808 to 9223372036854775807")
+                  (cond (eqb t 5) (bytes "f32: a finite decimal, 0w or -0w")
+                    (cond (eqb t 6) (bytes "f64: a finite decimal, 0w or -0w")
+                      (cond (eqb t 10) (bytes "date: yyyy.mm.dd in years 0001-9999")
+                        (cond (eqb t 11)
+                          (bytes "datetime: yyyy.mm.ddDhh:mm:ss, up to 9 fraction digits, within i64 nanoseconds of 1970-01-01")
+                          (cond (eqb t 13) (bytes "nat: an integer from 0 to 18446744073709551615")
+                            (bytes "no text"))))))))))))
+
+abbrev pub form : Col → List ℕ
+form c = cond (isNil c.names) (formAtom c.t) (bytes "one of " ++ comma c.names)
+
+abbrev pub formOf : Col → List ℕ
+formOf c =
+    cond (eqb c.shape 1 || eqb c.shape 3) (form c ++ bytes ", or the empty field (the null)")
+      (cond (eqb c.shape 2) (bytes "text: any bytes") (form c))
+
+-- ---- Refusals
+
+abbrev pub nameList : List Col → List ℕ
+nameList cols = bytes "[" ++ comma (map (λ c. c.name) cols) ++ bytes "]"
+
+abbrev pub dialect : ℕ → Option (List ℕ)
+dialect sep =
+    cond (eqb sep 34 || eqb sep 13 || eqb sep 10)
+      (some (bytes "the separator " ++ shown (sep ∷ []) ++ bytes " quotes a field or ends a record")) none
+
+abbrev pub column : Col → List ℕ
+column c = bytes "column '" ++ c.name ++ bytes "' "
+
+abbrev pub isSome : {A : Type 0} → Option A → Bool
+isSome none = false
+isSome (some _) = true
+
+abbrev pub refusedColumn : Col → Option (List ℕ)
+refusedColumn c =
+    cond (eqb c.t 9)
+      (some (column c ++ bytes "is a symbol column, read and written as its text through its dictionary (Table.readCsvDict, Table.writeCsv)"))
+      (cond (eqb c.t 12) (some (column c ++ bytes "is a general column, which the own format does not hold"))
+        (cond (eqb c.shape 2 && (not (eqb c.t 7) || not (isNil c.names)))
+          (some (column c ++ bytes "is a list of " ++ form c ++ bytes "; a CSV field holds a list of char only (text)"))
+          (cond ((eqb c.shape 1 || eqb c.shape 3) && isSome (readCell c []))
+            (some (column c ++ bytes "is nullable, and the empty field, its null, is also a text of " ++ form c))
+            none)))
+
+abbrev pub orElse : {A : Type 0} → Option A → Option A → Option A
+orElse none y = y
+orElse (some x) _ = some x
+
+abbrev pub refusedColumns : List Col → Option (List ℕ)
+refusedColumns [] = none
+refusedColumns (c ∷ rest) = orElse (refusedColumn c) (refusedColumns rest)
+
+abbrev pub schema : List Col → Option (List ℕ)
+schema cols =
+    cond (isNil cols) (some (bytes "the schema has no column, and a CSV record has at least one field"))
+      (refusedColumns cols)
+
+abbrev pub names_match : List Col → List (List ℕ) → Bool
+names_match [] [] = true
+names_match (c ∷ cs) (f ∷ fs) = bytes_eq c.name f && names_match cs fs
+names_match _ _ = false
+
+abbrev pub wrongName : (cols : List Col) → ℕ → List Col → List (List ℕ) → Option (List ℕ)
+wrongName cols j (c ∷ cs) (f ∷ fs) =
+    cond (bytes_eq c.name f) (wrongName cols (suc j) cs fs)
+      (some (bytes "line 1: header field " ++ dec j ++ bytes " is " ++ shown f ++ bytes ", the schema " ++ nameList cols
+        ++ bytes " has '" ++ c.name ++ bytes "'"))
+wrongName cols j _ _ = none
+
+abbrev pub header : List Col → List (List ℕ) → Option (List ℕ)
+header cols h =
+    cond (names_match cols h) none
+      (orElse (wrongName cols 0 cols h)
+        (some (bytes "line 1: the header has " ++ dec (length h) ++ bytes " fields, the schema " ++ nameList cols
+          ++ bytes " has " ++ dec (length cols))))
+
+abbrev pub rowName : ℕ → ℕ → List ℕ
+rowName r l = bytes "row " ++ dec r ++ bytes " (line " ++ dec l ++ bytes ")"
+
+abbrev pub refusedField : ℕ → ℕ → List Col → List (List ℕ) → Option (List ℕ)
+refusedField r l (c ∷ cs) (f ∷ fs) =
+    cond (isSome (readField c f)) (refusedField r l cs fs)
+      (some (rowName r l ++ bytes ", column '" ++ c.name ++ bytes "': expected " ++ formOf c ++ bytes ", found "
+        ++ shown f))
+refusedField r l _ _ = none
+
+abbrev pub refusedRow : (b : List ℕ) → List Col → ℕ → Rec → Option (List ℕ)
+refusedRow b cols r rec =
+    cond (eqb (length rec.1) (length cols)) (refusedField r (lineAt b rec.0) cols rec.1)
+      (some (rowName r (lineAt b rec.0) ++ bytes ": " ++ dec (length rec.1) ++ bytes " fields, the schema "
+        ++ nameList cols ++ bytes " has " ++ dec (length cols)))
+
+abbrev pub refusedRows : (b : List ℕ) → List Col → ℕ → List Rec → Option (List ℕ)
+refusedRows b cols r [] = none
+refusedRows b cols r (rec ∷ rest) = orElse (refusedRow b cols r rec) (refusedRows b cols (suc r) rest)
+
+-- ---- The sequential pass
+
+-- The null bitmap with bit `i` set, grown with zero bytes as far as it has to be.
+abbrev pub mark : List ℕ → ℕ → List ℕ
+mark m i =
+    let g : List ℕ = m ++ replicate (i / 8 + 1 - length m) 0 in
+    set g (i / 8) (bit_or (get 0 (i / 8) g) (2 ^ (i % 8)))
+
+-- The block starts, `k` rows each: block `j`'s rows are read from its start.
+abbrev pub Blocks : (b : List ℕ) (sep k : ℕ) (rows : List Rec) (starts : List ℕ) → Type 0
+Blocks b sep k rows starts =
+    (j : ℕ) → j * k < length rows → (s : ℕ) × (get_elem? starts j ≡ some s) × At b sep s (drop (j * k) rows)
+
+-- A field's word in part 0 of a column of shape `s`, and whether the field reads.
+abbrev pub orZero : Option ℕ → ℕ × Bool
+orZero none = (0, false)
+orZero (some w) = (w, true)
+
+abbrev pub rowWord : ℕ → List (List ℕ) → ℕ → List ℕ → ℕ × Bool
+rowWord s names t f =
+    cond (eqb s 1) (cond (isNil f) (1, true) (0, (orZero (readNames names t f)).1))
+      (cond (eqb s 3 && isNil f) (0, true) (orZero (readNames names t f)))
+
+-- The index of the first row from `i` that `good` refuses, else `m`.
+abbrev pub firstBad : {A : Type 0} (m : ℕ) (good : A → Bool) (i : ℕ) → List A → ℕ
+firstBad m good i [] = m
+firstBad m good i (r ∷ rows) = cond (good r) (firstBad m good (i + 1) rows) i
+
+-- What the pass keeps of the data rows (the records after the header's).
+abbrev pub sizeOf : ℕ → ℕ → ℕ
+sizeOf s n = cond (eqb s 1) (cond (ltb 0 n) 1 0) (cond (eqb s 2) n 0)
+
+-- What column `j` of shape `s` gains from a row of these fields: a short row gives it nothing.
+abbrev pub weight : ℕ → List (List ℕ) → ℕ → ℕ
+weight s row j = cond (ltb j (length row)) (sizeOf s (length (get [] j row))) 0
+
+abbrev pub nullAt : ℕ → List (List ℕ) → ℕ → Bool
+nullAt s row j = eqb s 3 && ltb j (length row) && eqb (length (get [] j row)) 0
+
+abbrev pub totAt : ℕ → ℕ → List Rec → ℕ
+totAt s j [] = 0
+totAt s j (r ∷ rows) = weight s r.1 j + totAt s j rows
+
+abbrev pub nulFrom : ℕ → ℕ → ℕ → List ℕ → List Rec → List ℕ
+nulFrom s j i m [] = m
+nulFrom s j i m (r ∷ rows) = nulFrom s j (i + 1) (cond (nullAt s r.1 j) (mark m i) m) rows
+
+-- The first byte of every `k`-th row, from row 0.
+abbrev pub startsFrom : ℕ → ℕ → List Rec → List ℕ
+startsFrom k i [] = []
+startsFrom k i (r ∷ rows) = cond (eqb (i % k) 0) (r.0 ∷ startsFrom k (i + 1) rows) (startsFrom k (i + 1) rows)
+
+-- The column's size before every `k`-th row.
+abbrev pub basesFrom : (k s j i before : ℕ) → List Rec → List ℕ
+basesFrom k s j i before [] = []
+basesFrom k s j i before (r ∷ rows) =
+    cond (eqb (i % k) 0) (before ∷ basesFrom k s j (i + 1) (before + weight s r.1 j) rows)
+      (basesFrom k s j (i + 1) (before + weight s r.1 j) rows)
+
+-- The first row whose field count is not `n`: its number, count and first byte.
+abbrev pub shortFrom : ℕ → ℕ → List Rec → Option (ℕ × ℕ × ℕ)
+shortFrom n i [] = none
+shortFrom n i (r ∷ rows) = cond (eqb (length r.1) n) (shortFrom n (i + 1) rows) (some (i, length r.1, r.0))
+
+abbrev pub headOf : List Rec → List (List ℕ)
+headOf [] = []
+headOf (r ∷ _) = r.1
+
+-- ---- Words
+
+-- The words of column `k`'s field in a data record; none where the record is short.
+abbrev pub orNil : Option (List ℕ) → List ℕ
+orNil none = []
+orNil (some w) = w
+
+abbrev pub wordsAt : Col → ℕ → Rec → List ℕ
+wordsAt c k rec = cond (ltb k (length rec.1)) (orNil (readField c (get [] k rec.1))) []
+
+abbrev pub tag : List ℕ → ℕ
+tag f = cond (isNil f) 1 0
+
+-- A null's position is the count of nulls before it, a value's the count of values before it.
+abbrev pub idxs : ℕ → ℕ → List (List ℕ) → List ℕ
+idxs a b [] = []
+idxs a b ([] ∷ fs) = b ∷ idxs a (suc b) fs
+idxs a b ((_ ∷ _) ∷ fs) = a ∷ idxs (suc a) b fs
+
+abbrev pub lows : ℕ → List (List ℕ) → List ℕ
+lows k [] = []
+lows k (f ∷ fs) = k ∷ lows (k + length f) fs
+
+abbrev pub highs : ℕ → List (List ℕ) → List ℕ
+highs k [] = []
+highs k (f ∷ fs) = (k + length f) ∷ highs (k + length f) fs
+
+-- Part `part` of a column of shape `s` from its fields' words, rows in order.
+abbrev pub layout : ℕ → ℕ → List (List ℕ) → List ℕ
+layout s part fs =
+    cond (eqb s 1)
+      (cond (eqb part 0) (map tag fs) (cond (eqb part 1) (idxs 0 0 fs) (flatten fs)))
+      (cond (eqb s 2)
+        (cond (eqb part 0) (lows 0 fs) (cond (eqb part 1) (highs 0 fs) (flatten fs)))
+        (cond (eqb part 0) (map (get 0 0) fs) (map tag fs)))
+
+abbrev pub partWords : Col → (k part : ℕ) → List Rec → List ℕ
+partWords c k part recs = layout c.shape part (map (wordsAt c k) recs)
