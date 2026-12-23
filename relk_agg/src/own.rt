@@ -57,7 +57,7 @@ pub fn nparts(kind: u8) -> Option<usize>
 }
 
 /// Why a column write or read failed: each variant names what is wrong and where.
-#[derive(Debug, Drop)]
+#[derive(Drop)]
 pub enum Fail {
     /// The operating system refused the file.
     Os(io::Error),
@@ -112,11 +112,52 @@ pub enum Fail {
     Big { len: usize },
     /// Sound blocks of another size than the 1024 rows that a stored column has.
     Grid { lg: u32 },
+    /// Parts that relk takes for no column.
+    View(ViewErr),
+    /// A failure, and what failed too in the clearing up after it.
+    Both { first: Box<Fail>, then: Box<Fail> },
+}
+
+/// An error that can take in a second one, so that neither is lost.
+pub trait Also: From<Fail> + Drop {
+    ghost both: { Self → types.own-Fail → Self };
+
+    fn also(self, then: Fail) -> Self
+        ensures { result ≡ both self then };
+}
+
+impl Also for Fail {
+    ghost both = { λ first then. types.Both first then };
+
+    fn also(self, then: Fail) -> Fail {
+        Fail::Both { first: Box::new(self), then: Box::new(then) }
+    }
+}
+
+/// `r`, and after it `then`: every error of the two.
+fn both<E: Also>(r: Result<(), E>, then: Result<(), Fail>) -> Result<(), E>
+    ensures fine { (u : ⊤) → result ≡ Ok u → (r ≡ Ok tt) × (then ≡ Ok tt) }
+    ensures two { (e : E) → (f : types.own-Fail) → r ≡ Err e → then ≡ Err f → result ≡ Err (E-Also.both e f) }
+    ensures one { (e : E) → r ≡ Err e → then ≡ Ok tt → result ≡ Err e }
+{
+    match (r, then) {
+        (r, Ok(())) => r,
+        (Ok(()), Err(f)) => Err(E::from(f)),
+        (Err(e), Err(f)) => Err(e.also(f)),
+    }
 }
 
 impl From<io::Error> for Fail {
     fn from(e: io::Error) -> Fail {
         Fail::Os(e)
+    }
+}
+
+/// `unwrap` says what `Display` says.
+impl fmt::Debug for Fail {
+    #[partial]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self)
     }
 }
 
@@ -201,6 +242,8 @@ impl fmt::Display for Fail {
             Fail::Big { len } => write!(f, "a part of {} bytes, more than an offset holds", *len),
             Fail::Room { what, n } => write!(f, "no memory for {} of {}", *what, *n),
             Fail::Grid { lg } => write!(f, "part 0: blocks of {} rows, found a block size lg of {}", 1024, *lg),
+            Fail::View(why) => write!(f, "{}", *why),
+            Fail::Both { first, then } => write!(f, "{}; and then: {}", **first, **then),
         }
     }
 }
@@ -497,7 +540,8 @@ pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: &[u8]) -> Result<Mapp
     let v = map_with(h, meta, pk)?;
     match v.coc() {
         Ok(c) if c.meta.n == v.n && c.std(v.n) => fit_rows(t, nul, code, &c)?,
-        _ => return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: pk.len() }),
+        Ok(_) => return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: pk.len() }),
+        Err(why) => return Err(Fail::View(why)),
     }
     let nblk = v.base.len();
     let found = u64::load(meta, 32 * nblk + 8);
@@ -836,29 +880,21 @@ pub fn draft(target: &str) -> Result<Draft, Fail> {
 }
 
 /// The draft in its place if the write of it, `w`, went well, with the mode of the file it replaces. It is closed whatever
-/// `w` is, whose error is the one reported when both fail.
+/// `w` is, and removed if anything failed; the answer has the error of each step that failed.
 #[partial]
 #[unconfined]
-pub fn settle<E: From<Fail> + Drop>(d: Draft, w: Result<(), E>) -> Result<(), E> {
+pub fn settle<E: Also>(d: Draft, w: Result<(), E>) -> Result<(), E> {
     let Draft { f, real, tmp, st } = d;
-    let Some(tmp) = tmp else {
-        let c = f.close();
-        w?;
-        return c.map(|_| ()).map_err(|e| E::from(Fail::Os(e)));
-    };
+    let Some(tmp) = tmp else { return both(w, f.close().map(|_| ()).map_err(Fail::from)) };
     let mut r = w;
     if let (Ok(()), Some(s)) = (&r, &st) {
         r = f.set_permissions(s.permissions()).map_err(|e| E::from(Fail::Os(e)));
     }
-    let c = f.close();
+    r = both(r, f.close().map(|_| ()).map_err(Fail::from));
     if r.is_ok() {
-        r = c.and_then(|_| std::fs::rename(&tmp, &real)).map_err(|e| E::from(Fail::Os(e)));
+        r = std::fs::rename(&tmp, &real).map_err(|e| E::from(Fail::Os(e)));
     }
-    if r.is_err() {
-        // the write's error is the one reported; a temporary that also cannot be removed stays behind
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
+    if r.is_ok() { r } else { both(r, std::fs::remove_file(&tmp).map_err(Fail::from)) }
 }
 
 /// The segments as the whole content of `target`.
@@ -919,7 +955,7 @@ pub fn own_write_one(path: &str, n: u64) -> Result<(), Fail> {
 /// The whole file at `path`, refused when it is shorter than a header.
 #[partial]
 #[unconfined]
-fn open(path: &str) -> Result<Vec<u8>, Fail> {
+pub fn open(path: &str) -> Result<Vec<u8>, Fail> {
     let m = std::fs::read(path)?;
     if m.len() < OWN_HEAD { Err(Fail::Short { size: m.len() }) } else { Ok(m) }
 }
@@ -981,13 +1017,22 @@ pub fn map_with(h: &OwnHead, m: &[u8], pk: &[u8]) -> Result<Mapped, Fail>
     Ok(Mapped { n: h.n as usize, lg, step, base, maxv, off, bsum, width, pack })
 }
 
-/// The side the file holds by its header, `None` a side of `1` (kind 5) and `Some` the constructor index of a column's
-/// atom, with the count. The parts are not checked.
+/// `side` of the file at `path`.
 #[partial]
 #[unconfined]
 pub fn head_at(path: &str) -> Result<(Option<u8>, u64), Fail> {
-    let m = open(path)?;
-    let h = head(m.as_slice())?;
+    side(open(path)?.as_slice())
+}
+
+/// The side the file `m` holds by its header, `None` a side of `1` (kind 5) and `Some` the constructor index of a column's
+/// atom, with the count. The parts are not checked.
+pub fn side(m: &[u8]) -> Result<(Option<u8>, u64), Fail>
+    ensures count {
+        (r : Option ℕ × ℕ) → result ≡ Ok r
+          → (code kind n : ℕ) → (ps : List (List ℕ)) → m.now ≡ specs.ownImage code kind n ps → n < 2 ^ 64 → r.1 ≡ n
+    }
+{
+    let h = head(m)?;
     if h.kind == 5 {
         return Ok((None, h.n));
     }
@@ -1018,7 +1063,7 @@ pub fn stored(threads: u32, m: Mapped, column: &str) -> Result<Enc, Fail>
             }
             check_ends(threads, &c, false, column)?;
         }
-        Err(_) => return Err(Fail::Layout { n: rows as u64, meta: nblk, pack: m.pack.len() }),
+        Err(why) => return Err(Fail::View(why)),
     }
     let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
     Ok(Enc { base, maxv, off, bsum, width, step, n, pack, u: false })
