@@ -37,25 +37,25 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopA10_1
 
-| rel                                  | ours                                          | statement                                                       |
-|--------------------------------------|-----------------------------------------------|-----------------------------------------------------------------|
-| Rel.Lang.lamDen_le                   | Core.Allegory.Power.lam_le_recip_rdiv         | the bound (∋ / X) °; the other is the division form of Λ_eps_le |
-| Rel.Lang.lamDen_comp_mem_le          | Core.Allegory.Power.Λ_eps_le                  | same                                                            |
-| Rel.Lang.recip_comp_lamDen_le        | Core.Allegory.PowerLaws.recip_comp_lam_le     | same                                                            |
-| Rel.Lang.recip_mem_comp_estDen_le    | Core.Allegory.Power.recip_mem_comp_est_le     | same                                                            |
-| Rel.Lang.Tm.greedyDpLower_den        | Core.Initial.greedy_lower                     | same                                                            |
-| Rel.Lang.Tm.greedyDpUpper_den        | Core.Initial.greedy_upper                     | same                                                            |
-| Rel.Lang.lamDen_comp_graph           | Lang.Laws.AopA10_1.lamDen_comp_graph          | into sets, so f need not keep the order                         |
-| Rel.Lang.greedy_disjoint             | Core.Allegory.Basic.Coproduct.greedy_disjoint | over an allegory; rel at relations under a relator              |
-| Rel.Lang.greedyDisjoint_core         | Lang.Laws.AopA10_1.greedyDisjointRanges       | same                                                            |
-| Rel.Lang.Tm.greedyDisjointRanges_den | Lang.Laws.AopA10_1.greedyDisjointRanges       | same                                                            |
+| rel                                  | ours                                               | statement                                                       |
+|--------------------------------------|----------------------------------------------------|-----------------------------------------------------------------|
+| Rel.Lang.lamDen_le                   | Core.Allegory.Power.lam_le_recip_rdiv              | the bound (∋ / X) °; the other is the division form of Λ_eps_le |
+| Rel.Lang.lamDen_comp_mem_le          | Core.Allegory.Power.Λ_eps_le                       | same                                                            |
+| Rel.Lang.recip_comp_lamDen_le        | Core.Allegory.PowerLaws.recip_comp_lam_le          | same                                                            |
+| Rel.Lang.recip_mem_comp_estDen_le    | Core.Allegory.Power.recip_mem_comp_est_le          | same                                                            |
+| Rel.Lang.Tm.greedyDpLower_den        | Core.Initial.greedy_lower                          | same                                                            |
+| Rel.Lang.Tm.greedyDpUpper_den        | Core.Initial.greedy_upper                          | same                                                            |
+| Rel.Lang.lamDen_comp_graph           | Lang.Laws.AopA10_1.lamDen_comp_graph               | into sets, so f need not keep the order                         |
+| Rel.Lang.greedy_disjoint             | Core.Allegory.Basic.Coproduct.Laws.greedy_disjoint | over an allegory; rel at relations under a relator              |
+| Rel.Lang.greedyDisjoint_core         | Lang.Laws.AopA10_1.greedyDisjointRanges            | same                                                            |
+| Rel.Lang.Tm.greedyDisjointRanges_den | Lang.Laws.AopA10_1.greedyDisjointRanges            | same                                                            |
 
 ## Rel.Lang.Laws.AopA10_3_Tardy
 
-| rel                          | ours                       | statement                                   |
-|------------------------------|----------------------------|---------------------------------------------|
-| Rel.Lang.Tm.pickBranchLe_den | Core.Cat.RelOver.comp_mono | at the junction, with inl_junc and inr_junc |
-| Rel.Lang.Tm.gInr_den         | Core.Allegory.inr_junc     | same                                        |
+| rel                          | ours                             | statement                                   |
+|------------------------------|----------------------------------|---------------------------------------------|
+| Rel.Lang.Tm.pickBranchLe_den | Core.Cat.RelOver.comp_mono       | at the junction, with inl_junc and inr_junc |
+| Rel.Lang.Tm.gInr_den         | Core.Allegory.Model.Obj.inr_junc | same                                        |
 
 ## Rel.Lang.Laws.AopA10_4_Tex
 
@@ -102,22 +102,22 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopA5_3
 
-| rel                                     | ours                                                | statement                                    |
-|-----------------------------------------|-----------------------------------------------------|----------------------------------------------|
-| Rel.Lang.Tm.junc                        | -                                                   | a term; Core.Rel.junc is the relation        |
-| Rel.Lang.sumMap_inter_junc_recip        | Core.Allegory.Basic.Coproduct.sumMap_inf_junc_recip | same                                         |
-| Rel.Lang.lamDen_junc                    | Lang.Laws.Prog.lamJunc                              | same                                         |
-| Rel.Lang.Tm.junc_comp_den               | Core.Allegory.junc_comp                             | same                                         |
-| Rel.Lang.Tm.compJoin_den                | Core.Allegory.Division.Joins.comp_sup               | same                                         |
-| Rel.Lang.Tm.joinComp_den                | Core.Allegory.Division.Joins.sup_comp               | same                                         |
-| Rel.Lang.Tm.u1_junc_den                 | Programs.Aop.A5_3.u1JuncLamEps                      | same                                         |
-| Rel.Lang.Tm.u2_junc_den                 | Programs.Aop.A5_3.u2JuncLamEps                      | same                                         |
-| Rel.Lang.Tm.junc_unique_den             | Lang.Laws.Prog.juncUnique                           | same                                         |
-| Rel.Lang.Tm.juncConv                    | -                                                   | a term; Core.Rel.junc is the relation        |
-| Rel.Lang.Tm.juncConv_den                | -                                                   | the term of the converse; ours is junc R S ° |
-| Rel.Lang.Tm.junc_recip_junc_den         | Core.Allegory.junc_recip_junc                       | same                                         |
-| Rel.Lang.Tm.Λ_junc_den                  | Lang.Laws.Prog.lamJunc                              | same                                         |
-| Rel.Lang.Tm.sumMap_inter_junc_recip_den | Core.Allegory.Basic.Coproduct.sumMap_inf_junc_recip | same                                         |
+| rel                                     | ours                                                     | statement                                    |
+|-----------------------------------------|----------------------------------------------------------|----------------------------------------------|
+| Rel.Lang.Tm.junc                        | -                                                        | a term; Core.Rel.junc is the relation        |
+| Rel.Lang.sumMap_inter_junc_recip        | Core.Allegory.Basic.Coproduct.Laws.sumMap_inf_junc_recip | same                                         |
+| Rel.Lang.lamDen_junc                    | Lang.Laws.Prog.lamJunc                                   | same                                         |
+| Rel.Lang.Tm.junc_comp_den               | Core.Allegory.Basic.Coproduct.Laws.junc_comp             | same                                         |
+| Rel.Lang.Tm.compJoin_den                | Core.Allegory.Division.Joins.comp_sup                    | same                                         |
+| Rel.Lang.Tm.joinComp_den                | Core.Allegory.Division.Joins.sup_comp                    | same                                         |
+| Rel.Lang.Tm.u1_junc_den                 | Programs.Aop.A5_3.u1JuncLamEps                           | same                                         |
+| Rel.Lang.Tm.u2_junc_den                 | Programs.Aop.A5_3.u2JuncLamEps                           | same                                         |
+| Rel.Lang.Tm.junc_unique_den             | Lang.Laws.Prog.juncUnique                                | same                                         |
+| Rel.Lang.Tm.juncConv                    | -                                                        | a term; Core.Rel.junc is the relation        |
+| Rel.Lang.Tm.juncConv_den                | -                                                        | the term of the converse; ours is junc R S ° |
+| Rel.Lang.Tm.junc_recip_junc_den         | Core.Allegory.Basic.Coproduct.Laws.junc_recip_junc       | same                                         |
+| Rel.Lang.Tm.Λ_junc_den                  | Lang.Laws.Prog.lamJunc                                   | same                                         |
+| Rel.Lang.Tm.sumMap_inter_junc_recip_den | Core.Allegory.Basic.Coproduct.Laws.sumMap_inf_junc_recip | same                                         |
 
 ## Rel.Lang.Laws.AopA5_5
 
@@ -188,22 +188,22 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopA6_3
 
-| rel                                 | ours                                  | statement                                                             |
-|-------------------------------------|---------------------------------------|-----------------------------------------------------------------------|
-| Rel.Lang.Tm.uni_cast_den            | -                                     | the denotation of a cast that Lean leaves in a generated term         |
-| Rel.Lang.Tm.oneV_uni_cast_den       | -                                     | the denotation of a cast that Lean leaves in a generated term         |
-| Rel.Lang.flip_eq_den                | Core.Allegory.Basic.Allegory.recip_id | same                                                                  |
-| Rel.Lang.junc_flip_den              | Core.Allegory.junc_recip              | same                                                                  |
-| Rel.Lang.rpair_fst_comp_den         | Lang.Laws.AopA6_3.rpair_fst_comp      | same                                                                  |
-| Rel.Lang.Tm.nil_snoc_recip_eq       | Lang.Laws.AopA6_3.nil_snoc_recip_eq   | same                                                                  |
-| Rel.Lang.Tm.nil_snoc_recip_comp_den | Lang.Laws.AopA6_3.nil_snoc_recip_comp | same                                                                  |
-| Rel.Lang.Tm.hyloL                   | -                                     | an abbreviation for a term; hyloL_iff has the relation written out    |
-| Rel.Lang.Tm.hyloStep                | -                                     | an abbreviation for a term; hyloStep_iff has the relation written out |
-| Rel.Lang.Tm.hyloStep_iff            | Lang.Laws.AopA6_3.hyloStep_iff        | same                                                                  |
-| Rel.Lang.Tm.hyloL_iff               | Lang.Laws.AopA6_3.hyloL_iff           | same                                                                  |
-| Rel.Lang.hyloSeed_iff               | Lang.Laws.AopA6_3.hyloSeed_iff        | same                                                                  |
-| Rel.Lang.foldDen_nil_snoc           | Lang.Laws.AopA6_3.foldDen_nil_snoc    | same                                                                  |
-| Rel.Lang.Tm.fold_nil_snoc_den       | Lang.Laws.AopA6_3.fold_nil_snoc       | same                                                                  |
+| rel                                 | ours                                          | statement                                                             |
+|-------------------------------------|-----------------------------------------------|-----------------------------------------------------------------------|
+| Rel.Lang.Tm.uni_cast_den            | -                                             | the denotation of a cast that Lean leaves in a generated term         |
+| Rel.Lang.Tm.oneV_uni_cast_den       | -                                             | the denotation of a cast that Lean leaves in a generated term         |
+| Rel.Lang.flip_eq_den                | Core.Allegory.Basic.Allegory.recip_id         | same                                                                  |
+| Rel.Lang.junc_flip_den              | Core.Allegory.Basic.Coproduct.Laws.junc_recip | same                                                                  |
+| Rel.Lang.rpair_fst_comp_den         | Lang.Laws.AopA6_3.rpair_fst_comp              | same                                                                  |
+| Rel.Lang.Tm.nil_snoc_recip_eq       | Lang.Laws.AopA6_3.nil_snoc_recip_eq           | same                                                                  |
+| Rel.Lang.Tm.nil_snoc_recip_comp_den | Lang.Laws.AopA6_3.nil_snoc_recip_comp         | same                                                                  |
+| Rel.Lang.Tm.hyloL                   | -                                             | an abbreviation for a term; hyloL_iff has the relation written out    |
+| Rel.Lang.Tm.hyloStep                | -                                             | an abbreviation for a term; hyloStep_iff has the relation written out |
+| Rel.Lang.Tm.hyloStep_iff            | Lang.Laws.AopA6_3.hyloStep_iff                | same                                                                  |
+| Rel.Lang.Tm.hyloL_iff               | Lang.Laws.AopA6_3.hyloL_iff                   | same                                                                  |
+| Rel.Lang.hyloSeed_iff               | Lang.Laws.AopA6_3.hyloSeed_iff                | same                                                                  |
+| Rel.Lang.foldDen_nil_snoc           | Lang.Laws.AopA6_3.foldDen_nil_snoc            | same                                                                  |
+| Rel.Lang.Tm.fold_nil_snoc_den       | Lang.Laws.AopA6_3.fold_nil_snoc               | same                                                                  |
 
 ## Rel.Lang.Laws.AopA6_6b_SortConcrete
 
@@ -417,9 +417,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopA9_3_Bracket
 
-| rel                    | ours                   | statement |
-|------------------------|------------------------|-----------|
-| Rel.Lang.Tm.gFnInl_den | Core.Allegory.inl_junc | same      |
+| rel                    | ours                             | statement |
+|------------------------|----------------------------------|-----------|
+| Rel.Lang.Tm.gFnInl_den | Core.Allegory.Model.Obj.inl_junc | same      |
 
 ## Rel.Lang.Laws.AopA9_4_Code
 
@@ -1428,8 +1428,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.consNat_den                 | Lang.Laws.Prog.consNat                                            | same                                                  |
 | Rel.Lang.snocNat_den                 | Lang.Laws.Prog.snocNat                                            | same                                                  |
 | Rel.Lang.alphaNat                    | Programs.Aop.A5_5_TypeFunctor.alphaNatSnoc, Lang.Laws.Prog.nilNat | the two legs apart                                    |
-| Rel.Lang.junc_inl                    | Core.Allegory.inl_junc                                            | read at a pair                                        |
-| Rel.Lang.junc_inr                    | Core.Allegory.inr_junc                                            | read at a pair                                        |
+| Rel.Lang.junc_inl                    | Core.Allegory.Model.Obj.inl_junc                                  | read at a pair                                        |
+| Rel.Lang.junc_inr                    | Core.Allegory.Model.Obj.inr_junc                                  | read at a pair                                        |
 | Rel.Lang.PF.mem                      | Lang.Laws.Relator.PF.mem                                          | same                                                  |
 | Rel.Lang.PF.memT                     | Lang.Laws.Relator.PF.memT                                         | same                                                  |
 | Rel.Lang.listMem_lax                 | Lang.Laws.Relator.listMem_lax                                     | same                                                  |
