@@ -38,6 +38,7 @@ The choice is in `tools/BUILD.bazel`.
 | `relk_agg`                       | their scans and folds, and the files that hold them             |
 | `tick`, `framegroup`, ..         | programs, one directory for each file of rel                    |
 | `bench/engines/table.sh`         | the engines against rel, query by query                         |
+| `bench/nested/run.sh`            | a nested list with its ends and its items plain or compressed   |
 | `doc/lessons.md`                 | what was met while porting; read it before writing a proof here |
 | `doc/differences.md`             | where the port differs from rel                                 |
 | `doc/ratrel-architecture.zh.pdf` | the design, in Chinese                                          |
