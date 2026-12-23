@@ -2,33 +2,41 @@
 from RattleGenerated.Prelude use ThisTarget
 mod Simd512 {𝓁} ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use bit_and, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use bit_and, bit_or, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 use Rattle.relk.crate.assembly as assembly
+from Rattle.relk.crate.needs use simd512-pack_less-returns-goal, simd512-pack_less_u64-returns-goal
 from Rattle.core.specs.Numbers.Bits use of_little_endian
 from Rattle.core.specs.Numbers.Int use signed, unsigned, wrapped
 from Rattle.relk.specs.Cols use get_or-span, length-span, span, span-at, span-of
-from Rattle.relk.specs.Column use Unpacked, resAt
-from Rattle.relk.specs.Simd512 use blocks, finish, rows, tail, unpacking
-from Rattle.relk.specs.Stream use Bytes, bits, bits-lt, low-three
-from Rattle.relk.specs.Vectors use Words, all, bytes-below, bytes-word, field-at, looked_up, numbered, op
-from Rattle.relk.specs.Words use back
+from Rattle.relk.specs.Column use Unpacked, digits, resAt
+from Rattle.relk.specs.Enc use Residuals, words
+from Rattle.relk.specs.Simd512 use blocks, finish, packing, rows, tail, unpacking
+from Rattle.relk.specs.Stream use Bytes, bits, bits-lt, low-three, masked
+from Rattle.relk.specs.Vectors use Words, all, bytes-below, bytes-word, each, field-at, looked_up, numbered, op
+from Rattle.relk.specs.Words use back, word-lt
 from RattleAssembly.Body use IsValid
 from RattleAssembly.Body use signed as signed_kind
 from RattleAssembly.Calls use Computes, Entry, Passed, pointer, registers_at, saved, scalar, word
 from RattleAssembly.Proofs.Filling use IsFilled, fills, unfilled
+from RattleAssembly.Proofs.Masks use has_bit-with_bits
 from RattleAssembly.Proofs.Running use Contents, From, begin, job, run, within
-from RattleAssembly.State use Registers, joined, lane, r10, r8, r9, rcx, rdi, rdx, rsi, size64, size8
-from RattleAssembly.Proofs.Lanes use joined-cong, lane-first, lane-joined
+from RattleAssembly.State use Registers, joined, lane, r10, r11, r8, r9, rcx, rdi, rdx, rsi, size64, size8
+from RattleAssembly.Proofs.Lanes use joined-cong, lane-first, lane-joined, lane-lt
 from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from RattleIntegers.Proofs.Modulo use modulo-add, modulo-lt
-from native.Bits use two-pow-le-two-pow
-from native.Bool use ltb-eq-false_iff
-from native.List use get_elem?, get_or, length
-from native.Nat use div-le_self, lt_of_le_of_lt, lt_of_lt_of_le, mod-eq_of_lt, mod-lt, mod-mod, mul-le-mul_right
+from native.Bits use two-pow-le-two-pow, two-pow-pos
+from Rattle.relk.specs.PackTurn use
+    answer-allowed, answer-only, byte_of, ends, field-of, gathered, in_order, number, or-zero, over, packed, packed-at,
+    packed-bytes, picks, place, places, repeated, slid, stored-above, stored-below, stored-within, taken, turned
+from native.Bool use ltb, ltb-eq-false_iff
+from native.List use get_elem?, get_or, length, take, take_of_length-le
+from native.Nat use div-eq_of_lt, div-le_self, lt_of_le_of_lt, lt_of_lt_of_le, mod-eq_of_lt, mod-lt, mod-mod, mul-le-mul_right
+from std.Bool use cond
 from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
-from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌≡◌, ◌∙◌
 
 in_range : (n : ℕ) → n < 2 ^ 64 → IsValid (signed_kind size64) (signed 64 n)
 in_range n h = grind
@@ -219,6 +227,193 @@ mod _ (p : List ℕ) (w base count : ℕ) (before after : ℕ → ℕ) where
         bases = all base (λ _. omega) word_base;
       })
 
+-- The packing code on its registers and memory: `src` has the words, `old` the bytes before it.
+mod _ (src : ℕ → ℕ) (w base count room : ℕ) (old after : ℕ → ℕ) where
+  abbrev call_p : List Passed
+  call_p = [ pointer size64 count src none, scalar (word size64 count), scalar (word size64 base), scalar (word size8 w),
+      pointer size8 room old (some after), scalar (word size64 room) ]
+
+  abbrev Does_p : (label : ℕ) → Entry → Registers → Contents → Type 0
+  Does_p label entry = From (job packing.code call_p none entry) label
+
+  abbrev mask_p : ℕ
+  mask_p = (2 ^ 64 - 1) / 2 ^ (64 - w)
+
+  abbrev row : (j : ℕ) → ℕ
+  row j = (src j + 2 ^ 64 - base) % 2 ^ 64 % 2 ^ w
+
+  -- All rows as one number.
+  abbrev all_rows : ℕ
+  all_rows = digits w (span row 0 count)
+
+  abbrev size : ℕ
+  size = count / 8 * w
+
+  record Turned (entry : Entry) (i at : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    kept : saved s ≡ saved (registers_at entry)
+    registers :
+        (s.general rdi ≡ entry.general rdi + 8 * i)
+        × (s.general r8 ≡ entry.general r8 + at)
+        × (s.general rsi + i ≡ count)
+        × (s.general rcx ≡ w)
+    place : 8 * at ≡ i * w
+    turns : i % 8 ≡ 0
+    has_input : (j : ℕ) → j < count → c 0 j ≡ src j
+    below : (j : ℕ) → j < at → c 1 j ≡ bits all_rows (8 * j) 8
+    above : (j : ℕ) → size + 64 ≤ j → c 1 j ≡ old j
+
+  record Fixed (s : Registers) : Type 0 where
+    starts : Words (s.vector 4) λ k. k * w % 8
+    before : Words (s.vector 5) λ k. w - k * w % 8
+    picked : (j : ℕ) → j < w → lane size8 j (s.vector 7) % 64 ≡ place w j
+    masks : Words (s.vector 8) λ _. mask_p
+    bases : Words (s.vector 9) λ _. base
+    rest : (j : ℕ) → j < 64 → lane size8 j (s.vector 10) ≡ old (size + j)
+
+  mod _ (entry : Entry)
+      (bounds : (7 ≤ w) × (w ≤ 57) × (count % 8 ≡ 0) × (size + 64 ≤ room) × (base < 2 ^ 64)
+        × entry.general rdi + 8 * count < 2 ^ 64
+        × entry.general r8 + room < 2 ^ 64)
+      (small : (j : ℕ) → j < count → src j < 2 ^ 64)
+      (answered : (j : ℕ) → j < room → after j ≡ cond (ltb j size) (bits all_rows (8 * j) 8) (old j)) where
+    whole : 8 * size ≡ count * w
+    whole = omega (ap (λ n. n * w) {x = 8 * (count / 8)} {y = count} omega)
+
+    row_small : (j : ℕ) → row j < 2 ^ w
+    row_small j = mod-lt _ (two-pow-pos w)
+
+    field : (j m : ℕ) → j < count → m ≡ j * w → row j ≡ bits all_rows m w
+    field j m h is = sym (field-of w count row j row_small h) ∙ ap (λ m. bits all_rows m w) (sym is)
+
+    lanes_of : (i at k : ℕ) → i + 8 ≤ count → 8 * at ≡ i * w → k < 8
+        → bit_or (row (i + k) * 2 ^ (k * w % 8) % 2 ^ 64) (row (i + (k + 7) % 8) / 2 ^ (w - k * w % 8)) % 2 ^ 64
+          ≡ bits all_rows (8 * at + k * w - k * w % 8) (w + k * w % 8)
+    lanes_of i at zero fits begins h =
+        let none : row (i + 7) / 2 ^ w ≡ 0 = div-eq_of_lt (row_small (i + 7)) in
+        let word : row i < 2 ^ 64 = lt_of_lt_of_le (row_small i) (two-pow-le-two-pow w 64 omega) in
+        let unit : 2 ^ 0 ≡ 1 = omega in
+        let one : row (i + 0) * 2 ^ 0 % 2 ^ 64 ≡ row i =
+          ap₂ (λ j p. row j * p % 2 ^ 64) {x = i + 0} {y = i} omega unit ∙ omega word in
+        let seventh : row (i + (0 + 7) % 8) / 2 ^ (w - 0) ≡ 0 =
+          ap₂ (λ j e. row j / 2 ^ e) {x = i + (0 + 7) % 8} {y = i + 7} {u = w - 0} {v = w} omega omega ∙ none in
+        subst (λ s. bit_or (row (i + 0) * 2 ^ s % 2 ^ 64) (row (i + (0 + 7) % 8) / 2 ^ (w - s)) % 2 ^ 64
+            ≡ bits all_rows (8 * at + 0 * w - s) (w + s)) {x = 0} {y = 0 * w % 8} omega
+          (ap₂ (λ a b. bit_or a b % 2 ^ 64) one seventh ∙ ap (λ x. x % 2 ^ 64) (or-zero (row i)) ∙ mod-eq_of_lt word
+            ∙ field i (8 * at) omega begins
+            ∙ ap₂ (bits all_rows) {x = 8 * at} {y = 8 * at + 0 * w - 0} {u = w} {v = w + 0} omega omega)
+    lanes_of i at (suc k) fits begins h =
+        let s = suc k * w % 8 in
+        let m = (i + k) * w in
+        let turned_place : (suc k + 7) % 8 ≡ k = omega in
+        let edge : m + w ≡ (i + suc k) * w = omega in
+        let few : w + s ≤ 64 = omega bounds in
+        rw (turned_place, field (i + suc k) (m + w) omega edge, field (i + k) m omega refl, over all_rows m s w omega few)
+          (mod-eq_of_lt (lt_of_lt_of_le (bits-lt all_rows (m + w - s) (w + s)) (two-pow-le-two-pow (w + s) 64 few))
+            ∙ ap (λ a. bits all_rows a (w + s)) {x = m + w - s} {y = 8 * at + suc k * w - s} (omega (begins, edge)))
+
+    by_turns : (turns i at : ℕ) (s : Registers) (c : Contents)
+        → i + 8 * turns ≡ count
+        → Turned entry i at s c
+        → Fixed s
+        → Does_p blocks entry s c
+    by_turns zero i at s c total now fixed =
+        let last : i ≡ count = omega in
+        let done : at ≡ size = omega (now.place, whole, ap (λ n. n * w) last) in
+        run ((λ few. run (within 1 at (omega (bounds, now.registers, done)) (now.kept, tt, (λ j h.
+          let is = answered j h in
+          let cases : (j < at) ⊎ ((at ≤ j) × (j < at + 64)) ⊎ (at + 64 ≤ j) = omega in
+          elim cases [
+            | inl low ↦ stored-below at 0 (s.vector 10) (c 1) (λ j. bits all_rows (8 * j) 8) omega now.below (λ k h. absurd omega) j omega
+                ∙ grind_qf (is, low, done)
+            | inr (inl mid) ↦ stored-within at (s.vector 10) (c 1) j mid.0 mid.1 ∙ fixed.rest (j - at) omega
+                ∙ ap old {x = size + (j - at)} {y = j} (omega (mid, done)) ∙ grind_qf (is, mid, done)
+            | inr (inr high) ↦ stored-above at (s.vector 10) (c 1) j high ∙ now.above j (omega (high, done)) ∙ grind_qf (is, high, done)
+          ], tt)))), λ more. absurd grind_qf)
+    by_turns (suc turns) i at s c total now fixed =
+        let fits : at + w ≤ size = omega (mul-le-mul_right {m = i + 8} {n = count} w omega, now.place, whole) in
+        let words = each {f = λ k. c 0 (i + k)} {g = λ k. src (i + k)} λ k h.
+          ap (λ x. x % 2 ^ 64) (now.has_input (i + k) omega) ∙ mod-eq_of_lt (small (i + k) omega) in
+        let less = op {h = λ k. (src (i + k) + 2 ^ 64 - base) % 2 ^ 64} (λ x y. x + 2 ^ 64 - y) words fixed.bases λ k h. refl in
+        let rows_of = op {h = λ k. row (i + k)} bit_and less fixed.masks λ k h.
+          ap (λ x. x % 2 ^ 64) (masked ((src (i + k) + 2 ^ 64 - base) % 2 ^ 64) w omega)
+            ∙ mod-eq_of_lt (lt_of_lt_of_le (row_small (i + k)) (two-pow-le-two-pow w 64 omega)) in
+        let one_before = slid rows_of λ k. lt_of_lt_of_le (row_small (i + k)) (two-pow-le-two-pow w 64 omega) in
+        let up = op {h = λ k. row (i + k) * 2 ^ (k * w % 8) % 2 ^ 64} (λ x y. x * 2 ^ min y 64 % 2 ^ 64) rows_of fixed.starts λ k h.
+          let same : min (k * w % 8) 64 ≡ k * w % 8 = omega in rw same (mod-mod _ _) in
+        let down = op {h = λ k. row (i + (k + 7) % 8) / 2 ^ (w - k * w % 8)} (λ x y. x / 2 ^ min y 64) one_before fixed.before λ k h.
+          let same : min (w - k * w % 8) 64 ≡ w - k * w % 8 = omega in
+          rw same (mod-eq_of_lt (lt_of_le_of_lt (div-le_self _ _) (lt_of_lt_of_le (row_small _) (two-pow-le-two-pow w 64 omega)))) in
+        let lanes = op {h = λ k. bits all_rows (8 * at + k * w - k * w % 8) (w + k * w % 8)} bit_or up down (λ k h. lanes_of i at k omega now.place h) in
+        run ((λ few. absurd grind_qf), λ more.
+          within 0 i omega (
+            within 1 at (omega (bounds, now.registers, fits)) (
+              by_turns turns (i + 8) (at + w) _ _ omega (record {
+                kept = now.kept;
+                registers = omega (now.registers, bounds, fits);
+                place = omega (now.place);
+                turns = omega (now.turns);
+                has_input = now.has_input;
+                below = stored-below at w _ (c 1) (λ j. bits all_rows (8 * j) 8) omega now.below λ k h.
+                  gathered k omega (fixed.picked k h) (turned all_rows w at k _ omega omega h lanes);
+                above = λ j h. stored-above at _ (c 1) j (omega (h, fits)) ∙ now.above j h;
+              }) (record {
+                starts = fixed.starts;
+                before = fixed.before;
+                picked = fixed.picked;
+                masks = fixed.masks;
+                bases = fixed.bases;
+                rest = fixed.rest;
+              }))))
+
+  runs_p : (7 ≤ w) × (w ≤ 57)
+      → count % 8 ≡ 0
+      → count ≤ 65536
+      → count * w + 512 ≤ 8 * room
+      → base < 2 ^ 64
+      → ((j : ℕ) → j < count → src j < 2 ^ 64)
+      → ((j : ℕ) → j < room → old j < 2 ^ 8)
+      → ((j : ℕ) → j < room → after j ≡ cond (ltb j size) (bits all_rows (8 * j) 8) (old j))
+      → Computes packing.code call_p none
+  runs_p width eights few inside word_base small bytes answered = begin omega λ entry known. let passes = known.passes in
+      let whole : 8 * size ≡ count * w = omega (ap (λ n. n * w) {x = 8 * (count / 8)} {y = count} omega) in
+      let shifted : (2 ^ 64 - 1) / 2 ^ ((2 ^ 64 + 64 - entry.general rcx % 2 ^ 8) % 2 ^ 64 % 64) ≡ mask_p =
+        ap (λ e. (2 ^ 64 - 1) / 2 ^ e) omega in
+      let below : (k : ℕ) → k < 8 → k * w ≤ 7 * w = λ k h. mul-le-mul_right w omega in
+      let widths = all w (λ _. omega) omega in
+      let ones = all 0x0101_0101_0101_0101 (λ _. refl) omega in
+      let bytes_up = all 0x0706_0504_0302_0100 (λ _. refl) omega in
+      let begins = op {h = λ k. k * w} (λ x y. x * y) numbered widths λ k h. mod-eq_of_lt (omega (below k h)) in
+      let starts = op {h = λ k. k * w % 8} bit_and begins (all 7 (λ _. refl) omega) λ k h.
+        ap (λ x. x % 2 ^ 64) (low-three (k * w)) ∙ omega in
+      let ends_of = op {h = λ k. ends w k} (λ x _. x / 8) (op {h = λ k. w + k * w % 8} (λ x y. x + y) widths starts λ k h. omega) numbered λ k h. omega in
+      let many = op {h = λ k. ends w k * 0x0101_0101_0101_0101} (λ x y. x * y) ends_of ones λ k h. omega in
+      let order = op {h = λ k. k * 8 * 0x0101_0101_0101_0101 + 0x0706_0504_0302_0100} (λ x y. x + y)
+        (op {h = λ k. k * 8 * 0x0101_0101_0101_0101} (λ x y. x * y)
+          (op {h = λ k. k * 8} (λ x _. x * 8 % 2 ^ 64) numbered numbered λ k h. omega) ones λ k h. omega) bytes_up λ k h. omega in
+      let last : entry.general rsi / 2 ^ 3 * (entry.general rcx % 2 ^ 8) ≡ size =
+        ap₂ ◌*◌ {x = entry.general rsi / 2 ^ 3} {y = count / 8} {u = entry.general rcx % 2 ^ 8} {v = w} omega omega in
+      within 1 size (omega last) (
+        by_turns entry (omega (width, whole)) small answered (count / 8) 0 0 _ _ omega (record {
+          kept = refl;
+          registers = omega;
+          place = omega;
+          turns = omega;
+          has_input = λ j h. refl;
+          below = λ j h. absurd omega;
+          above = λ j h. refl;
+        }) (record {
+          starts = starts;
+          before = op (λ x y. x + 2 ^ 64 - y) widths starts λ k h. omega;
+          picked = λ j h. picks w _ _ j width.0 width.1 h
+            (λ k l. has_bit-with_bits 64 _ k l
+              ∙ ap₂ ltb (byte_of bytes_up k l ∙ places k l)
+                (byte_of many k l ∙ repeated (ends w (k / 8)) (k % 8) omega omega))
+            (λ k l. byte_of order k l ∙ in_order k l);
+          masks = all mask_p (λ _. shifted) (lt_of_le_of_lt (div-le_self (2 ^ 64 - 1) (2 ^ (64 - w))) omega);
+          bases = all base (λ _. omega) word_base;
+          rest = λ j h. lane-joined size8 j 64 _ h ∙ mod-eq_of_lt (bytes (size + j) omega);
+        }))
+
 -- The one answer that the contract allows, for elements that `of` reads.
 mod _ {A : Type 0} (of : ℕ → A) (p : List ℕ) (w base : ℕ) (old : List A) where
   abbrev element : ℕ → A
@@ -274,3 +469,61 @@ simd512-unpack_add_u64-asm-by_hand _ p w base out valid requires =
       computes = runs p w base (length old) _ _ requires.width requires.rows requires.inside valid.1.1.0 valid.0.1 λ j h.
         at of p w base old 0 j h ∙ mod-eq_of_lt (word j) ∙ ordered p w base j;
     }
+
+pub simd512-pack_less-asm-by_hand : assembly.simd512-pack_less {𝓁}
+simd512-pack_less-asm-by_hand _ v base w dst valid requires =
+    let v = v.now in
+    let old = dst.old in
+    let src = λ (j : ℕ). unsigned 64 (get_or v j (pos 0)) in
+    let is : (j : ℕ) → j < length v → unsigned 64 (get_or v j (pos 0)) ≡ src j = λ j h. refl in
+    let n = number (λ x. x) (pos 0) v w base src is in
+    let size = taken (λ x. x) (pos 0) v w base src is in
+    let bytes = valid.1.1.1.0.1 in
+    record {
+      result = tt;
+      left = (packed n size old, tt);
+      is_valid = (tt, (packed-bytes n size old bytes, tt));
+      is_allowed = answer-allowed (λ x. x) (pos 0) v w base src is old bytes requires.turns requires.room;
+      is_only = λ _ others good same.
+        let all = answer-only (λ x. x) (pos 0) v w base src is old bytes requires.turns requires.room others.0 good.1.0 same in
+        (refl, λ i. (all i, tt));
+      computes = runs_p src w base (length v) (length old) _ _ requires.width requires.turns requires.rows requires.room
+        valid.1.0 (λ j h. word-lt (get_or v j (pos 0))) bytes (packed-at n size old);
+    }
+
+pub simd512-pack_less_u64-asm-by_hand : assembly.simd512-pack_less_u64 {𝓁}
+simd512-pack_less_u64-asm-by_hand _ v base w dst valid requires =
+    let v = v.now in
+    let old = dst.old in
+    let src = λ (j : ℕ). get_or v j 0 in
+    let is : (j : ℕ) → j < length v → unsigned 64 (signed 64 (get_or v j 0)) ≡ src j = λ j h. back _ (valid.0.1 j h) in
+    let n = number (λ x. signed 64 x) 0 v w base src is in
+    let size = taken (λ x. signed 64 x) 0 v w base src is in
+    let bytes = valid.1.1.1.0.1 in
+    record {
+      result = tt;
+      left = (packed n size old, tt);
+      is_valid = (tt, (packed-bytes n size old bytes, tt));
+      is_allowed = answer-allowed (λ x. signed 64 x) 0 v w base src is old bytes requires.turns requires.room;
+      is_only = λ _ others good same.
+        let all = answer-only (λ x. signed 64 x) 0 v w base src is old bytes requires.turns requires.room others.0 good.1.0 same in
+        (refl, λ i. (all i, tt));
+      computes = runs_p src w base (length v) (length old) _ _ requires.width requires.turns requires.rows requires.room
+        valid.1.0 (λ j h. valid.0.1 j h) bytes (packed-at n size old);
+    }
+
+pub simd512-pack_less-returns : simd512-pack_less-returns-goal {𝓁}
+simd512-pack_less-returns known =
+    let v = known.args.v.now in
+    subst (λ xs. Residuals known.args.w known.args.base 1 (words (λ x. x) xs) known.args.dst.old known.args.dst.new)
+      (take_of_length-le v (omega known.len.ensures.value))
+      (subst (Residuals known.args.w known.args.base 1 (words (λ x. x) (take known.len.result v)) known.args.dst.old)
+        (sym known.end-dst) known.res_pack_less.ensures.value)
+
+pub simd512-pack_less_u64-returns : simd512-pack_less_u64-returns-goal {𝓁}
+simd512-pack_less_u64-returns known =
+    let v = known.args.v.now in
+    subst (λ xs. Residuals known.args.w known.args.base 1 (words (λ x. signed 64 x) xs) known.args.dst.old known.args.dst.new)
+      (take_of_length-le v (omega known.len.ensures.value))
+      (subst (Residuals known.args.w known.args.base 1 (words (λ x. signed 64 x) (take known.len.result v)) known.args.dst.old)
+        (sym known.end-dst) known.res_pack_less.ensures.value)

@@ -15,9 +15,17 @@ ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
 ghost { from RattleIntegers.Integer use pos, ℤ };
 ghost { from RattleIeee.Bits use of_bits, to_bits };
 ghost { from Rattle.core.specs.Numbers.Int.Conversions use float_as_signed };
+ghost { from Rattle.relk.types use Plain, Signed, Unsigned };
 ghost { from native.List use drop, length, replicate };
 ghost { from std.Bool use false, true };
 ghost { from std.List use map };
+
+/// Elements as the 64-bit words that the code for AVX-512 takes, where they are that. An `asm fn` isn't generic.
+pub enum InWords<'a> {
+    Signed(&'a [i64]),
+    Unsigned(&'a [u64]),
+    Plain,
+}
 
 /// The one element trait: every number a column, a lane or a counter holds, so a kernel is generic over `T: Elt` and
 /// `by_width!` picks `T` once per column.
@@ -62,9 +70,13 @@ pub trait Elt: Copy + Drop + Send + Sync {
         requires { nb ≤ length out.old }
         ensures done { result ≡ true → out.new ≡ map elt (specs.span (λ j. specs.foRBits base 1 (specs.resAt p.now 0 w j)) 0 nb) ++ drop nb out.old }
         ensures kept { result ≡ false → out.new ≡ out.old };
+
+    fn in_words(v: &[Self]) -> InWords<'_>
+        ensures signed { (x : _) → result ≡ Signed x → specs.words (λ x. x) x.now ≡ specs.words int_of v.now }
+        ensures unsigned { (x : _) → result ≡ Unsigned x → specs.words (λ x. signed 64 x) x.now ≡ specs.words int_of v.now };
 }
 
-macro_rules! elt_unsigned { ($($t:ident $bits:literal $bytes:literal $pass:path;)*) => {$(
+macro_rules! elt_unsigned { ($($t:ident $bits:literal $bytes:literal $pass:path, $words:path;)*) => {$(
     impl Elt for $t {
         ghost elt = { λ v. v % 2 ^ $bits };
         ghost bits_of = { λ x. x };
@@ -84,6 +96,8 @@ macro_rules! elt_unsigned { ($($t:ident $bits:literal $bytes:literal $pass:path;
         fn store(self, d: &mut [u8], at: usize) { *chunk_at_mut(d, at) = self.to_le_bytes() }
         #[inline(always)]
         fn res_unpack_add(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [$t]) -> bool { $pass(p, w, nb, base, out) }
+        #[inline(always)]
+        fn in_words(v: &[$t]) -> InWords<'_> { $words(v) }
     }
     impl Lane for $t {
         ghost of = { λ v. v % 2 ^ $bits };
@@ -92,9 +106,15 @@ macro_rules! elt_unsigned { ($($t:ident $bits:literal $bytes:literal $pass:path;
         fn put(v: u64) -> $t { <$t as Elt>::wrap(v) }
     }
 )*} }
-elt_unsigned! { u8 8 1 plain_pass; u16 16 2 plain_pass; u32 32 4 plain_pass; u64 64 8 one_pass_u64; usize 64 8 plain_pass; }
+elt_unsigned! {
+    u8 8 1 plain_pass, plain;
+    u16 16 2 plain_pass, plain;
+    u32 32 4 plain_pass, plain;
+    u64 64 8 one_pass_u64, InWords::Unsigned;
+    usize 64 8 plain_pass, plain;
+}
 
-macro_rules! elt_signed { ($($t:ident $u:ident $bits:literal $bytes:literal $pass:path;)*) => {$(
+macro_rules! elt_signed { ($($t:ident $u:ident $bits:literal $bytes:literal $pass:path, $words:path;)*) => {$(
     impl Elt for $t {
         ghost elt = { λ v. signed $bits (v % 2 ^ $bits) };
         ghost bits_of = { λ x. unsigned $bits x };
@@ -114,6 +134,8 @@ macro_rules! elt_signed { ($($t:ident $u:ident $bits:literal $bytes:literal $pas
         fn store(self, d: &mut [u8], at: usize) { *chunk_at_mut(d, at) = self.to_le_bytes() }
         #[inline(always)]
         fn res_unpack_add(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [$t]) -> bool { $pass(p, w, nb, base, out) }
+        #[inline(always)]
+        fn in_words(v: &[$t]) -> InWords<'_> { $words(v) }
     }
     impl Lane for $t {
         ghost of = { λ v. signed $bits (v % 2 ^ $bits) };
@@ -122,7 +144,18 @@ macro_rules! elt_signed { ($($t:ident $u:ident $bits:literal $bytes:literal $pas
         fn put(v: u64) -> $t { <$t as Elt>::wrap(v) }
     }
 )*} }
-elt_signed! { i16 u16 16 2 plain_pass; i32 u32 32 4 plain_pass; i64 u64 64 8 one_pass; }
+elt_signed! {
+    i16 u16 16 2 plain_pass, plain;
+    i32 u32 32 4 plain_pass, plain;
+    i64 u64 64 8 one_pass, InWords::Signed;
+}
+
+#[inline(always)]
+fn plain<T>(v: &[T]) -> InWords<'_>
+    ensures { result ≡ Plain }
+{
+    InWords::Plain
+}
 
 /// `unpack::res_unpack_add` where it `passes`.
 fn plain_pass<T: Lane>(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [T]) -> bool
@@ -201,6 +234,8 @@ macro_rules! elt_float { ($($t:ident $u:ident $format:path, $bits:literal $bytes
         fn store(self, d: &mut [u8], at: usize) { *chunk_at_mut(d, at) = self.to_bits().to_le_bytes() }
         #[inline(always)]
         fn res_unpack_add(p: &[u8], w: u8, nb: usize, base: u64, out: &mut [$t]) -> bool { plain_pass(p, w, nb, base, out) }
+        #[inline(always)]
+        fn in_words(v: &[$t]) -> InWords<'_> { InWords::Plain }
     }
     impl Lane for $t {
         ghost of = { λ v. of_bits $format (v % 2 ^ $bits) };
