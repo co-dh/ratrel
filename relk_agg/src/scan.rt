@@ -14,7 +14,7 @@ use relk::cocops::{EQ, GE, GT, LE, LT, NE};
 use relk::codec::{blk_cmp, mask_blk};
 use relk::coc::{Coc, Meta};
 use relk::enc::{Producer, ScaledBlock, Work, movable, shiftable};
-use relk::pod::{Elt, Scr};
+use relk::pod::{more, room, zeroed, Elt, NoRoom, Scr};
 use relk::pool::{self, Fill};
 use relk::sink::{Enc, Sink, SinkErr};
 use relk::DEFAULT_LG;
@@ -2119,18 +2119,18 @@ impl<'a> Scan<'a, '_> {
     /// Per block: true where no metadata-only answer exists, so `konst_blk` and `block_span` are `None`. That is a map of
     /// one `x` by an op whose span needs one operand constant (`map_span`'s steps; `konst_blk`'s runs take `-` and the
     /// compares), neither operand's block constant after `pre`. Empty where the op or shape leaves every block open.
-    fn varies(&self) -> Vec<bool>
+    fn varies(&self) -> Result<Vec<bool>, NoRoom>
         requires written { specs.All (λ c. specs.AsWritten c self.now.n) (self.now.seed ∷ self.now.xs.now) }
         requires blocks { length self.now.seg_cls ≡ relk.ceil self.now.n 10 }
-        ensures long { (length result ≡ 0) ⊎ (length result ≡ length self.now.seg_cls) }
+        ensures long { (o : _) → result ≡ Ok o → (length o ≡ 0) ⊎ (length o ≡ length self.now.seg_cls) }
         ensures maps {
-            (b : ℕ) → get_elem? result b ≡ some true
+            (o : _) → result ≡ Ok o → (b : ℕ) → get_elem? o b ≡ some true
               → (length self.now.xs.now ≡ 1) × ((c : _) → get_elem? self.now.seg_cls b ≡ some c → c.0 ≡ All)
         }
     {
-        let mut out = Vec::new();
-        let x = match self.xs { [x] => x, _ => return out };
-        match self.op { 1 | 9 | 10 | 11 | 12 | 13 | 14 | 18 | 19 | 50 => return out, _ => () }
+        let x = match self.xs { [x] => x, _ => return Ok(Vec::new()) };
+        match self.op { 1 | 9 | 10 | 11 | 12 | 13 | 14 | 18 | 19 | 50 => return Ok(Vec::new()), _ => () }
+        let mut out = room("kscan", "the blocks' flags", self.seg_cls.len())?;
         for b in 0..self.seg_cls.len() {
             let undecided = match self.seg_cls[b].0 {
                 SegCls::All => self.col_konst(&self.seed, b).is_none() && self.col_konst(x, b).is_none(),
@@ -2138,7 +2138,7 @@ impl<'a> Scan<'a, '_> {
             };
             out.push(undecided);
         }
-        out
+        Ok(out)
     }
 
     /// `map_span` on block `b`, where the segments leave it a map.
@@ -2301,19 +2301,20 @@ impl<'a> Scan<'a, '_> {
 
     /// Classify every block's effective `seg` bits once (`SegCls` and whether the fold's entry row starts a segment),
     /// skipping decoding on constant `seg` blocks.
-    fn classify_seg(&mut self)
+    fn classify_seg(&mut self) -> Result<(), NoRoom>
         requires written { (c : _) → self.old.seg ≡ Some c → specs.AsWritten c self.old.n }
         ensures same { specs.SameScan self.old self.new }
         ensures carry { self.new.carry ≡ self.old.carry }
-        ensures classes { specs.Classed self.new self.new.seg_cls }
+        ensures classes { result ≡ Ok tt → specs.Classed self.new self.new.seg_cls }
     {
         let grid = Grid { n: self.n, lg: DEFAULT_LG };
-        let mut cs = Vec::new();
+        let mut cs = room("kscan", "the blocks' segment classes", grid.nblk())?;
         for b in 0..grid.nblk() {
             let (lo, nb) = grid.span(b);
             cs.push(match &self.seg { Some(seg) => self.class_of(seg, b, lo, nb), None => (SegCls::All, true) });
         }
         self.seg_cls = cs;
+        Ok(())
     }
 
     /// `kscanRow` over the rows of one block from `lo` on, from the carry `c`.
@@ -2386,16 +2387,18 @@ impl<'a> Scan<'a, '_> {
 
     /// The answer's null bitmap (`Sink::write_nul`'s): the columns' null flags folded as their words are, by
     /// `nul_fold`'s op or `first`, so a carried row keeps the flag of the row it carries. Empty where no answer is null.
-    fn nul_bits(&self) -> Vec<u8>
+    fn nul_bits(&self) -> Result<Vec<u8>, NoRoom>
         requires ready { specs.Foldable self.now }
         requires written { (c : _) → self.now.seg ≡ Some c → specs.AsWritten c self.now.n }
-        ensures length { (result ≡ []) ⊎ (length result ≡ relk.ceil self.now.n 3) }
-        ensures bits { (i : ℕ) → i < self.now.n → relk.bitIn result i ≡ specs.answersNul self.now i }
-        ensures empty { (result ≡ []) ⊎ ((i : ℕ) × (i < self.now.n) × (specs.answersNul self.now i ≡ true)) }
+        ensures length { (o : _) → result ≡ Ok o → (o ≡ []) ⊎ (length o ≡ relk.ceil self.now.n 3) }
+        ensures bits {
+            (o : _) → result ≡ Ok o → (i : ℕ) → i < self.now.n → relk.bitIn o i ≡ specs.answersNul self.now i
+        }
+        ensures empty { (o : _) → result ≡ Ok o → (o ≡ []) ⊎ ((i : ℕ) × (i < self.now.n) × (specs.answersNul self.now i ≡ true)) }
     {
-        if !self.any_nul() { return Vec::new() }
+        if !self.any_nul() { return Ok(Vec::new()) }
         let fo = match nul_fold(self.op) { Some((o, _)) => o, None => 18 };
-        let mut bits = vec![0u8; self.n.div_ceil(8)];
+        let mut bits: Vec<u8> = zeroed("kscan", "the answer's null bits", self.n.div_ceil(8))?;
         let mut st = Scr::<u64>::new();
         let tmp = st.uninit(self.n.min(BLK));
         let mut w = Work::new();
@@ -2407,7 +2410,7 @@ impl<'a> Scan<'a, '_> {
             c = v[if self.rev { 0 } else { nb - 1 }];
             seen |= put_bits(lo, v, &mut bits);
         }
-        if seen { bits } else { Vec::new() }
+        Ok(if seen { bits } else { Vec::new() })
     }
 
     /// Block `b`'s last row in the fold's order from `c`, where the next block's row continues it (`None` where `seg`
@@ -2463,22 +2466,22 @@ impl<'a> Scan<'a, '_> {
     /// Each block's carry in, in the fold's order (the blocks walked backwards under `rev`). Where the step is a
     /// monoid's action, every block's move is found on the pool from `e` (`moved`), and the moves are then composed in
     /// order, one word a block; otherwise each block is moved from the carry before it, one after the other.
-    fn carried(&self, threads: u32) -> Vec<u64>
+    fn carried(&self, threads: u32) -> Result<Vec<u64>, NoRoom>
         requires ready { specs.Foldable self.now }
         requires written { specs.ScanWritten self.now }
         requires small { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) self.now.xs.now }
-        ensures { specs.Carries self.now result }
+        ensures { (o : _) → result ≡ Ok o → specs.Carries self.now o }
         total_if { 2 < this-call.lock_limit }
     {
         let nblk = self.seg_cls.len();
-        let mut cs = vec![0; nblk];
+        let mut cs: Vec<u64> = zeroed("kscan", "the blocks' carries", nblk)?;
         // a segment start takes the seed, so no block can read a carry when they all start segments
         let mut all = true;
         for b in 0..nblk {
             all &= self.seg_cls[b].1;
         }
         if all {
-            return cs;
+            return Ok(cs);
         }
         let mut c = 0;
         let Some((e, m)) = self.monoid() else {
@@ -2492,31 +2495,32 @@ impl<'a> Scan<'a, '_> {
                     c = t;
                 }
             }
-            return cs;
+            return Ok(cs);
         };
         // the `j`-th block's move as two words: `(1, v)` sets the carry to `v`, `(0, t)` moves it to `m(c, t)`; `(0,
         // e)` keeps it
-        let mut mv = vec![0; 2 * nblk];
+        let mut mv: Vec<u64> = zeroed("kscan", "the blocks' moves", 2 * nblk)?;
         pool::run_map(threads, &mut mv, nblk, 2, pool::COST_ARITH, 8 << DEFAULT_LG, &Moving { s: self, e });
         for j in 0..nblk {
             cs[self.at(j)] = c;
             let t = mv[2 * j + 1];
             c = if mv[2 * j] != 0 { t } else { op_word(m, c, t) };
         }
-        cs
+        Ok(cs)
     }
 
-    fn carries(&mut self, threads: u32)
+    fn carries(&mut self, threads: u32) -> Result<(), NoRoom>
         requires op { length self.old.xs.now * 1024 < 2 ^ 63 }
         requires written { specs.ScanWritten self.old }
         requires small { specs.All (λ c. (i : ℕ) → specs.rawAt c i < 2 ^ 64) self.old.xs.now }
         ensures same { specs.SameScan self.old self.new }
-        ensures classes { specs.Classed self.new self.new.seg_cls }
-        ensures carry { specs.Carries self.new self.new.carry }
+        ensures classes { result ≡ Ok tt → specs.Classed self.new self.new.seg_cls }
+        ensures carry { result ≡ Ok tt → specs.Carries self.new self.new.carry }
         total_if { 2 < this-call.lock_limit }
     {
-        self.classify_seg();
-        self.carry = self.carried(threads);
+        self.classify_seg()?;
+        self.carry = self.carried(threads)?;
+        Ok(())
     }
 }
 
@@ -2843,54 +2847,56 @@ impl<'a> ScanProd<'a, '_> {
     /// The whole answer as operand `i`'s column times one number, each block then more by its own: new metadata over the
     /// residuals as they lie. None where a block is no such map, or one at another step than the answer's; and where `no_min`
     /// forbids the word that a block's minimum is, so that the `Sink` names the row.
-    fn share(&self, i: usize, no_min: bool) -> Option<Shared<'a>>
+    fn share(&self, i: usize, no_min: bool) -> Result<Option<Shared<'a>>, NoRoom>
         ensures stored {
-            (c : _) → result ≡ Some c
+            (c : _) → result ≡ Ok (Some c)
               → relk.Stored false (2 ^ 63) []
                 (relk.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) (specs.ofShared c)
         }
         ensures clean {
-            (c : _) → result ≡ Some c → no_min ≡ true
+            (c : _) → result ≡ Ok (Some c) → no_min ≡ true
               → relk.Without [] (2 ^ 63) 0
                 (relk.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low))
         }
     {
         let n = self.r.n;
         let nblk = n.div_ceil(BLK);
-        let Some(src) = self.source(i) else { return None };
+        let Some(src) = self.source(i) else { return Ok(None) };
         let m = src.meta;
-        if self.low != u64::MAX || self.step >= 1 << 63 { return None }
+        if self.low != u64::MAX || self.step >= 1 << 63 { return Ok(None) }
         if m.lg != DEFAULT_LG || m.n != n || m.nblk != nblk || m.mblk != nblk {
-            return None;
+            return Ok(None);
         }
-        let (mut base, mut maxv, mut bsum) = (Vec::new(), Vec::new(), Vec::new());
+        let mut base = room("kscan", "the blocks' bases", nblk)?;
+        let mut maxv = room("kscan", "the blocks' greatest words", nblk)?;
+        let mut bsum = room("kscan", "the blocks' sums", nblk)?;
         for b in 0..nblk {
-            let Some(s) = self.mapped(i, b, src) else { return None };
-            if s.c < 1 { return None }
-            let Some(k) = s.c.cast_unsigned().checked_mul(m.step) else { return None };
-            if k != self.step || (no_min && s.min == i64::MIN) { return None }
+            let Some(s) = self.mapped(i, b, src) else { return Ok(None) };
+            if s.c < 1 { return Ok(None) }
+            let Some(k) = s.c.cast_unsigned().checked_mul(m.step) else { return Ok(None) };
+            if k != self.step || (no_min && s.min == i64::MIN) { return Ok(None) }
             base.push(s.min);
             maxv.push(s.max);
             bsum.push(s.sum(b, (n - b * BLK).min(BLK)));
         }
-        Some(Shared { base, maxv, bsum, off: m.off, width: m.width, pack: src.pack, step: self.step, n })
+        Ok(Some(Shared { base, maxv, bsum, off: m.off, width: m.width, pack: src.pack, step: self.step, n }))
     }
 
     /// The whole answer over a source's own residuals, where `share` finds one.
-    fn try_share_shift(&self, no_min: bool) -> Option<Shared<'a>>
+    fn try_share_shift(&self, no_min: bool) -> Result<Option<Shared<'a>>, NoRoom>
         ensures stored {
-            (c : _) → result ≡ Some c
+            (c : _) → result ≡ Ok (Some c)
               → relk.Stored false (2 ^ 63) []
                 (relk.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) (specs.ofShared c)
         }
         ensures clean {
-            (c : _) → result ≡ Some c → no_min ≡ true
+            (c : _) → result ≡ Ok (Some c) → no_min ≡ true
               → relk.Without [] (2 ^ 63) 0
                 (relk.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low))
         }
     {
-        match self.share(0, no_min) {
-            Some(c) => Some(c),
+        match self.share(0, no_min)? {
+            Some(c) => Ok(Some(c)),
             None => self.share(1, no_min),
         }
     }
@@ -3113,9 +3119,9 @@ impl ScanProd<'_, '_> {
 
     /// The answer words of the rows that end a segment, and their null bits, none where `nul` is empty. Only the blocks
     /// holding such a row are folded, from their carry.
-    fn kept_rows(&self, nul: &[u8]) -> (Vec<u64>, Vec<u8>)
+    fn kept_rows(&self, nul: &[u8]) -> Result<(Vec<u64>, Vec<u8>), NoRoom>
         requires nulls { (nul.now ≡ []) ⊎ (length nul.now ≡ relk.ceil self.now.r.now.n 3) }
-        ensures { specs.KeptTo self.now nul.now self.now.r.now.n result.0 result.1 }
+        ensures { (o : _) → result ≡ Ok o → specs.KeptTo self.now nul.now self.now.r.now.n o.0 o.1 }
     {
         let r = self.r;
         let g = Grid { n: r.n, lg: DEFAULT_LG };
@@ -3131,9 +3137,11 @@ impl ScanProd<'_, '_> {
             let o = st.uninit(nb);
             // the words are the answers whether or not they lie on the step
             self.rows(b, lo, o, &mut w);
+            more("kscan", "the kept rows", &mut words, nb)?;
+            more("kscan", "the kept rows' null bits", &mut bits, nb.div_ceil(8) + 1)?;
             self.keep(&k, lo, o, nul, &mut words, &mut bits);
         }
-        (words, bits)
+        Ok((words, bits))
     }
 
     /// The answer's column, its null rows the set bits of `nul`.
@@ -3180,7 +3188,10 @@ impl ScanProd<'_, '_> {
         total_if { 2 < this-call.lock_limit }
     {
         if ends {
-            let (words, bits) = self.kept_rows(nul);
+            let (words, bits) = match self.kept_rows(nul) {
+                Ok(kept) => kept,
+                Err(e) => return Err(SinkErr::Room(e)),
+            };
             let s = Sink::new(words.len())?.on(threads);
             return (if no_min { s.no_min("kscan") } else { s }).answer_nul(&Blocks::dense(&words), &bits);
         }
@@ -3395,7 +3406,7 @@ fn zero_error(r: &Scan) -> Option<&'static str>
 }
 
 /// The answer's null bits, none where no answer is null; `stream` where the one column is several sources joined.
-fn null_bits(r: &Scan, stream: bool) -> Vec<u8>
+fn null_bits(r: &Scan, stream: bool) -> Result<Vec<u8>, NoRoom>
     requires ready { specs.Foldable r.now }
     requires written { specs.ScanWritten r.now }
     requires fill { specs.FillOf r.now }
@@ -3403,10 +3414,10 @@ fn null_bits(r: &Scan, stream: bool) -> Vec<u8>
     requires nulls {
         specs.nulFold r.now.op ≡ None → stream ≡ false → (r.now.op ≡ 50) ⊎ specs.NoNulls r.now
     }
-    ensures length { (result ≡ []) ⊎ (length result ≡ relk.ceil r.now.n 3) }
-    ensures bits { (i : ℕ) → i < r.now.n → relk.bitIn result i ≡ specs.nullAt r.now i }
+    ensures length { (o : _) → result ≡ Ok o → (o ≡ []) ⊎ (length o ≡ relk.ceil r.now.n 3) }
+    ensures bits { (o : _) → result ≡ Ok o → (i : ℕ) → i < r.now.n → relk.bitIn o i ≡ specs.nullAt r.now i }
 {
-    if (stream && r.seed.has_nul()) || r.fill.is_some() { r.nul_bits() } else { Vec::new() }
+    if (stream && r.seed.has_nul()) || r.fill.is_some() { r.nul_bits() } else { Ok(Vec::new()) }
 }
 
 /// Whether the answer is `x * y` of two encoded columns, every row a segment, with no chain and no cut: the writer then
@@ -3520,12 +3531,20 @@ fn scan_cols<'a>(
     let Some(tw) = qtype_width(t) else {
         return Err(ScanErr::Width(t));
     };
-    r.carries(threads);
+    if let Err(e) = r.carries(threads) {
+        return Err(ScanErr::Sink(SinkErr::Room(e)));
+    }
     let low = low_of(t);
-    let nul = null_bits(&r, stream);
+    let nul = match null_bits(&r, stream) {
+        Ok(nul) => nul,
+        Err(e) => return Err(ScanErr::Sink(SinkErr::Room(e))),
+    };
     let has_nul = !nul.is_empty() || r.fill.is_some();
     let post_divisors = ChainDivisor::prepare(post);
-    let varies = r.varies();
+    let varies = match r.varies() {
+        Ok(varies) => varies,
+        Err(e) => return Err(ScanErr::Sink(SinkErr::Room(e))),
+    };
     let p = ScanProd {
         r: &r,
         post,
@@ -3539,8 +3558,10 @@ fn scan_cols<'a>(
     // with every row its own segment every row ends one, so it is the plain scan
     let ends = ends && r.seg.is_some();
     if !ends && !stream && nul.is_empty() {
-        if let Some(c) = p.try_share_shift(no_min) {
-            return Ok((Answer::Shared(c), p.last(keep_of(t, tw))));
+        match p.try_share_shift(no_min) {
+            Ok(Some(c)) => return Ok((Answer::Shared(c), p.last(keep_of(t, tw)))),
+            Ok(None) => {}
+            Err(e) => return Err(ScanErr::Sink(SinkErr::Room(e))),
         }
     }
     match p.answer(ends, &nul, no_min, threads) {

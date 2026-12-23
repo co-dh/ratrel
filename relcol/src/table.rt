@@ -1,4 +1,5 @@
 //! A table directory, as rel's Table.lean lays it out: a directory is a table and a file one column.
+use crate::cast::values;
 use crate::col::{all, append, Col, copy, size, take};
 use crate::failed::Failed;
 use crate::lists::plain;
@@ -79,7 +80,7 @@ pub enum Wrong {
     Many { at: usize },
     /// `has` refuses the side and no row shows why.
     Refused,
-    /// A column of the side has no answer.
+    /// The columns have no answer.
     Failed(Failed),
 }
 
@@ -828,7 +829,7 @@ pub fn laid(a: &Obj, c: &Col, threads: u32) -> Result<Vec<Leaf>, Wrong>
     ensures { (ls : List specs.Leaf) → result ≡ Ok ls → specs.Has a.now c.now × specs.Stores a.now ls c.now [] }
     total_if { 2 < this-call.lock_limit }
 {
-    if !has(a, c) {
+    if !has(a, c, threads)? {
         return Err(Wrong::Refused);
     }
     let mut out = Vec::new();
@@ -845,7 +846,7 @@ pub fn assemble(a: &Obj, ls: &[Leaf], threads: u32) -> Result<Col, Wrong>
     if end < ls.len() {
         return Err(Wrong::Left { at: end });
     }
-    if has(a, &c) {
+    if has(a, &c, threads)? {
         return Ok(c);
     }
     match fault(a, ls, 0, threads) {
@@ -862,7 +863,7 @@ fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
         Obj::One => return Ok(at.saturating_add(1)),
         Obj::Sum(_, _) => {
             let (c, end) = read_vals(a, ls, at, &None, at, threads)?;
-            return match no_element(a, &c) {
+            return match no_element(a, &c, threads)? {
                 Some(row) => Err(Wrong::Sum { at, row }),
                 None => Ok(end),
             };
@@ -873,7 +874,7 @@ fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
         }
         Obj::Atom(t) => {
             let (c, end) = read_vals(a, ls, at, &None, at, threads)?;
-            let Some(row) = no_element(a, &c) else {
+            let Some(row) = no_element(a, &c, threads)? else {
                 return Ok(end);
             };
             let n = if let Value::Int(n) = tables::row(&c, row) { n } else { 0 };
@@ -894,7 +895,7 @@ fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
         }
     };
     let (c, end) = read_vals(a, ls, at, &None, at, threads)?;
-    let Some(row) = no_element(a, &c) else {
+    let Some(row) = no_element(a, &c, threads)? else {
         return Ok(end);
     };
     if let (Some(Leaf::Column(lo)), Some(Leaf::Column(hi))) = (ls.get(at), ls.get(at.saturating_add(1))) {
@@ -906,18 +907,20 @@ fn fault(a: &Obj, ls: &[Leaf], at: usize, threads: u32) -> Result<usize, Wrong>
 }
 
 /// The first row of `c` that is no element of `a`.
-fn no_element(a: &Obj, c: &Col) -> Option<usize>
+fn no_element(a: &Obj, c: &Col, threads: u32) -> Result<Option<usize>, Failed>
     requires { specs.Fine c.now }
-    ensures { (i : ℕ) → result ≡ Some i → i < specs.size c.now }
+    ensures { (i : ℕ) → result ≡ Ok (Some i) → i < specs.size c.now }
+    total_if { 2 < this-call.lock_limit }
 {
+    let own = values(a, c, threads)?;
     let mut i = 0;
     while i < size(c) {
-        if !rel::has(a, &tables::row(c, i)) {
-            return Some(i);
+        if !own.has(i) {
+            return Ok(Some(i));
         }
         i += 1;
     }
-    None
+    Ok(None)
 }
 
 /// One file of a side: `part` of the side stored under `side`, a column of the atom `holds` or the count of a side of `1`.
@@ -1283,7 +1286,7 @@ fn declared(S: &Schema, dir: &str, threads: u32) -> Result<Obj, Refused> {
 fn nulled(c: Enc, path: &str, threads: u32) -> Result<Stored, Refused>
     total_if { 2 < this-call.lock_limit }
 {
-    let bits = c.coc().nuls().unwrap_or(Vec::new());
+    let bits = c.coc().nuls().map_err(SinkErr::Room).map_err(TableErr::Made)?.unwrap_or(Vec::new());
     let ws = Stored::For(Arc::new(c)).whole(threads);
     let mut out = Vec::with_capacity(ws.len());
     for i in 0..ws.len() {

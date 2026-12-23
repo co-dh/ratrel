@@ -3,6 +3,7 @@
 //! the model's text as bytes. The grammar is stated once, in `specs/Csv.antt`.
 
 use core::str::print_float::{f32_digits, f64_digits};
+use relk::pod::{more, NoRoom};
 use std::fs::File;
 use std::io::Write;
 use std::thread;
@@ -17,6 +18,7 @@ ghost { from RattleIntegers.Integer use pos, ◌-ℤ◌ };
 ghost { use Rattle.relk_csv.specs.Csv as csv };
 ghost { use Rattle.relk_csv.specs.CsvCols as cols };
 ghost { use Rattle.relk_csv.specs.CsvOut as out };
+ghost { from Rattle.relk_csv.types use Said };
 
 /// `CsvShape`'s constructors: one atom; `V+1` (tag, idx, values, nulls); `[C]` (lo, hi, bytes); `1+V` in band.
 pub const SH_ATOM: u8 = 0;
@@ -168,6 +170,14 @@ fn bare_quote(b: &[u8], p: usize) -> Vec<u8>
     s
 }
 
+/// Why there is no answer: the model's refusal, or a buffer sized by the file that found no memory, which the model
+/// does not have.
+#[derive(Drop)]
+pub enum Why {
+    Said(Vec<u8>),
+    Room(NoRoom),
+}
+
 /// The field starting at byte `p`: quoted when it starts with `"`, where `""` is `"`.
 fn field(b: &[u8], p: usize, sep: u8) -> Result<Field, Vec<u8>>
     requires { (p ≤ length b.now) × (sep ≢ 34) }
@@ -230,19 +240,20 @@ fn field(b: &[u8], p: usize, sep: u8) -> Result<Field, Vec<u8>>
 }
 
 /// A field's bytes as the file means them: a quoted one's `""` read as `"`; `tmp` holds them when they differ.
-fn content<'b>(b: &'b [u8], x: &Field, tmp: &'b mut Vec<u8>) -> &'b [u8]
+fn content<'b>(b: &'b [u8], x: &Field, tmp: &'b mut Vec<u8>) -> Result<&'b [u8], NoRoom>
     requires { (x.now.lo ≤ x.now.hi) × (x.now.hi ≤ length b.now) × (x.now.quoted ≡ true → csv.paired (csv.slice b.now x.now.lo x.now.hi) ≡ true) }
-    ensures { result.now ≡ csv.fieldBytes b.now x.now.quoted x.now.lo x.now.hi }
+    ensures { (f : _) → result ≡ Ok f → f.now ≡ csv.fieldBytes b.now x.now.quoted x.now.lo x.now.hi }
 {
     let s = &b[x.lo..x.hi];
-    if !x.quoted || !holds(s, b'"') { return s }
+    if !x.quoted || !holds(s, b'"') { return Ok(s) }
     tmp.clear();
+    more("csv", "quoted field", tmp, s.len())?;
     let mut i = 0;
     while i < s.len() {
         tmp.push(s[i]);
         i += if s[i] == b'"' { 2 } else { 1 };
     }
-    tmp.as_slice()
+    Ok(tmp.as_slice())
 }
 
 fn holds(s: &[u8], c: u8) -> bool
@@ -272,7 +283,7 @@ fn clen(b: &[u8], x: &Field) -> usize
 }
 
 /// The record starting at byte `p`: its fields into `out`, then the byte after it.
-fn record(b: &[u8], p: usize, sep: u8, out: &mut Vec<Field>) -> Result<usize, Vec<u8>>
+fn record(b: &[u8], p: usize, sep: u8, out: &mut Vec<Field>) -> Result<usize, Why>
     requires { (p < length b.now) × (sep ≢ 34) }
     ensures lexed {
         (n : _) → result ≡ Ok n → (st : ℕ) (acc : _) → csv.lex b.now sep (drop p b.now) csv.plain p [] [] st acc
@@ -286,14 +297,15 @@ fn record(b: &[u8], p: usize, sep: u8, out: &mut Vec<Field>) -> Result<usize, Ve
                 × (x.quoted ≡ true → csv.paired (csv.slice b.now x.lo x.hi) ≡ true)
     }
     ensures refused {
-        (e : _) → result ≡ Err e → (st : ℕ) (acc : _)
+        (e : _) → result ≡ Err (Said e) → (st : ℕ) (acc : _)
             → csv.lex b.now sep (drop p b.now) csv.plain p [] [] st acc ≡ Err e
     }
 {
     out.clear();
     let mut p = p;
     loop {
-        let x = field(b, p, sep)?;
+        let x = match field(b, p, sep) { Ok(x) => x, Err(e) => return Err(Why::Said(e)) };
+        if let Err(e) = more("csv", "fields", out, 1) { return Err(Why::Room(e)) }
         out.push(x);
         p = x.next;
         if x.end { return Ok(p) }
@@ -400,22 +412,25 @@ fn data_row(b: &[u8], cols: &[Col], fs: &[Field], i: usize, p: usize, q: usize, 
 }
 
 /// The first record's fields as texts.
-fn head_of(b: &[u8], fs: &[Field], head: &mut Vec<Vec<u8>>)
+fn head_of(b: &[u8], fs: &[Field], head: &mut Vec<Vec<u8>>) -> Result<(), NoRoom>
     requires {
         (i : ℕ) (x : _) → get_elem? fs.now i ≡ some x
             → (x.lo ≤ x.hi) × (x.hi ≤ length b.now) × (x.quoted ≡ true → csv.paired (csv.slice b.now x.lo x.hi) ≡ true)
     }
-    ensures { head.new ≡ head.old ++ map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) fs.now }
+    ensures { result ≡ Ok tt → head.new ≡ head.old ++ map (λ x. csv.fieldBytes b.now x.quoted x.lo x.hi) fs.now }
 {
     let mut j = 0;
     while j < fs.len() {
         let mut tmp = Vec::new();
-        let s = content(b, &fs[j], &mut tmp);
+        let s = content(b, &fs[j], &mut tmp)?;
         let mut t = Vec::new();
+        more("csv", "header field", &mut t, s.len())?;
         t.extend_from_slice(s);
+        more("csv", "header", head, 1)?;
         head.push(t);
         j += 1;
     }
+    Ok(())
 }
 
 /// A block's first byte and each column's size so far.
@@ -436,9 +451,29 @@ fn block_start(st: usize, starts: &mut Vec<usize>, base: &mut Vec<Vec<usize>>, t
     }
 }
 
+/// Room for what the rows of one block, from row `i`, push: its start, each column's size, the null flags of its rows.
+fn block_room(cols: &[Col], i: usize, k: usize, n: usize, lx: &mut Lexed) -> Result<(), NoRoom>
+    requires { (length lx.old.base ≡ length cols.now) × (length lx.old.nul ≡ length cols.now) }
+    ensures { lx.new ≡ lx.old }
+{
+    more("csv", "block starts", &mut lx.starts, 1)?;
+    // no file of `n` bytes has more rows
+    let flags = i.saturating_add(k).min(n) / 8 + 1;
+    let mut c = 0;
+    while c < cols.len() {
+        more("csv", "column sizes", &mut lx.base[c], 1)?;
+        if cols[c].shape == SH_OPT {
+            let held = lx.nul[c].len();
+            more("csv", "null flags", &mut lx.nul[c], flags.saturating_sub(held))?;
+        }
+        c += 1;
+    }
+    Ok(())
+}
+
 /// The one sequential pass (a quoted field may hold a newline, so no record is found without the ones before it):
 /// every record split once, the structure of the whole file read before anything else is.
-pub fn lex(b: &[u8], cols: &[Col], sep: u8, lg: u32) -> Result<Lexed, Vec<u8>>
+pub fn lex(b: &[u8], cols: &[Col], sep: u8, lg: u32) -> Result<Lexed, Why>
     requires { (lg < 64) × (sep ≢ 34) }
     ensures lexed {
         (lx : _) → result ≡ Ok lx → (rs : List csv.Rec) × (csv.records b.now sep ≡ Ok rs)
@@ -452,7 +487,7 @@ pub fn lex(b: &[u8], cols: &[Col], sep: u8, lg: u32) -> Result<Lexed, Vec<u8>>
             × ((j : ℕ) (r : csv.Rec) → get_elem? rs j ≡ some r → (r.0 ≤ length b.now)
                 × ((acc : List csv.Rec) → csv.lex b.now sep (drop r.0 b.now) csv.plain r.0 [] [] r.0 acc ≡ Ok (acc ++ drop j rs)))
     }
-    ensures refused { (e : _) → result ≡ Err e → csv.records b.now sep ≡ Err e }
+    ensures refused { (e : _) → result ≡ Err (Said e) → csv.records b.now sep ≡ Err e }
 {
     let mut lx = Lexed { n: 0, sep, lg, starts: Vec::new(), head: Vec::new(), short: None, base: Vec::new(), tot: Vec::new(), nul: Vec::new() };
     let mut c = 0;
@@ -468,8 +503,11 @@ pub fn lex(b: &[u8], cols: &[Col], sep: u8, lg: u32) -> Result<Lexed, Vec<u8>>
         let st = p;
         p = record(b, p, sep, &mut fs)?;
         if r == 0 {
-            head_of(b, &fs, &mut lx.head);
+            if let Err(e) = head_of(b, &fs, &mut lx.head) { return Err(Why::Room(e)) }
         } else {
+            if (r - 1) % (1 << lg) == 0 {
+                if let Err(e) = block_room(cols, r - 1, 1 << lg, b.len(), &mut lx) { return Err(Why::Room(e)) }
+            }
             data_row(b, cols, &fs, r - 1, st, p, &mut lx);
         }
         r += 1;
@@ -479,28 +517,31 @@ pub fn lex(b: &[u8], cols: &[Col], sep: u8, lg: u32) -> Result<Lexed, Vec<u8>>
 }
 
 /// Field `c` of the record at `p` (empty where the record is short, which `refusal` refuses) and the byte after it.
-fn walk<'b>(b: &'b [u8], p: usize, sep: u8, c: usize, fs: &mut Vec<Field>, tmp: &'b mut Vec<u8>) -> Result<(&'b [u8], usize), Vec<u8>>
+fn walk<'b>(b: &'b [u8], p: usize, sep: u8, c: usize, fs: &mut Vec<Field>, tmp: &'b mut Vec<u8>) -> Result<(&'b [u8], usize), Why>
     requires { (p < length b.now) × (sep ≢ 34) }
     ensures visited {
-        (q : csv.Rec) (rest : List csv.Rec) → csv.At b.now sep p (q ∷ rest)
-            → (x : _) × (n : ℕ) × (result ≡ Ok (x, n)) × (p < n) × (n ≤ length b.now) × (x.now ≡ csv.get [] c q.1)
-                × csv.At b.now sep n rest
+        (o : _) → result ≡ Ok o → (q : csv.Rec) (rest : List csv.Rec) → csv.At b.now sep p (q ∷ rest)
+            → (p < o.1) × (o.1 ≤ length b.now) × (o.0.now ≡ csv.get [] c q.1) × csv.At b.now sep o.1 rest
+    }
+    ensures reads {
+        (e : _) → result ≡ Err (Said e) → (q : csv.Rec) (rest : List csv.Rec) → csv.At b.now sep p (q ∷ rest) → ⊥
     }
 {
     let n = record(b, p, sep, fs)?;
-    if c < fs.len() { Ok((content(b, &fs[c], tmp), n)) } else { Ok((&b[0..0], n)) }
+    if c >= fs.len() { return Ok((&b[0..0], n)) }
+    match content(b, &fs[c], tmp) { Ok(x) => Ok((x, n)), Err(e) => Err(Why::Room(e)) }
 }
 
 /// The word a field gives part 0 of an atom, nullable or optional column, and whether it reads.
-fn row_word(col: &Col, x: &[u8]) -> Result<(u64, bool), Vec<u8>>
+fn row_word(col: &Col, x: &[u8], t: &mut Vec<u8>) -> Result<(u64, bool), Vec<u8>>
     ensures { result ≡ Ok (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t x.now) }
 {
     let w = if col.shape == SH_NULL {
-        if x.is_empty() { Some(1) } else if cell(col, x)?.is_some() { Some(0) } else { None }
+        if x.is_empty() { Some(1) } else if cell(col, x, t)?.is_some() { Some(0) } else { None }
     } else if col.shape == SH_OPT && x.is_empty() {
         Some(0)
     } else {
-        cell(col, x)?
+        cell(col, x, t)?
     };
     let read = w.is_some();
     let w = match w { Some(w) => w, None => 0 };
@@ -509,26 +550,35 @@ fn row_word(col: &Col, x: &[u8]) -> Result<(u64, bool), Vec<u8>>
 
 /// Part 0 of rows `lo ..` of an atom, nullable or optional column: the block's first row whose field is no text of it,
 /// else `usize::MAX`.
-fn fill_words(b: &[u8], lx: &Lexed, c: usize, col: &Col, lo: usize, out: &mut [u64]) -> Result<usize, Vec<u8>>
+fn fill_words(b: &[u8], lx: &Lexed, c: usize, col: &Col, lo: usize, out: &mut [u64]) -> Result<usize, Why>
     requires {
         (lx.now.lg < 64) × (lx.now.sep ≢ 34) × (lo < lx.now.n → lo / 2 ^ lx.now.lg < length lx.now.starts)
             × (lo + length out.old ≤ lx.now.n)
     }
     ensures filled {
-        (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts → lo % 2 ^ lx.now.lg ≡ 0
-            → (result ≡ Ok (csv.firstBad (2 ^ 64 - 1)
+        (o : ℕ) → result ≡ Ok o
+            → (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts → lo % 2 ^ lx.now.lg ≡ 0
+            → (o ≡ csv.firstBad (2 ^ 64 - 1)
                     (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).1) lo
-                    (take (length out.old) (drop lo d))))
+                    (take (length out.old) (drop lo d)))
                 × (out.new ≡ map (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).0)
                     (take (length out.old) (drop lo d)))
+    }
+    ensures reads {
+        (e : _) → result ≡ Err (Said e)
+            → (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts → lo % 2 ^ lx.now.lg ≡ 0
+            → ⊥
     }
 {
     let mut p = if lo < lx.n { lx.starts[lo >> lx.lg] } else { b.len() };
     let (mut i, mut bad) = (0, usize::MAX);
-    let (mut fs, mut tmp) = (Vec::new(), Vec::new());
+    let (mut fs, mut tmp, mut t) = (Vec::new(), Vec::new(), Vec::new());
     while i < out.len() && p < b.len() {
         let (x, n) = walk(b, p, lx.sep, c, &mut fs, &mut tmp)?;
-        let (w, read) = row_word(col, x)?;
+        // `nearest` copies a number into `t`
+        t.clear();
+        if let Err(e) = more("csv", "number", &mut t, x.len()) { return Err(Why::Room(e)) }
+        let (w, read) = match row_word(col, x, &mut t) { Ok(o) => o, Err(e) => return Err(Why::Said(e)) };
         out[i] = w;
         if !read && bad == usize::MAX { bad = lo + i }
         p = n;
@@ -539,18 +589,24 @@ fn fill_words(b: &[u8], lx: &Lexed, c: usize, col: &Col, lo: usize, out: &mut [u
 
 /// `fill_words` on `parts` threads, cut at a block's start: each range finds its own first failing row, and the answer is
 /// the least of them.
-fn fill_split(parts: u32, b: &[u8], lx: &Lexed, c: usize, col: &Col, lo: usize, out: &mut [u64]) -> Result<usize, Vec<u8>>
+fn fill_split(parts: u32, b: &[u8], lx: &Lexed, c: usize, col: &Col, lo: usize, out: &mut [u64]) -> Result<usize, Why>
     requires {
         (lx.now.lg < 64) × (lx.now.sep ≢ 34) × ((j : ℕ) → j < lx.now.n → j / 2 ^ lx.now.lg < length lx.now.starts)
             × (lo + length out.old ≤ lx.now.n)
     }
     ensures filled {
-        (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts → lo % 2 ^ lx.now.lg ≡ 0
-            → (result ≡ Ok (csv.firstBad (2 ^ 64 - 1)
+        (o : ℕ) → result ≡ Ok o
+            → (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts → lo % 2 ^ lx.now.lg ≡ 0
+            → (o ≡ csv.firstBad (2 ^ 64 - 1)
                     (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).1) lo
-                    (take (length out.old) (drop lo d))))
+                    (take (length out.old) (drop lo d)))
                 × (out.new ≡ map (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).0)
                     (take (length out.old) (drop lo d)))
+    }
+    ensures reads {
+        (e : _) → result ≡ Err (Said e)
+            → (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts → lo % 2 ^ lx.now.lg ≡ 0
+            → ⊥
     }
     total_if { parts + 2 < this-call.lock_limit }
 {
@@ -567,10 +623,16 @@ fn fill_split(parts: u32, b: &[u8], lx: &Lexed, c: usize, col: &Col, lo: usize, 
                     × (lo + length l.old ≤ lx.now.n)
             }
             ensures filled {
-                (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts
+                (o : ℕ) → result ≡ Ok o
+                    → (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts
                     → (lo) % 2 ^ lx.now.lg ≡ 0
-                    → (result ≡ Ok (csv.firstBad (2 ^ 64 - 1) (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).1) (lo) (take (length l.old) (drop (lo) d))))
+                    → (o ≡ csv.firstBad (2 ^ 64 - 1) (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).1) (lo) (take (length l.old) (drop (lo) d)))
                         × (l.new ≡ map (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).0) (take (length l.old) (drop (lo) d)))
+            }
+            ensures reads {
+                (e : _) → result ≡ Err (Said e)
+                    → (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts
+                    → (lo) % 2 ^ lx.now.lg ≡ 0 → ⊥
             }
             total_if { parts / 2 + 2 < this-call.lock_limit }
         { fill_split(parts / 2, b, lx, c, col, lo, l) },
@@ -580,10 +642,16 @@ fn fill_split(parts: u32, b: &[u8], lx: &Lexed, c: usize, col: &Col, lo: usize, 
                     × (lo + half + length r.old ≤ lx.now.n)
             }
             ensures filled {
-                (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts
+                (o : ℕ) → result ≡ Ok o
+                    → (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts
                     → (lo + half) % 2 ^ lx.now.lg ≡ 0
-                    → (result ≡ Ok (csv.firstBad (2 ^ 64 - 1) (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).1) (lo + half) (take (length r.old) (drop (lo + half) d))))
+                    → (o ≡ csv.firstBad (2 ^ 64 - 1) (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).1) (lo + half) (take (length r.old) (drop (lo + half) d)))
                         × (r.new ≡ map (λ r. (csv.rowWord col.now.shape (csv.texts col.now.names) col.now.t (csv.get [] c r.1)).0) (take (length r.old) (drop (lo + half) d)))
+            }
+            ensures reads {
+                (e : _) → result ≡ Err (Said e)
+                    → (d : List csv.Rec) → length d ≡ lx.now.n → csv.Blocks b.now lx.now.sep (2 ^ lx.now.lg) d lx.now.starts
+                    → (lo + half) % 2 ^ lx.now.lg ≡ 0 → ⊥
             }
             total_if { parts - parts / 2 + 2 < this-call.lock_limit }
         { fill_split(parts - parts / 2, b, lx, c, col, lo + half, r) },
@@ -835,25 +903,26 @@ fn rounded(f: &[u8], wide: bool) -> u64
     }
 }
 
-/// The nearest float of a decimal whose exponent's text is at `hi`. The model's grammar has `e+-1`, core's has not.
-fn nearest(f: &[u8], hi: usize, wide: bool) -> u64
+/// The nearest float of a decimal whose exponent's text is at `hi`. The model's grammar has `e+-1`, core's has not. `t`
+/// is scratch, in which a caller with a field of any length keeps room for the field.
+fn nearest(f: &[u8], hi: usize, wide: bool, t: &mut Vec<u8>) -> u64
     requires reads { csv.isSome (csv.unsigned_decimal f.now) ≡ true }
     requires at { (lo : ℕ) × (csv.fractionAt f.now (csv.digitsLen f.now) ≡ some (lo, hi)) }
     ensures { some result ≡ csv.nearestBits wide (csv.unsigned_decimal f.now) }
 {
     if f.len() > 2 && hi < f.len() - 2 && f[hi + 1] == b'+' && f[hi + 2] == b'-' {
-        let mut t = Vec::new();
+        t.clear();
         t.extend_from_slice(&f[..hi]);
         t.push(b'e');
         t.extend_from_slice(&f[hi + 2..]);
-        rounded(&t, wide)
+        rounded(t.as_slice(), wide)
     } else {
         rounded(f, wide)
     }
 }
 
 /// A decimal without its sign at its nearest float: below `10^-400` it is 0, from `10^400` none, as in the model.
-fn unsigned(f: &[u8], wide: bool) -> Option<u64>
+fn unsigned(f: &[u8], wide: bool, t: &mut Vec<u8>) -> Option<u64>
     ensures { result ≡ csv.unsignedFloat wide f.now }
 {
     let w = digits_len(f);
@@ -863,19 +932,19 @@ fn unsigned(f: &[u8], wide: bool) -> Option<u64>
     let (up, down) = if neg { (0, (hi - lo) as u128 + x) } else { (x, (hi - lo) as u128) };
     if (zeros_only(&f[..w]) && zeros_only(&f[lo..hi])) || (w + (hi - lo)) as u128 + up + 400 <= down { return Some(0) }
     if down + 400 <= up { return None }
-    let bits = nearest(f, hi, wide);
+    let bits = nearest(f, hi, wide, t);
     if bits < infinity(wide) { Some(bits) } else { None }
 }
 
 /// A float read (`readFloat`): `0w`, `-0w` or a decimal, a zero of either sign `+0`.
-fn float(f: &[u8], wide: bool) -> Option<u64>
+fn float(f: &[u8], wide: bool, t: &mut Vec<u8>) -> Option<u64>
     ensures { result ≡ csv.floatOf wide f.now }
 {
     let half = if wide { 1u64 << 63 } else { 1u64 << 31 };
     if same_bytes(f, b"0w") { return Some(infinity(wide)) }
     if same_bytes(f, b"-0w") { return Some(half + infinity(wide)) }
-    if f.is_empty() || f[0] != b'-' { return unsigned(f, wide) }
-    match unsigned(&f[1..], wide) { Some(x) => Some(if x == 0 { 0 } else { half + x }), None => None }
+    if f.is_empty() || f[0] != b'-' { return unsigned(f, wide, t) }
+    match unsigned(&f[1..], wide, t) { Some(x) => Some(if x == 0 { 0 } else { half + x }), None => None }
 }
 
 fn push_zeros(s: &mut Vec<u8>, n: usize)
@@ -969,7 +1038,7 @@ fn even_tie(mag: u64, n: u64, place: usize, wide: bool) -> u64
     push_dec(&mut t, (n - 1) as usize);
     t.push(b'e');
     push_diff(&mut t, 309, place);
-    match float(&t, wide) { Some(x) => if x == mag { n - 1 } else { n }, None => n }
+    match float(&t, wide, &mut Vec::new()) { Some(x) => if x == mag { n - 1 } else { n }, None => n }
 }
 
 /// The fewest digits nearest to a magnitude, and the place of the last, none for an infinity or a NaN.
@@ -1049,7 +1118,7 @@ fn integer(f: &[u8], k: u32) -> Option<u64>
 }
 
 /// A field read at an atom (`readAtom`).
-fn read_atom(t: u8, f: &[u8]) -> Option<u64>
+fn read_atom(t: u8, f: &[u8], tmp: &mut Vec<u8>) -> Option<u64>
     ensures { result ≡ csv.readAtom t f.now }
 {
     if t == QT_U1 {
@@ -1060,9 +1129,9 @@ fn read_atom(t: u8, f: &[u8]) -> Option<u64>
     } else if t == QT_CHAR {
         if f.len() == 1 { Some(f[0] as u64) } else { None }
     } else if t == QT_F32 {
-        float(f, false)
+        float(f, false, tmp)
     } else if t == QT_F64 {
-        float(f, true)
+        float(f, true, tmp)
     } else if t == QT_DATE {
         match ymd(f) { Some(d) => Some(d.rem_euclid(1i64 << 32) as u64), None => None }
     } else if t == QT_DATETIME {
@@ -1106,12 +1175,12 @@ fn index_of(names: &[&[u8]], f: &[u8]) -> Option<u64>
 }
 
 /// A column's field read (`readCell`): one of its names, the word its index, or else a text of its atom. No
-/// atom is refused.
-pub fn cell(c: &Col, f: &[u8]) -> Result<Option<u64>, Vec<u8>>
+/// atom is refused. `t` is scratch, with room for `f`.
+pub fn cell(c: &Col, f: &[u8], t: &mut Vec<u8>) -> Result<Option<u64>, Vec<u8>>
     ensures { result ≡ csv.readNow (csv.texts c.now.names) c.now.t f.now }
 {
     if !c.names.is_empty() { return Ok(index_of(&c.names, f)) }
-    Ok(read_atom(c.t, f))
+    Ok(read_atom(c.t, f, t))
 }
 
 /// A column's word written into `s` (the model's `cell`): its name or its atom's text, and only if that reads back as the
@@ -1127,7 +1196,7 @@ pub fn text(c: &Col, w: u64, s: &mut Vec<u8>) -> Result<bool, Vec<u8>>
         if w >= c.names.len() as u64 { return Ok(false) }
         s.extend_from_slice(c.names[w as usize])
     }
-    match cell(c, s) {
+    match cell(c, s, &mut Vec::new()) {
         Ok(Some(v)) => Ok(v == w),
         Ok(None) => Ok(false),
         Err(why) => Err(why),
@@ -1478,14 +1547,18 @@ fn lost_in<L: Load>(schema: &[Col], cnt: &[usize], r: usize, n: usize, held: &mu
 fn row_out<L: Load>(
     sep: u8, schema: &[Col], cnt: &[usize], r: usize, n: usize, held: &mut [Cache], lg: u32, load: &L, ws: &mut Vec<u64>,
     s: &mut Vec<u8>, o: &mut Vec<u8>,
-) -> Result<(), Vec<u8>>
+) -> Result<(), Why>
     requires parts { cols.Parted (L-Load.words load.now) schema.now cnt.now }
     requires place { (r < n) × (length held.old ≡ length cnt.now) × (lg < 64) }
     requires rows { out.miscounted (L-Load.words load.now) n 0 (cols.colsOf schema.now) ≡ none }
     requires found { out.lostIn (L-Load.words load.now) r 0 (cols.colsOf schema.now) ≡ none }
     requires kept { cols.Kept (L-Load.words load.now) held.old }
     ensures row {
-        out.rowOut sep (L-Load.words load.now) r 0 true (cols.colsOf schema.now) o.old ≡ out.andThen result (λ _. Ok o.new)
+        result ≡ Ok tt → out.rowOut sep (L-Load.words load.now) r 0 true (cols.colsOf schema.now) o.old ≡ Ok o.new
+    }
+    ensures refused {
+        (e : _) → result ≡ Err (Said e)
+            → out.rowOut sep (L-Load.words load.now) r 0 true (cols.colsOf schema.now) o.old ≡ Err e
     }
     ensures kept { cols.Kept (L-Load.words load.now) held.new }
     ensures same { length held.new ≡ length held.old }
@@ -1496,20 +1569,34 @@ fn row_out<L: Load>(
         let k = nparts(c.shape);
         let (a, b) = row_words(c, r, f, n, held, lg, load);
         let m = if k == 3 { cnt[f + 2] } else { 0 };
+        if c.shape == SH_TEXT {
+            ws.clear();
+            if let Err(e) = more("csv", "cell's words", ws, b.saturating_sub(a) as usize) { return Err(Why::Room(e)) }
+        }
         field_words(c, a, b, m, f + 2, held, lg, load, ws);
+        s.clear();
+        if let Err(e) = more("csv", "cell's text", s, ws.len()) { return Err(Why::Room(e)) }
         if !field_text(c, ws.as_slice(), s) {
+            let mut form = Vec::new();
+            form.extend_from_slice(b" has no text as ");
+            form_of(&mut form, c);
             let mut e = Vec::new();
             place(&mut e, r, c);
+            // a word is at most 20 digits and ", "
+            let size = ws.len().saturating_mul(22).saturating_add(form.len() + 16);
+            if let Err(e) = more("csv", "refusal", &mut e, size) { return Err(Why::Room(e)) }
             words_shown(&mut e, ws.as_slice());
-            e.extend_from_slice(b" has no text as ");
-            form_of(&mut e, c);
-            return Err(e);
+            e.extend_from_slice(form.as_slice());
+            return Err(Why::Said(e));
         }
+        // each byte may be doubled; the separator and two quotes
+        if let Err(e) = more("csv", "text", o, s.len().saturating_mul(2).saturating_add(3)) { return Err(Why::Room(e)) }
         if !start { o.push(sep) }
         field_out(s.as_slice(), sep, o);
         f += k;
         start = false;
     }
+    if let Err(e) = more("csv", "text", o, 1) { return Err(Why::Room(e)) }
     o.push(b'\n');
     Ok(())
 }
@@ -1559,13 +1646,17 @@ pub fn check<L: Load>(schema: &[Col], cnt: &[usize], n: usize, lg: u32, load: &L
 /// The `k` rows from `r` after what `o` has, or why the first of them that has no text has none.
 fn rows_out<L: Load>(
     sep: u8, schema: &[Col], cnt: &[usize], r: usize, k: usize, n: usize, held: &mut [Cache], lg: u32, load: &L, o: &mut Vec<u8>,
-) -> Result<(), Vec<u8>>
+) -> Result<(), Why>
     requires parts { cols.Parted (L-Load.words load.now) schema.now cnt.now }
     requires place { (r + k ≤ n) × (length held.old ≡ length cnt.now) × (lg < 64) }
     requires sound { out.refusal (L-Load.words load.now) (cols.colsOf schema.now) n ≡ none }
     requires kept { cols.Kept (L-Load.words load.now) held.old }
     ensures rows {
-        out.rowsOut sep (L-Load.words load.now) (cols.colsOf schema.now) r k o.old ≡ out.andThen result (λ _. Ok o.new)
+        result ≡ Ok tt → out.rowsOut sep (L-Load.words load.now) (cols.colsOf schema.now) r k o.old ≡ Ok o.new
+    }
+    ensures refused {
+        (e : _) → result ≡ Err (Said e)
+            → out.rowsOut sep (L-Load.words load.now) (cols.colsOf schema.now) r k o.old ≡ Err e
     }
     ensures kept { cols.Kept (L-Load.words load.now) held.new }
     ensures same { length held.new ≡ length held.old }
@@ -1583,12 +1674,15 @@ fn rows_out<L: Load>(
 /// The file of a table of `n` rows, or the first reason why it has none, in the crate's order: each row part's length, every
 /// row's positions, then the rows, each field formatted. `cnt` has the parts' lengths and `load` their words, read
 /// `1 << lg` at a time.
-pub fn csv_text<L: Load>(sep: u8, schema: &[Col], cnt: &[usize], n: usize, lg: u32, load: &L) -> Result<Vec<u8>, Vec<u8>>
+pub fn csv_text<L: Load>(sep: u8, schema: &[Col], cnt: &[usize], n: usize, lg: u32, load: &L) -> Result<Vec<u8>, Why>
     requires parts { cols.Parted (L-Load.words load.now) schema.now cnt.now }
     requires block { lg < 64 }
-    ensures text { result ≡ out.csvText sep (cols.colsOf schema.now) n (L-Load.words load.now) }
+    ensures text { (o : _) → result ≡ Ok o → out.csvText sep (cols.colsOf schema.now) n (L-Load.words load.now) ≡ Ok o }
+    ensures refused {
+        (e : _) → result ≡ Err (Said e) → out.csvText sep (cols.colsOf schema.now) n (L-Load.words load.now) ≡ Err e
+    }
 {
-    check(schema, cnt, n, lg, load)?;
+    if let Err(e) = check(schema, cnt, n, lg, load) { return Err(Why::Said(e)) }
     let mut o = Vec::new();
     names_out(sep, schema, &mut o);
     rows_out(sep, schema, cnt, 0, n, n, caches(cnt.len()).as_mut_slice(), lg, load, &mut o)?;
@@ -1596,10 +1690,10 @@ pub fn csv_text<L: Load>(sep: u8, schema: &[Col], cnt: &[usize], n: usize, lg: u
 }
 
 /// Why `write` did not write the table.
-#[derive(Debug, Drop)]
+#[derive(Drop)]
 pub enum Unwritten {
-    /// The table has no text: `csv_text`'s refusal.
-    Refused(Vec<u8>),
+    /// The table has no text, or its text no room: `csv_text`'s reason.
+    Refused(Why),
     File(std::io::Error),
 }
 

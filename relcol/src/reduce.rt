@@ -1,5 +1,5 @@
-//! The left fold of the lists of a column by a function of two numbers: from any start, and where the step says so over nulls.
-//! The members are read once, in the order in which they lie.
+//! The fold of the lists of a column by a function of two numbers: from the left or the right, from any start, and where
+//! the step says so over nulls. The members are read once: a fold from the right takes those of a list from its end.
 use crate::calc::word;
 use crate::col::{gather, room, size, words, Col};
 use crate::equal::owner;
@@ -129,7 +129,7 @@ fn cells(nul: bool, c: &Col, threads: u32) -> Result<(Vec<usize>, Stored), Faile
     if !nul {
         return match c {
             Col::Long(xs) => Ok((Vec::new(), xs.stored(threads)?)),
-            _ => Err(missing("foldl", c)),
+            _ => Err(missing("fold", c)),
         };
     }
     if size(c) >= 4611686018427387904 {
@@ -138,11 +138,11 @@ fn cells(nul: bool, c: &Col, threads: u32) -> Result<(Vec<usize>, Stored), Faile
     let (has, vs) = verbs::op(&Op::Unr, c, threads)?;
     let (gone, us) = verbs::op(&Op::Unl, c, threads)?;
     if !units(&us) || !level(&has.whole(), &gone.whole()) {
-        return Err(Failed::Missing { operator: "foldl", case: "members that are neither a number nor a null" });
+        return Err(Failed::Missing { operator: "fold", case: "members that are neither a number nor a null" });
     }
     let xs = match &vs {
         Col::Long(xs) => xs.stored(threads)?,
-        _ => if size(&vs) == 0 { Nums::of(Vec::new()).stored(threads)? } else { return Err(missing("foldl", &vs)) },
+        _ => if size(&vs) == 0 { Nums::of(Vec::new()).stored(threads)? } else { return Err(missing("fold", &vs)) },
     };
     Ok((has.whole().to_vec(), xs))
 }
@@ -192,21 +192,30 @@ fn met(s: &Step, u: Option<i64>, x: Option<i64>) -> Result<(Option<i64>, usize),
             // No answer at all is no image. One that no i64 holds is a failure.
             None => if said(&s.op, m, n).is_none() { Ok((u, 0)) } else { Err(Failed::Overflow) },
         },
-        _ if !s.nul => Err(Failed::Missing { operator: "foldl", case: "a null that the step doesn't take" }),
+        _ if !s.nul => Err(Failed::Missing { operator: "fold", case: "a null that the step doesn't take" }),
         (None, None) => Ok((None, 2)),
         (Some(m), None) => Ok((if s.wins { Some(m) } else { None }, 1)),
         (None, Some(m)) => Ok((if s.wins { Some(m) } else { None }, 1)),
     }
 }
 
+/// The member of `lo..hi` that a fold takes at `q`.
+fn turn(back: bool, lo: usize, hi: usize, q: usize) -> usize
+    requires { (lo ≤ q) × (q < hi) }
+    ensures inside { result < hi }
+    ensures value { result ≡ specs.taking back lo hi (q - lo) }
+{
+    if back { lo + (hi - 1 - q) } else { q }
+}
+
 /// Each list folded, and the runs that say how many images it has.
-fn reduce(s: &Step, start: Option<i64>, ends: &[usize], has: &[usize], xs: &Stored) -> Result<(Vec<Option<i64>>, Vec<usize>), Failed>
+fn reduce(back: bool, s: &Step, start: Option<i64>, ends: &[usize], has: &[usize], xs: &Stored) -> Result<(Vec<Option<i64>>, Vec<usize>), Failed>
     requires {
         (m : ℕ) × specs.Cuts ends.now m × ((q : ℕ) → q < m → specs.Known-row s.now.nul has.now xs.now q)
     }
     ensures {
         (at : List (Option ℤ) × List ℕ) (m : ℕ) → result ≡ Ok at → specs.Cuts ends.now m
-          → specs.Reduced s.now.op s.now.nul s.now.wins start has.now xs.now m ends.now at.0 at.1 (length ends.now - 1)
+          → specs.Reduced back s.now.op s.now.nul s.now.wins start has.now xs.now m ends.now at.0 at.1 (length ends.now - 1)
             × (get_or at.1 (length ends.now - 1) 0 < 4611686018427387904)
     }
 {
@@ -221,14 +230,16 @@ fn reduce(s: &Step, start: Option<i64>, ends: &[usize], has: &[usize], xs: &Stor
         let mut q = ends[i];
         while q < ends[i + 1] {
             if t > 0 {
+                let p = turn(back, ends[i], ends[i + 1], q);
                 let x = if !s.nul {
-                    Some(read.at(q))
-                } else if has[q] < has[q + 1] {
-                    Some(read.at(has[q]))
+                    Some(read.at(p))
+                } else if has[p] < has[p + 1] {
+                    Some(read.at(has[p]))
                 } else {
                     None
                 };
-                let (v, times) = met(s, u, x)?;
+                let (a, b) = if back { (x, u) } else { (u, x) };
+                let (v, times) = met(s, a, b)?;
                 u = v;
                 t *= times;
                 if t >= 2305843009213693952 {
@@ -291,30 +302,30 @@ pub fn bare(xs: &Col) -> bool
 }
 
 /// The fold of each list from the one image that `s` has.
-pub fn reduced(step: &Tm, begins: &Runs, s: &Col, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
+pub fn reduced(back: bool, step: &Tm, begins: &Runs, s: &Col, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
     requires fine { specs.Fine xs.now × specs.Fine s.now }
     ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
     ensures value {
         (at : List ℕ × specs.Col) (start : raw.Tm) → result ≡ Ok at → specs.Answers (raw.run start) (specs.one 1) begins.now s.now
-          → specs.Answers (raw.run (raw.foldl start step.now)) xs.now at.0 at.1
+          → specs.Answers (raw.run (specs.folding-term back start step.now)) xs.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
 {
     let Col::List(ends, c) = xs else {
-        return Err(missing("foldl", xs));
+        return Err(missing("fold", xs));
     };
     let Some(step) = acting(step) else {
-        return Err(Failed::Missing { operator: "foldl", case: "a step that isn't a function of two numbers, with or without nulls" });
+        return Err(Failed::Missing { operator: "fold", case: "a step that isn't a function of two numbers, with or without nulls" });
     };
     if !is_steps(begins) || size(s) != 1 {
-        return Err(Failed::Missing { operator: "foldl", case: "a start that isn't one value" });
+        return Err(Failed::Missing { operator: "fold", case: "a start that isn't one value" });
     }
     let (first, one) = cells(step.nul, s, threads)?;
     let start = cell(step.nul, &first, &one, 0);
     let (has, ks) = cells(step.nul, c, threads)?;
-    let (us, new) = reduce(&step, start, &ends.whole(), &has, &ks)?;
+    let (us, new) = reduce(back, &step, start, &ends.whole(), &has, &ks)?;
     let Some(base) = column(step.nul, &us) else {
-        return Err(Failed::Missing { operator: "foldl", case: "a null that the step doesn't take" });
+        return Err(Failed::Missing { operator: "fold", case: "a null that the step doesn't take" });
     };
     // The number of its list for each image, beside the image.
     if !room(new[new.len() - 1], words(&base).saturating_add(1)) {
