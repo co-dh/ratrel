@@ -759,7 +759,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.fold1Of_den       | -                                                    | unfolds the denotation of a term                            |
 | Rel.Lang.Tm.fold1Fmap_den     | Lang.Laws.Prog.fold1Fmap                             | same                                                        |
 | Rel.Lang.Tm.fold1Lax_den      | Lang.Laws.Prog.fold1Lax                              | same                                                        |
-| Rel.Lang.Tm.nonEmptyLax_den   | Lang.Laws.Prog.fold1Lax                              | the premise as one inequality for each summand              |
+| Rel.Lang.Tm.nonEmptyLax_den   | Lang.Laws.Prog.fold1Lax                              | the premise as one square for each summand                  |
 | Rel.Lang.Tm.fold1NonEmpty_den | Lang.Laws.Prog.fold1NonEmpty                         | same                                                        |
 | Rel.Lang.Tm.fold1Tau_den      | Lang.Laws.Prog.fold1Tau                              | same                                                        |
 | Rel.Lang.Tm.fold1Cons_den     | Lang.Laws.Prog.fold1Cons                             | same                                                        |
@@ -1401,7 +1401,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.nuLdivFix                                                       | Lang.Laws.Prog.nuLdivFix                  | asks that A and B be flat and s, U, V, R, S decided                                           |
 | Rel.Prog.Row.est_cor                                                     | Lang.Laws.Prog.est_cor                    | same                                                                                          |
 | Rel.Prog.flatten_le_concat                                               | Lang.Laws.Prog.flatten_le_concat          | same                                                                                          |
-| Rel.Prog.estConcat                                                       | Lang.Laws.Prog.estConcat                  | same                                                                                          |
+| Rel.Prog.estConcat                                                       | Lang.Laws.Relator.estConcat               | same                                                                                          |
 | Rel.Prog.cons713                                                         | Lang.Laws.Prog.cons713                    | same                                                                                          |
 | Rel.Prog.mapEstSetify                                                    | Lang.Laws.Prog.mapEstSetify               | same                                                                                          |
 | Rel.Prog.greedyCons                                                      | Lang.Laws.GreedyFold.greedyCons           | asks for Decided (Λ H ≫ est R), and not for the premise dom (Λ T) = 𝟙, which rel does not use |
