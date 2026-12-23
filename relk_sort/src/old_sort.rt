@@ -1,0 +1,235 @@
+//! The stable order of one `i64` column on one thread, by radix passes over words that hold a key above its row: the kernel
+//! before sort.rt followed the crate. It takes no lock and always answers, which its callers in relcol still rely on.
+use relk::bits::width_for;
+use relk::old_enc::less;
+use crate::sort::digit;
+ghost { use Rattle.relk.specs as relk };
+ghost { from Prim.Native.Nat use ◌/◌, ◌%◌ };
+ghost { from native.List use get_or, length };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from std.Logic use ◌⊎◌ };
+
+/// How many words have each digit.
+fn count(src: &[u64], c: &mut [usize], s: u32, d: u32)
+    requires inside { s < 64 }
+    requires small { d ≤ 16 }
+    requires table { length c.old ≡ 2 ^ d }
+    requires zeros { (v : ℕ) → get_or c.old v 0 ≡ 0 }
+    ensures table { length c.new ≡ 2 ^ d }
+    ensures counts { (v : ℕ) → v < 2 ^ d → get_or c.new v 0 ≡ relk.cnt (specs.digit-of src.now s d) v (length src.now) }
+{
+    let mut i = 0;
+    while i < src.len() {
+        c[digit(src[i], s, d)] += 1;
+        i += 1;
+    }
+}
+
+/// Each count becomes the sum of those before it.
+fn starts(c: &mut [usize])
+    requires { 2 * relk.before c.old (length c.old) < 2 ^ 64 }
+    ensures table { length c.new ≡ length c.old }
+    ensures sums { (v : ℕ) → v < length c.old → get_or c.new v 0 ≡ relk.before c.old v }
+{
+    let mut at = 0;
+    let mut v = 0;
+    while v < c.len() {
+        let count = c[v];
+        c[v] = at;
+        at += count;
+        v += 1;
+    }
+}
+
+/// Each word to the next place of its digit.
+fn deal(src: &[u64], dst: &mut [u64], c: &mut [usize], s: u32, d: u32)
+    requires rows { length dst.old ≡ length src.now }
+    requires inside { s < 64 }
+    requires small { d ≤ 16 }
+    requires table { length c.old ≡ 2 ^ d }
+    requires starts { (v : ℕ) → v < 2 ^ d → get_or c.old v 0 ≡ relk.start (specs.digit-of src.now s d) (length src.now) v }
+    ensures same { length dst.new ≡ length src.now }
+    ensures dealt { (j : ℕ) → j < length src.now → get_or dst.new (relk.place (specs.digit-of src.now s d) (length src.now) j) 0 ≡ get_or src.now j 0 }
+{
+    let mut k = 0;
+    while k < src.len() {
+        let w = src[k];
+        let v = digit(w, s, d);
+        let to = c[v];
+        dst[to] = w;
+        c[v] = to + 1;
+        k += 1;
+    }
+}
+
+/// The words of `src` into `dst` by their digit, equal digits in `src`'s order.
+#[inline(never)]
+pub fn pass(src: &[u64], dst: &mut [u64], s: u32, d: u32)
+    requires rows { length dst.old ≡ length src.now }
+    requires inside { s < 64 }
+    requires small { d ≤ 16 }
+    ensures same { length dst.new ≡ length src.now }
+    ensures stable {
+        (from : ℕ → ℕ) × specs.Stable (specs.digit-of src.now s d) (length src.now) from
+          × ((p : ℕ) → p < length src.now → get_or dst.new p 0 ≡ get_or src.now (from p) 0)
+    }
+{
+    let mut table = vec![0; 1 << d];
+    let c = table.as_mut_slice();
+    count(src, c, s, d);
+    starts(c);
+    deal(src, dst, c, s, d);
+}
+
+/// Words that ascend below bit `from` and are below `2 ^ to`, in ascending order, by digits of `d` bits.
+pub fn sort_words(words: Vec<u64>, from: u32, to: u32, d: u32) -> Vec<u64>
+    requires bits { to ≤ 64 }
+    requires digit { (0 < d) × (d ≤ 16) }
+    requires low { (i j : ℕ) → i < j → j < length words → get_or words i 0 % 2 ^ from < get_or words j 0 % 2 ^ from }
+    requires high { (i : ℕ) → i < length words → get_or words i 0 < 2 ^ to }
+    ensures same { length result ≡ length words }
+    ensures rows {
+        (at : ℕ → ℕ) × ((p : ℕ) → p < length words →
+          (at p < length words) × (get_or result p 0 ≡ get_or words (at p) 0))
+    }
+    ensures ascending { (p q : ℕ) → p < q → q < length words → get_or result p 0 < get_or result q 0 }
+{
+    let mut a = words;
+    let mut t = vec![0; a.len()];
+    let mut s = from;
+    while s < to {
+        let e = (to - s).min(d);
+        pass(&a, &mut t, s, e);
+        core::mem::swap(&mut a, &mut t);
+        s += e;
+    }
+    a
+}
+
+/// The fewest passes of at most 16 bits, equally wide; short columns take bytes, whose table is no longer than they are.
+fn wide(bits: u32, n: usize) -> u32
+    requires { 0 < bits }
+    ensures { (0 < result) × (result ≤ 16) }
+{
+    if n < 65536 { 8 } else { bits.div_ceil(bits.div_ceil(16)) }
+}
+
+/// Every row in its own place.
+fn ids(out: &mut [usize])
+    ensures same { length out.new ≡ length out.old }
+    ensures rows { (p : ℕ) → p < length out.old → get_or out.new p 0 ≡ p }
+{
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = i;
+        i += 1;
+    }
+}
+
+/// Whether no key is below the one before it.
+fn ordered(xs: &[i64]) -> bool
+    ensures { result ≡ true → specs.Ascending xs.now }
+{
+    let mut j = 1;
+    while j < xs.len() {
+        if xs[j] < xs[j - 1] {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// The least and the greatest key.
+pub fn bounds(xs: &[i64]) -> (i64, i64)
+    requires { 0 < length xs.now }
+    ensures { (i : ℕ) → i < length xs.now → (result.0 ≤ℤ get_or xs.now i (pos 0)) × (get_or xs.now i (pos 0) ≤ℤ result.1) }
+{
+    let (mut mn, mut mx) = (xs[0], xs[0]);
+    let mut l = 1;
+    while l < xs.len() {
+        mn = mn.min(xs[l]);
+        mx = mx.max(xs[l]);
+        l += 1;
+    }
+    (mn, mx)
+}
+
+/// For each place of `order`, its row's key over `mn` from bit `done` up, above the place in `ixb` bits.
+fn words_of(xs: &[i64], order: &[usize], mn: i64, done: u32, ixb: u32) -> Vec<u64>
+    requires inside { (p : ℕ) → p < length order.now → get_or order.now p 0 < length xs.now }
+    requires least { (i : ℕ) → i < length xs.now → mn ≤ℤ get_or xs.now i (pos 0) }
+    requires shifts { (done < 64) × (ixb < 64) }
+    requires fits { length order.now ≤ 2 ^ ixb }
+    ensures same { length result ≡ length order.now }
+    ensures words {
+        (p : ℕ) → p < length order.now
+          → get_or result p 0 ≡ specs.key-of mn xs.now (get_or order.now p 0) / 2 ^ done * 2 ^ ixb % 2 ^ 64 + p
+    }
+{
+    let mut words = Vec::with_capacity(order.len());
+    let mut k = 0;
+    while k < order.len() {
+        words.push(less(xs[order[k]], mn) >> done << ixb | k as u64);
+        k += 1;
+    }
+    words
+}
+
+/// The rows of `old` at the places that the words hold in their low `ixb` bits.
+fn pick(sorted: &[u64], old: &[usize], out: &mut [usize], ixb: u32)
+    requires shift { ixb < 64 }
+    requires same { length out.old ≡ length sorted.now }
+    requires inside { (p : ℕ) → p < length sorted.now → get_or sorted.now p 0 % 2 ^ ixb < length old.now }
+    ensures same { length out.new ≡ length out.old }
+    ensures picked { (p : ℕ) → p < length out.old → get_or out.new p 0 ≡ get_or old.now (get_or sorted.now p 0 % 2 ^ ixb) 0 }
+{
+    let mut r = 0;
+    while r < out.len() {
+        out[r] = old[(sorted[r] & (1 << ixb) - 1) as usize];
+        r += 1;
+    }
+}
+
+/// Rows in order of their keys' low `done` bits to the order of the low `done + part`.
+fn step(xs: &[i64], out: &mut [usize], mn: i64, done: u32, part: u32, ixb: u32)
+    requires rows { length out.old ≡ length xs.now }
+    requires least { (i : ℕ) → i < length xs.now → mn ≤ℤ get_or xs.now i (pos 0) }
+    requires shifts { (done < 64) × (ixb < 64) }
+    requires fits { length xs.now ≤ 2 ^ ixb }
+    requires width { (0 < part) × (ixb + part ≤ 64) }
+    requires whole { (ixb + part ≡ 64) ⊎ ((i : ℕ) → i < length xs.now → specs.key-of mn xs.now i < 2 ^ (done + part)) }
+    requires order { specs.Ordered mn xs.now out.old done }
+    ensures same { length out.new ≡ length xs.now }
+    ensures next { specs.Ordered mn xs.now out.new (done + part) }
+{
+    let words = words_of(xs, out, mn, done, ixb);
+    let sorted = sort_words(words, ixb, ixb + part, wide(part, xs.len()));
+    let old = out.to_vec();
+    pick(&sorted, &old, out, ixb);
+}
+
+/// The rows of `xs` in ascending order of their keys, equal keys in row order.
+pub fn grade(xs: &[i64], out: &mut [usize])
+    requires { length out.old ≡ length xs.now }
+    ensures same { length out.new ≡ length xs.now }
+    ensures grade { specs.Grade xs.now out.new }
+{
+    ids(out);
+    if ordered(xs) {
+        return;
+    }
+    if xs.len() == 0 {
+        return;
+    }
+    let (mn, mx) = bounds(xs);
+    let ixb = width_for((xs.len() - 1) as u64) as u32;
+    let bits = width_for(mx.abs_diff(mn)) as u32;
+    let mut done = 0;
+    while done < bits {
+        // A word holds this many bits of a key beside its row; a wider key takes a sort for each part, the lowest first.
+        let part = (bits - done).min(64 - ixb);
+        step(xs, out, mn, done, part, ixb);
+        done += part;
+    }
+}

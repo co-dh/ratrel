@@ -1,5 +1,5 @@
 //! The tables of relations as columns: from a value, and from the table of a part.
-use crate::col::{all, append, copy, gather, size, take, Col};
+use crate::col::{all, copy, gather, size, take, Col};
 use crate::keys::keys;
 use crate::nodes::some_of;
 use crate::nums::{Nums, Stored};
@@ -8,106 +8,175 @@ use crate::runs::{is_steps, kept, owned, Runs};
 use crate::sets::{distinct, placed};
 use crate::words;
 use rel::{Obj, QAtomicType, Rest, Value};
-ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
+ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
 ghost { use Rattle.rel.specs.Typed as Obj };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from Rattle.rel.specs.Untyped use each, follow, spread };
 ghost { from Rattle.rel.specs.Values use Val, fits, members };
 ghost { use Rattle.rel.specs.Values as values };
-ghost { from RattleIntegers.Integer use pos };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from RattleOwnership.References use RefValue };
 ghost { from native.List use length };
 ghost { from std.Bool use true };
-ghost { from std.List use List };
+ghost { from std.List use List, ◌++◌ };
 ghost { from std.Option use Option, some };
 
 /// The column whose one row is this value.
 pub fn single(v: &Value) -> Option<Col>
     ensures { (c : specs.Col) → result ≡ Some c → specs.Fine c × (specs.size c ≡ 1) × (specs.at c 0 ≡ v.now) }
 {
-    match v {
-        Value::One => Some(Col::One(1)),
-        Value::Int(k) => Some(Col::Long(Nums::of(vec![*k]))),
-        Value::Pair(a, b) => {
-            let x = single(a)?;
-            let y = single(b)?;
-            Some(Col::Pair(Box::new(x), Box::new(y)))
-        }
-        _ => None,
-    }
-}
-
-/// A column with no row, for rows of this value's shape.
-fn shape(v: &Value) -> Option<Col>
-    ensures { (c : specs.Col) → result ≡ Some c → specs.Fine c × (specs.size c ≡ 0) }
-    total_if { 2 < this-call.lock_limit }
-{
-    let c = single(v)?;
-    Some(gather(&c, &[], 1))
-}
-
-/// Whether the column holds rows of this value's kind. Either answer is right: it decides which side of two takes the row.
-fn takes(c: &Col, v: &Value) -> bool {
-    matches!((c, v), (Col::One(_), Value::One) | (Col::Long(_), Value::Int(_)) | (Col::Pair(_, _), Value::Pair(_, _)))
-}
-
-/// Adds a row. False claims nothing: no column holds the value.
-fn push(c: &mut Col, v: &Value) -> bool
-    requires { specs.Fine c.old }
-    ensures { result ≡ true → specs.Grown c.old v.now c.new }
-    total_if { 2 < this-call.lock_limit }
-{
-    match (&mut *c, v) {
-        (Col::One(n), Value::One) => {
-            if *n == usize::MAX {
-                return false;
-            }
-            *n += 1;
-            return true;
-        }
-        (Col::Long(xs), Value::Int(k)) => {
-            xs.push(*k);
-            return true;
-        }
-        (Col::Pair(a, b), Value::Pair(v, w)) => return push(a, v) && push(b, w),
-        (Col::Mixed(side, ix, a, b), v) => {
-            if takes(a, v) {
-                side.push(false);
-                ix.push(size(a));
-                return push(a, v);
-            }
-            side.push(true);
-            ix.push(size(b));
-            return push(b, v);
-        }
-        _ => {}
-    }
-    // A row of another shape: the column gets a second side.
-    if size(c) < 4611686018427387904 {
-        if let Some(last) = single(v) {
-            // A literal is short.
-            *c = append(c, &last, 1);
-            return true;
-        }
-    }
-    false
+    stacked(&[v])
 }
 
 /// The members of a value as the rows of a column.
 pub fn column(v: &Value) -> Option<Col>
     ensures { (c : specs.Col) → result ≡ Some c → specs.Tables (some (members v.now)) c }
-    total_if { 2 < this-call.lock_limit }
 {
-    let mut c = match Rest::of(v).next() {
-        Some(x) => shape(x)?,
-        None => Col::Pair(Box::new(Col::One(0)), Box::new(Col::One(0))),
-    };
-    let mut rest = Rest::of(v);
-    while let Some(x) = rest.next() {
-        if !push(&mut c, x) {
+    let mut rows = Vec::new();
+    strung(v, &mut rows);
+    if rows.is_empty() {
+        return Some(Col::Pair(Box::new(Col::One(0)), Box::new(Col::One(0))));
+    }
+    stacked(&rows)
+}
+
+/// These values as the rows of a column. None claims nothing: a list that does not end in nil has no column.
+fn stacked(vs: &[&Value]) -> Option<Col>
+    ensures { (c : specs.Col) → result ≡ Some c → specs.Stacked vs.now c }
+{
+    if ones(vs) {
+        return Some(Col::One(vs.len()));
+    }
+    if let Some(xs) = ints(vs) {
+        return Some(Col::Long(Nums::of(xs)));
+    }
+    if let Some((a, b)) = halves(vs) {
+        if a.is_empty() || b.is_empty() {
             return None;
         }
+        return Some(Col::Pair(Box::new(stacked(&a)?), Box::new(stacked(&b)?)));
     }
-    Some(c)
+    if let Some((ends, out)) = lists(vs) {
+        if vs.is_empty() {
+            return None;
+        }
+        return Some(Col::List(Runs::of(ends), Box::new(stacked(&out)?)));
+    }
+    // Several kinds: those of the first row's kind lie on one side, the others on the other.
+    let (side, ix, a, b) = apart(vs);
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    Some(Col::Mixed(side, ix, Box::new(stacked(&a)?), Box::new(stacked(&b)?)))
+}
+
+fn ones(vs: &[&Value]) -> bool
+    ensures { result ≡ true → (i : ℕ) → i < length vs.now → specs.row-of vs.now i ≡ values.one }
+{
+    let mut i = 0;
+    while i < vs.len() {
+        if !matches!(vs[i], Value::One) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+fn ints(vs: &[&Value]) -> Option<Vec<i64>>
+    ensures { (xs : List ℤ) → result ≡ Some xs → specs.Numbered-rows vs.now xs (length vs.now) }
+{
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < vs.len() {
+        if let Value::Int(k) = vs[i] {
+            out.push(*k);
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+/// The left and the right halves, if all are pairs.
+fn halves<'a>(vs: &[&'a Value]) -> Option<(Vec<&'a Value>, Vec<&'a Value>)>
+    ensures { (at : List (RefValue Val) × List (RefValue Val)) → result ≡ Some at → specs.Halved-rows vs.now at.0 at.1 (length vs.now) }
+{
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    let mut i = 0;
+    while i < vs.len() {
+        if let Value::Pair(v, w) = vs[i] {
+            a.push(&**v);
+            b.push(&**w);
+        } else {
+            return None;
+        }
+        i += 1;
+    }
+    Some((a, b))
+}
+
+/// The members of all, if all are lists, and where those of each end.
+fn lists<'a>(vs: &[&'a Value]) -> Option<(Vec<usize>, Vec<&'a Value>)>
+    ensures { (at : List ℕ × List (RefValue Val)) → result ≡ Some at → specs.Unstrung vs.now at.0 at.1 (length vs.now) }
+{
+    let mut ends = vec![0];
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < vs.len() {
+        if !strung(vs[i], &mut out) {
+            return None;
+        }
+        ends.push(out.len());
+        i += 1;
+    }
+    Some((ends, out))
+}
+
+/// Adds the members of `v`. False if it is no list, or does not end in nil.
+fn strung<'a>(v: &'a Value, out: &mut Vec<&'a Value>) -> bool
+    ensures added { specs.seen-now out.new ≡ specs.seen-now out.old ++ members v.now }
+    ensures whole { result ≡ true → v.now ≡ values.listed (members v.now) }
+{
+    let mut rest = Rest::of(v);
+    while let Some(x) = rest.next() {
+        out.push(x);
+    }
+    rest.is_nil()
+}
+
+/// Which side each row lies on, its place there, and the rows of both sides.
+fn apart<'a>(vs: &[&'a Value]) -> (Vec<bool>, Vec<usize>, Vec<&'a Value>, Vec<&'a Value>)
+    ensures { specs.Parted-rows vs.now result.0 result.1 result.2 result.3 (length vs.now) }
+{
+    let (mut side, mut ix) = (Vec::new(), Vec::new());
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < vs.len() {
+        let v = vs[i];
+        if kind(v) == kind(vs[0]) {
+            side.push(false);
+            ix.push(a.len());
+            a.push(v);
+        } else {
+            side.push(true);
+            ix.push(b.len());
+            b.push(v);
+        }
+        i += 1;
+    }
+    (side, ix, a, b)
+}
+
+fn kind(v: &Value) -> u8 {
+    match v {
+        Value::One => 0,
+        Value::Int(_) => 1,
+        Value::Pair(_, _) => 2,
+        _ => 3,
+    }
 }
 
 /// Which rows are values of `a`.

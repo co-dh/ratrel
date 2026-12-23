@@ -4,30 +4,35 @@
 use crate::app::app;
 use crate::both;
 use crate::both::met;
+use crate::calc::repeated;
 use crate::col::{apart, copy, gather, size, Col};
 use crate::div::division;
 use crate::fix::strike;
-use crate::folds::{foldl, is_nil, mapped};
+use crate::folds::{counts, foldl, is_nil, mapped};
 use crate::hull::{edge, images, of, Told};
 use crate::leaves::{find, noted, Known};
 use crate::list::cons;
 use crate::lists::{by_number, dealt};
+use crate::look::groups;
 use crate::nodes;
+use crate::nums::Nums;
 use crate::places::extend;
 use crate::power::{est, facing, leaders, mirror, step, unbeaten, widest};
 use crate::prefix;
 use crate::range::range;
 use crate::runs::{is_steps, nested, steps, Runs};
-use crate::sets::placed;
+use crate::sets::{placed, strict};
 use crate::shared::{again, same};
 use crate::tables::{beside, counted, has, onward, set, swapped, twins, within};
+use crate::tally;
 use crate::verbs;
 use crate::tab::Tm;
 use rel::Obj;
-ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
+ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌^◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from Rattle.rel.specs.Untyped use follow };
-ghost { from Rattle.rel.specs.Values use Val };
+ghost { from Rattle.rel.specs.Values use Val, int };
+ghost { from RattleIntegers.Integer use ℤ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
 ghost { from std.List use List };
@@ -153,6 +158,11 @@ fn node(t: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
             if let Some(a) = prefix::grouping(r, s) {
                 let (rows, images) = batch(a, xs, known)?;
                 return nodes::grouped(&rows, &images, known.threads);
+            }
+            if let Some(g) = prefix::gathering(r) {
+                if let Some(at) = totals(g, s, xs, known) {
+                    return Some(at);
+                }
             }
             let (outer, ys) = batch(r, xs, known)?;
             let (inner, zs) = batch(s, &ys, known)?;
@@ -360,6 +370,101 @@ fn nu(r: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
     None
 }
 
+/// The numbers of the places `ps` that `f` adds up, where `f` is a sum or a length.
+fn weights(f: &Tm, ps: &Col, known: &Known) -> Option<Nums>
+    requires { specs.Fine ps.now × (specs.size ps.now < 4611686018427387904) × specs.AllFine known.now.made }
+    ensures long { (vs : List ℤ) → result ≡ Some vs → length vs ≡ specs.size ps.now }
+    ensures value {
+        (vs : List ℤ) → result ≡ Some vs → specs.Converted known.now.made → specs.reach (specs.num vs) 0 (specs.size ps.now) < 2 ^ 63
+          → specs.Totals f.now ps.now vs (specs.size ps.now)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if counts(f) {
+        return repeated(1, size(ps), known.threads);
+    }
+    let (one, vs) = batch(prefix::added(f)?, ps, known)?;
+    if let Col::Long(vs) = vs {
+        if is_steps(&one) {
+            return Some(vs);
+        }
+    }
+    None
+}
+
+/// The converse that `g` ends with, and the key that it looks for at each row.
+fn asked<'a>(g: &'a Tm, xs: &Col, known: &Known) -> Option<(&'a Tm, Nums)>
+    requires { specs.Fine xs.now × specs.AllFine known.now.made }
+    ensures end { (at : _) → result ≡ Some at → specs.Ending g.now at.0.now }
+    ensures long { (at : _) → result ≡ Some at → length at.1 ≡ specs.size xs.now }
+    ensures value {
+        (at : _) → result ≡ Some at → specs.Converted known.now.made
+          → (i : ℕ) → i < specs.size xs.now → raw.run g.now (specs.at xs.now i) ≡ raw.run at.0.now (int (specs.num at.1 i))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Tm::Comp(r, back) = g {
+        let (one, qs) = batch(r, xs, known)?;
+        if let Col::Long(qs) = qs {
+            if is_steps(&one) {
+                return Some((back, qs));
+            }
+        }
+        return None;
+    }
+    if let Col::Long(qs) = xs {
+        return Some((g, qs.share()));
+    }
+    None
+}
+
+/// What `f` adds up over the images under `g`, by a cell for each key. None where `f` is no sum or length, `g` ends with no converse,
+/// the keys lie too far apart, or a sum may pass an `i64`: the images are then gathered into runs before the sum.
+fn totals(g: &Tm, f: &Tm, xs: &Col, known: &Known) -> Option<(Runs, Col)>
+    requires { specs.Fine xs.now × specs.AllFine known.now.made }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Some at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value {
+        (at : List ℕ × specs.Col) → result ≡ Some at → specs.Converted known.now.made
+          → specs.Answers (raw.run (specs.gathering g.now f.now)) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (back, qs) = asked(g, xs, known)?;
+    if !matches!(back, Tm::Conv(_, _)) {
+        return None;
+    }
+    if let Col::Pair(k, p) = table(back, known)? {
+        if let (Col::Long(Nums::Stored(ks)), Col::Long(Nums::Stored(ps))) = (&*k, &*p) {
+            // The rows of an ascending key lie together already, and the metadata of their blocks answers much of the sum.
+            if ks.len() >= 4611686018427387904 || !strict(ps) || groups(ks).is_some() {
+                return None;
+            }
+            let (lo, cells) = tally::span(ks)?;
+            let vs = weights(f, &p, known)?;
+            let zs = tally::tallied(&Nums::Stored(ks.share()), &vs, &qs.stored(known.threads), lo, cells, known.threads)?;
+            return Some((steps(size(xs)), Col::Long(Nums::Stored(zs))));
+        }
+    }
+    None
+}
+
+/// Each pair of `p` and what `f` adds up over the images of its left end under `g`.
+fn forked(p: &Tm, g: &Tm, f: &Tm, known: &Known) -> Option<Col>
+    requires { specs.AllFine known.now.made }
+    ensures fine { (c : specs.Col) → result ≡ Some c → specs.Fine c }
+    ensures value {
+        (c : specs.Col) → result ≡ Some c → specs.Converted known.now.made
+          → specs.Tables (raw.table (raw.pair p.now (specs.gathering g.now f.now))) c
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Col::Pair(a, b) = table(p, known)? {
+        let (ends, ys) = totals(g, f, &a, known)?;
+        return Some(beside(&a, &b, &ends, ys, known.threads));
+    }
+    None
+}
+
 /// The pairs of the meet, or without `also` of the difference, at the left ends of the first one's table.
 fn reached(also: bool, r: &Tm, s: &Tm, table: Col, known: &Known) -> Option<Col>
     requires { specs.Fine table × specs.AllFine known.now.made }
@@ -437,6 +542,13 @@ pub fn table(t: &Tm, known: &Known) -> Option<Col>
             return counted(Box::new(set(&x, placed(&x, known.threads), known.threads)?));
         }
         Tm::Comp(r, s) => {
+            if let Some((p, q, f)) = prefix::fork(r, s) {
+                if let Some(g) = prefix::gathering(q) {
+                    if let Some(c) = forked(p, g, f, known) {
+                        return Some(c);
+                    }
+                }
+            }
             let c = table(r, known)?;
             if let Col::Pair(a, b) = c {
                 let (ends, ys) = batch(s, &b, known)?;
