@@ -1,0 +1,314 @@
+//! The ascending set of a column whose rows are distinct, with the sort put off until more than a few of its ranks are read.
+use crate::col::{copy, size, take, Col};
+use crate::nums::{Nums, Stored};
+use crate::picks;
+use crate::places::Places;
+use crate::sets::placed;
+use crate::words::{codes, lay, read, sorted, squeeze, Lay};
+use core::sync::SetOnce;
+use relk::old_enc::less;
+use relk::pod::Scr;
+use relk::BLK;
+use std::sync::ArcSlice;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.core.specs.Numbers.Unsigned use div_ceil };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use Bool, true };
+ghost { from std.List use List };
+ghost { from std.Logic use ◌⊎◌ };
+
+/// Whether the rows climb strictly, or fall strictly.
+fn strict(xs: &Stored) -> bool
+    ensures { result ≡ true → specs.Apart (specs.num xs.now) (length xs.now) }
+{
+    let ks = xs.blocks();
+    let mut room = Scr::<i64>::new();
+    let buf = room.uninit(BLK);
+    let n = xs.len();
+    let (mut up, mut down, mut last) = (true, true, 0);
+    let mut lo = 0;
+    while lo < n && (up || down) {
+        let x = ks.range(lo, (n - lo).min(BLK), buf);
+        let mut j = 0;
+        if lo == 0 {
+            last = x[0];
+            j = 1;
+        }
+        while j < x.len() {
+            up = up & (last < x[j]);
+            down = down & (x[j] < last);
+            last = x[j];
+            j += 1;
+        }
+        lo += x.len();
+    }
+    up || down
+}
+
+/// Whether no two rows are equal, where one of the columns shows that by itself.
+fn distinct(c: &Col) -> bool
+    requires { specs.Fine c.now }
+    ensures { result ≡ true → specs.Apart (specs.at c.now) (specs.size c.now) }
+{
+    match c {
+        Col::One(n) => *n <= 1,
+        Col::Long(Nums::Stored(xs)) => strict(xs),
+        Col::Pair(a, b) => distinct(b) || distinct(a),
+        _ => false,
+    }
+}
+
+/// Two words that those of a block's rows lie between, by the numbers of its blocks.
+fn ends(l: &Lay, b: usize, nb: usize) -> (u64, u64)
+    requires well { specs.Well l.now }
+    requires inside { (0 < nb) × (nb ≤ 1024) × (1024 * b + nb ≤ specs.size (specs.laid l.now)) }
+    requires room { specs.bits l.now < 64 }
+    ensures { specs.Bound result l.now b nb }
+{
+    match l {
+        Lay::Bare(_) => (0, 0),
+        Lay::Field(xs, least, bits) => {
+            let mask = (1u64 << *bits) - 1;
+            match picks::ends(xs, b, nb) {
+                Some((lo, hi)) => (if lo <= *least { 0 } else { less(lo, *least) }, less(hi, *least).min(mask)),
+                None => (0, mask),
+            }
+        }
+        Lay::Beside(x, y, bits) => {
+            let ((p, q), (r, s)) = (ends(x, b, nb), ends(y, b, nb));
+            ((p << *bits) + r, (q << *bits) + s)
+        }
+    }
+}
+
+/// The blocks, each beside the least number that ranks a row of it: the most promising ones first, so that most of the others can
+/// be left out however the rows lie.
+fn turns(l: &Lay, n: usize, last: bool, all: u64) -> Vec<(u64, usize)>
+    requires well { specs.Well l.now }
+    requires size { (n ≡ specs.size (specs.laid l.now)) × (n < 4611686018427387904) }
+    requires room { (specs.bits l.now < 64) × (all ≡ 2 ^ specs.bits l.now - 1) }
+    ensures { specs.Turns result (λ i. specs.by-end last all (specs.code l.now i)) n (div_ceil n 1024) }
+{
+    let mut out = Vec::with_capacity(n.div_ceil(BLK));
+    let mut b = 0;
+    while b < n.div_ceil(BLK) {
+        let (lo, hi) = ends(l, b, (n - b * BLK).min(BLK));
+        out.push((if last { all - hi } else { lo }, b));
+        b += 1;
+    }
+    out.sort_unstable();
+    out
+}
+
+/// Adds those of the words that are at most `top` in the order asked for.
+fn among(words: &[u64], last: bool, all: u64, top: u64, few: &mut Vec<u64>)
+    requires { (j : ℕ) → j < length words.now → get_or words.now j 0 ≤ all }
+    ensures keeps { (x : ℕ) → specs.Listed few.old x → specs.Listed few.new x }
+    ensures fresh {
+        (p : ℕ) → p < length few.new → specs.Listed few.old (get_or few.new p 0)
+          ⊎ ((j : ℕ) × (j < length words.now) × (get_or few.new p 0 ≡ specs.by-end last all (get_or words.now j 0)))
+    }
+    ensures seen {
+        (j : ℕ) → j < length words.now → specs.Listed few.new (specs.by-end last all (get_or words.now j 0))
+          ⊎ (top < specs.by-end last all (get_or words.now j 0))
+    }
+{
+    let mut j = 0;
+    while j < words.len() {
+        let w = if last { all - words[j] } else { words[j] };
+        if w <= top {
+            few.push(w);
+        }
+        j += 1;
+    }
+}
+
+/// The same of the rows from `lo` on, whose words go through `room`.
+fn look(l: &Lay, lo: usize, last: bool, all: u64, top: u64, room: &mut [u64], few: &mut Vec<u64>)
+    requires well { specs.Well l.now }
+    requires rows { (length room.old ≤ 1024) × (lo + length room.old ≤ specs.size (specs.laid l.now)) }
+    requires bits { (specs.bits l.now < 64) × (all ≡ 2 ^ specs.bits l.now - 1) }
+    ensures keeps { (x : ℕ) → specs.Listed few.old x → specs.Listed few.new x }
+    ensures fresh {
+        (p : ℕ) → p < length few.new → specs.Listed few.old (get_or few.new p 0)
+          ⊎ ((i : ℕ) × (i < specs.size (specs.laid l.now)) × (get_or few.new p 0 ≡ specs.by-end last all (specs.code l.now i)))
+    }
+    ensures seen {
+        (j : ℕ) → j < length room.old → specs.Listed few.new (specs.by-end last all (specs.code l.now (lo + j)))
+          ⊎ (top < specs.by-end last all (specs.code l.now (lo + j)))
+    }
+{
+    room.fill(0);
+    codes(l, 0, lo, room);
+    among(room, last, all, top, few);
+}
+
+/// Leaves the least `k` numbers, each once and ascending. The answer is the last of them, or `top` where there are fewer.
+fn settle(few: &mut Vec<u64>, k: usize, top: u64) -> u64
+    requires { 0 < k }
+    ensures settled { specs.Settled few.old few.new k }
+    ensures full { length few.new ≡ k → result ≡ get_or few.new (k - 1) 0 }
+    ensures short { length few.new < k → result ≡ top }
+{
+    few.sort_unstable();
+    let m = squeeze(few);
+    few.truncate(m.min(k));
+    if few.len() < k { top } else { few[k - 1] }
+}
+
+/// The words of the first `k` ranks, or with `last` those of the last ones from the end on. Only the blocks that may have one of
+/// them are read.
+fn best(l: &Lay, bits: u32, n: usize, k: usize, last: bool) -> Vec<u64>
+    requires well { specs.Well l.now }
+    requires size { (n ≡ specs.size (specs.laid l.now)) × (n < 4611686018427387904) }
+    requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
+    requires apart { specs.Apart (specs.code l.now) n }
+    requires some { (0 < k) × (k ≤ n) }
+    ensures {
+        (length result ≡ k) × ((v : ℕ → ℕ) → specs.Rising v n → specs.Same-set (specs.code l.now) n v n
+          → (p : ℕ) → p < k → get_or result p 0 ≡ v (specs.rank last n p))
+    }
+{
+    let all = (1u64 << bits) - 1;
+    let turns = turns(l, n, last, all);
+    let mut few = Vec::with_capacity(2 * k + BLK);
+    let mut words = [0u64; 1024];
+    let mut top = !0;
+    let mut t = 0;
+    while t < turns.len() {
+        let (least, b) = turns[t];
+        if least <= top {
+            let lo = b * BLK;
+            look(l, lo, last, all, top, &mut words[..(n - lo).min(BLK)], &mut few);
+            if few.len() >= 2 * k || few.len() >= k && top == !0 {
+                top = settle(&mut few, k, top);
+            }
+        }
+        t += 1;
+    }
+    settle(&mut few, k, top);
+    if last {
+        let mut p = 0;
+        while p < few.len() {
+            few[p] = all - few[p];
+            p += 1;
+        }
+    }
+    few
+}
+
+/// The set of a layout's rows. The layout is held with it, so that a reader can see that it is of its own rows.
+#[derive(Drop)]
+struct Made {
+    l: ArcSlice<Lay>,
+    c: Col,
+    ghost is: { specs.Set-of (specs.laid (specs.only l)) c },
+}
+
+/// Distinct rows whose set is not made: a reader asks for some of its ranks.
+#[derive(Drop)]
+pub struct Order {
+    pub n: usize,
+    l: ArcSlice<Lay>,
+    bits: u32,
+    cell: SetOnce<Made>,
+    ghost one: { length l ≡ 1 },
+    ghost fine: { specs.Fine (specs.laid (specs.only l)) },
+    ghost well: { specs.Well (specs.only l) },
+    ghost size: { (n ≡ specs.size (specs.laid (specs.only l))) × (n < 4611686018427387904) },
+    ghost room: { (bits ≡ specs.bits (specs.only l)) × (bits < 64) },
+    ghost apart: { specs.Apart (specs.at (specs.laid (specs.only l))) n },
+}
+
+/// The least and the greatest of the places.
+fn reach(ix: &Places) -> (usize, usize)
+    requires { 0 < length ix.now }
+    ensures between { (p : ℕ) → p < length ix.now → (result.0 ≤ get_or ix.now p 0) × (get_or ix.now p 0 ≤ result.1) }
+    ensures one { (p : ℕ) × (p < length ix.now) × (get_or ix.now p 0 ≡ result.1) }
+{
+    let (mut lo, mut hi) = (ix.get(0), ix.get(0));
+    let mut i = 1;
+    while i < ix.len() {
+        let p = ix.get(i);
+        lo = lo.min(p);
+        if hi < p {
+            hi = p;
+        }
+        i += 1;
+    }
+    (lo, hi)
+}
+
+/// The places counted from the last row.
+fn from_end(ix: &Places, n: usize) -> Vec<usize>
+    requires { (p : ℕ) → p < length ix.now → get_or ix.now p 0 < n }
+    ensures { (length result ≡ length ix.now) × ((p : ℕ) → p < length ix.now → get_or result p 0 ≡ n - 1 - get_or ix.now p 0) }
+{
+    let mut out = Vec::with_capacity(ix.len());
+    let mut i = 0;
+    while i < ix.len() {
+        out.push(n - 1 - ix.get(i));
+        i += 1;
+    }
+    out
+}
+
+impl Order {
+    /// None where the rows may repeat, or where their set costs no sort.
+    pub fn of(c: &Col, threads: u32) -> Option<Order>
+        requires { specs.Fine c.now }
+        ensures { (o : _) → result ≡ Some o → specs.laid (specs.only o.l) ≡ c.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if !distinct(c) || placed(c, threads).is_some() {
+            return None;
+        }
+        let (l, bits) = lay(c, threads)?;
+        let n = size(c);
+        if bits >= 64 || n >= 4611686018427387904 {
+            return None;
+        }
+        Some(Order { n, l: ArcSlice::from([l]), bits, cell: SetOnce::new() })
+    }
+
+    /// The whole set, sorted once.
+    pub fn whole(&self, threads: u32) -> Option<Col>
+        ensures { (g : specs.Col) → result ≡ Some g → specs.Set-of (specs.laid (specs.only self.now.l)) g }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if let Some(made) = self.cell.get() {
+            if ArcSlice::ptr_eq(&made.l, &self.l) {
+                return Some(copy(&made.c));
+            }
+        }
+        let c = sorted(&self.l[0], self.bits, self.n, threads)?;
+        // Where another thread was first, its set is this one.
+        let _ = self.cell.set(Made { l: self.l.clone(), c: copy(&c) });
+        Some(c)
+    }
+
+    /// The rows of these ranks.
+    pub fn at(&self, ix: Places, threads: u32) -> Option<Col>
+        requires { (p : ℕ) → p < length ix → get_or ix p 0 < self.now.n }
+        ensures { (out g : specs.Col) → result ≡ Some out → specs.Set-of (specs.laid (specs.only self.now.l)) g → specs.Taken g out ix }
+        total_if { 2 < this-call.lock_limit }
+    {
+        // Three columns of 1e7 rows took 439, 348 and 311 million cycles for the first n / 32 ranks, 596, 1079 and 400 for the sort
+        // of all; at n / 16 the third took 490.
+        let most = self.n / 32;
+        let m = ix.len();
+        if 0 < m && m <= most && self.cell.get().is_none() {
+            let l = &self.l[0];
+            let (lo, hi) = reach(&ix);
+            if hi < most {
+                let c = read(l, 0, &best(l, self.bits, self.n, hi + 1, false), threads)?;
+                return Some(take(&c, ix, threads));
+            }
+            if self.n - lo <= most {
+                let c = read(l, 0, &best(l, self.bits, self.n, self.n - lo, true), threads)?;
+                return Some(take(&c, Places::Each(from_end(&ix, self.n)), threads));
+            }
+        }
+        Some(take(&self.whole(threads)?, ix, threads))
+    }
+}
