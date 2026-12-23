@@ -76,7 +76,7 @@ function that nobody calls.
 | structural.rs enc, flat, runs | a column read at computed places   | col.rt: its own take           |
 | join.rs join1                 | match on keys, one side distinct   | matching.rt, look.rt           |
 | reduce.rs bit_rows            | composition, division of bits      | no such operator               |
-| ew.rs floor64, round_even     | floor, round of f64 (verbs.rt)     | not written for columns        |
+| ew.rs floor64, round_even     | floor, round of a float column     | reals.rt, core's own two       |
 
 An ascending key column is not in the list: `look::groups` and `look::climbing` group it in one pass without a sort or a
 hash, where rel calls `seen` (`Tab.runsOf`). They give each group's start, not a group number for every row, which is
@@ -98,6 +98,20 @@ Millions of cycles / thousands of cache misses of one run, plain columns:
 The scatter's rows were timed outside the engine, in an unproved `-O3` build; what would still follow them is dropping the
 empty cells and ordering the groups by their first rows. relcol's coc counts are 2483/15447, 2670/21562, 3362/26852 and
 3432/38197. It is not connected: relcol has no sum by a key, only the operators that the term of `aggregate` expands to.
+
+### join.rs join1: a join on a key of two columns
+
+rel calls `kjoin1` where `compHit` doesn't answer first, as on a key of two columns. No query of the 29 has one, so it
+was timed outside the engine, in an unproved `-O3` build: `tick/sym` (1e7 rows) to `ref/sym` (4845 rows) with each
+column taken twice as the key. Millions of cycles / thousands of cache misses of one run:
+
+| what                  | 1 thread | 8 threads |
+|-----------------------|----------|-----------|
+| relcol's `matching`   | 300/5454 | 329/6127  |
+| relk `join::join1`    | 510/4756 | 544/5442  |
+
+`join1` has its concatenated input columns ready in that time and still takes more cycles, so it isn't connected. It
+misses the cache somewhat less.
 
 ## Items
 
