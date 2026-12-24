@@ -1,56 +1,111 @@
-//! Elements that several columns may share.
+//! Elements that several columns may share, in a writer's buffer or in a mapped file.
 
+use mapped::MappedFile;
 use std::marker::Model;
 use std::sync::Arc;
 
-ghost { from Prim.Native.Nat use ◌+◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use ◌+◌, ◌*◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from native.List use drop, length, take };
+ghost { from Prim.Native.Nat use ℕ };
 ghost { from std.List use List };
+ghost { use Rattle.cast.specs as cast };
+ghost { use Rattle.mapped.specs as mapped };
 
-/// A part of a buffer, which is a writer's or a whole file: a column that is read keeps its residuals where they were read to.
+/// What a file's words can be read as, with no copy.
+pub trait InWords: Copy + Drop {
+    ghost of: { List ℕ → List Self };
+
+    /// The premises count the bytes, and say that this machine keeps the lowest byte of a word first.
+    fn seen<'a>(words: &'a [u64]) -> &'a [Self]
+        requires counted { 8 * length words.now < 2 ^ 64 }
+        requires order { cast.stored words.now ≡ cast.bytes words.now }
+        ensures { result.now ≡ of words.now };
+}
+
+impl InWords for u64 {
+    ghost of = { λ words. words };
+    fn seen<'a>(words: &'a [u64]) -> &'a [u64] {
+        words
+    }
+}
+
+impl InWords for i64 {
+    ghost of = { cast.signed };
+    fn seen<'a>(words: &'a [u64]) -> &'a [i64] {
+        cast::ints(words)
+    }
+}
+
+impl InWords for u8 {
+    ghost of = { cast.bytes };
+    fn seen<'a>(words: &'a [u64]) -> &'a [u8] {
+        cast::stored(words, 8 * words.len())
+    }
+}
+
+/// Elements that a writer put in a buffer, or the `len` from `at` on of what a file's words are. The file stays mapped as long
+/// as a piece of it is held.
+#[keyed_by(InWords)]
 #[derive(Drop)]
-pub struct Piece<T: Drop> {
-    pub all: Arc<Vec<T>>,
-    pub at: usize,
-    pub len: usize,
-    ghost inside: { at + len ≤ length all },
+pub enum Piece<T: InWords> {
+    Own(Arc<Vec<T>>),
+    File {
+        file: Arc<MappedFile>,
+        at: usize,
+        len: usize,
+        ghost inside: { at + len ≤ length (T-InWords.of (mapped.words_in file.mapping)) },
+        ghost counted: { 8 * length (mapped.words_in file.mapping) < 2 ^ 64 },
+        ghost order: { cast.stored (mapped.words_in file.mapping) ≡ cast.bytes (mapped.words_in file.mapping) },
+    },
 }
 
-impl<T: Drop> Model for Piece<T> {
+impl<T: InWords> Model for Piece<T> {
     ghost Value = { List T };
-    ghost Piece = { λ all at len. take len (drop at all) };
+    ghost given: { List ℕ → List T } = { T-InWords.of };
+    ghost Own = { λ all _. all };
+    ghost File = { λ file at len of. take len (drop at (of (mapped.words_in file.mapping))) };
 }
 
-impl<T: Drop> Piece<T> {
+impl<T: InWords> Piece<T> {
     pub fn whole(all: Vec<T>) -> Piece<T>
         ensures { result ≡ all }
     {
-        let len = all.len();
-        Piece { all: Arc::new(all), at: 0, len }
+        Piece::Own(Arc::new(all))
     }
 
-    pub fn part(all: &Arc<Vec<T>>, at: usize, len: usize) -> Piece<T>
-        requires { at + len ≤ length all.now }
-        ensures { result ≡ take len (drop at all.now) }
+    pub fn part(file: &Arc<MappedFile>, at: usize, len: usize) -> Piece<T>
+        requires inside { at + len ≤ length (T-InWords.of (mapped.words_in file.now.mapping)) }
+        requires counted { 8 * length (mapped.words_in file.now.mapping) < 2 ^ 64 }
+        requires order { cast.stored (mapped.words_in file.now.mapping) ≡ cast.bytes (mapped.words_in file.now.mapping) }
+        ensures { result ≡ take len (drop at (T-InWords.of (mapped.words_in file.now.mapping))) }
     {
-        Piece { all: all.clone(), at, len }
+        Piece::File { file: file.clone(), at, len }
     }
 
     pub fn share(&self) -> Piece<T>
         ensures { result ≡ self.now }
     {
-        Piece { all: self.all.clone(), at: self.at, len: self.len }
+        match self {
+            Piece::Own(all) => Piece::Own(all.clone()),
+            Piece::File { file, at, len } => Piece::File { file: file.clone(), at: *at, len: *len },
+        }
     }
 
     pub fn as_slice(&self) -> &[T]
         ensures { result.now ≡ self.now }
     {
-        &self.all.as_slice()[self.at..self.at + self.len]
+        match self {
+            Piece::Own(all) => all.as_slice(),
+            Piece::File { file, at, len } => &T::seen(file.words())[*at..*at + *len],
+        }
     }
 
     pub fn len(&self) -> usize
         ensures { result ≡ length self.now }
     {
-        self.len
+        match self {
+            Piece::Own(all) => all.len(),
+            Piece::File { len, .. } => *len,
+        }
     }
 }
