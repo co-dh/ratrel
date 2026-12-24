@@ -10,7 +10,7 @@ use relk::blocks::{Blocks, Src};
 use relk::coc::Coc;
 use relk::enc;
 use relk_agg::own;
-use relk_agg::scan::{kscan, Answer};
+use relk_agg::scan::{kscan, Answer, ScanErr};
 use relcol::col::Col;
 use relcol::failed::Failed;
 use relcol::folds;
@@ -18,6 +18,7 @@ use relcol::nums::{Nums, Stored};
 use relcol::runs::Runs;
 use relk::sink::{Enc, Sink};
 use std::env;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
@@ -36,6 +37,32 @@ const SOURCES: &[&str] = &["file", "width"];
 fn fail(why: String) -> ! {
     eprintln!("{}", why);
     std::process::exit(1)
+}
+
+/// What it made, or the end of the program with the reason; `what` is the file or the step that failed.
+#[unconfined]
+fn done<T: Drop, E: fmt::Display>(what: &str, made: Result<T, E>) -> T
+    ensures { made ≡ Ok result }
+{
+    match made {
+        Ok(x) => x,
+        Err(why) => fail(format!("{what}: {why}")),
+    }
+}
+
+#[unconfined]
+fn scanned<'a>(made: Result<(Answer<'a>, Option<u64>), ScanErr>) -> Answer<'a> {
+    match made {
+        Ok((answer, _)) => answer,
+        Err(ScanErr::Fails) => fail("scan: a step of the chain fails at some word".to_string()),
+        Err(ScanErr::Raw(n)) => fail(format!("scan: a column holds no {n} raw elements of its type")),
+        Err(ScanErr::Rows(n)) => fail(format!("scan: the sources do not have {n} rows")),
+        Err(ScanErr::Null(i)) => fail(format!("scan: a null at {i}")),
+        Err(ScanErr::Cols(k)) => fail(format!("scan: {k} columns")),
+        Err(ScanErr::Zero(why)) => fail(format!("scan: {why}")),
+        Err(ScanErr::Width(t)) => fail(format!("scan: the type {t} of the answer has no fixed width")),
+        Err(ScanErr::Sink(why)) => fail(format!("scan: {why}")),
+    }
 }
 
 /// Stops with the names that there are, if the program has no such task or source, or the task lacks what it needs.
@@ -93,9 +120,9 @@ fn opening(path: &str, t: u8, reps: usize) -> (u128, u128) {
     let (mut read, mut whole) = (u128::MAX, u128::MAX);
     for _ in 0..reps {
         let start = Instant::now();
-        let m = own::map_at(path, t, false).ok().unwrap();
+        let m = done(path, own::map_at(path, t, false));
         read = read.min(start.elapsed().as_nanos());
-        let e = own::stored(m).ok().unwrap();
+        let e = done(path, own::stored(m));
         whole = whole.min(start.elapsed().as_nanos());
         assert!(e.n > 0);
     }
@@ -106,6 +133,16 @@ fn opening(path: &str, t: u8, reps: usize) -> (u128, u128) {
 enum Unsummed {
     File(own::Fail),
     Sum(Failed),
+}
+
+impl fmt::Display for Unsummed {
+    #[partial]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Unsummed::File(why) => write!(f, "{}", why),
+            Unsummed::Sum(why) => write!(f, "{}", why),
+        }
+    }
 }
 
 /// The sum of the rows of the column file `all`, from the sums that it stores.
@@ -137,6 +174,15 @@ fn file_sum(all: &Arc<Vec<u8>>, t: u8) -> Result<(Runs, Col), Unsummed>
     }
 }
 
+/// The numbers of a sum, or the end of the program with the reason.
+#[unconfined]
+fn summed<E: fmt::Display>(what: &str, made: Result<(Runs, Col), E>) -> Arc<Vec<i64>> {
+    match done(what, made).1 {
+        Col::Long(zs) => done(what, zs.whole(1)),
+        _ => fail(format!("{what}: the sum is no column of i64")),
+    }
+}
+
 /// The sum of a column on one thread, where `trusts` from the sums that it stores.
 #[unconfined]
 fn sum(e: Enc, trusts: bool, reps: usize) -> (u128, i64) {
@@ -149,8 +195,7 @@ fn sum(e: Enc, trusts: bool, reps: usize) -> (u128, i64) {
         let start = Instant::now();
         let r = folds::sums(&xs, &files, 1);
         least = least.min(start.elapsed().as_nanos());
-        let Ok((_, Col::Long(zs))) = r else { panic!("no sum") };
-        all = zs.whole(1).ok().unwrap().first().copied().unwrap();
+        all = summed("sum", r).first().copied().unwrap();
     }
     (least, all)
 }
@@ -179,7 +224,7 @@ fn encode(rows: &[i64], reps: usize) -> u128 {
     let mut least = u128::MAX;
     for _ in 0..reps {
         let start = Instant::now();
-        let e = Sink::new(rows.len()).ok().unwrap().answer_nul(&Blocks::<i64>::dense(rows), &[]).ok().unwrap();
+        let e = done("encode", done("encode", Sink::new(rows.len())).answer_nul(&Blocks::<i64>::dense(rows), &[]));
         least = least.min(start.elapsed().as_nanos());
         assert!(e.n == rows.len());
     }
@@ -196,25 +241,25 @@ fn main() {
     check(&task, &source, &out);
     let rows: Vec<i64> = if source == "file" {
         let path = arguments.next().unwrap();
-        let t = own::head_at(&path).ok().unwrap().0.unwrap();
+        let Some(t) = done(&path, own::head_at(&path)).0 else { fail(format!("{path}: the side of `1`, which has no rows")) };
         if task == "open" {
             let (read, whole) = opening(&path, t, reps);
             println!("{read} {whole}");
             return;
         }
         if task == "sum" {
-            let e = own::map_at(&path, t, false).and_then(|m| own::stored(m)).ok().unwrap();
+            let e = done(&path, own::map_at(&path, t, false).and_then(|m| own::stored(m)));
             let (least, all) = sum(e, false, reps);
             print!("{least} {all} ");
-            let bytes = Arc::new(own::open(&path).ok().unwrap());
+            let bytes = Arc::new(done(&path, own::open(&path)));
             let start = Instant::now();
-            let Ok((_, Col::Long(zs))) = file_sum(&bytes, t) else { panic!("{path}: no sum") };
+            let r = file_sum(&bytes, t);
             let whole = start.elapsed().as_nanos();
-            assert!(zs.whole(1).ok().unwrap().first().copied() == Some(all));
-            let e = own::map_at(&path, t, false).and_then(|m| own::stored(m)).ok().unwrap();
+            assert!(summed(&path, r).first().copied() == Some(all));
+            let e = done(&path, own::map_at(&path, t, false).and_then(|m| own::stored(m)));
             print!("{} {whole} ", sum(e, true, reps).0);
         }
-        rows_of(&own::map_at(&path, t, false).ok().unwrap().coc().ok().unwrap())
+        rows_of(&done(&path, done(&path, own::map_at(&path, t, false)).coc()))
     } else {
         let w: u32 = arguments.next().unwrap().parse().unwrap();
         let n: usize = arguments.next().unwrap().parse().unwrap();
@@ -233,8 +278,8 @@ fn main() {
         None => 1,
     };
     let n = rows.len();
-    let Ok(s) = Sink::new(n) else { panic!("no sink of {n} rows") };
-    let Ok(e) = s.answer_nul(&Blocks::<i64>::dense(&rows), &[]) else { panic!("{n} rows are refused") };
+    let s = done("the rows", Sink::new(n));
+    let e = done("the rows", s.answer_nul(&Blocks::<i64>::dense(&rows), &[]));
     assert!(e.n == n);
     if task == "sum" {
         let (least, all) = sum(e, false, reps);
@@ -246,7 +291,7 @@ fn main() {
         let steps = c.meta.step.iter().filter(|s| **s > 1).count();
         println!("{} {} {} {steps}", encode(&rows, reps), c.pack.len(), c.meta.nblk);
     } else if task == "write" {
-        own::own_write(&out, own::QT_I64, &e).ok().unwrap();
+        done(&out, own::own_write(&out, own::QT_I64, &e));
     } else if task == "column" {
         println!("{} {}", column(&c, reps), hash_of(&c));
     } else if task == "blocks" {
@@ -264,7 +309,7 @@ fn main() {
             if i + 1 < reps {
                 continue;
             }
-            hash = match r.ok().unwrap().0 {
+            hash = match scanned(r) {
                 Answer::Written(e) => hash_of(&e.coc()),
                 Answer::Shared(s) => hash_of(&s.coc()),
             };
