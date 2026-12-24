@@ -285,6 +285,35 @@ opened_codecol() { # N ENTRY
     opened "$listed-edge-returns" "λ at is. let said = known.$edge.ensures.value at is in first_of (assumption, grind_qf)"
 }
 
+# A piece that is named once stands where it is named, since each piece is a type with a proof for each method. One that keeps its
+# pairs needs its own type, and a fused kernel a proof of its own. With more than `most` constructors in one piece, Rattle takes longer
+# than for two, and with some hundred it gives up.
+inline() {
+    local named=() n it entry body depth at most=20
+    for n in "${!text[@]}"; do
+        entry=${text[n]}
+        while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
+    done
+    for n in "${!text[@]}"; do
+        entry=${text[n]}
+        while [[ $entry =~ \(@([0-9]+)\) ]]; do
+            it=${BASH_REMATCH[1]} entry=${entry/"${BASH_REMATCH[0]}"/}
+            ((named[it] == 1)) && [[ -z ${kept[it]:-} && ! ${text[it]} =~ \((Firsts|Forked|Sums|Totals)\  ]] || continue
+            # What an entry says comes last, after its kind, its number and its two objects.
+            body=${text[it]} depth=0
+            for ((at = ${#body} - 1; at >= 0; at--)); do
+                case ${body:at:1} in ')') depth=$((depth + 1)) ;; '(') depth=$((depth - 1)) ;; esac
+                ((depth > 0)) || [[ ${body:at-1:1} != ' ' ]] || break
+            done
+            body=${body:at} at=${text[n]}$body
+            at=${at//[^(]/}
+            ((${#at} <= most)) || continue
+            text[n]=${text[n]/"(@$it)"/"$body"}
+            unset "text[$it]"
+        done
+    done
+}
+
 new_cells() {
     local n
     for n in "${!kept[@]}"; do printf 'k%s: KeyedOnce::new(&on), ' "$n"; done
@@ -429,6 +458,7 @@ for word in "${programs[@]}"; do
             [[ $entry != Listing* || $entry == *'(Tab '* ]] || kept[n]="Held<from!($entry), to!($entry), K$n>"
         done
     fi
+    [[ $machine == code ]] || inline
     {
         printf '\n#[allow(non_snake_case)]\npub mod %s {\n' "$name$tail"
         imported | sed 's/^./    &/'
