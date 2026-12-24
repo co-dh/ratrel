@@ -1,0 +1,406 @@
+-- The AVX-512 code that takes the ends and the sum of a block's words, and the code of its exact quotients.
+from RattleGenerated.Prelude use ThisTarget
+mod Ends {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.relk.crate.assembly as assembly
+from Rattle.relk.crate.needs use ends512-ends_of-loop-i-preserved-goal, ends512-ends_of-returns-goal
+from Rattle.relk.crate.proofs.Lemmas.Best use Choice, Lanes, begun, best, best-is, halved, least, most, one_answer, taken
+from Rattle.relk.crate.proofs.Lemmas.Ends use
+    added, added-eight, added-next, added-none, added-total, extremal, extremal-only, flip, flip-lt, keyOf, nth-words
+from Rattle.relk.crate.proofs.Lemmas.PackTurn use slid
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.relk.specs.Column use nth
+from Rattle.relk.specs.Enc use EndsSum, Extremal, words
+from Rattle.relk.specs.Ends512 use ends
+from Rattle.relk.specs.Simd512 use blocks, finish, rows
+from Rattle.relk.specs.Words use back, word-lt
+from Rattle.relk.specs.Words use nth-words as row-word
+from Rattle.relk.specs.Vectors use Words, all, each, op
+from RattleAssembly.Body use IsValid
+from RattleAssembly.Body use signed as signed_kind
+from RattleAssembly.Calls use Computes, Entry, Passed, pointer, registers_at, saved, scalar, word
+from RattleAssembly.Proofs.Lanes use lane-first, lane-lt
+from RattleAssembly.Proofs.Running use Contents, From, begin, job, run, stored, within
+from RattleAssembly.State use Registers, joined, lane, r8, r9, rcx, rdi, rdx, rsi, size64, size8
+from native.Bool use ltb, ltb-eq-false_iff
+from native.List use get_or, length, length-map, set, take, take_of_length-le
+from Rattle.relk.crate.proofs.Blocks use larger, lesser
+from Rattle.relk.crate.proofs.Lemmas.MetaLoops use ends-first, ends-more, sum-more, turned-back
+from Rattle.relk.specs.Block use map-next
+from Rattle.relk.specs.Enc use total
+from Rattle.relk.specs.MetaLoops use wordOf
+from RattleIntegers.Integer use ◌≤ℤ◌
+from RattleLanguage.Target use address_space
+from native.Nat use mod-eq_of_lt, mod-lt, mod-mod
+from RattleIntegers.Integer use pos, ℤ
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Logic use ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌≡◌, ◌∙◌
+
+abbrev lanes : ℕ → ℕ → ℕ
+lanes v k = lane size64 k v
+
+itself : (v : ℕ) → Words v (lanes v)
+itself v = record { at = λ _ _. refl; }
+
+abbrev turned : ℕ → ℕ → ℕ
+turned by v = joined size64 8 λ k. cond (ltb (by + k) 8) (lane size64 (by + k) v) (lane size64 (by + k - 8) v)
+
+mod _ (c : Choice) (small : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → c.pick a b < 2 ^ 64) where
+  abbrev chosen : ℕ → ℕ → ℕ
+  chosen a b = joined size64 8 λ k. c.pick (lane size64 k a) (lane size64 k b)
+
+  choice : (a b : ℕ) (g : ℕ → ℕ) → Words b g → (k : ℕ) → k < 8 → lanes (chosen a b) k ≡ c.pick (lanes a k) (g k)
+  choice a b g words k h =
+      (op c.pick (itself a) words λ k h. mod-eq_of_lt
+        (small (lanes a k) (g k) (lane-lt size64 k a) (subst (λ x. x < 2 ^ 64) (words.at k h) (lane-lt size64 k b)))).at k h
+
+  half : {key : ℕ → ℕ} {start count i : ℕ} (n v : ℕ) → n + n ≤ 8
+      → Lanes c key start count (n + n) i (lanes v)
+      → Lanes c key start count n i (lanes (chosen v (turned n v)))
+  half n v fits now = halved c n now λ k h.
+      let next : (k + n) % 8 ≡ k + n = omega in
+      choice v (turned n v) _ (slid n omega (itself v) (λ k. lane-lt size64 k v)) k omega ∙ ap (λ j. c.pick (lanes v k) (lanes v j)) next
+
+  abbrev reduced : ℕ → ℕ
+  reduced v =
+      let v = chosen v (turned 4 v) in
+      let v = chosen v (turned 2 v) in
+      chosen v (turned 1 v)
+
+  one_lane : {key : ℕ → ℕ} {start count i : ℕ} (v : ℕ)
+      → Lanes c key start count 8 i (lanes v)
+      → Lanes c key start count 1 i (lanes (reduced v))
+  one_lane v now = half 1 _ omega (half 2 _ omega (half 4 v omega now))
+
+least_small : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → least.pick a b < 2 ^ 64
+least_small a b p q = grind
+
+most_small : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → most.pick a b < 2 ^ 64
+most_small a b p q = grind
+
+-- ---- the ends and the sum
+
+abbrev flag : Bool → ℕ
+flag u = cond u 1 0
+
+abbrev sum_of : ℕ → ℕ
+sum_of v = lanes v 0 + lanes v 1 + lanes v 2 + lanes v 3 + lanes v 4 + lanes v 5 + lanes v 6 + lanes v 7
+
+abbrev plus : ℕ → ℕ → ℕ
+plus a b = joined size64 8 λ k. lane size64 k a + lane size64 k b
+
+plus-at : (a b : ℕ) (g : ℕ → ℕ) → Words b g → (k : ℕ) → k < 8 → lanes (plus a b) k ≡ (lanes a k + g k) % 2 ^ 64
+plus-at a b g words k h = (op (λ x y. x + y) (itself a) words λ k h. refl).at k h
+
+slid-at : (n v : ℕ) → n < 8 → Words (turned n v) λ k. lanes v ((k + n) % 8)
+slid-at n v h = slid n h (itself v) λ k. lane-lt size64 k v
+
+abbrev summed : ℕ → ℕ
+summed v =
+    let v = plus v (turned 4 v) in
+    let v = plus v (turned 2 v) in
+    plus v (turned 1 v)
+
+summed-is : (v : ℕ) → lanes (summed v) 0 ≡ sum_of v % 2 ^ 64
+summed-is v =
+    let a = plus v (turned 4 v) in
+    let b = plus a (turned 2 a) in
+    let p = plus-at v (turned 4 v) _ (slid-at 4 v omega) in
+    let q = plus-at a (turned 2 a) _ (slid-at 2 a omega) in
+    let r = plus-at b (turned 1 b) _ (slid-at 1 b omega) in
+    omega (r 0 omega, q 0 omega, q 1 omega, p 0 omega, p 1 omega, p 2 omega, p 3 omega)
+
+three : {before after : ℕ → ℕ} (x y z : ℕ)
+    → x % 2 ^ 64 ≡ after 0
+    → y % 2 ^ 64 ≡ after 1
+    → z % 2 ^ 64 ≡ after 2
+    → (j : ℕ) → j < 3 → stored size64 2 1 z (stored size64 1 1 y (stored size64 0 1 x before)) j ≡ after j
+unfolding stored
+three x y z a b c zero h = lane-first size64 0 x omega ∙ a
+three x y z a b c (suc zero) h = lane-first size64 0 y omega ∙ b
+three x y z a b c (suc (suc zero)) h = lane-first size64 0 z omega ∙ c
+three x y z a b c (suc (suc (suc j))) h = absurd omega
+
+eight-more : (a b c : ℕ → ℕ) (r old new : ℕ)
+    → (a 0 + a 1 + a 2 + a 3 + a 4 + a 5 + a 6 + a 7 + r) % 2 ^ 64 ≡ old % 2 ^ 64
+    → ((k : ℕ) → k < 8 → c k ≡ (a k + b k) % 2 ^ 64)
+    → new ≡ old + b 0 + b 1 + b 2 + b 3 + b 4 + b 5 + b 6 + b 7
+    → (c 0 + c 1 + c 2 + c 3 + c 4 + c 5 + c 6 + c 7 + r) % 2 ^ 64 ≡ new % 2 ^ 64
+eight-more a b c r old new was is all =
+    omega (was, is 0 omega, is 1 omega, is 2 omega, is 3 omega, is 4 omega, is 5 omega, is 6 omega, is 7 omega, all)
+
+none-yet : (a : ℕ → ℕ) (r sum : ℕ) → ((k : ℕ) → k < 8 → a k ≡ 0) → r ≡ 0 → sum ≡ 0
+    → (a 0 + a 1 + a 2 + a 3 + a 4 + a 5 + a 6 + a 7 + r) % 2 ^ 64 ≡ sum % 2 ^ 64
+none-yet a r sum is nil empty = omega (is 0 omega, is 1 omega, is 2 omega, is 3 omega, is 4 omega, is 5 omega, is 6 omega, is 7 omega, nil, empty)
+
+abbrev Signed : List ℤ → Type 0
+Signed a = (length a ≡ 3) × ((i : ℕ) → i < 3 → IsValid (signed_kind size64) (get_or a i (pos 0)))
+
+in_range : (n : ℕ) → n < 2 ^ 64 → IsValid (signed_kind size64) (signed 64 n)
+in_range n h = grind
+
+in_ranges : (a b c : ℕ) → (i : ℕ) → i < 3
+    → IsValid (signed_kind size64) (get_or [ signed 64 (a % 2 ^ 64), signed 64 (b % 2 ^ 64), signed 64 (c % 2 ^ 64) ] i (pos 0))
+in_ranges a b c zero h = in_range _ (mod-lt a omega)
+in_ranges a b c (suc zero) h = in_range _ (mod-lt b omega)
+in_ranges a b c (suc (suc zero)) h = in_range _ (mod-lt c omega)
+in_ranges a b c (suc (suc (suc i))) h = absurd omega
+
+mod _ (count : ℕ) (src : ℕ → ℕ) (u : Bool) (old after : ℕ → ℕ) where
+  abbrev call : List Passed
+  call = [ pointer size64 count src none, scalar (word size64 count), scalar (word size8 (flag u)), pointer size64 3 old (some after) ]
+
+  abbrev key : ℕ → ℕ
+  key = keyOf (flip u) src
+
+  abbrev Does : (label : ℕ) → Entry → Registers → Contents → Type 0
+  Does label entry = From (job ends.code call none entry) label
+
+  record Going (entry : Entry) (i : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    kept : saved s ≡ saved (registers_at entry)
+    registers :
+        (s.general rdi ≡ entry.general rdi + 8 * i)
+        × (s.general rsi + i ≡ count)
+        × (s.general rcx ≡ entry.general rcx)
+        × (s.general r8 ≡ flip u)
+    has_input : (j : ℕ) → j < count → c 0 j ≡ src j
+    flips : Words (s.vector 7) λ _. flip u
+    lows : Lanes least key (key 0) count 8 i (lanes (s.vector 1))
+    highs : Lanes most key (key 0) count 8 i (lanes (s.vector 2))
+    sums : (sum_of (s.vector 3) + s.general r9) % 2 ^ 64 ≡ added src i % 2 ^ 64
+
+  mod _ (entry : Entry)
+      (bounds : (0 < count) × entry.general rdi + 8 * count < 2 ^ 64 × entry.general rcx + 24 < 2 ^ 64)
+      (small : (j : ℕ) → j < count → src j < 2 ^ 64)
+      (answered : (after 0 ≡ (best least key (key 0) count + flip u) % 2 ^ 64)
+        × (after 1 ≡ (best most key (key 0) count + flip u) % 2 ^ 64)
+        × (after 2 ≡ added src count % 2 ^ 64)) where
+    at_end : (i : ℕ) (s : Registers) (c : Contents) → i ≡ count → Going entry i s c → Does finish entry s c
+    at_end i s c last now =
+        let low = one_answer least (one_lane least least_small _ (subst (λ i. Lanes least key (key 0) count 8 i (lanes (s.vector 1))) last now.lows)) (best-is least count omega) in
+        let high = one_answer most (one_lane most most_small _ (subst (λ i. Lanes most key (key 0) count 8 i (lanes (s.vector 2))) last now.highs)) (best-is most count omega) in
+        let sum = summed-is (s.vector 3) in
+        run (within 1 0 omega (within 1 1 omega (within 1 2 omega (now.kept, tt, (λ j h. three {after = after} _ _ _
+          (mod-mod _ _ ∙ ap₂ (λ x y. (x + y) % 2 ^ 64) low now.registers.3 ∙ sym answered.0)
+          (mod-mod _ _ ∙ ap₂ (λ x y. (x + y) % 2 ^ 64) high now.registers.3 ∙ sym answered.1)
+          (mod-mod _ _ ∙ ap (λ x. (x + s.general r9) % 2 ^ 64) sum ∙ omega (now.sums, answered.2, ap (added src) last)) j h, tt)))))
+
+    by_rows : (left i : ℕ) (s : Registers) (c : Contents) → i + left ≡ count → Going entry i s c → Does rows entry s c
+    by_rows zero i s c total now = run ((λ _. at_end i _ c omega (record {
+      kept = now.kept;
+      registers = now.registers;
+      has_input = now.has_input;
+      flips = now.flips;
+      lows = now.lows;
+      highs = now.highs;
+      sums = now.sums;
+    })), λ more. absurd grind_qf)
+    by_rows (suc left) i s c total now = run ((λ done. absurd grind_qf), λ _.
+        within 0 i omega (
+          let word = now.has_input i omega in
+          let bound = small i omega in
+          let covers : (j : ℕ) → i ≤ j → j < i + 1 → (k : ℕ) × (k < 8) × (i ≡ j) = λ j a b. (0, omega, omega) in
+          by_rows left (i + 1) _ _ omega (record {
+            kept = now.kept;
+            registers = omega (now.registers);
+            has_input = now.has_input;
+            flips = now.flips;
+            lows = taken least (λ _. i) now.lows (λ k h. (refl, omega)) covers (choice least least_small (s.vector 1) _ _ (all (key i) (λ _. ap₂ (λ x y. (x + y) % 2 ^ 64) word now.registers.3) (mod-lt _ omega)));
+            highs = taken most (λ _. i) now.highs (λ k h. (refl, omega)) covers (choice most most_small (s.vector 2) _ _ (all (key i) (λ _. ap₂ (λ x y. (x + y) % 2 ^ 64) word now.registers.3) (mod-lt _ omega)));
+            sums = omega (now.sums, word, added-next src i (i + 1) omega);
+          })))
+
+    by_blocks : (turns left i : ℕ) (s : Registers) (c : Contents)
+        → left ≤ 8 * turns + 7
+        → i + left ≡ count
+        → Going entry i s c
+        → Does blocks entry s c
+    by_blocks zero left i s c enough total now = run ((λ few. by_rows left i _ c total (record {
+      kept = now.kept;
+      registers = now.registers;
+      has_input = now.has_input;
+      flips = now.flips;
+      lows = now.lows;
+      highs = now.highs;
+      sums = now.sums;
+    })), λ more. absurd grind_qf)
+    by_blocks (suc turns) left i s c enough total now = run ((λ few. by_rows left i _ c total (record {
+      kept = now.kept;
+      registers = now.registers;
+      has_input = now.has_input;
+      flips = now.flips;
+      lows = now.lows;
+      highs = now.highs;
+      sums = now.sums;
+    })), λ more.
+        let eight : 8 ≤ s.general rsi = (ltb-eq-false_iff _ _).0 more in
+        within 0 i omega (
+          let words = each {f = λ k. c 0 (i + k)} {g = λ k. src (i + k)} λ k h.
+            ap (λ x. x % 2 ^ 64) (now.has_input (i + k) omega) ∙ mod-eq_of_lt (small (i + k) omega) in
+          let keys = op {h = λ k. key (i + k)} (λ x y. x + y) words now.flips λ k h. refl in
+          let covers : (j : ℕ) → i ≤ j → j < i + 8 → (k : ℕ) × (k < 8) × (i + k ≡ j) = λ j a b. (j - i, omega, omega) in
+          let sum = plus-at (s.vector 3) _ _ words in
+          by_blocks turns (left - 8) (i + 8) _ _ omega omega (record {
+            kept = now.kept;
+            registers = omega (now.registers);
+            has_input = now.has_input;
+            flips = now.flips;
+            lows = taken least (λ k. i + k) now.lows (λ k h. (refl, omega)) covers (choice least least_small (s.vector 1) _ _ keys);
+            highs = taken most (λ k. i + k) now.highs (λ k h. (refl, omega)) covers (choice most most_small (s.vector 2) _ _ keys);
+            sums = eight-more (lanes (s.vector 3)) (λ k. src (i + k)) _ (s.general r9) _ _ now.sums (λ k h. sum k h)
+              (added-eight src i ∙ ap (λ j. added src i + src j + src (i + 1) + src (i + 2) + src (i + 3) + src (i + 4) + src (i + 5) + src (i + 6) + src (i + 7)) {x = i} {y = i + 0} omega);
+          })))
+
+  flag-small : (v : Bool) → flag v % 2 ^ 8 ≡ flag v
+  flag-small true = refl
+  flag-small false = refl
+
+  shifted : (v : Bool) → (1 + 2 ^ 64 - flag v) % 2 ^ 64 * 2 ^ 63 % 2 ^ 64 ≡ flip v
+  shifted true = omega
+  shifted false = omega
+
+  runs : 0 < count
+      → ((j : ℕ) → j < count → src j < 2 ^ 64)
+      → (after 0 ≡ (best least key (key 0) count + flip u) % 2 ^ 64)
+        × (after 1 ≡ (best most key (key 0) count + flip u) % 2 ^ 64)
+        × (after 2 ≡ added src count % 2 ^ 64)
+      → Computes ends.code call none
+  runs some_row small answered = begin omega λ entry known. let passes = known.passes in
+      let turns : (1 + 2 ^ 64 - entry.general rdx % 2 ^ 8) % 2 ^ 64 * 2 ^ 63 % 2 ^ 64 ≡ flip u =
+        ap (λ b. (1 + 2 ^ 64 - b) % 2 ^ 64 * 2 ^ 63 % 2 ^ 64) (omega (passes, flag-small u)) ∙ shifted u in
+      within 0 0 omega (
+        by_blocks entry (omega (some_row)) small answered count count 0 _ _ omega omega (record {
+          kept = refl;
+          registers = (omega, omega, refl, turns);
+          has_input = λ j h. refl;
+          flips = all (flip u) (λ _. turns) (flip-lt u);
+          lows = begun least (all (key 0) (λ _. ap (λ f. (src 0 + f) % 2 ^ 64) turns) (mod-lt _ omega)).at;
+          highs = begun most (all (key 0) (λ _. ap (λ f. (src 0 + f) % 2 ^ 64) turns) (mod-lt _ omega)).at;
+          sums = none-yet _ _ _ (all 0 (λ _. refl) omega).at refl (added-none src);
+        }))
+
+  -- What the reference's folds and the code both find.
+  abbrev found : List ℤ
+  found = [ signed 64 ((best least key (key 0) count + flip u) % 2 ^ 64), signed 64 ((best most key (key 0) count + flip u) % 2 ^ 64),
+      signed 64 (added src count % 2 ^ 64) ]
+
+  found-in : Signed found
+  found-in = (refl, in_ranges (best least key (key 0) count + flip u) (best most key (key 0) count + flip u) (added src count))
+
+  found-is : (xs : List ℕ) → length xs ≡ count → 0 < count
+      → ((j : ℕ) → j < count → (src j ≡ nth 0 xs j) × (src j < 2 ^ 64))
+      → EndsSum u xs found
+  found-is xs long some_row same =
+      let low = subst (λ n. Lanes least key (key 0) n 1 n λ _. best least key (key 0) count) (sym long) (best-is least count omega) in
+      let high = subst (λ n. Lanes most key (key 0) n 1 n λ _. best most key (key 0) count) (sym long) (best-is most count omega) in
+      let ends = extremal u xs src _ _ (omega (some_row, long)) (λ j h. same j (omega (h, long))) low high in
+      let turn = λ (x : ℕ). sym (back ((x + flip u) % 2 ^ 64) (mod-lt _ omega)) in
+      ( refl
+      , subst (λ a. Extremal u xs a (unsigned 64 (nth (pos 0) found 1))) (turn (best least key (key 0) count))
+          (subst (Extremal u xs ((best least key (key 0) count + flip u) % 2 ^ 64)) (turn (best most key (key 0) count)) ends)
+      , back _ (mod-lt _ omega) ∙ ap (λ x. x % 2 ^ 64) (ap (added src) (sym long) ∙ added-total src xs λ j h. (same j (omega (h, long))).0) )
+
+one_word : (a b : ℤ) → IsValid (signed_kind size64) a → IsValid (signed_kind size64) b → unsigned 64 a ≡ unsigned 64 b → a ≡ b
+one_word a b p q is = grind
+
+only-ends : (u : Bool) (xs : List ℕ) (a : List ℤ) (x y z : ℤ) → Signed a → Signed [ x, y, z ] → EndsSum u xs a → EndsSum u xs [ x, y, z ]
+    → a ≡ [ x, y, z ]
+only-ends u xs [] x y z v w e f = absurd (omega v.0)
+only-ends u xs (p ∷ []) x y z v w e f = absurd (omega v.0)
+only-ends u xs (p ∷ q ∷ []) x y z v w e f = absurd (omega v.0)
+only-ends u xs (p ∷ q ∷ r ∷ []) x y z v w e f =
+    let (low, high) = extremal-only u xs _ _ _ _ (word-lt p) (word-lt q) (word-lt x) (word-lt y) e.1 f.1 in
+    ap (λ p. [ p, q, r ]) (one_word p x (v.1 0 omega) (w.1 0 omega) low)
+    ∙ ap (λ q. [ x, q, r ]) (one_word q y (v.1 1 omega) (w.1 1 omega) high)
+    ∙ ap (λ r. [ x, y, r ]) (one_word r z (v.1 2 omega) (w.1 2 omega) (e.2 ∙ sym f.2))
+only-ends u xs (p ∷ q ∷ r ∷ t ∷ a) x y z v w e f = absurd (omega v.0)
+
+pub ends512-ends_i64-asm-by_hand : assembly.ends512-ends_i64 {𝓁}
+ends512-ends_i64-asm-by_hand _ x u out valid requires =
+    let x = x.now in
+    let src = λ (j : ℕ). unsigned 64 (get_or x j (pos 0)) in
+    record {
+      result = tt;
+      left = (found (length x) src u (λ _. 0) (λ _. 0), tt);
+      is_valid = (tt, (found-in (length x) src u (λ _. 0) (λ _. 0), tt));
+      is_allowed = found-is (length x) src u (λ _. 0) (λ _. 0) (words (λ x. x) x) (length-map x _) requires.some
+        λ j h. (nth-words (λ x. x) (pos 0) x j h, word-lt (get_or x j (pos 0)));
+      is_only = λ _ others good same. (refl, ap (λ l. (l, tt)) (only-ends u (words (λ x. x) x) others.0 _ _ _ good.1.0 (found-in (length x) src u (λ _. 0) (λ _. 0)) same (found-is (length x) src u (λ _. 0) (λ _. 0) (words (λ x. x) x) (length-map x _) requires.some
+        λ j h. (nth-words (λ x. x) (pos 0) x j h, word-lt (get_or x j (pos 0))))));
+      computes = runs (length x) src u _ _ requires.some (λ j h. word-lt (get_or x j (pos 0))) (back _ (mod-lt _ omega), back _ (mod-lt _ omega), back _ (mod-lt _ omega));
+    }
+
+pub ends512-ends_u64-asm-by_hand : assembly.ends512-ends_u64 {𝓁}
+ends512-ends_u64-asm-by_hand _ x u out valid requires =
+    let x = x.now in
+    let src = λ (j : ℕ). get_or x j 0 in
+    let small = λ (j : ℕ) (h : j < length x). valid.0.1 j h in
+    record {
+      result = tt;
+      left = (found (length x) src u (λ _. 0) (λ _. 0), tt);
+      is_valid = (tt, (found-in (length x) src u (λ _. 0) (λ _. 0), tt));
+      is_allowed = found-is (length x) src u (λ _. 0) (λ _. 0) (words (λ x. signed 64 x) x) (length-map x _) requires.some
+        λ j h. (sym (back _ (small j h)) ∙ nth-words (λ x. signed 64 x) 0 x j h, small j h);
+      is_only = λ _ others good same. (refl, ap (λ l. (l, tt)) (only-ends u (words (λ x. signed 64 x) x) others.0 _ _ _ good.1.0 (found-in (length x) src u (λ _. 0) (λ _. 0)) same (found-is (length x) src u (λ _. 0) (λ _. 0) (words (λ x. signed 64 x) x) (length-map x _) requires.some
+        λ j h. (sym (back _ (small j h)) ∙ nth-words (λ x. signed 64 x) 0 x j h, small j h))));
+      computes = runs (length x) src u _ _ requires.some small (back _ (mod-lt _ omega), back _ (mod-lt _ omega), back _ (mod-lt _ omega));
+    }
+
+pub ends512-ends_of-loop-i-preserved : ends512-ends_of-loop-i-preserved-goal {𝓁}
+ends512-ends_of-loop-i-preserved generics known =
+    let i = known.loop-i.i in
+    let u = known.args.u in
+    let x = known.args.x.now in
+    let word = λ (v : generics.T.Value). unsigned 64 (generics.T-Elt.int_of v) in
+    let seen = words generics.T-Elt.int_of (take i x) in
+    let k = known.i-v.result in
+    let c = known.key-c.result in
+    let first = wordOf u known.key-first.result in
+    let next : suc i ≡ (i + 1) % address_space known.target =
+      omega (mod-eq_of_lt {n = i + 1} {m = address_space known.target} (omega (known.loop-i-test.is, known.len.range))) in
+    let grown : seen ++ [ unsigned 64 k ] ≡ words generics.T-Elt.int_of (take ((i + 1) % address_space known.target) x) =
+      ap (λ v. seen ++ [ unsigned 64 v ]) known.i-v.ensures.value ∙ sym (map-next word x i _ known.element-x-2.is)
+      ∙ ap (λ i. words generics.T-Elt.int_of (take i x)) next in
+    let key : wordOf u c ≡ unsigned 64 k = ap (wordOf u) known.key-c.ensures.value ∙ ap (unsigned 64) (turned-back u k known.i-v.range) in
+    let low = lesser known.loop-i.mn c in
+    let high = larger known.loop-i.mx c in
+    ( subst (λ l. Extremal u (first ∷ l) (wordOf u known.min-mn.result) (wordOf u known.max-mx.result)) grown
+        (subst (λ w. Extremal u (first ∷ seen ++ [ w ]) (wordOf u known.min-mn.result) (wordOf u known.max-mx.result)) key
+          (ends-more u (first ∷ seen) known.loop-i.mn known.loop-i.mx c known.min-mn.result known.max-mx.result
+            known.ranges-loop-i.mn known.ranges-loop-i.mx known.key-c.range
+            (subst (λ l. (l ≤ℤ known.loop-i.mn) × (l ≤ℤ c) × ((l ≡ known.loop-i.mn) ⊎ (l ≡ c))) (sym known.min-mn.ensures.value) low)
+            (subst (λ h. (known.loop-i.mx ≤ℤ h) × (c ≤ℤ h) × ((h ≡ known.loop-i.mx) ⊎ (h ≡ c))) (sym known.max-mx.ensures.value) high)
+            known.loop-i.invariant.0))
+    , ap (unsigned 64) known.wrapping_add-s.ensures.value ∙ sum-more known.loop-i.s k seen known.loop-i.invariant.1
+      ∙ ap (λ l. total l % 2 ^ 64) grown )
+
+three_set : (old : List ℤ) (x y z : ℤ) → length old ≡ 3 → set (set (set old 0 x) 1 y) 2 z ≡ [ x, y, z ]
+three_set [] x y z h = absurd omega
+three_set (_ ∷ []) x y z h = absurd omega
+three_set (_ ∷ _ ∷ []) x y z h = absurd omega
+three_set (_ ∷ _ ∷ _ ∷ []) x y z h = refl
+three_set (_ ∷ _ ∷ _ ∷ _ ∷ old) x y z h = absurd omega
+
+pub ends512-ends_of-returns : ends512-ends_of-returns-goal {𝓁}
+ends512-ends_of-returns generics known =
+    let u = known.args.u in
+    let x = known.args.x.now in
+    let ws = words generics.T-Elt.int_of x in
+    let all : known.loop-i.i ≡ length x = omega (known.loop-i.is-between, known.loop-i-test.is, known.len.ensures.value) in
+    let inv = subst
+      (λ l. Extremal u (wordOf u known.key-first.result ∷ words generics.T-Elt.int_of l) (wordOf u known.loop-i.mn) (wordOf u known.loop-i.mx)
+        × (unsigned 64 known.loop-i.s ≡ total (words generics.T-Elt.int_of l) % 2 ^ 64))
+      (subst (λ i. take i x ≡ x) (sym all) (take_of_length-le x omega)) known.loop-i.invariant in
+    let first : nth 0 ws 0 ≡ wordOf u known.key-first.result =
+      row-word generics.T-Elt.int_of x 0 _ known.element-x.is ∙ ap (unsigned 64) (sym known.i.ensures.value)
+      ∙ sym (ap (wordOf u) known.key-first.ensures.value ∙ ap (unsigned 64) (turned-back u known.i.result known.i.range)) in
+    let ends = ends-first u _ ws _ _ (omega (length-map x (λ v. unsigned 64 (generics.T-Elt.int_of v)), known.requires.some)) first inv.0 in
+    subst (EndsSum u ws) (sym (known.end-out ∙ three_set known.args.out.old _ _ _ known.ranges.out-length))
+      ( refl
+      , subst (λ a. Extremal u ws a (unsigned 64 known.key-out-2.result)) (ap (unsigned 64) (sym known.key-out.ensures.value))
+          (subst (Extremal u ws (wordOf u known.loop-i.mn)) (ap (unsigned 64) (sym known.key-out-2.ensures.value)) ends)
+      , inv.1 )
