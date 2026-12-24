@@ -137,6 +137,13 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - Ask of a word that is partial what its callers get where it has no image: `take 10` of 3 rows gave no list, so `topK 10`
   gave an empty table with no error. Mend the lowest word that no caller needs partial: `rdrop` stays, as `rdrop 1` of the
   empty list must have no image.
+- Give `aggregate` and `sortBy` a key that every row has, with `filterBy (dom key)` before them: `firstOcc` looks its
+  groups up by the numbers from 0 in `dom key`, so a key that rows 0 and 1 lack loses two groups, and the
+  answer looks like any other.
+- Split a query of several joins into stages, one program each: as one program, TPC-H's query 3 took 184 s to compile
+  where its four stages took 20, and the run was no faster beyond the noise.
+- State "another row of the same key differs" as a count of distinct values above 1: the relation of all such pairs has
+  no room at 6 million rows.
 
 ## Proofs
 
