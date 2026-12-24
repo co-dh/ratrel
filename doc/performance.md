@@ -8,7 +8,7 @@ The column engines on 10000000 ticks: min / median of 7 runs, in ms. Load before
 - coc is measured before programs were compiled: commit 12cee28 ran them by the evaluator.
 - Our engines are proved programs built for avx512. The program that calls the old engine has no verdict; that engine is built with its proofs.
 - A heading's number is the count of threads: CPU 2 for 1, 0-7 for 8, 0-23 for 24. The old engine takes no thread count.
-- check, in the last table, is the pass over a query's compressed columns that finds a wrong bound in a file. It is in no time here: a run on files needs both.
+- check, in the last table, is the pass over a query's compressed columns that found a wrong bound in a file. It is in no time here: a run on files of commit 12cee28 needed both. The engine has no such pass any more, and `table.sh` now gives the time of making the columns there.
 - The reported times of rel are one number each; whether they include the files' reading and writing isn't recorded.
 - Every file is in the page cache. Lean maps its tables, so it reads their pages in the query; ours are in memory by then.
 - The answers of each row have the same hash on every engine that has a cell.
