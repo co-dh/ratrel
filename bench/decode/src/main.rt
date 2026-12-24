@@ -1,19 +1,35 @@
 //! Times one kernel, `decode TASK REPS file PATH [THREADS]` on a stored column or `decode TASK REPS width W ROWS [THREADS]` on
 //! rows of `W` random bits. TASK is `column` (the whole column into one slice), `blocks` (each block into one scratch) or
 //! `encode` (the rows into a new column; prints also the bytes of the pack, the blocks and those with a step above 1),
-//! `write` (that column to the file DECODE_OUT, not timed), `open` (only with `file`: the reading of the file, and that with
-//! `check_ends`) or `scan` (`kscan` of the rows' squares, which metadata can't answer). Prints the least time in ns and a hash of what the task gave.
+//! `write` (that column to the file DECODE_OUT, not timed), `open` (only with `file`: the mapping of the file, and that with the
+//! column made of it), `scan` (`kscan` of the rows' squares, which metadata can't answer) or `sum` (the rows' sum, first of the
+//! file as it lies, then of the column that our encoder makes of its rows). Prints the least time in ns and a hash of what the
+//! task gave.
 
 use relk::blocks::{Blocks, Src};
 use relk::coc::Coc;
 use relk::enc;
 use relk_agg::own;
 use relk_agg::scan::{kscan, Answer};
-use relk::sink::Sink;
+use relcol::col::Col;
+use relcol::failed::Failed;
+use relcol::folds;
+use relcol::nums::{Nums, Stored};
+use relcol::runs::Runs;
+use relk::sink::{Enc, Sink};
 use std::env;
+use std::sync::Arc;
 use std::time::Instant;
+ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { use Rattle.rel.specs.Values as values };
+ghost { use Rattle.relcol.specs as cols };
+ghost { use Rattle.relk.specs as relk };
+ghost { use Rattle.relk_agg.specs as files };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from std.List use List, [], ◌∷◌ };
 
-const TASKS: &[&str] = &["column", "blocks", "encode", "write", "open", "scan"];
+const TASKS: &[&str] = &["column", "blocks", "encode", "write", "open", "scan", "sum"];
 const SOURCES: &[&str] = &["file", "width"];
 
 #[unconfined]
@@ -71,19 +87,72 @@ fn column(c: &Coc, reps: usize) -> u128 {
     least
 }
 
-/// The reading of the file, and that with the check of the blocks' ends, on `threads` threads.
+/// The mapping of the file, and that with the column made of it.
 #[unconfined]
-fn opening(path: &str, t: u8, reps: usize, threads: u32) -> (u128, u128) {
+fn opening(path: &str, t: u8, reps: usize) -> (u128, u128) {
     let (mut read, mut whole) = (u128::MAX, u128::MAX);
     for _ in 0..reps {
         let start = Instant::now();
         let m = own::map_at(path, t, false).ok().unwrap();
         read = read.min(start.elapsed().as_nanos());
-        let e = own::stored(threads, m, path).ok().unwrap();
+        let e = own::stored(m).ok().unwrap();
         whole = whole.min(start.elapsed().as_nanos());
         assert!(e.n > 0);
     }
     (read, whole)
+}
+
+#[derive(Drop)]
+enum Unsummed {
+    File(own::Fail),
+    Sum(Failed),
+}
+
+/// The sum of the rows of the column file `all`, from the sums that it stores.
+/// `std::fs::read` has no contract that says which file its bytes come from, so this claims something of the bytes, not of a file.
+fn file_sum(all: &Arc<Vec<u8>>, t: u8) -> Result<(Runs, Col), Unsummed>
+    ensures {
+        (at : List ℕ × cols.Col) → result ≡ Ok at
+          → (code : ℕ) (c : relk.Col) → files.OwnFile all.now code c → ((b : ℕ) → b < c.mblk → relk.Summed c b)
+          → cols.Answers (raw.run (raw.foldl (raw.lit (values.int (pos 0))) raw.plus))
+              (cols.list (0 ∷ c.n ∷ []) (cols.long (relk.span (λ i. cols.int-of (relk.word c i)) 0 c.n))) at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let m = match own::mapped(all, t, false) {
+        Ok(m) => m,
+        Err(why) => return Err(Unsummed::File(why)),
+    };
+    if m.lg != 10 {
+        return Err(Unsummed::File(own::Fail::Grid { lg: m.lg }));
+    }
+    let e = match own::stored(m) {
+        Ok(e) => Arc::new(e),
+        Err(why) => return Err(Unsummed::File(why)),
+    };
+    let xs = Col::List(Runs::of(vec![0, e.n]), Box::new(Col::Long(Nums::Stored(Stored::For(e.clone())))));
+    match folds::sums(&xs, &[e], 1) {
+        Ok(at) => Ok(at),
+        Err(why) => Err(Unsummed::Sum(why)),
+    }
+}
+
+/// The sum of a column on one thread, where `trusts` from the sums that it stores.
+#[unconfined]
+fn sum(e: Enc, trusts: bool, reps: usize) -> (u128, i64) {
+    let (mut least, mut all) = (u128::MAX, 0);
+    let ends = vec![0, e.n];
+    let e = Arc::new(e);
+    let xs = Col::List(Runs::of(ends), Box::new(Col::Long(Nums::Stored(Stored::For(e.clone())))));
+    let files = if trusts { vec![e] } else { Vec::new() };
+    for _ in 0..reps {
+        let start = Instant::now();
+        let r = folds::sums(&xs, &files, 1);
+        least = least.min(start.elapsed().as_nanos());
+        let Ok((_, Col::Long(zs))) = r else { panic!("no sum") };
+        all = zs.whole(1).ok().unwrap().first().copied().unwrap();
+    }
+    (least, all)
 }
 
 /// The hash is of each block's last row: one that read every row would be most of the time.
@@ -129,13 +198,21 @@ fn main() {
         let path = arguments.next().unwrap();
         let t = own::head_at(&path).ok().unwrap().0.unwrap();
         if task == "open" {
-            let threads: u32 = match arguments.next() {
-                Some(t) => t.parse().unwrap(),
-                None => 1,
-            };
-            let (read, whole) = opening(&path, t, reps, threads);
+            let (read, whole) = opening(&path, t, reps);
             println!("{read} {whole}");
             return;
+        }
+        if task == "sum" {
+            let e = own::map_at(&path, t, false).and_then(|m| own::stored(m)).ok().unwrap();
+            let (least, all) = sum(e, false, reps);
+            print!("{least} {all} ");
+            let bytes = Arc::new(own::open(&path).ok().unwrap());
+            let start = Instant::now();
+            let Ok((_, Col::Long(zs))) = file_sum(&bytes, t) else { panic!("{path}: no sum") };
+            let whole = start.elapsed().as_nanos();
+            assert!(zs.whole(1).ok().unwrap().first().copied() == Some(all));
+            let e = own::map_at(&path, t, false).and_then(|m| own::stored(m)).ok().unwrap();
+            print!("{} {whole} ", sum(e, true, reps).0);
         }
         rows_of(&own::map_at(&path, t, false).ok().unwrap().coc().ok().unwrap())
     } else {
@@ -159,6 +236,11 @@ fn main() {
     let Ok(s) = Sink::new(n) else { panic!("no sink of {n} rows") };
     let Ok(e) = s.answer_nul(&Blocks::<i64>::dense(&rows), &[]) else { panic!("{n} rows are refused") };
     assert!(e.n == n);
+    if task == "sum" {
+        let (least, all) = sum(e, false, reps);
+        println!("{least} {all}");
+        return;
+    }
     let c = e.coc();
     if task == "encode" {
         let steps = c.meta.step.iter().filter(|s| **s > 1).count();

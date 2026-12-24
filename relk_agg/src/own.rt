@@ -16,7 +16,6 @@
 use noroom::piece::Piece;
 use relk::coc::{Coc, ViewErr, view, NUL_FLAG, WIDTH_MASK};
 use relk::pod::{Elt, vec_of, zeros};
-use relk::pool::{run_map, Fill, COST_ARITH};
 use relk::sink::Enc;
 use relk::{DEFAULT_LG, MAX_LG, MIN_LG};
 use std::fmt;
@@ -116,8 +115,6 @@ pub enum Fail {
     Sumnul { want: i64, width: usize, found: i64 },
     /// A column in unsigned order, which a file's `base` and `maxv` are not in.
     Unsigned,
-    /// A block whose rows are not what its `base` and `maxv` say, or wrap (`relk.Ends`, `relk.Unwrapped`).
-    WrongEnds { column: String, block: usize },
     /// More bytes than an offset holds.
     Big { len: usize },
     /// Sound blocks of another size than the 1024 rows that a stored column has.
@@ -247,9 +244,6 @@ impl fmt::Display for Fail {
                 write!(f, "part 0 trailer: sumnul {}, the null of a {}-byte element, found {}", *want, *width, *found)
             }
             Fail::Unsigned => write!(f, "a column in unsigned order, which the own format holds none of"),
-            Fail::WrongEnds { column, block } => {
-                write!(f, "{}: part 0 block {}: a base and maxv that are not the ends of its rows", column, *block)
-            }
             Fail::Big { len } => write!(f, "a part of {} bytes, more than an offset holds", *len),
             Fail::Room { what, n } => write!(f, "no memory for {} of {}", *what, *n),
             Fail::Grid { lg } => write!(f, "part 0: blocks of {} rows, found a block size lg of {}", 1024, *lg),
@@ -747,47 +741,6 @@ fn ends_rows(c: &Coc, b: usize, u: bool) -> bool
     flagged || (at_low && at_high)
 }
 
-/// The data pass over a column: the first block whose `ends_blk` fails is the error. One thread a slice of blocks.
-pub fn check_ends(threads: u32, c: &Coc, u: bool, column: &str) -> Result<(), Fail>
-    requires blocks { c.now.meta.nblk ≤ c.now.meta.mblk }
-    ensures sound { (v : _) → result ≡ Ok v → (b : ℕ) → b < c.now.meta.nblk → specs.Bounded u (relk.of c.now) b }
-    total_if { 2 < this-call.lock_limit }
-{
-    let nblk = c.meta.nblk;
-    let mut ok = match zeros::<u8>("own", "a flag a block", nblk) {
-        Ok(v) => v,
-        Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
-    };
-    let f = Checking { c, u };
-    run_map(threads, ok.as_mut_slice(), nblk, 1, COST_ARITH, c.meta.blk() * 8, &f);
-    for b in 0..nblk {
-        if ok[b] == 0 {
-            return Err(Fail::WrongEnds { column: String::from(column), block: b });
-        }
-    }
-    Ok(())
-}
-
-/// `check_ends`'s passes: unit `b` is block `b`'s flag.
-#[derive(Drop)]
-struct Checking<'a> {
-    c: &'a Coc<'a>,
-    u: bool,
-}
-
-impl Fill<u8> for Checking<'_> {
-    ghost len = { λ it. it.c.now.meta.nblk };
-    ghost units = { λ it. it.c.now.meta.nblk };
-    ghost start = { λ it k. k };
-    ghost ready = { λ it. it.c.now.meta.nblk ≤ it.c.now.meta.mblk };
-    ghost done = { λ it i x. (x ≡ 0) ⊎ specs.Bounded it.u (relk.of it.c.now) i };
-    fn fill(&self, lo: usize, hi: usize, out: &mut [u8]) {
-        for b in lo..hi {
-            out[b - lo] = if ends_blk(self.c, b, self.u) { 1 } else { 0 };
-        }
-    }
-}
-
 /// The element type's q null word, which the writer's trailer records.
 pub fn coc_sumnul(width: usize) -> i64 {
     if width == 1 || width == 8 { i64::MIN } else if width == 2 { -32768 } else { -2147483648 }
@@ -1098,15 +1051,14 @@ pub fn side(m: &[u8]) -> Result<(Option<u8>, u64), Fail>
     }
 }
 
-/// `check_ends`, and the column of any type in the form relcol reads: blocks of 1024 rows, none beyond the last row's. `base` and `maxv`
-/// bound each block's rows, so `lt` and `geq` answer by them without another look at the data.
-pub fn stored(threads: u32, m: Mapped, column: &str) -> Result<Enc, Fail>
+/// The column of any type in the form relcol reads: blocks of 1024 rows, none beyond the last row's. No block is read, so `maxv` and
+/// `bsum` stay what the file says, and `exact_sums` is false.
+pub fn stored(m: Mapped) -> Result<Enc, Fail>
     ensures same {
         (v : relk_types.sink-Enc) → result ≡ Ok v
           → relk.ofEnc v ≡ relk.col m.base m.maxv m.off m.bsum m.width m.step 10 m.n (length m.base) (length m.base) m.pack
     }
     ensures signed { (v : relk_types.sink-Enc) → result ≡ Ok v → v.u ≡ false }
-    total_if { 2 < this-call.lock_limit }
 {
     if m.lg != DEFAULT_LG {
         return Err(Fail::Grid { lg: m.lg });
@@ -1117,10 +1069,9 @@ pub fn stored(threads: u32, m: Mapped, column: &str) -> Result<Enc, Fail>
             if c.meta.n != rows || c.meta.nblk != nblk {
                 return Err(Fail::Blocks { n: rows as u64, nblk, lg: DEFAULT_LG as u64 });
             }
-            check_ends(threads, &c, false, column)?;
         }
         Err(why) => return Err(Fail::View(why)),
     }
     let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
-    Ok(Enc { base, maxv, off, bsum, width, step, n, pack, u: false })
+    Ok(Enc { base, maxv, off, bsum, width, step, n, pack, u: false, exact_sums: false })
 }
