@@ -84,6 +84,12 @@ time and joins on the counts. `asof` says what a kernel has to answer: the last 
 - The two are equal where the right side's times ascend by position inside each key. A table that is cut by the key and
   sorted by the time has that. The equality is not proved. rel's evaluator gave equal answers on four small random
   frames with that order.
+- `Typed` has a constructor `asof` that rel doesn't have. It holds the expression of the matches and means that
+  expression, so every law still applies. The compiler maps it to the as-of kernel. A program `latest` gives the place
+  of each match, and a program `beside` reads the right rows there. `asofJoin-is` proves that the two compose to
+  `asof`. The word isn't named `aj`, because `aj` is rel's join by counts.
+- The contract of a compiled `latest` has the premise `Trusted`: the right file's times ascend inside each key, as our
+  writer leaves them. A right table that isn't cut by its key is an error that names the column.
 - Elsewhere they differ. With the right rows 0 (A, 4) and 1 (A, 3), the left row (A, 5) gets row 0 from `aj`, the greatest
   time, and row 1 from `asof`, the last position.
 
