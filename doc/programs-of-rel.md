@@ -971,7 +971,7 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.Prog.Row.lastBy                                                  | Lang.Hom.Row.lastBy                            | same                                                                                                |
 | Rel.Prog.Row.sumBy                                                   | Lang.Hom.Row.sumBy                             | same                                                                                                |
 | Rel.Prog.Row.groups                                                  | Lang.Den.groupDen                              | the group of a row; rel lists the whole group                                                       |
-| Rel.Prog.Row.sum                                                     | Programs.Prelude.Words.sum                     | same                                                                                                |
+| Rel.Prog.Row.sum                                                     | Programs.Prelude.Words.sum                     | a sum of floats has another order: other last digits                                                |
 | Rel.Prog.Row.sums                                                    | Lang.Hom.Row.sums                              | same                                                                                                |
 | Rel.Prog.Row.inits                                                   | Programs.Prelude.Words.inits                   | same                                                                                                |
 | Rel.Prog.Row.suffix                                                  | Programs.Prelude.Words.suffix                  | same                                                                                                |
@@ -3444,7 +3444,7 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.Prelude.filter         | Programs.Prelude.Words.filter     | same                                                       |
 | Rel.Prelude.nonNull        | Programs.Prelude.Words.nonNull    | same                                                       |
 | Rel.Prelude.catMaybes      | Programs.Prelude.Words.catMaybes  | same                                                       |
-| Rel.Prelude.sum            | Programs.Prelude.Words.sum        | same                                                       |
+| Rel.Prelude.sum            | Programs.Prelude.Words.sum        | a sum of floats has another order: other last digits       |
 | Rel.Prelude.takewhile      | Programs.Prelude.Words.takewhile  | same                                                       |
 | Rel.Prelude.thinL          | Programs.Prelude.Words.thinL      | same                                                       |
 | Rel.Prelude.positions      | Programs.Prelude.Words.positions  | same                                                       |
