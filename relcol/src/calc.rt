@@ -3,9 +3,11 @@ use relk::pod::{self, NoRoom};
 use crate::failed::{full, Failed};
 use crate::nums::{lined, Due, Nums, Stored};
 use crate::picks::constant;
-use crate::whole::by_one;
+use crate::whole::{by_block, by_one};
 use crate::reals::{by_rows, real_block, unary_block, Casting, Mixing, Powers, Widening};
-use relk::blocks::Blocks;
+use relk::arith512::{blk_onto, blk_reach, Arith};
+use relk::coc::Coc;
+use relk::blocks::{Blocks, Src};
 use relk::enc::Producer;
 use relk::pool::{cut, worth, COST_ARITH};
 use relk::sink::{Sink, SinkErr};
@@ -17,14 +19,17 @@ use std::thread;
 use core::simd::cmp::SimdPartialEq;
 use core::simd::{i64x4, mask64x4};
 use core::slice::{chunk_at_mut, copy_chunk_at};
-ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌/◌, ◌<◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.core.specs.Numbers.Int use signed };
+ghost { use Rattle.rel.specs.Kernel.Op as verbs };
 ghost { use Rattle.core.specs.Numbers.Simd as simd };
 ghost { use Rattle.rel.specs.Words as words };
+ghost { use Rattle.relk.specs as relk };
 ghost { use Rattle.relk.specs.Pool as pool };
 ghost { from Rattle.rel.specs.Values use fits };
-ghost { from RattleIntegers.Integer use ℤ };
+ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
 ghost { from native.List use length, replicate };
-ghost { from std.Bool use true };
+ghost { from std.Bool use cond, true };
 ghost { from std.List use List, ◌++◌ };
 ghost { from std.Logic use ◌⊎◌, ◌≢◌ };
 ghost { from std.Option use some };
@@ -106,6 +111,28 @@ fn narrow(k: &Op, x: &[i64], y: &[i64], out: &mut [i64]) -> bool
     }
 }
 
+/// The quotient, or the remainder under `rem`, of block `b`, whose rows lie between the two of `p`, by a divisor between the two
+/// of `q`. False, before a row is unpacked, where these are not one number or `by_block` can't divide by it.
+fn by_constant(rem: bool, x: &Coc, b: usize, p: (i64, i64), q: (i64, i64), out: &mut [i64]) -> bool
+    requires block { b < x.now.meta.mblk }
+    requires rows { length out.old ≤ 2 ^ x.now.meta.lg }
+    requires ends {
+        (j : ℕ) → (p.0 ≤ℤ signed 64 (relk.wordAt (relk.of x.now) b j)) × (signed 64 (relk.wordAt (relk.of x.now) b j) ≤ℤ p.1)
+    }
+    ensures same { length out.new ≡ length out.old }
+    ensures one { result ≡ true → q.0 ≡ q.1 }
+    ensures made {
+        result ≡ true → (j : ℕ) → j < length out.old
+          → (words.said (words.Op.verb (cond rem verbs.imod verbs.idiv)) (signed 64 (relk.wordAt (relk.of x.now) b j)) q.0
+              ≡ some (specs.num out.new j)) × (fits (specs.num out.new j) ≡ true)
+    }
+{
+    if q.0 != q.1 {
+        return false;
+    }
+    by_block(rem, x, b, q.0, p.0, p.1, out)
+}
+
 /// The function's answers on the rows of `a` and `b`. A row without one refuses its block.
 #[derive(Clone, Copy)]
 pub struct Calc<'a> {
@@ -127,6 +154,38 @@ impl<'a> Producer<i64> for Calc<'a> {
 }
 
 impl<'a> Calc<'a> {
+    /// Block `b`'s answers in `out`, where the ends of the two blocks show that each fits: then no row is tested. False where they
+    /// don't, and `out` holds nothing of use.
+    fn at_once(&self, b: usize, out: &mut [i64]) -> bool
+        requires inside { b * 1024 < self.now.a.g.n }
+        requires count { length out.old ≡ min (self.now.a.g.n - b * 1024) 1024 }
+        ensures same { length out.new ≡ length out.old }
+        ensures made { result ≡ true → (j : ℕ) → j < length out.old → specs.Made self.now (b * 1024) out.new j }
+    {
+        let (Op::Verb(v), Src::For(x), Src::For(y)) = (self.k, self.a.src, self.b.src) else {
+            return false;
+        };
+        if self.a.g.lg != 10 || self.b.g.lg != 10 {
+            return false;
+        }
+        let (Some(p), Some(q)) = (blk_reach(&x, b), blk_reach(&y, b)) else {
+            return false;
+        };
+        let k = match v {
+            Verb::Add => Arith::Add,
+            Verb::Sub => Arith::Sub,
+            Verb::Mul => Arith::Mul,
+            Verb::Idiv => return by_constant(false, &x, b, p, q, out),
+            Verb::Imod => return by_constant(true, &x, b, p, q, out),
+            _ => return false,
+        };
+        if !sure(*v, (p.0 as i128, p.1 as i128), (q.0 as i128, q.1 as i128)) {
+            return false;
+        }
+        x.decode_blk(b, out.len(), out);
+        blk_onto(&y, k, b, out)
+    }
+
     /// Block `b`'s answers in the first places of `buf`. None where a row has no answer.
     pub fn fill(&self, b: usize, lo: usize, nb: usize, buf: &mut [i64]) -> Option<()>
         requires at { lo ≡ b * 1024 }
@@ -142,6 +201,9 @@ impl<'a> Calc<'a> {
             result ≡ None → ((i : ℕ) → i < self.now.a.g.n → specs.Works self.now.k.now (specs.elements self.now.a) (specs.elements self.now.b) i) → ⊥
         }
     {
+        if self.at_once(b, &mut buf[..nb]) {
+            return Some(());
+        }
         let mut l = [0i64; BLK];
         let mut r = [0i64; BLK];
         let x = self.a.block(b, lo, nb, l.as_mut_slice())?;
