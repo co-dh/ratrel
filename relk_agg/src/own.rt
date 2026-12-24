@@ -11,7 +11,7 @@
 //! columns, `source` and the copy of an unchanged column have no counterpart.
 
 use relk::coc::{Coc, ViewErr, view, NUL_FLAG, WIDTH_MASK};
-use relk::pod::{Elt, zeros};
+use relk::pod::{Elt, vec_of, zeros};
 use relk::pool::{run_map, Fill, COST_ARITH};
 use relk::sink::Enc;
 use relk::{DEFAULT_LG, MAX_LG, MIN_LG};
@@ -19,11 +19,12 @@ use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 ghost { use Rattle.relk.specs as relk };
 ghost { use Rattle.relk.types as relk_types };
 ghost { from Prim.Native.Nat use ℕ };
-ghost { from native.List use length };
+ghost { from native.List use length, replicate };
 ghost { from RattleIntegers.Integer use pos };
 ghost { from RattleIntegers.Integer use ◌+ℤ◌ };
 ghost { from RattleIntegers.Integer use ◌≤ℤ◌ };
@@ -96,6 +97,8 @@ pub enum Fail {
     Kind { found: u8 },
     /// Not the writer's layout: a block grid or a pack length other than that of `n` elements.
     Layout { n: u64, meta: usize, pack: usize },
+    /// Block `block` has another step than the first, and the file has one for the whole column.
+    Steps { block: usize },
     U1Step { found: u64 },
     U1Block { block: usize, base: i64, width: u8 },
     /// A block flagged as holding a null, with none below `n`.
@@ -218,6 +221,7 @@ impl fmt::Display for Fail {
                 f, "a Frame of Reference column of {} elements in the writer's layout (`Coc.foRStd`), found {} metadata bytes and a {}-byte pack",
                 *n, *meta, *pack
             ),
+            Fail::Steps { block } => write!(f, "a column with one step, found another in block {} than in block 0", *block),
             Fail::U1Step { found } => write!(f, "part 0: a u1 column of step 1, found step {}", *found),
             Fail::U1Block { block, base, width } => write!(
                 f, "part 0 block {}: a u1 block of values 0 and 1, found base {} and residual width {}",
@@ -467,7 +471,8 @@ pub fn qtype_of_code(c: u8) -> Option<u8> {
 pub struct Mapped {
     pub n: usize,
     pub lg: u32,
-    pub step: u64,
+    /// The file has one step for the whole column; each block takes it.
+    pub step: Vec<u64>,
     pub base: Vec<i64>,
     pub maxv: Vec<i64>,
     pub off: Vec<u64>,
@@ -490,7 +495,7 @@ impl Mapped {
     {
         view(
             self.base.as_slice(), self.maxv.as_slice(), self.off.as_slice(), self.bsum.as_slice(), self.width.as_slice(),
-            self.step, self.lg, self.pack.as_slice(), self.n,
+            self.step.as_slice(), self.lg, self.pack.as_slice(), self.n,
         )
     }
 }
@@ -518,8 +523,8 @@ pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: &[u8]) -> Result<Mapp
     requires sound { specs.Sound meta.now }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v → (c : relk.Col)
-          → specs.Metadata meta.now c.mblk c.base c.maxv c.off c.bsum c.width h.now.n c.lg c.step
-          → specs.Numbers c.mblk c.base c.maxv c.off c.bsum c.width c.lg c.step → specs.OwnRead v c h.now.n pk.now
+          → specs.Metadata meta.now c.mblk c.base c.maxv c.off c.bsum c.width h.now.n c.lg (relk.stepAt c 0)
+          → specs.Numbers c.mblk c.base c.maxv c.off c.bsum c.width c.lg (relk.stepAt c 0) → specs.OneStep c → specs.OwnRead v c h.now.n pk.now
     }
     ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → relk.nulAt (specs.ownCol v) b ≡ false }
 {
@@ -562,10 +567,10 @@ fn fit_rows(t: u8, nul: bool, code: u8, c: &Coc) -> Result<(), Fail>
 {
     let m = &c.meta;
     if t == QT_U1 {
-        if m.step != 1 {
-            return Err(Fail::U1Step { found: m.step });
-        }
         for b in 0..m.mblk {
+            if m.step[b] != 1 {
+                return Err(Fail::U1Step { found: m.step[b] });
+            }
             let (base, w) = (m.base[b], m.w(b));
             let plain = w <= 1 && base >= 0 && base.cast_unsigned() <= 1 - w as u64;
             // a flagged block of base -1 is the writer's `{0, 1, null}`: residuals 0 (the null), 1 and 2
@@ -623,7 +628,7 @@ pub fn ends_blk(c: &Coc, b: usize, u: bool) -> bool
     let m = &c.meta;
     let w = m.w(b);
     // where even the widest residual cannot wrap, the block is decoded at once
-    if m.blk() <= 1024 && w < 64 && m.base[b] as i128 + m.step as i128 * ((1u64 << w) - 1) as i128 <= i64::MAX as i128 {
+    if m.blk() <= 1024 && w < 64 && m.base[b] as i128 + m.step[b] as i128 * ((1u64 << w) - 1) as i128 <= i64::MAX as i128 {
         ends_decoded(c, b, u)
     } else {
         ends_rows(c, b, u) && added_rows(c, b) == m.bsum[b].cast_unsigned()
@@ -636,7 +641,7 @@ fn ends_decoded(c: &Coc, b: usize, u: bool) -> bool
     requires small { c.now.meta.lg ≤ 10 }
     requires narrow { relk.widthAt (relk.of c.now) b < 64 }
     requires fits {
-        relk.baseAt (relk.of c.now) b +ℤ pos (c.now.meta.step * (2 ^ relk.widthAt (relk.of c.now) b - 1)) ≤ℤ pos (2 ^ 63 - 1)
+        relk.baseAt (relk.of c.now) b +ℤ pos (relk.stepAt (relk.of c.now) b * (2 ^ relk.widthAt (relk.of c.now) b - 1)) ≤ℤ pos (2 ^ 63 - 1)
     }
     ensures sound { result ≡ true → specs.Bounded u (relk.of c.now) b }
 {
@@ -680,7 +685,7 @@ fn added_rows(c: &Coc, b: usize) -> u64
     ensures { result ≡ relk.total (specs.present-words (relk.of c.now) b (relk.countAt (relk.of c.now) b)) % 2 ^ 64 }
 {
     let m = &c.meta;
-    let (base, step, flagged) = (m.base[b].cast_unsigned(), m.step, m.nul(b));
+    let (base, step, flagged) = (m.base[b].cast_unsigned(), m.step[b], m.nul(b));
     let rows = m.n.saturating_sub(b << m.lg).min(m.blk());
     let mut sum = 0u64;
     for j in 0..rows {
@@ -710,7 +715,7 @@ fn ends_rows(c: &Coc, b: usize, u: bool) -> bool
     ensures sound { result ≡ true → relk.Ends u (relk.of c.now) b × relk.Unwrapped (relk.of c.now) b }
 {
     let m = &c.meta;
-    let (base, maxv, step, flagged) = (m.base[b], m.maxv[b], m.step as i128, m.nul(b));
+    let (base, maxv, step, flagged) = (m.base[b], m.maxv[b], m.step[b] as i128, m.nul(b));
     let rows = m.n.saturating_sub(b << m.lg).min(m.blk());
     let low = if u { base.cast_unsigned() as i128 } else { base as i128 };
     let high = if u { maxv.cast_unsigned() as i128 } else { maxv as i128 };
@@ -786,8 +791,9 @@ pub fn metadata(c: &Coc, n: usize, width: usize) -> Result<Vec<u8>, Fail>
     ensures written {
         (v : List ℕ) → result ≡ Ok v
           → specs.Metadata v c.now.meta.mblk c.now.meta.base.now c.now.meta.maxv.now c.now.meta.off.now c.now.meta.bsum.now
-              c.now.meta.width.now n c.now.meta.lg c.now.meta.step
+              c.now.meta.width.now n c.now.meta.lg (relk.stepAt (relk.of c.now) 0)
     }
+    ensures level { (v : List ℕ) → result ≡ Ok v → specs.OneStep (relk.of c.now) }
 {
     let nblk = c.meta.mblk;
     if nblk > usize::MAX / 64 {
@@ -797,7 +803,11 @@ pub fn metadata(c: &Coc, n: usize, width: usize) -> Result<Vec<u8>, Fail>
         Ok(v) => v,
         Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
     };
+    let step = if nblk == 0 { 1 } else { c.meta.step[0] };
     for b in 0..nblk {
+        if c.meta.step[b] != step {
+            return Err(Fail::Steps { block: b });
+        }
         c.meta.base[b].store(&mut m, 8 * b);
         c.meta.maxv[b].store(&mut m, 8 * nblk + 8 * b);
         c.meta.off[b].store(&mut m, 16 * nblk + 8 * b);
@@ -807,7 +817,7 @@ pub fn metadata(c: &Coc, n: usize, width: usize) -> Result<Vec<u8>, Fail>
     coc_sumnul(width).store(&mut m, 32 * nblk);
     (n as u64).store(&mut m, 32 * nblk + 8);
     (c.meta.lg as u64).store(&mut m, 32 * nblk + 16);
-    c.meta.step.store(&mut m, 33 * nblk + 24);
+    step.store(&mut m, 33 * nblk + 24);
     Ok(m)
 }
 
@@ -1002,7 +1012,7 @@ pub fn map_with(h: &OwnHead, m: &[u8], pk: &[u8]) -> Result<Mapped, Fail>
           → specs.Metadata m.now nblk base maxv off bsum width h.now.n lg step
           → specs.Numbers nblk base maxv off bsum width lg step
           → (v.base ≡ base) × (v.maxv ≡ maxv) × (v.off ≡ off) × (v.bsum ≡ bsum) × (v.width ≡ width)
-              × (v.lg ≡ lg) × (v.step ≡ step) × (v.n ≡ h.now.n) × (v.pack ≡ pk.now)
+              × (v.lg ≡ lg) × (v.step ≡ replicate nblk step) × (v.n ≡ h.now.n) × (v.pack ≡ pk.now)
     }
 {
     let nblk = m.len() / 33;
@@ -1013,6 +1023,10 @@ pub fn map_with(h: &OwnHead, m: &[u8], pk: &[u8]) -> Result<Mapped, Fail>
     let off = words::<u64>(m, 16 * nblk, nblk)?;
     let bsum = words::<i64>(m, 24 * nblk, nblk)?;
     let width = words::<u8>(m, 32 * nblk + 24, nblk)?;
+    let step = match vec_of("own", "a column's steps", nblk, step) {
+        Ok(v) => v,
+        Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
+    };
     let pack = words::<u8>(pk, 0, pk.len())?;
     Ok(Mapped { n: h.n as usize, lg, step, base, maxv, off, bsum, width, pack })
 }
@@ -1066,5 +1080,5 @@ pub fn stored(threads: u32, m: Mapped, column: &str) -> Result<Enc, Fail>
         Err(why) => return Err(Fail::View(why)),
     }
     let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
-    Ok(Enc { base, maxv, off, bsum, width, step, n, pack, u: false })
+    Ok(Enc { base, maxv, off, bsum, width, step, n, pack: Arc::new(pack), u: false })
 }
