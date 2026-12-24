@@ -168,6 +168,9 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
   spurious: `elim` on the branch record instead, and give an `elim` in a `let` its type.
 - `omega` doesn't read `ltb a b ≡ false` after a jump: put `(ltb-eq-false_iff _ _).0 h` in a `let`. Bound a loop counter
   below 2^64 by a `requires` on the rows.
+- A record of sums that several loops carry gets one predicate over (function, from, count), `Sums-over`, and lemmas for
+  one more piece, for the same rows counted from another place, and for a list that ends. The loops then hold no sum of
+  their own (`relcol/proofs/Lemmas/Moments.antt`).
 - `suc k` computes and `0 + c` with an open `c` doesn't: `omega`. `some_inj` is an iff (`some_inj.0 e`); `Err_inj` and
   `Ok_inj` don't exist, so take the field by `ap` of an `elim`.
 - `zip_with` stays closed: add `unfolding zip_with` under the signature.
@@ -459,6 +462,9 @@ table, one thread, proved builds, unless a line says otherwise.
   That bound may be nearly twice the greatest row: before you leave a fast path because of it, read the block once.
 - When many rows of a block are wanted one by one, unpack it: reading the starts of runs from `r` broke even at 25 runs
   a block, and sums of runs gained nothing where over 32 runs end in a block.
+- Take a variance or a correlation from sums of the residuals: with rows `u + s r` and `v + t q` counted from each side's
+  least number, `Σxy = n u v + u t Σq + v s Σr + s t Σrq`. Casting each row to a float and adding took 36 ms for 10^7
+  prices, the residuals 2.4, and the result rounds once. Refuse by the metadata before reading a block.
 - A scale saves room, not time: `price` takes 9.6 MB with it and 17.7 without, and a scan 718 and 713 ns. So a computed
   column keeps the scale 1, and whatever writes a file searches (`calc::packed`). The writers once took computed columns
   as they were, and rows 100 apart took 17 bits and not 10: check the scales in the file, because the answers are right.

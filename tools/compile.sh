@@ -73,6 +73,7 @@ imports='from RattleIntegers.Integer use negsuc, pos
 from Rattle.rel.specs.Kernel.Value use u1, u8, i16, i32, i64, f32, f64, char, i8, sym, date, datetime
 from Rattle.rel.specs.Values use cons, int, nil, one, pair
 from Rattle.rel.specs.Words use Op
+from Rattle.rel.specs.Kernel.Exact use correlation, covariance, sample
 from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos, fexp, ffloor, flog, fneg, fround, fsin, fsqrt, ftan, greater, idiv, imod, lesser, mul, sub
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'

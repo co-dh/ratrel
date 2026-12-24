@@ -138,6 +138,25 @@ Every addition rounds, so another order of the additions gives other last digits
 - The order goes by the places in the list only: neither the number of threads nor the way a column is stored changes a sum.
 - The sums of integers are the same as rel's.
 
+## The statistics of integers
+
+A statistic of a column of integers takes exact sums and rounds at the end. rel casts each row to a float and adds the
+floats, so the last digits differ. The words are in rel_typed/specs/Programs/ExactStatCalc.antt, what they mean in
+rel/specs/Kernel/Exact.antt. A column of floats keeps rel's program.
+
+| statistic          | rel, in floats              | ours, n rows with exact sums Σ                                  | roundings |
+|--------------------|-----------------------------|-----------------------------------------------------------------|-----------|
+| mean               | the sum of the casts / n    | Σx / n                                                          | 1         |
+| covariance         | E[xy] − E[x] E[y]           | (n Σxy − Σx Σy) / n²; of a sample / (n (n − 1))                 | 1         |
+| variance           | the covariance of x and x   | the same                                                        | 1         |
+| standard deviation | the root of the variance    | the same                                                        | 2         |
+| correlation        | covariance / the deviations | C / √(X Y), of C = n Σxy − Σx Σy and X, Y the same of each side | 6         |
+
+- The correlation is at most 1 and at least -1: a result that the roundings bring past an end is that end.
+- The mean has no answer (`Overflow`) where Σx leaves an i64; rel's has one, because it adds floats.
+- The others are refused (`Wide`) where the rows of a list, times the span of a side, are 2^63 or more, or the rows are
+  more than 2^36. The span is that of the whole column, from the blocks' metadata.
+
 # What the column engine refuses
 
 relcol answers a column or a reason (`relcol/src/failed.rt`). No refusal falls back to the lists of the proofs.
@@ -146,6 +165,7 @@ relcol answers a column or a reason (`relcol/src/failed.rt`). No refusal falls b
 |------------|-----------------------------------------------|---------------|
 | `Overflow` | overflow: no i64 holds a number of the answer | the program's |
 | `Memory`   | memory: no room for a column of the answer    | the engine's  |
+| `Wide`     | wide: N rows of the first side span R: …      | the engine's  |
 | `Missing`  | missing: OPERATOR on CASE                     | the engine's  |
 
 `Memory` is also the answer where a column would pass the number of rows that the engine counts.

@@ -1,0 +1,304 @@
+//! Variance, covariance and correlation of integers, by exact sums: from the residuals of the blocks, no row decoded.
+use crate::calc::made;
+use crate::cast::answered;
+use crate::col::{size, Col};
+use crate::failed::{missing, Failed};
+use crate::folds::{Numbered, Rows, Told};
+use crate::grade::bounds;
+use crate::nums::{Nums, Stored};
+use crate::reduce::{bare, silent};
+use crate::runs::Runs;
+use crate::totals::NO_SUM;
+use rel::{narrow, stat, Moments, Stat, Wide};
+use relk::enc::Producer;
+use relk::narrow::{Lanes, Room};
+use relk::BLK;
+ghost { from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Kernel.Exact as exact };
+ghost { use Rattle.rel.specs.Lemmas.Moments as moments };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { use Rattle.rel.specs.Words as words };
+ghost { from Rattle.relk.specs.Enc use blockOf };
+ghost { from Rattle.relk.specs.Narrow use held };
+ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
+ghost { from native.List use get_or, length };
+ghost { from std.List use List };
+
+/// The sums over no rows.
+const NONE: Moments = Moments { n: 0, x: 0, y: 0, xx: 0, xy: 0, yy: 0 };
+
+/// Rows as their distances from a number below them: `from + step * r` for each residual r, and none wraps.
+#[derive(Clone, Copy)]
+struct Far<'a> {
+    lanes: Lanes<'a>,
+    from: u64,
+    step: u64,
+}
+
+fn far<'a>(x: Rows<'a>, low: i64) -> Option<Far<'a>>
+    ensures {
+        (f : _) → result ≡ Some f
+          → (length (held f.lanes) ≡ length (specs.seen x)) × ((i : ℕ) → i < length (specs.seen x) → specs.far f i ≡ specs.gap low (specs.seen x) i)
+    }
+{
+    let Rows::Few { lanes, base, step } = x else {
+        return None;
+    };
+    let from = base.wrapping_sub(low).cast_unsigned();
+    step.checked_mul(lanes.most())?.checked_add(from)?;
+    Some(Far { lanes, from, step })
+}
+
+/// The sum of the products of two sides' distances, from `r` and `q`, the sums of their residuals, and `d`, that of the products.
+fn products(n: u64, f: &Far, r: u64, g: &Far, q: u64, d: u128) -> u128
+    requires sides { (n * f.now.from < 2 ^ 64) × (f.now.step * r < 2 ^ 64) × (g.now.step * q < 2 ^ 64) }
+    requires all {
+        n * f.now.from * g.now.from + f.now.from * (g.now.step * q) + g.now.from * (f.now.step * r) + f.now.step * g.now.step * d < 2 ^ 128
+    }
+    ensures {
+        result ≡ n * f.now.from * g.now.from + f.now.from * (g.now.step * q) + g.now.from * (f.now.step * r) + f.now.step * g.now.step * d
+    }
+{
+    let level = (n * f.from) as u128 * g.from as u128;
+    let first = f.from as u128 * (g.step * q) as u128;
+    let second = g.from as u128 * (f.step * r) as u128;
+    level + first + second + f.step as u128 * g.step as u128 * d
+}
+
+fn plus(a: &Moments, b: &Moments) -> Moments
+    requires sides { (a.now.n + b.now.n < 2 ^ 64) × (a.now.x + b.now.x < 2 ^ 64) × (a.now.y + b.now.y < 2 ^ 64) }
+    requires products { (a.now.xx + b.now.xx < 2 ^ 128) × (a.now.xy + b.now.xy < 2 ^ 128) × (a.now.yy + b.now.yy < 2 ^ 128) }
+    ensures {
+        (d e : _) (lo k n : ℕ) → specs.Sums-over a.now d e lo k → specs.Sums-over b.now d e (lo + k) n → specs.Sums-over result d e lo (k + n)
+    }
+{
+    Moments { n: a.n + b.n, x: a.x + b.x, y: a.y + b.y, xx: a.xx + b.xx, xy: a.xy + b.xy, yy: a.yy + b.yy }
+}
+
+/// The rows of a block, and of the pairs' other side where that is another column.
+#[derive(Clone, Copy)]
+enum Shown<'a> {
+    Few(Far<'a>, Option<Far<'a>>),
+    All(&'a [i64], &'a [i64]),
+}
+
+impl Shown<'_> {
+    /// The sums over the rows from `lo` to `hi`, whose sides are taken from `a` and `c`.
+    fn sums(&self, a: i64, c: i64, lo: usize, hi: usize) -> Moments
+        requires rows { (lo ≤ hi) × (hi ≤ 1024) × specs.Long self.now hi }
+        requires room { specs.Roomy (specs.distances a self.now) (specs.mates c self.now) lo (hi - lo) }
+        ensures { specs.Sums-over result (specs.distances a self.now) (specs.mates c self.now) lo (hi - lo) }
+    {
+        match self {
+            Shown::Few(f, g) => few(f, g, lo, hi),
+            Shown::All(x, y) => all(x, y, a, c, lo, hi),
+        }
+    }
+}
+
+fn few(f: &Far, g: &Option<Far>, lo: usize, hi: usize) -> Moments
+    requires rows { (lo ≤ hi) × (hi ≤ 1024) × specs.Long (types.moments-Shown.Few f.now g.now) hi }
+    requires room { specs.Roomy (specs.far f.now) (specs.mates (pos 0) (types.moments-Shown.Few f.now g.now)) lo (hi - lo) }
+    ensures { specs.Sums-over result (specs.far f.now) (specs.mates (pos 0) (types.moments-Shown.Few f.now g.now)) lo (hi - lo) }
+{
+    let n = (hi - lo) as u64;
+    let r = f.lanes.sum(lo, hi);
+    let x = n * f.from + f.step * r;
+    let xx = products(n, f, r, f, r, f.lanes.dot(&f.lanes, lo, hi));
+    match g {
+        None => Moments { n, x, y: x, xx, xy: xx, yy: xx },
+        Some(g) => {
+            let q = g.lanes.sum(lo, hi);
+            let xy = products(n, f, r, g, q, f.lanes.dot(&g.lanes, lo, hi));
+            let yy = products(n, g, q, g, q, g.lanes.dot(&g.lanes, lo, hi));
+            Moments { n, x, y: n * g.from + g.step * q, xx, xy, yy }
+        }
+    }
+}
+
+fn all(x: &[i64], y: &[i64], a: i64, c: i64, lo: usize, hi: usize) -> Moments
+    requires rows { (lo ≤ hi) × (hi ≤ 1024) × (hi ≤ length x.now) × (hi ≤ length y.now) }
+    requires room { specs.Roomy (specs.gap a x.now) (specs.gap c y.now) lo (hi - lo) }
+    ensures { specs.Sums-over result (specs.gap a x.now) (specs.gap c y.now) lo (hi - lo) }
+{
+    let mut m = NONE;
+    let mut i = lo;
+    while i < hi {
+        let d = x[i].wrapping_sub(a).cast_unsigned();
+        let e = y[i].wrapping_sub(c).cast_unsigned();
+        let (u, v) = (d as u128, e as u128);
+        m = plus(&m, &Moments { n: 1, x: d, y: e, xx: u * u, xy: u * v, yy: v * v });
+        i += 1;
+    }
+    m
+}
+
+/// One side of the pairs: its rows are `low` and at most `range` more.
+#[derive(Clone, Copy)]
+struct Side<'a> {
+    xs: Numbered<'a>,
+    low: i64,
+    range: u64,
+}
+
+impl<'a> Side<'a> {
+    fn of(s: &'a Stored) -> Side<'a>
+        ensures { (specs.items result ≡ s.now) × specs.Spanned result }
+    {
+        let (low, high) = bounds(s);
+        Side { xs: Numbered::of(s, &[]), low, range: high.wrapping_sub(low).cast_unsigned() }
+    }
+}
+
+/// A statistic for each list of pairs, whose sides are `x` and `y`, or `x` twice.
+#[derive(Clone, Copy)]
+struct Statistics<'a> {
+    k: Stat,
+    ends: &'a [usize],
+    x: Side<'a>,
+    y: Option<Side<'a>>,
+    ghost cuts: { specs.Cuts ends.now (length (specs.items x)) },
+    ghost same: { length (specs.items (specs.other x y)) ≡ length (specs.items x) },
+    ghost spanned: { specs.Spanned x × specs.Spanned (specs.other x y) },
+    ghost narrow: { specs.Fitting ends.now x.range (specs.other x y).range },
+}
+
+impl Statistics<'_> {
+    fn other(&self) -> &Side
+        ensures { result.now ≡ specs.other self.now.x self.now.y }
+    {
+        match &self.y {
+            None => &self.x,
+            Some(y) => y,
+        }
+    }
+
+    /// Block `b` of both sides, in residuals where both have them.
+    fn shown<'s>(&'s self, b: usize, xb: &'s mut [i64], yb: &'s mut [i64], xr: &'s mut Room, yr: &'s mut Room) -> Option<Shown<'s>>
+        requires inside { b * 1024 < length (specs.items self.now.x) }
+        requires room { (length xb.old ≡ 1024) × (length yb.old ≡ 1024) }
+        ensures some { (s : _) → result ≡ Some s → specs.Showing self.now.x self.now.y b s }
+        ensures none { result ≡ None → ⊥ }
+    {
+        let x = &self.x.xs;
+        let n = self.ends[self.ends.len() - 1];
+        let lo = b * BLK;
+        let nb = (n - lo).min(BLK);
+        if let Some(rows) = x.narrow(b, lo, nb, xr) {
+            if let Some(f) = far(rows, self.x.low) {
+                let Some(side) = &self.y else {
+                    return Some(Shown::Few(f, None));
+                };
+                if let Some(rows) = side.xs.narrow(b, lo, nb, yr) {
+                    if let Some(g) = far(rows, side.low) {
+                        return Some(Shown::Few(f, Some(g)));
+                    }
+                }
+            }
+        }
+        let xs = x.block(b, lo, nb, xb)?;
+        let ys = match &self.y {
+            None => xs,
+            Some(side) => side.xs.block(b, lo, nb, yb)?,
+        };
+        Some(Shown::All(xs, ys))
+    }
+}
+
+fn answer(k: Stat, m: &Moments) -> i64
+    requires few { m.now.n ≤ 2 ^ 36 }
+    requires sides { (m.now.x < 2 ^ 63) × (m.now.y < 2 ^ 63) }
+    requires products { (m.now.n * m.now.xx < 2 ^ 126) × (m.now.n * m.now.xy < 2 ^ 126) × (m.now.n * m.now.yy < 2 ^ 126) }
+    ensures {
+        (a c : _) (ps : _) → moments.Sums m.now.n m.now.x m.now.y m.now.xx m.now.xy m.now.yy a c ps → result ≡ specs.sum-or (exact.stat k ps)
+    }
+{
+    match stat(k, m) {
+        Some(r) => r,
+        None => NO_SUM,
+    }
+}
+
+impl Producer<i64> for Statistics<'_> {
+    ghost rows = { specs.answers };
+
+    // The rows are read a block at a time, not a list at a time: a short list would load its block again.
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let c = self.other().low;
+        let (mut xb, mut yb) = ([0i64; BLK], [0i64; BLK]);
+        let (mut xr, mut yr) = (Room::new(), Room::new());
+        let last = self.ends[lo + nb];
+        let (mut j, mut at, mut m) = (0, self.ends[lo], NONE);
+        while at < last {
+            let g = at / BLK;
+            let rows = self.shown(g, &mut xb, &mut yb, &mut xr, &mut yr)?;
+            let stop = at + (last - at).min(BLK - at % BLK);
+            while at < stop {
+                let end = self.ends[lo + j + 1];
+                let to = end.min(stop);
+                m = plus(&m, &rows.sums(self.x.low, c, at - g * BLK, to - g * BLK));
+                at = to;
+                if at == end {
+                    buf[j] = answer(self.k, &m);
+                    m = NONE;
+                    j += 1;
+                }
+            }
+        }
+        while j < nb {
+            buf[j] = answer(self.k, &m);
+            m = NONE;
+            j += 1;
+        }
+        Some(&buf[..nb])
+    }
+}
+
+/// The most members that a list has.
+fn longest(ends: &[usize]) -> usize
+    requires { (i : ℕ) → suc i < length ends.now → get_or ends.now i 0 ≤ get_or ends.now (suc i) 0 }
+    ensures { (i : ℕ) → suc i < length ends.now → specs.width ends.now i ≤ result }
+{
+    let mut n = 0;
+    let mut i = 1;
+    while i < ends.len() {
+        n = n.max(ends[i] - ends[i - 1]);
+        i += 1;
+    }
+    n
+}
+
+/// The statistic of each list of pairs of integers. One of sides too wide for exact sums is refused, by the blocks' metadata alone.
+pub fn statistics(k: Stat, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
+    requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
+    ensures { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Answers (words.apply (words.Op.stat k)) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    if bare(xs) {
+        return silent(size(xs));
+    }
+    let Col::List(ends, m) = xs else {
+        return Err(missing("a statistic", xs));
+    };
+    let Col::Pair(a, b) = &**m else {
+        return Err(missing("a statistic", xs));
+    };
+    let (Col::Long(a), Col::Long(b)) = (&**a, &**b) else {
+        return Err(missing("a statistic", xs));
+    };
+    let ends = ends.whole()?;
+    let (a, b) = (a.stored(threads)?, b.stored(threads)?);
+    let n = longest(&ends);
+    let x = Side::of(&a);
+    if !narrow(n, x.range) {
+        return Err(Failed::Wide(Wide { side: "first", n, range: x.range }));
+    }
+    let y = if a.is(&b) { None } else { Some(Side::of(&b)) };
+    if let Some(y) = &y {
+        if !narrow(n, y.range) {
+            return Err(Failed::Wide(Wide { side: "second", n, range: y.range }));
+        }
+    }
+    let c = made(&Statistics { k, ends: &ends, x, y }, ends.len() - 1, threads)?;
+    answered(Nums::Stored(c), NO_SUM + 1, threads)
+}
