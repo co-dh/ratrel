@@ -682,9 +682,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Relator.idR                  | Core.Relator.Basic.idR                          | same                                        |
 | Relator.const                | Core.Relator.Basic.const                        | same                                        |
 | Relator.comp                 | Core.Relator.Between.comp                       | of relators between any three allegories    |
-| Relator.NatTrans             | Core.Relator.Basic.NatTrans                     | same                                        |
-| Relator.NatTrans.app         | Core.Relator.Basic.NatTrans.app                 | same                                        |
-| Relator.NatTrans.naturality  | Core.Relator.Basic.NatTrans.naturality          | same                                        |
+| Relator.NatTrans             | -                                               | no proof of ours uses it                    |
+| Relator.NatTrans.app         | -                                               | no proof of ours uses it                    |
+| Relator.NatTrans.naturality  | -                                               | no proof of ours uses it                    |
 | BiRelator                    | Core.Relator.Basic.BiRelator                    | a Relator from the pairs of the allegory    |
 | BiRelator.F                  | Core.Relator.Between.MonoRelator.F              | same                                        |
 | BiRelator.map                | Core.Relator.Between.MonoRelator.map            | same                                        |
@@ -752,9 +752,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |   407 |
+| same                                                         |   404 |
 | the statement differs                                        |   149 |
-| no counterpart                                               |   129 |
+| no counterpart                                               |   132 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  |    23 |
 | all that the index has                                       |   726 |
