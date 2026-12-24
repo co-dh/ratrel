@@ -1,0 +1,92 @@
+//! ns for a block of 1024 rows of the verbs on two compressed columns: calc_bench PREFIX, where PREFIX.time, PREFIX.price and
+//! PREFIX.size are rows as i64. "one dense" takes the second column as an array, which is the way of a pair that isn't packed.
+
+#![dialect(Rust)]
+
+use rel::{Op, Verb};
+use relcol::calc::{kept, Calc};
+use relcol::nums::Stored;
+use relk::blocks::Blocks;
+use std::time::Instant;
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+#[unconfined]
+fn read(prefix: &str, name: &str) -> Vec<i64> {
+    let path = format!("{}.{}", prefix, name);
+    let bytes = match std::fs::read(path.as_str()) {
+        Ok(bytes) => bytes,
+        Err(e) => fail(format!("{}: {}", path, e)),
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 8);
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let b = &bytes[i..i + 8];
+        out.push(i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]));
+        i += 8;
+    }
+    out
+}
+
+#[unconfined]
+fn packed(xs: &[i64]) -> Stored {
+    match kept(xs, 1) {
+        Ok(c) => c,
+        Err(_) => fail(format!("a column of {} rows can't be packed", xs.len())),
+    }
+}
+
+/// The least time of a block over 2000 passes, and the sum of the answers.
+#[unconfined]
+fn time(k: &Op, a: Blocks<'_, i64>, b: Blocks<'_, i64>, n: usize) -> (f64, i64) {
+    assert!(a.g.n == b.g.n);
+    let s = Calc { k, a, b };
+    let mut buf = [0i64; 1024];
+    let mut best = u128::MAX;
+    let mut sum = 0i64;
+    for _ in 0..2000 {
+        let t = Instant::now();
+        for b in 0..n / 1024 {
+            assert!(b < 1024 && b * 1024 + 1024 <= s.a.g.n);
+            if s.fill(b, b * 1024, 1024, &mut buf).is_none() {
+                fail(format!("block {} has a row without an answer", b));
+            }
+            sum = sum.wrapping_add(buf[b]);
+        }
+        best = best.min(t.elapsed().as_nanos());
+    }
+    (best as f64 / (n / 1024) as f64, sum)
+}
+
+#[unconfined]
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 2 {
+        fail(String::from("calc_bench PREFIX"));
+    }
+    let time_ = read(args[1].as_str(), "time");
+    let price = read(args[1].as_str(), "price");
+    let size = read(args[1].as_str(), "size");
+    let n = time_.len();
+    let many = |d: i64| vec![d; n];
+    let cases = [
+        ("price + size", Verb::Add, price.clone(), size.clone()),
+        ("price - size", Verb::Sub, price.clone(), size.clone()),
+        ("price * size", Verb::Mul, price.clone(), size.clone()),
+        ("time + size", Verb::Add, time_.clone(), size.clone()),
+        ("time div 60000000", Verb::Idiv, time_.clone(), many(60000000)),
+        ("time mod 60000000", Verb::Imod, time_.clone(), many(60000000)),
+        ("price div 100", Verb::Idiv, price.clone(), many(100)),
+        ("size div 100", Verb::Idiv, size.clone(), many(100)),
+    ];
+    for (name, verb, xs, ys) in cases.iter() {
+        let (a, b) = (packed(xs.as_slice()), packed(ys.as_slice()));
+        let k = Op::Verb(*verb);
+        let (now, s) = time(&k, a.blocks(), b.blocks(), n);
+        let (before, t) = time(&k, a.blocks(), Blocks::dense(ys.as_slice()), n);
+        println!("{:<20} packed {:>7.1}   one dense {:>7.1}   {}", name, now, before, if s == t { "same" } else { "DIFFERENT" });
+    }
+}

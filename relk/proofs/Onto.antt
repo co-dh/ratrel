@@ -1,0 +1,398 @@
+-- The AVX-512 code of `unpack_onto` computes its reference, as in Scaled.
+from RattleGenerated.Prelude use ThisTarget
+mod Onto {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.relk.crate.proofs.Coc use added
+from Rattle.relk.crate.proofs.Lemmas.Block use res-drop
+from Rattle.relk.specs.Block use nth-is
+from Rattle.relk.specs.Of use of
+from Rattle.relk.crate.proofs.Lemmas.Vectors use numbered
+use Rattle.relk.crate.assembly as assembly
+from Rattle.relk.crate.needs use
+    coc-impl-Coc-a-add_blk-loop-j-preserved-goal, coc-impl-Coc-a-add_blk-returns-goal, coc-impl-Coc-a-add_blk-returns-then-n-len-goal,
+    coc-impl-Coc-a-add_blk-split_at-p-requires-goal, keys512-unpack_onto-loop-i-preserved-goal, keys512-unpack_onto-returns-goal
+from Rattle.relk.crate.proofs.Scaled {𝓁} use field-of-two, folded, mask_of, whole-filled
+from Rattle.core.specs.Numbers.Bits use of_little_endian
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.relk.specs.Cols use fill-step, foRBits, get_or-span, length-span, map-span, resOf, span, span-same
+from Rattle.relk.specs.Column use resAt
+from Rattle.relk.specs.Simd512 use blocks, finish, rows, tail
+from Rattle.relk.specs.Keys512 use onto
+from Rattle.relk.specs.Stream use Bytes, bits, bits-lt, low-three, masked
+from Rattle.relk.specs.Vectors use Words, all, bytes-below, bytes-word, each, from_byte, looked_up, op
+from Rattle.relk.specs.Words use back
+from RattleAssembly.Body use IsValid
+from RattleAssembly.Body use signed as signed_kind
+from RattleAssembly.Calls use Computes, Entry, Passed, pointer, registers_at, saved, scalar, word
+from RattleAssembly.Proofs.Filling use IsFilled, fills, unfilled
+from RattleAssembly.Proofs.Lanes use joined-cong, lane-first
+from RattleAssembly.Proofs.Running use Contents, From, begin, job, run, within
+from RattleAssembly.Vector use OnIntegers, on_integers, sum
+from RattleAssembly.State use Registers, joined, lane, r10, r11, r8, r9, rcx, rdi, rdx, rsi, size64, size8
+from RattleIntegers.Integer use pos
+from native.Bits use bit_or-lt-two-pow, digit_laws, eq_of_test_bit-eq, two-pow-le-two-pow
+from native.Bool use ltb, ltb-eq-false_iff
+from Rattle.relk.specs.Lists use or-at
+from native.List use drop, get_or, get_or-append_right, get_or-drop, length, set
+from native.Nat use div-le_self, lt_of_le_of_lt, lt_of_lt_of_le, mod-eq_of_lt, mod-lt, mod-mod, mul-le-mul_right
+from std.Bool use false, true
+from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌≡◌, ◌∙◌
+
+-- The code on its registers and memory, whichever type the elements have: `count` words, `before` it and `after`.
+mod _ (by : OnIntegers) (p : List ℕ) (w base step count : ℕ) (before after : ℕ → ℕ) where
+  abbrev call : List Passed
+  call = [ pointer size8 (length p) (λ j. get_or p j 0) none, scalar (word size64 (length p)), scalar (word size8 w),
+      scalar (word size64 base), scalar (word size64 step), pointer size64 count before (some after), scalar (word size64 count) ]
+
+  abbrev n : ℕ
+  n = of_little_endian p
+
+  abbrev field : (j : ℕ) → ℕ
+  field j = foRBits base step (bits n (j * w) w)
+
+  abbrev row : (j : ℕ) → ℕ
+  row j = on_integers by size64 (before j) (field j) % 2 ^ 64
+
+  abbrev Does : (label : ℕ) → Entry → Registers → Contents → Type 0
+  Does label entry = From (job (onto by).code call none entry) label
+
+  -- `i` rows are done, and row `i` begins `bit` bits past byte `at`.
+  record Progress (entry : Entry) (i at bit : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    kept : saved s ≡ saved (registers_at entry)
+    registers :
+        (s.general rdi ≡ entry.general rdi + at)
+        × (s.general r9 ≡ entry.general r9 + 8 * i)
+        × (s.general r11 + i ≡ count)
+        × (s.general rdx ≡ w)
+    place : 8 * at + bit ≡ i * w
+    has_input : (j : ℕ) → j < length p → c 0 j ≡ get_or p j 0
+    filled : IsFilled i before row (c 1)
+
+  record Turning (s : Registers) : Type 0 where
+    masks : Words (s.vector 5) λ _. mask_of w
+    bases : Words (s.vector 6) λ _. base
+    steps : Words (s.vector 7) λ _. step
+
+  record Constants (s : Registers) : Type 0 where
+    picks : Words (s.vector 2) λ k. from_byte (k * w / 8)
+    shifts : Words (s.vector 4) λ k. k * w % 8
+    nexts : Words (s.vector 8) λ k. from_byte (k * w / 8 + 1)
+    ups : Words (s.vector 9) λ k. 8 - k * w % 8
+    turning : Turning s
+
+  -- What the last three instructions make of the two halves of a field.
+  finished : {v m b t : ℕ} (field : ℕ → ℕ)
+      → Words v field
+      → Words m (λ _. mask_of w)
+      → Words t (λ _. step)
+      → Words b (λ _. base)
+      → (f : ℕ → ℕ)
+      → ((k : ℕ) → k < 8 → bit_and (field k) (mask_of w) ≡ f k)
+      → ((k : ℕ) → f k < 2 ^ 64)
+      → Words
+          (joined size64 8 λ k. lane size64 k (joined size64 8 λ k. lane size64 k (joined size64 8 λ k. bit_and (lane size64 k v) (lane size64 k m)) * lane size64 k t) + lane size64 k b)
+          λ k. foRBits base step (f k)
+  finished field words masks steps bases f same small =
+      let kept = op {h = f} bit_and words masks λ k h. ap (λ x. x % 2 ^ 64) (same k h) ∙ mod-eq_of_lt (small k) in
+      let times = op {h = λ k. f k * step % 2 ^ 64} (λ x y. x * y) kept steps λ k h. refl in
+      op (λ x y. x + y) times bases λ k h. folded (f k) step base
+
+  mod _ (entry : Entry)
+      (bounds : (0 < w) × (w < 64) × (count * w + 64 ≤ 8 * length p) × (count * w < 2 ^ 16)
+        × entry.general rdi + length p < 2 ^ 64
+        × entry.general r9 + 8 * count < 2 ^ 64)
+      (small : (j : ℕ) → j < length p → get_or p j 0 < 2 ^ 8)
+      (words : (j : ℕ) → j < count → before j < 2 ^ 64)
+      (answered : (j : ℕ) → j < count → after j ≡ row j) where
+    bytes : Bytes p
+    bytes = bytes-below p small
+
+    inside : (i : ℕ) → i ≤ count → i * w ≤ count * w
+    inside i h = mul-le-mul_right w h
+
+    narrow : (m : ℕ) → bits n m w < 2 ^ 64
+    narrow m = lt_of_lt_of_le (bits-lt n m w) (two-pow-le-two-pow w 64 omega)
+
+    -- The words of `out` from row `i` on are as they were.
+    olds : (i m : ℕ) (c : ℕ → ℕ) → IsFilled i before row c → (k : ℕ) → k < m → i + m ≤ count → c (i + k) % 2 ^ 64 ≡ before (i + k)
+    olds i m c filled k h inside = ap (λ x. x % 2 ^ 64) (filled.above (i + k) omega) ∙ mod-eq_of_lt (words (i + k) omega)
+
+    loaded_word : (c : Contents)
+        → ((j : ℕ) → j < length p → c 0 j ≡ get_or p j 0)
+        → (o : ℕ) → o + 8 ≤ length p
+        → joined size8 8 (λ j. c 0 (o + j)) ≡ bits n (8 * o) 64
+    loaded_word c has_input o h = joined-cong size8 8 _ _ (λ j is_in. has_input (o + j) omega) ∙ bytes-word p o 8 bytes h
+
+    by_rows : (left i at bit : ℕ) (s : Registers) (c : Contents)
+        → i + left ≡ count
+        → s.general rsi ≡ bit
+        → Progress entry i at bit s c
+        → Turning s
+        → Does rows entry s c
+    by_rows zero i at bit s c total is_bit now turning =
+        run ((λ _. run (now.kept, tt, (λ j h. now.filled.below j omega ∙ sym (answered j h), tt))), λ more. absurd grind_qf)
+    by_rows (suc left) i at bit s c total is_bit now turning =
+        let next = inside (suc i) omega in
+        let o = at + bit / 8 in
+        let low = loaded_word c now.has_input o (omega (next, now.place)) in
+        let high = loaded_word c now.has_input (o + 1) (omega (next, now.place)) in
+        let whole_field = field-of-two n o (bit % 8) w (i * w) omega omega (omega now.place) in
+        run ((λ done. absurd grind_qf), λ _.
+          within 0 o (omega (next, now.place)) (
+            within 0 (o + 1) (omega (next, now.place)) (
+              within 1 i omega (within 1 i omega (
+                by_rows left (i + 1) at (bit + w) _ _ omega (omega (next, now.place)) (record {
+                  kept = now.kept;
+                  registers = omega (now.registers);
+                  place = omega (now.place);
+                  has_input = now.has_input;
+                  filled = fills now.filled λ k h.
+                    let first : i + k ≡ i = omega in
+                    let down : bit_and (s.general rsi) 7 % 64 ≡ bit % 8 = rw is_bit (omega (low-three bit)) in
+                    let up : (2 ^ 64 + 8 - bit_and (s.general rsi) 7) % 2 ^ 64 % 64 ≡ 8 - bit % 8 = rw is_bit (omega (low-three bit)) in
+                    let whole = all (bit_or (bits n (8 * o) 64 / 2 ^ (bit % 8)) (bits n (8 * (o + 1)) 64 * 2 ^ (8 - bit % 8) % 2 ^ 64))
+                      (λ _. rw (low, high, down, up) refl)
+                      (bit_or-lt-two-pow 64 _ _ (lt_of_le_of_lt (div-le_self _ _) (bits-lt n (8 * o) 64)) (mod-lt _ omega)) in
+                    let sums = finished _ whole turning.masks turning.steps turning.bases (λ _. bits n (i * w) w) (λ _ _. whole_field) (λ _. narrow (i * w)) in
+                    let old = all (before i) (λ _. now.filled.above i omega) (words i omega) in
+                    let more = op {h = λ _. row i} (on_integers by size64) old sums λ _ _. refl in
+                    lane-first size64 k _ h ∙ ap (λ x. x % 2 ^ 64) (more.at 0 omega) ∙ mod-mod _ _ ∙ ap row (sym first);
+                }) (record { masks = turning.masks; bases = turning.bases; steps = turning.steps; }))))))
+
+    to_tail : (left i at : ℕ) (s : Registers) (c : Contents)
+        → i + left ≡ count
+        → Progress entry i at 0 s c
+        → Turning s
+        → Does tail entry s c
+    to_tail left i at s c total now turning = run (by_rows left i at 0 _ _ total refl (record {
+      kept = now.kept;
+      registers = now.registers;
+      place = now.place;
+      has_input = now.has_input;
+      filled = now.filled;
+    }) (record { masks = turning.masks; bases = turning.bases; steps = turning.steps; }))
+
+    by_blocks : (turns left i at : ℕ) (s : Registers) (c : Contents)
+        → left ≤ 8 * turns + 7
+        → i + left ≡ count
+        → s.general rsi + at ≡ length p
+        → Progress entry i at 0 s c
+        → Constants s
+        → Does blocks entry s c
+    by_blocks zero left i at s c enough total is_rest now constants =
+        run ((λ few. to_tail left i at _ c total (record {
+          kept = now.kept;
+          registers = now.registers;
+          place = now.place;
+          has_input = now.has_input;
+          filled = now.filled;
+        }) (record { masks = constants.turning.masks; bases = constants.turning.bases; steps = constants.turning.steps; })), λ more. absurd grind_qf)
+    by_blocks (suc turns) left i at s c enough total is_rest now constants =
+        run ((λ few. to_tail left i at _ c total (record {
+          kept = now.kept;
+          registers = now.registers;
+          place = now.place;
+          has_input = now.has_input;
+          filled = now.filled;
+        }) (record { masks = constants.turning.masks; bases = constants.turning.bases; steps = constants.turning.steps; })), λ more. ((λ short. to_tail left i at _ c total (record {
+          kept = now.kept;
+          registers = now.registers;
+          place = now.place;
+          has_input = now.has_input;
+          filled = now.filled;
+        }) (record { masks = constants.turning.masks; bases = constants.turning.bases; steps = constants.turning.steps; })), λ long.
+          let far = (ltb-eq-false_iff _ _).0 long in
+          let eight = (ltb-eq-false_iff _ _).0 more in
+          let start : (k : ℕ) → k < 8 → k * w ≤ 7 * w = λ k h. mul-le-mul_right w omega in
+          let same_bytes = λ (j : ℕ) (h : j < 64). ap (λ x. x % 256) (now.has_input (at + j) omega) ∙ mod-eq_of_lt (small (at + j) omega) in
+          let lows = looked_up (λ j. c 0 (at + j)) (λ j. get_or p j 0) (λ k. k * w / 8) at constants.picks (λ k h. omega (start k h)) same_bytes in
+          let highs = looked_up (λ j. c 0 (at + j)) (λ j. get_or p j 0) (λ k. k * w / 8 + 1) at constants.nexts (λ k h. omega (start k h)) same_bytes in
+          let down = op {h = λ k. bits n (8 * (at + k * w / 8)) 64 / 2 ^ (k * w % 8)}
+            (λ x y. x / 2 ^ min y 64) lows constants.shifts λ k h.
+              let same : min (k * w % 8) 64 ≡ k * w % 8 = omega in
+              rw (same, bytes-word p (at + k * w / 8) 8 bytes (omega (start k h)))
+                (mod-eq_of_lt (lt_of_le_of_lt (div-le_self _ _) (bits-lt n (8 * (at + k * w / 8)) 64))) in
+          let up = op {h = λ k. bits n (8 * (at + k * w / 8 + 1)) 64 * 2 ^ (8 - k * w % 8) % 2 ^ 64}
+            (λ x y. x * 2 ^ min y 64 % 2 ^ 64) highs constants.ups λ k h.
+              let same : min (8 - k * w % 8) 64 ≡ 8 - k * w % 8 = omega in
+              let next : at + (k * w / 8 + 1) ≡ at + k * w / 8 + 1 = omega in
+              rw (same, bytes-word p (at + (k * w / 8 + 1)) 8 bytes (omega (start k h)), next) (mod-mod _ _) in
+          let fields = op {h = λ k. bit_or (bits n (8 * (at + k * w / 8)) 64 / 2 ^ (k * w % 8)) (bits n (8 * (at + k * w / 8 + 1)) 64 * 2 ^ (8 - k * w % 8) % 2 ^ 64)}
+            bit_or down up λ k h. mod-eq_of_lt (bit_or-lt-two-pow 64 _ _ (lt_of_le_of_lt (div-le_self _ _) (bits-lt n (8 * (at + k * w / 8)) 64)) (mod-lt _ omega)) in
+          let sums = finished _ fields constants.turning.masks constants.turning.steps constants.turning.bases (λ k. bits n ((i + k) * w) w)
+            (λ k h. field-of-two n (at + k * w / 8) (k * w % 8) w ((i + k) * w) omega omega (omega now.place)) (λ k. narrow ((i + k) * w)) in
+          let old = each {f = λ k. c 1 (i + k)} {g = λ k. before (i + k)} (λ k h. olds i 8 (c 1) now.filled k h omega) in
+          let more = op {h = λ k. row (i + k)} (on_integers by size64) old sums λ k h. refl in
+          within 0 at omega (
+            within 0 at omega (
+              within 1 i omega (within 1 i omega (
+                by_blocks turns (left - 8) (i + 8) (at + w) _ _ omega omega omega (record {
+                  kept = now.kept;
+                  registers = omega (now.registers);
+                  place = omega (now.place);
+                  has_input = now.has_input;
+                  filled = fills now.filled λ k h. more.at k h;
+                }) (record {
+                  picks = constants.picks;
+                  shifts = constants.shifts;
+                  nexts = constants.nexts;
+                  ups = constants.ups;
+                  turning = record { masks = constants.turning.masks; bases = constants.turning.bases; steps = constants.turning.steps; };
+                })))))))
+
+  pub runs : (0 < w) × (w < 64)
+      → count ≤ 1024
+      → count * w + 64 ≤ 8 * length p
+      → base < 2 ^ 64
+      → step < 2 ^ 64
+      → ((j : ℕ) → j < length p → get_or p j 0 < 2 ^ 8)
+      → ((j : ℕ) → j < count → before j < 2 ^ 64)
+      → ((j : ℕ) → j < count → after j ≡ row j)
+      → Computes (onto by).code call none
+  runs width rows_few inside word_base word_step small words answered = begin omega λ entry known. let passes = known.passes in
+      let shifted : (2 ^ 64 - 1) / 2 ^ ((2 ^ 64 + 64 - entry.general rdx % 2 ^ 8) % 2 ^ 64 % 64) ≡ mask_of w =
+        ap (λ e. (2 ^ 64 - 1) / 2 ^ e) omega in
+      let below : (k : ℕ) → k < 8 → k * w ≤ 7 * w = λ k h. mul-le-mul_right w omega in
+      let begins = op {h = λ k. k * w} (λ x y. x * y) numbered (all w (λ _. omega) omega) λ k h. mod-eq_of_lt (omega (below k h)) in
+      let from = op {h = λ k. k * w / 8} (λ x _. x / 8) begins begins λ k h. omega (below k h) in
+      let ones = all 0x0101_0101_0101_0101 (λ _. refl) omega in
+      let picks = op {h = λ k. from_byte (k * w / 8)} (λ x y. x + y) (all 0x0706_0504_0302_0100 (λ _. refl) omega)
+          (op {h = λ k. k * w / 8 * 0x0101_0101_0101_0101} (λ x y. x * y) from ones λ k h. omega (below k h)) λ k h. omega (below k h) in
+      let shifts = op {h = λ k. k * w % 8} bit_and begins (all 7 (λ _. refl) omega) λ k h. ap (λ x. x % 2 ^ 64) (low-three (k * w)) ∙ omega in
+      within 3 0 omega (
+        by_blocks entry (omega (mul-le-mul_right w rows_few)) small words answered count count 0 0 _ _ omega omega omega (record {
+          kept = refl;
+          registers = omega;
+          place = omega;
+          has_input = λ j h. refl;
+          filled = unfilled;
+        }) (record {
+          picks = picks;
+          shifts = shifts;
+          nexts = op (λ x y. x + y) picks ones λ k h. omega (below k h);
+          ups = op (λ x y. x + 2 ^ 64 - y) (all 8 (λ _. refl) omega) shifts λ k h. omega;
+          turning = record {
+            masks = all (mask_of w) (λ _. shifted) (lt_of_le_of_lt (div-le_self (2 ^ 64 - 1) (2 ^ (64 - w))) omega);
+            bases = all base (λ _. omega) word_base;
+            steps = all step (λ _. omega) word_step;
+          };
+        }))
+
+-- ---- the one answer that the contract allows
+
+mod _ (p : List ℕ) (w base step : ℕ) (old : List ℕ) where
+  abbrev element : ℕ → ℕ
+  element j = get_or old j 0 + foRBits base step (resAt p 0 w j)
+
+  abbrev answer : List ℕ
+  answer = map (λ v. v % 2 ^ 64) (span element 0 (length old))
+
+  long : length answer ≡ length old
+  long = ap length (map-span _ element 0 (length old)) ∙ length-span _ 0 _
+
+  at : (j : ℕ) → j < length old → get_or answer j 0 ≡ element j % 2 ^ 64
+  at j h = ap (λ l. get_or l j 0) (map-span _ element 0 (length old)) ∙ get_or-span _ 0 (length old) j 0 h
+    ∙ ap (λ j. element j % 2 ^ 64) {x = 0 + j} {y = j} omega
+
+pub keys512-unpack_onto-asm-by_hand : assembly.keys512-unpack_onto {𝓁}
+keys512-unpack_onto-asm-by_hand _ p w base step out valid requires =
+    let p = p.now in
+    let old = out.old in
+    record {
+      result = tt;
+      left = (answer p w base step old, tt);
+      is_valid = (tt, ((long p w base step old, λ i h. subst (λ v. v < 2 ^ 64) (sym (at p w base step old i h)) (mod-lt (element p w base step old i) omega)), tt));
+      is_allowed = refl;
+      is_only = λ _ others _ same. (refl, λ i. (same i, tt));
+      computes = runs sum p w base step (length old) _ _ requires.width requires.rows requires.inside valid.1.1.0 valid.1.1.1.0 valid.0.1 valid.1.1.1.1.0.1 λ j h.
+        at p w base step old j h
+          ∙ ap (λ m. (get_or old j 0 + foRBits base step (bits (of_little_endian p) m w)) % 2 ^ 64) {x = 8 * 0 + j * w} {y = j * w} omega;
+    }
+
+-- ---- the reference
+
+-- Row `i` is added, by code that adds the rows one by one.
+abbrev added_to : (g : ℕ → ℕ) (old : List ℕ) → ℕ → ℕ
+added_to g old j = get_or old j 0 + g j
+
+onto-step : (g : ℕ → ℕ) (old now : List ℕ) (i x v : ℕ)
+    → i < length old
+    → now ≡ map (λ v. v % 2 ^ 64) (span (added_to g old) 0 i) ++ drop i old
+    → get_or now i 0 ≡ x
+    → v ≡ (x + g i) % 2 ^ 64
+    → set now i v ≡ map (λ v. v % 2 ^ 64) (span (added_to g old) 0 (suc i)) ++ drop (suc i) old
+onto-step g old now i x v inside is read same =
+    let f = added_to g old in
+    let done = map (λ v. v % 2 ^ 64) (span f 0 i) in
+    let front : length done ≡ i = ap length (map-span _ f 0 i) ∙ length-span _ 0 i in
+    let was = sym read ∙ ap (λ l. get_or l i 0) is ∙ get_or-append_right done (drop i old) 0 i (omega front) ∙ get_or-drop i old _ 0
+      ∙ ap (λ k. get_or old k 0) {x = i + (i - length done)} {y = i} (omega front) in
+    fill-step (λ v. v % 2 ^ 64) f old now 0 i v inside is
+      (same ∙ ap (λ x. (x + g i) % 2 ^ 64) was ∙ ap (λ j. f j % 2 ^ 64) {x = i} {y = 0 + i} omega)
+
+pub keys512-unpack_onto-loop-i-preserved : keys512-unpack_onto-loop-i-preserved-goal {𝓁}
+keys512-unpack_onto-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let old = known.args.out.old in
+    let f = element known.args.p.now known.args.w known.args.base known.args.step old in
+    let inside : i < length old = omega (known.loop-i-test.is, known.len.ensures.value, known.loop-i.out-keeps_length) in
+    let field = known.wrapping_add.ensures.value
+      ∙ added known.args.base known.args.step _ _ _ known.wrapping_mul.ensures.value (known.res_get.ensures.value) in
+    (omega (known.i.is, inside),
+      subst (λ n. set known.loop-i.out i known.wrapping_add-out.result ≡ map (λ v. v % 2 ^ 64) (span f 0 n) ++ drop n old) {x = suc i} {y = known.i.result} (omega known.i.is)
+        (onto-step _ old known.loop-i.out i _ _ inside known.loop-i.invariant.1 (or-at 0 known.loop-i.out i known.element-out.is)
+          (known.wrapping_add-out.ensures.value ∙ ap (λ y. (known.element-out.value + y) % 2 ^ 64) field)))
+
+pub keys512-unpack_onto-returns : keys512-unpack_onto-returns-goal {𝓁}
+keys512-unpack_onto-returns known =
+    let old = known.args.out.old in
+    let f = element known.args.p.now known.args.w known.args.base known.args.step old in
+    let end : known.loop-i.i ≡ length old = omega (known.loop-i.invariant.0, known.loop-i-test.is, known.len.ensures.value, known.loop-i.out-keeps_length) in
+    known.end-out ∙ known.loop-i.invariant.1 ∙ ap (λ i. map (λ v. v % 2 ^ 64) (span f 0 i) ++ drop i old) end
+      ∙ whole-filled (λ v. v % 2 ^ 64) f old
+
+-- ---- a block of a column
+
+pub coc-impl-Coc-a-add_blk-split_at-p-requires : coc-impl-Coc-a-add_blk-split_at-p-requires-goal {𝓁}
+coc-impl-Coc-a-add_blk-split_at-p-requires known =
+    omega (nth-is 0 known.args.self.now.meta.off.now known.args.b _ known.element-self-meta-off.is,
+      (known.ranges.self-invariant.inside known.args.b known.requires.block).1)
+
+pub coc-impl-Coc-a-add_blk-returns-then-n-len : coc-impl-Coc-a-add_blk-returns-then-n-len-goal {𝓁}
+coc-impl-Coc-a-add_blk-returns-then-n-len known =
+    let c = of known.args.self.now in
+    let b = known.args.b in
+    let w = known.w.result in
+    let old = known.args.out.old in
+    let at = nth-is 0 known.args.self.now.meta.off.now b _ known.element-self-meta-off.is in
+    let cell : (j : ℕ) → resAt known.split_at-p.result.1.now 0 w j ≡ resOf c b j = λ j.
+      ap (λ p. resAt p 0 w j) known.split_at-p.ensures.rest
+      ∙ res-drop known.args.self.now.pack.now known.element-self-meta-off.value w j known.ranges.self-pack-items
+          (omega (at, (known.ranges.self-invariant.inside b known.requires.block).1))
+      ∙ ap₂ (λ at w. resAt known.args.self.now.pack.now at w j) (sym at) known.w.ensures.value in
+    known.end-out ∙ known.unpack_onto.ensures.value
+      ∙ ap (map (λ v. v % 2 ^ 64)) (span-same _ _ 0 0 (length old) λ j _. ap (λ r. get_or old (0 + j) 0 + foRBits known.args.base known.args.step r) (cell (0 + j)))
+
+pub coc-impl-Coc-a-add_blk-loop-j-preserved : coc-impl-Coc-a-add_blk-loop-j-preserved-goal {𝓁}
+coc-impl-Coc-a-add_blk-loop-j-preserved known =
+    let j = known.loop-j.j in
+    let old = known.args.out.old in
+    let g = λ (j : ℕ). foRBits known.args.base known.args.step (resOf (of known.args.self.now) known.args.b j) in
+    let inside : j < length old = omega (known.loop-j-test.is, known.len.ensures.value) in
+    let field = known.wrapping_add.ensures.value
+      ∙ added known.args.base known.args.step _ _ _ known.wrapping_mul.ensures.value known.res.ensures.value in
+    (omega (known.j.is, inside),
+      subst (λ n. set known.loop-j.out j known.wrapping_add-out.result ≡ map (λ v. v % 2 ^ 64) (span (added_to g old) 0 n) ++ drop n old) {x = suc j} {y = known.j.result} (omega known.j.is)
+        (onto-step g old known.loop-j.out j _ _ inside known.loop-j.invariant.1 (or-at 0 known.loop-j.out j known.element-out.is)
+          (known.wrapping_add-out.ensures.value ∙ ap (λ y. (known.element-out.value + y) % 2 ^ 64) field)))
+
+pub coc-impl-Coc-a-add_blk-returns : coc-impl-Coc-a-add_blk-returns-goal {𝓁}
+coc-impl-Coc-a-add_blk-returns known =
+    let old = known.args.out.old in
+    let g = λ (j : ℕ). foRBits known.args.base known.args.step (resOf (of known.args.self.now) known.args.b j) in
+    let end : known.loop-j.j ≡ length old = omega (known.loop-j.invariant.0, known.loop-j-test.is, known.len.ensures.value) in
+    known.end-out ∙ known.loop-j.invariant.1 ∙ ap (λ i. map (λ v. v % 2 ^ 64) (span (added_to g old) 0 i) ++ drop i old) end
+      ∙ whole-filled (λ v. v % 2 ^ 64) (added_to g old) old
