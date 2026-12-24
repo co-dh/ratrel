@@ -78,7 +78,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, Adds, Common, Count, Firsts, Forked, Grouped, Map, Null, Ones, Reverse, Sums, Tally, Totals, Twin'
+columns='Added, Adds, Asof, Common, Count, Firsts, Forked, Grouped, Map, Null, Ones, Reverse, Sums, Tally, Totals, Twin'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
@@ -302,7 +302,7 @@ opened_codecol() { # N ENTRY
 # longer from some level of nesting on, so a piece nests at most `deep` levels; the proofs give up on one with too many constructors, so
 # it has at most `most`.
 inline() {
-    local named=() n it entry body depth at most=20 deep=5 fused='\((Common|Firsts|Forked|Sums|Totals) '
+    local named=() n it entry body depth at most=20 deep=5 fused='\((Asof|Common|Firsts|Forked|Sums|Totals) '
     for n in "${!text[@]}"; do
         entry=${text[n]}
         while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
@@ -352,11 +352,15 @@ program_code() { # N ENTRY
 }
 
 program_codecol() { # N ENTRY
-    local rows="W$1(&held)" asked=run given_out=out
+    local rows="W$1(&held)" asked=run given_out=out trusted= call="run(&W$1(&held), by)"
     local made="let on = On($again); let held = Run { $(new_cells)on };"
+    if [[ -n $joined ]]; then
+        asked='asof!asof' trusted=' trusted' within=" → cols.Trusted by.now.files$within" call="${bound/self.0/"&held"} asof!($2, by)"
+        opened "$name$tail-program-asof!asof-requires" "(tt, tt, tt)" "$words_are"
+    fi >> "$proofs"
     if [[ $2 == Tabled* ]]; then
-        printf '\n    /// The table of `%s`.\n    pub fn program(%sby: &By) -> Result<Tab, Failed>\n        ensures { (out : Val) → result ≡ Ok out%s → raw.Gives (raw.table (typed.erase %s)) (values.members out) }\n        total_if { 2 < this-call.lock_limit }\n    { %s run(&%s, by) }\n' \
-        "$name" "$taken" "$within" "$typed" "$made" "$rows"
+        printf '\n    /// The table of `%s`.\n    pub fn program(%sby: &By) -> Result<Tab, Failed>\n        ensures { (out : Val) → result ≡ Ok out%s → raw.Gives (raw.table (typed.erase %s)) (values.members out) }\n        total_if { 2 < this-call.lock_limit }\n    { %s %s }\n' \
+        "$name" "$taken" "$within" "$typed" "$made" "$call"
     else
         asked=batch given_out=at
         printf '\n    /// The images of every row under `%s`, whose pairs have no end.\n    pub fn program(%sxs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n        requires { cols.Fine xs.now }\n        ensures { (at : List ℕ × cols.Col) → result ≡ Ok at%s → cols.Answers (raw.run (typed.erase %s)) xs.now at.0 at.1 }\n        total_if { 2 < this-call.lock_limit }\n    { %s batch(&%s, xs, by) }\n' \
@@ -364,8 +368,8 @@ program_codecol() { # N ENTRY
     fi
     printf '}\n#[allow(non_snake_case)]\npub use %s::program as %s;\n' "$name$tail" "$name"
     # The pieces' word is the program's term by computation alone. A tactic would search in both.
-    printf '\npub %s-program-returns {𝓁} : needs.%s-program-returns-goal {𝓁}\n\nunfolding%s\n%s-program-returns known = λ %s is%s. %sknown.%s.ensures.value %s is\n' \
-        "$name$tail" "$name$tail" "$words_are" "$name$tail" "$given_out" "${frames[*]/#/ ok-}" "${copies:+rw ($copies) at }" "$asked" "$given_out" >> "$proofs"
+    printf '\npub %s-program-returns {𝓁} : needs.%s-program-returns-goal {𝓁}\n\nunfolding%s\n%s-program-returns known = λ %s is%s%s. %sknown.%s.ensures.value %s is%s\n' \
+        "$name$tail" "$name$tail" "$words_are" "$name$tail" "$given_out" "$trusted" "${frames[*]/#/ ok-}" "${copies:+rw ($copies) at }" "$asked" "$given_out" "$trusted" >> "$proofs"
 }
 
 for word in "${programs[@]}"; do
@@ -479,15 +483,25 @@ for word in "${programs[@]}"; do
         imported | sed 's/^./    &/'
     } >> "$rt"
     ((${#open[@]} + ${#frames[@]} == 0)) || run_type >> "$rt"
+    joined=
+    for n in "${!text[@]}"; do
+        [[ ${text[n]:-} == *'(Own (Asof '* ]] || continue
+        # The cut names the word's piece once more for the whole program.
+        [[ ${text[root]} != *" (@$n)" ]] || { unset "text[$root]"; root=$n; }
+        # Its kernel has no other way to stand behind it, and what the answer rests on stands in the contract of the program.
+        ((n == root)) || { echo "$specs.$name: an as-of join has to be a program of its own: take its table as a frame" >&2; exit 1; }
+        [[ ${text[n]} != *'(Own (Asof NoType))'* ]] || { echo "$specs.$name: the word asof holds a term that isn't an as-of join: write it with FrameJoinCalc.latest" >&2; exit 1; }
+        joined=1
+    done
     for n in "${!text[@]}"; do
         # `@3` is piece 3. Where that is open, its word takes the program's tables, and its value the run.
         word=${text[n]} entry=${text[n]}
         for it in "${!open[@]}"; do word=${word//"(@$it)"/"(@$it$given)"} entry=${entry//"(@$it)"/"(Ref W$it held)"}; done
         printf '\n%s pub %s-w%s : %sTm\n%s-w%s%s = %s\n' "$opacity" "$name" "$n" "${open[n]:+$sort}" "$name" "$n" "${open[n]:+$given}" "${word//@/$name-w}" >> "$words"
         entry=${entry//@/W} entry=${entry//Var /Var X}
-        "piece_$machine" "$n" "$entry" >> "$rt"
+        [[ $joined$n == 1$root ]] || "piece_$machine" "$n" "$entry" >> "$rt"
         words_are+=" words.$name-w$n"
-        [[ $machine == code ]] || "opened_$machine" "$n" "$entry" >> "$proofs"
+        [[ $machine == code || $joined$n == 1$root ]] || "opened_$machine" "$n" "$entry" >> "$proofs"
     done
     "program_$machine" "$root" "$entry" >> "$rt"
 done
