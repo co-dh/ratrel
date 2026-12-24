@@ -495,7 +495,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | rel                         | ours                               | statement                                                   |
 |-----------------------------|------------------------------------|-------------------------------------------------------------|
 | Rel.Lang.set_ext            | AscOrder.lt_sorted_unique          | a set is its ascending list                                 |
-| Rel.Lang.set_of_list        | Lang.Laws.Prog.setOf               | gives the set as data                                       |
+| Rel.Lang.set_of_list        | Lang.Laws.Eunion.setOf             | gives the set as data                                       |
 | Rel.Lang.elemsDen_memDen    | Lang.Laws.Prog.member_iff          | same                                                        |
 | Rel.Lang.elemsDen_comp_conv | Lang.Laws.Elems.elemsDen_comp_conv | same                                                        |
 | Rel.Lang.elemsDen_conv_comp | Lang.Laws.Elems.elemsDen_conv_comp | same                                                        |
@@ -571,7 +571,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.arr_key_inj   | Run.Order.key_inj             | every key is injective here                                            |
 | Rel.Lang.lt_trans'     | Run.Order.lt_trans            | same                                                                   |
 | Rel.Lang.ins_pw        | Lang.Laws.Eunion.ins_pw       | same                                                                   |
-| Rel.Lang.sort_pw       | Lang.Laws.Prog.setOf          | every key is injective here, so nothing is asked of the list           |
+| Rel.Lang.sort_pw       | Lang.Laws.Eunion.setOf        | every key is injective here, so nothing is asked of the list           |
 | Rel.Lang.lamDen_unique | Lang.Laws.Prog.lamSimple      | as Λ R ° ≫ Λ R ≤ 𝟙                                                     |
 | Rel.Lang.images        | -                             | a step of EDen_comp; ours is absorption, whose proof reads the one set |
 | Rel.Lang.EDen_union    | Lang.Laws.Prog.Eunion         | same                                                                   |
@@ -580,7 +580,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.arr_lt_append | -                             | no proof of ours uses it                                               |
 | Rel.Lang.arr_lt_take   | -                             | no proof of ours uses it                                               |
 | Rel.Lang.lamDen_eq     | Lang.Laws.Eunion.lamDen_eq    | same                                                                   |
-| Rel.Lang.lamDen_inits  | Lang.Laws.Eunion.lamDen_inits | the prefixes are the recursion inits                                   |
+| Rel.Lang.lamDen_inits  | Lang.Laws.Eunion.lamDen_inits | the prefixes are first parts of splits                                 |
 
 ## Rel.Lang.Laws.Fam
 
@@ -1490,7 +1490,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.RemoveDup.LaterL        | Lang.Laws.RemoveDup.Rows.LaterL                                | same                                                                 |
 | Rel.Prog.RemoveDup.laterIff      | Lang.Laws.RemoveDup.Rows.laterIff                              | same                                                                 |
 | Rel.Prog.RemoveDup.setifyMem     | Lang.Laws.RemoveDup.Rows.setifyMem                             | same                                                                 |
-| Rel.Prog.RemoveDup.setifyTotal   | Lang.Laws.Prog.setOf                                           | the set of a list with its members                                   |
+| Rel.Prog.RemoveDup.setifyTotal   | Lang.Laws.Eunion.setOf                                         | the set of a list with its members                                   |
 | Rel.Prog.RemoveDup.laterL_map    | Lang.Laws.RemoveDup.Rows.laterL_map                            | same                                                                 |
 | Rel.Prog.RemoveDup.laterL_split  | Lang.Laws.RemoveDup.Rows.laterL_split                          | the conclusion says setify (heads zs) R                              |
 | Rel.Prog.RemoveDup.cand_snoc     | Lang.Laws.RemoveDup.Lists.cand_snoc                            | same                                                                 |
