@@ -424,6 +424,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   themselves. `look::itself` compares the store and the picks, not the numbers: `tpch_q1` went from 160 to 99 ms.
 - Before you prove a shortcut, break on the slow function with `gdb` and read which columns enter it. A first shortcut for
   two `Nums::Stored` was proved in full and never ran, because the columns were `Nums::At`.
+- One rank out of the middle needs no sort: two words from a sample enclose it, the blocks' ends count or skip whole
+  blocks, and only the words between the two are sorted. The answer never rests on the sample: the count says whether it
+  held the rank. `stat.g50` went from 71 to 11 ms. A trial showed no gain at first, because the caller listed the set
+  itself: check with a profile that the new code runs.
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
