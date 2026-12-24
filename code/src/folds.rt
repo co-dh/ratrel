@@ -1,0 +1,510 @@
+//! Folds, and the constructors that put the results of two programs together.
+
+use crate::{filled, join, most, width, Code, Data, Few, List, Set, Walk};
+use crate::values::sorted;
+use core::cmp::Ordering;
+use core::slice::from_ref;
+use noroom::{push, room, NoRoom};
+use rel::Failed;
+
+ghost { use Rattle.rel.specs.Values as values };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.types use Undefined };
+ghost { from Rattle.rel.specs.Lemmas.Loops use wanted as is_wanted };
+ghost { from Rattle.rel.specs.Run.Has use is_less };
+ghost { from Rattle.rel.specs.Untyped use Fails, Gives, each };
+ghost { from std.List use map };
+ghost { from std.Option use some };
+
+/// The images under both, side by side.
+#[derive(Drop)]
+pub struct Both<R: Drop, S: Drop>(pub R, pub S);
+#[derive(Drop)]
+pub struct Meet<R: Drop, S: Drop>(pub R, pub S);
+#[derive(Drop)]
+pub struct Diff<R: Drop, S: Drop>(pub R, pub S);
+#[derive(Drop)]
+pub struct Div<V: Drop, R: Drop, S: Drop>(pub V, pub R, pub S);
+#[derive(Drop)]
+pub struct Foldl<S: Drop, E: Drop>(pub S, pub E);
+#[derive(Drop)]
+pub struct Foldr<S: Drop, E: Drop>(pub S, pub E);
+/// The left fold from the value beside the list.
+#[derive(Drop)]
+pub struct Loop<E: Drop>(pub E);
+/// The right fold from the value beside the list.
+#[derive(Drop)]
+pub struct Loopr<E: Drop>(pub E);
+#[derive(Drop)]
+pub struct Nu<Q: Drop>(pub Q);
+
+fn all<T: Drop>(few: &Few<T>) -> &[T]
+    ensures { result.now ≡ few.now }
+{
+    match few {
+        Few::Zero => &[],
+        Few::One(x) => from_ref(x),
+        Few::Many(xs) => xs,
+    }
+}
+
+fn many<T: Drop>(few: Few<T>) -> Result<Vec<T>, NoRoom>
+    ensures { (out : List T) → result ≡ Ok out → out ≡ few }
+{
+    match few {
+        Few::Zero => Ok(Vec::new()),
+        Few::One(x) => {
+            let mut out = Vec::new();
+            push("code", "the results", &mut out, x)?;
+            Ok(out)
+        }
+        Few::Many(xs) => Ok(xs),
+    }
+}
+
+fn copies<A: Data>(xs: &[A]) -> Result<Vec<A>, NoRoom>
+    ensures { (out : List A) → result ≡ Ok out → out ≡ xs.now }
+{
+    let mut out = room("code", "the copies", xs.len())?;
+    for x in xs {
+        out.push(x.copy());
+    }
+    Ok(out)
+}
+
+fn pairs<B: Data, C: Data>(bs: &[B], cs: &[C]) -> Result<Vec<(B, C)>, NoRoom>
+    ensures {
+        (out : _) → result ≡ Ok out
+            → map (λ (p : B × C). values.pair (B-Data.view p.0) (C-Data.view p.1)) out
+              ≡ raw.pairs (map B-Data.view bs.now) (map C-Data.view cs.now)
+    }
+{
+    let mut out = Vec::new();
+    for b in bs {
+        for c in cs {
+            push("code", "the pairs", &mut out, (b.copy(), c.copy()))?;
+        }
+    }
+    Ok(out)
+}
+
+impl<A: Data, R: Code<A>, S: Code<A>> Code<A> for Both<R, S> {
+    type To = (R::To, S::To);
+    ghost word = { λ p. raw.pair (R-Code.word p.field-0) (S-Code.word p.field-1) };
+
+    fn run(&self, x: &A) -> Result<Few<(R::To, S::To)>, Failed> {
+        let bs = self.0.run(x)?;
+        let cs = self.1.run(x)?;
+        if let Few::One(b) = bs {
+            if let Few::One(c) = cs {
+                return Ok(Few::One((b, c)));
+            }
+            return Ok(Few::Many(pairs(from_ref(&b), all(&cs))?));
+        }
+        Ok(Few::Many(pairs(all(&bs), all(&cs))?))
+    }
+
+    fn has(&self, x: &A, y: &(R::To, S::To)) -> Result<bool, Failed> {
+        let l = self.0.has(x, &y.0)?;
+        let r = self.1.has(x, &y.1)?;
+        Ok(l && r)
+    }
+
+    fn any(&self, x: &A) -> Result<bool, Failed> {
+        let l = self.0.any(x)?;
+        let r = self.1.any(x)?;
+        Ok(l && r)
+    }
+
+    fn numbers(&self) -> i128 { most(self.0.numbers(), self.1.numbers()) }
+}
+
+fn contains<B: Data>(ws: &[B], v: &B) -> bool
+    ensures { result ≡ raw.contains (map B-Data.view ws.now) (B-Data.view v.now) }
+{
+    for w in ws {
+        if let Ordering::Equal = w.compare(v) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The same for values that ascend, by bisection.
+fn found<B: Data>(ws: &[B], v: &B) -> bool
+    requires { values.Ascending (map B-Data.view ws.now) }
+    ensures { result ≡ raw.contains (map B-Data.view ws.now) (B-Data.view v.now) }
+{
+    let mut at = 0;
+    let mut end = ws.len();
+    while at < end {
+        let mid = at + (end - at) / 2;
+        match ws[mid].compare(v) {
+            Ordering::Less => at = mid + 1,
+            Ordering::Equal => return true,
+            Ordering::Greater => end = mid,
+        }
+    }
+    false
+}
+
+/// The values of `xs` that `image` contains, or those that it doesn't.
+fn sift<B: Data>(xs: Vec<B>, image: Few<B>, wanted: bool) -> Result<Vec<B>, NoRoom>
+    ensures {
+        (out : List B) → result ≡ Ok out
+            → map B-Data.view out ≡ raw.keep (is_wanted wanted (map B-Data.view image)) (map B-Data.view xs)
+    }
+{
+    let mut out = room("code", "the values that are kept", xs.len())?;
+    // For a few looks a sort costs more than it saves.
+    if xs.len() < 8 || all(&image).len() < 8 {
+        let image = all(&image);
+        for x in xs {
+            if contains(image, &x) == wanted {
+                out.push(x);
+            }
+        }
+        return Ok(out);
+    }
+    let image = Set::of(many(image)?)?;
+    for y in xs {
+        if found(image.items(), &y) == wanted {
+            out.push(y);
+        }
+    }
+    Ok(out)
+}
+
+/// The values of `ys` that `s` gives from `x` too, or those that it doesn't.
+fn pick<A: Data, S: Code<A>>(s: &S, x: &A, ys: Few<S::To>, wanted: bool) -> Result<Few<S::To>, Failed>
+    ensures ok {
+        (out : _) → result ≡ Ok out
+            → Gives (raw.follow (raw.run (S-Code.word s.now) (A-Data.view x.now))
+                λ more. some (raw.keep (is_wanted wanted more) (map S-To-Data.view ys))) (map S-To-Data.view out)
+    }
+    ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (raw.run (S-Code.word s.now) (A-Data.view x.now)) }
+{
+    match ys {
+        Few::Zero => {
+            s.any(x)?;
+            Ok(Few::Zero)
+        }
+        Few::One(y) => if s.has(x, &y)? == wanted { Ok(Few::One(y)) } else { Ok(Few::Zero) },
+        Few::Many(ys) => {
+            // Each question may run a part of `s` again, so it has to spare more than a few numbers.
+            if s.interval().is_some() || s.numbers() > 16 * (ys.len() as i128) {
+                return Ok(Few::Many(asked(s, x, ys, wanted)?));
+            }
+            let image = s.run(x)?;
+            Ok(Few::Many(sift(ys, image, wanted)?))
+        }
+    }
+}
+
+/// The same by a question about each value.
+fn asked<A: Data, S: Code<A>>(s: &S, x: &A, ys: Vec<S::To>, wanted: bool) -> Result<Vec<S::To>, Failed>
+    ensures ok {
+        (out : _) → result ≡ Ok out
+            → Gives (raw.follow (raw.run (S-Code.word s.now) (A-Data.view x.now))
+                λ more. some (raw.keep (is_wanted wanted more) (map S-To-Data.view ys))) (map S-To-Data.view out)
+    }
+    ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (raw.run (S-Code.word s.now) (A-Data.view x.now)) }
+{
+    let mut out = room("code", "the values that are kept", ys.len())?;
+    let mut defined = false;
+    for y in ys {
+        if s.has(x, &y)? == wanted {
+            out.push(y);
+        }
+        defined = true;
+    }
+    if !defined {
+        s.any(x)?;
+    }
+    Ok(out)
+}
+
+/// These values in ascending order and each once.
+fn ordered<B: Data>(ys: Few<B>) -> Result<Few<B>, NoRoom>
+    ensures {
+        (out : _) → result ≡ Ok out
+            → map B-Data.view out ≡ values.members (raw.gather (map B-Data.view ys) values.nil)
+    }
+{
+    match ys {
+        Few::Zero => Ok(Few::Zero),
+        Few::One(y) => Ok(Few::One(y)),
+        Few::Many(ys) => Ok(Few::Many(sorted(ys)?)),
+    }
+}
+
+impl<A: Data, R: Code<A>, S: Code<A, To = R::To>> Code<A> for Meet<R, S> {
+    type To = R::To;
+    ghost word = { λ p. raw.meet (R-Code.word p.field-0) (S-Code.word p.field-1) };
+
+    fn run(&self, x: &A) -> Result<Few<R::To>, Failed> {
+        if let Some(p) = self.0.interval() {
+            // The list of an interval is the longer one, unless the other part is a shorter interval still.
+            let turn = match self.1.interval() {
+                Some(q) => width(q) < width(p),
+                None => true,
+            };
+            if turn {
+                let more = self.1.run(x)?;
+                return Ok(ordered(pick(&self.0, x, more, true)?)?);
+            }
+        }
+        let out = self.0.run(x)?;
+        pick(&self.1, x, out, true)
+    }
+
+    fn has(&self, x: &A, y: &R::To) -> Result<bool, Failed> {
+        let l = self.0.has(x, y)?;
+        let r = self.1.has(x, y)?;
+        Ok(l && r)
+    }
+
+    fn any(&self, x: &A) -> Result<bool, Failed> {
+        match self.interval() {
+            Some(p) => Ok(p.0 <= p.1),
+            None => Ok(filled(&self.run(x)?)),
+        }
+    }
+
+    fn interval(&self) -> Option<(i64, i64)> {
+        let p = self.0.interval()?;
+        let q = self.1.interval()?;
+        Some((if p.0 < q.0 { q.0 } else { p.0 }, if p.1 < q.1 { p.1 } else { q.1 }))
+    }
+
+    fn numbers(&self) -> i128 { most(self.0.numbers(), self.1.numbers()) }
+}
+
+impl<A: Data, R: Code<A>, S: Code<A, To = R::To>> Code<A> for Diff<R, S> {
+    type To = R::To;
+    ghost word = { λ p. raw.diff (R-Code.word p.field-0) (S-Code.word p.field-1) };
+
+    fn run(&self, x: &A) -> Result<Few<R::To>, Failed> {
+        let out = self.0.run(x)?;
+        pick(&self.1, x, out, false)
+    }
+
+    fn has(&self, x: &A, y: &R::To) -> Result<bool, Failed> {
+        let l = self.0.has(x, y)?;
+        let r = self.1.has(x, y)?;
+        Ok(l && !r)
+    }
+
+    fn numbers(&self) -> i128 { most(self.0.numbers(), self.1.numbers()) }
+}
+
+/// The candidates that `s` gives to every one of `xs`.
+fn narrow<B: Data, S: Code<B>>(s: &S, xs: &[B], candidates: Few<S::To>) -> Result<Few<S::To>, Failed>
+    ensures ok {
+        (ys : _) → result ≡ Ok ys
+            → Gives (raw.narrow (raw.run (S-Code.word s.now)) (map B-Data.view xs.now) (map S-To-Data.view candidates))
+                (map S-To-Data.view ys)
+    }
+    ensures err {
+        (e : _) → result ≡ Err (Undefined e)
+            → Fails (raw.narrow (raw.run (S-Code.word s.now)) (map B-Data.view xs.now) (map S-To-Data.view candidates))
+    }
+{
+    let mut out = candidates;
+    for x in xs {
+        out = pick(s, x, out, true)?;
+    }
+    Ok(out)
+}
+
+impl<A: Data, V: Code<A>, R: Code<A>, S: Code<R::To, To = V::To>> Code<A> for Div<V, R, S> {
+    type To = V::To;
+    ghost word = { λ p. raw.div (V-Code.word p.field-0) (R-Code.word p.field-1) (S-Code.word p.field-2) };
+
+    fn run(&self, x: &A) -> Result<Few<V::To>, Failed> {
+        if let Some(_) = self.0.interval() {
+            let divisor = self.1.run(x)?;
+            let bs = all(&divisor);
+            if !bs.is_empty() {
+                let more = self.2.run(&bs[0])?;
+                let candidates = ordered(pick(&self.0, x, more, true)?)?;
+                return narrow(&self.2, &bs[1..], candidates);
+            }
+            return self.0.run(x);
+        }
+        let candidates = self.0.run(x)?;
+        let divisor = self.1.run(x)?;
+        narrow(&self.2, all(&divisor), candidates)
+    }
+}
+
+/// One step of the left fold, from every value that it has reached.
+fn left<A: Data, B: Data, E: Code<(B, A), To = B>>(e: &E, vs: Few<B>, x: &A) -> Result<Few<B>, Failed>
+    ensures ok {
+        (ys : _) → result ≡ Ok ys
+            → Gives (each (raw.run (E-Code.word e.now)) (raw.onto (A-Data.view x.now) (map B-Data.view vs))) (map B-Data.view ys)
+    }
+    ensures err {
+        (e' : _) → result ≡ Err (Undefined e')
+            → Fails (each (raw.run (E-Code.word e.now)) (raw.onto (A-Data.view x.now) (map B-Data.view vs)))
+    }
+{
+    match vs {
+        Few::Zero => Ok(Few::Zero),
+        Few::One(v) => e.run(&(v, x.copy())),
+        Few::Many(vs) => {
+            let mut out = Few::Zero;
+            for v in vs {
+                out = join(out, e.run(&(v, x.copy()))?)?;
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn foldl<A: Data, B: Data, E: Code<(B, A), To = B>>(e: &E, items: Walk<'_, A>, starts: Few<B>) -> Result<Few<B>, Failed>
+    ensures ok {
+        (ys : _) → result ≡ Ok ys
+            → Gives (raw.foldls (raw.run (E-Code.word e.now)) (map B-Data.view starts) (map A-Data.view items)) (map B-Data.view ys)
+    }
+    ensures err {
+        (e' : _) → result ≡ Err (Undefined e')
+            → Fails (raw.foldls (raw.run (E-Code.word e.now)) (map B-Data.view starts) (map A-Data.view items))
+    }
+{
+    let mut rest = items;
+    let mut out = starts;
+    while let Some(x) = rest.next() {
+        out = left(e, out, x)?;
+    }
+    Ok(out)
+}
+
+/// One step of the right fold, from every value of the rest.
+fn right<A: Data, B: Data, E: Code<(A, B), To = B>>(e: &E, x: &A, us: Few<B>) -> Result<Few<B>, Failed>
+    ensures ok {
+        (ys : _) → result ≡ Ok ys
+            → Gives (each (raw.run (E-Code.word e.now)) (raw.with (A-Data.view x.now) (map B-Data.view us))) (map B-Data.view ys)
+    }
+    ensures err {
+        (e' : _) → result ≡ Err (Undefined e')
+            → Fails (each (raw.run (E-Code.word e.now)) (raw.with (A-Data.view x.now) (map B-Data.view us)))
+    }
+{
+    match us {
+        Few::Zero => Ok(Few::Zero),
+        Few::One(u) => e.run(&(x.copy(), u)),
+        Few::Many(us) => {
+            let mut out = Few::Zero;
+            for u in us {
+                out = join(out, e.run(&(x.copy(), u))?)?;
+            }
+            Ok(out)
+        }
+    }
+}
+
+fn from_end<A: Data, B: Data, E: Code<(A, B), To = B>>(e: &E, xs: &[A], starts: Few<B>) -> Result<Few<B>, Failed>
+    ensures ok {
+        (ys : _) → result ≡ Ok ys
+            → Gives (raw.folds (raw.run (E-Code.word e.now)) (map B-Data.view starts) (map A-Data.view xs.now)) (map B-Data.view ys)
+    }
+    ensures err {
+        (e' : _) → result ≡ Err (Undefined e')
+            → Fails (raw.folds (raw.run (E-Code.word e.now)) (map B-Data.view starts) (map A-Data.view xs.now))
+    }
+{
+    let mut out = starts;
+    let mut i = xs.len();
+    while i > 0 {
+        i -= 1;
+        out = right(e, &xs[i], out)?;
+    }
+    Ok(out)
+}
+
+fn foldr<A: Data, B: Data, E: Code<(A, B), To = B>>(e: &E, items: &List<A>, starts: Few<B>) -> Result<Few<B>, Failed>
+    ensures ok {
+        (ys : _) → result ≡ Ok ys
+            → Gives (raw.folds (raw.run (E-Code.word e.now)) (map B-Data.view starts) (map A-Data.view items.now)) (map B-Data.view ys)
+    }
+    ensures err {
+        (e' : _) → result ≡ Err (Undefined e')
+            → Fails (raw.folds (raw.run (E-Code.word e.now)) (map B-Data.view starts) (map A-Data.view items.now))
+    }
+{
+    // Members that lie side by side need no copy to be read from the end.
+    if let Walk::Run(items) = items.walk() {
+        return from_end(e, items, starts);
+    }
+    let items = items.members()?;
+    from_end(e, &items, starts)
+}
+
+impl<A: Data, S: Code<()>, E: Code<(S::To, A), To = S::To>> Code<List<A>> for Foldl<S, E> {
+    type To = S::To;
+    ghost word = { λ p. raw.foldl (S-Code.word p.field-0) (E-Code.word p.field-1) };
+
+    fn run(&self, x: &List<A>) -> Result<Few<S::To>, Failed> {
+        let starts = self.0.run(&())?;
+        foldl(&self.1, x.walk(), starts)
+    }
+}
+
+impl<A: Data, S: Code<()>, E: Code<(A, S::To), To = S::To>> Code<List<A>> for Foldr<S, E> {
+    type To = S::To;
+    ghost word = { λ p. raw.foldr (S-Code.word p.field-0) (E-Code.word p.field-1) };
+
+    fn run(&self, x: &List<A>) -> Result<Few<S::To>, Failed> {
+        let starts = self.0.run(&())?;
+        foldr(&self.1, x, starts)
+    }
+}
+
+impl<A: Data, B: Data, E: Code<(B, A), To = B>> Code<(B, List<A>)> for Loop<E> {
+    type To = B;
+    ghost word = { λ p. raw.loop (E-Code.word p.field-0) };
+
+    fn run(&self, x: &(B, List<A>)) -> Result<Few<B>, Failed> { foldl(&self.0, x.1.walk(), Few::One(x.0.copy())) }
+}
+
+impl<A: Data, B: Data, E: Code<(A, B), To = B>> Code<(List<A>, B)> for Loopr<E> {
+    type To = B;
+    ghost word = { λ p. raw.loopʳ (E-Code.word p.field-0) };
+
+    fn run(&self, x: &(List<A>, B)) -> Result<Few<B>, Failed> { foldr(&self.0, &x.0, Few::One(x.1.copy())) }
+}
+
+/// Sifts the set by the images of itself until nothing goes.
+fn rounds<A: Data, Q: Code<Set<A>, To = A>>(q: &Q, start: Vec<A>) -> Result<Vec<A>, Failed>
+    requires { values.Ascending (map A-Data.view start) }
+    ensures ok {
+        (ys : _) → result ≡ Ok ys
+            → Gives (raw.rounds (raw.run (Q-Code.word q.now)) (map A-Data.view start) (map A-Data.view start)) (map A-Data.view ys)
+    }
+    ensures err {
+        (e : _) → result ≡ Err (Undefined e)
+            → Fails (raw.rounds (raw.run (Q-Code.word q.now)) (map A-Data.view start) (map A-Data.view start))
+    }
+{
+    let mut out = start;
+    let mut fuel = out.len();
+    while fuel > 0 {
+        fuel -= 1;
+        let set = Set::of(copies(&out)?)?;
+        let image = q.run(&set)?;
+        let before = out.len();
+        out = sift(out, image, true)?;
+        if out.len() == before {
+            return Ok(out);
+        }
+    }
+    Ok(out)
+}
+
+impl<A: Data, Q: Code<Set<A>, To = A>> Code<Set<A>> for Nu<Q> {
+    type To = A;
+    ghost word = { λ p. raw.nu (Q-Code.word p.field-0) };
+
+    fn run(&self, x: &Set<A>) -> Result<Few<A>, Failed> { Ok(Few::Many(rounds(&self.0, copies(x.items())?)?)) }
+}

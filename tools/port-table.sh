@@ -160,6 +160,7 @@ create table wide as
 .print
 .print Written by tools/port-table.sh from rel's index, antt's answer and the file of answers beside this one. Don't edit it.
 .print 'In the third column, "same" is a statement equal up to notation. A clause says how ours differs, or why there is none.'
+.print A theorem with open parameters is a law and no program, so no code is made for it.
 select text from (
     select module, 0 as part, 0 as l1, 0 as c1, chr(10) || '## ' || module as text from (select distinct module from cell)
     union all

@@ -1,0 +1,322 @@
+//! What one run keeps: the pairs of a relation that the program names more than once, listed at the first use.
+
+use crate::tables::sources;
+use crate::{edged, Asc, By, Conv, Hull, Listed, Reads, Rows};
+use core::marker::PhantomData;
+use core::sync::{KeyedOnce, Suits};
+use relcol::col::{copy, Col};
+use relcol::failed::{spare, Failed};
+use relcol::hull::numbered;
+use relcol::nodes;
+use relcol::nums::{Nums, Stored};
+use relcol::order::Order;
+use relcol::runs::Runs;
+use relcol::sets::placed;
+use relcol::tables::{counted, folded, set, swapped};
+
+ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from Rattle.codecol.types use Ranks, Table };
+ghost { from Rattle.rel.specs.Untyped use Tm, follow };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { use Rattle.relcol.specs as cols };
+ghost { from std.List use List };
+ghost { from std.Option use Option, some };
+
+/// The pairs of a relation. An order puts the sort off, because a reader may ask for a few of its ranks only.
+#[derive(Drop)]
+pub enum Pairs {
+    Table(Col),
+    Ranks(Order),
+}
+
+/// Names a relation that depends on the tables `K` of a program.
+pub trait Keyed<K>: Drop {
+    /// Only there because `keyed_by` asks for an associated type.
+    type Kind;
+    ghost term: { K → Tm };
+}
+
+/// The pairs of the relation that `W` names.
+#[derive(Drop)]
+pub struct Kept<W> {
+    pairs: Pairs,
+    of: PhantomData<W>,
+}
+
+impl<K, W: Keyed<K>> Suits<K> for Kept<W> {
+    ghost suits = {
+        λ k it.
+          ((c : cols.Col) → it.pairs ≡ Table c → cols.Tables (raw.table (W-Keyed.term k)) c)
+            × ((o : _) → it.pairs ≡ Ranks o → cols.Numbers (raw.table (W-Keyed.term k)) (cols.laid (cols.only o.l)))
+    };
+}
+
+/// A relation whose pairs can be kept.
+pub trait Makes: Drop {
+    type Kind;
+    ghost term: { Self → Tm };
+
+    fn make(&self, by: &By) -> Result<Pairs, Failed>
+        ensures table { (c : cols.Col) → result ≡ Ok (Table c) → cols.Tables (raw.table (term self.now)) c }
+        ensures ranks { (o : _) → result ≡ Ok (Ranks o) → cols.Numbers (raw.table (term self.now)) (cols.laid (cols.only o.l)) };
+}
+
+/// One that runs by a search in its pairs.
+pub trait Searched: Makes {
+    ghost searches: {
+        (p : Self) (x : Val) → raw.run (Self-Makes.term p) x ≡ follow (raw.table (Self-Makes.term p)) λ ps. some (raw.spread (raw.look x) ps)
+    };
+}
+
+/// Any relation that lists its pairs.
+#[derive(Drop)]
+pub struct Whole<R: Drop>(pub R);
+
+impl<R: Listed> Makes for Whole<R> {
+    type Kind = ();
+    ghost term = { λ p. R-Rows.word p.field-0 };
+
+    fn make(&self, by: &By) -> Result<Pairs, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) }
+    { Ok(Pairs::Table(folded(self.0.table(by)?, by.threads)?)) }
+}
+
+impl<R: Listed> Makes for Conv<R> {
+    type Kind = ();
+    ghost term = { λ p. raw.conv p.field-0 (R-Rows.word p.field-1) };
+
+    fn make(&self, by: &By) -> Result<Pairs, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) }
+    { Ok(Pairs::Table(folded(swapped(&self.0, self.1.table(by)?, by.threads)?, by.threads)?)) }
+}
+
+impl<R: Listed> Searched for Conv<R> {
+    ghost searches = { λ p x. cols.looks-conv p.field-0 (R-Rows.word p.field-1) x };
+}
+
+impl<R: Listed> Makes for Asc<R> {
+    type Kind = ();
+    ghost term = { λ p. raw.asc p.field-0 (R-Rows.word p.field-1) };
+
+    fn make(&self, by: &By) -> Result<Pairs, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.lefts-total_if call s by) }
+    {
+        let x = sources(&self.0, &self.1, by)?;
+        let at = placed(&x, by.threads)?;
+        // The set of rows that ascend already costs no sort, so an order would put nothing off.
+        if at.is_none() {
+            if let Some(o) = Order::of(&x, by.threads)? {
+                return Ok(Pairs::Ranks(o));
+            }
+        }
+        Ok(Pairs::Table(counted(Box::new(set(&x, at, by.threads)?))?))
+    }
+}
+
+impl<R: Listed> Searched for Asc<R> {
+    ghost searches = { λ p x. cols.looks-asc p.field-0 (R-Rows.word p.field-1) x };
+}
+
+impl Pairs {
+    fn look(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+        requires fine { (c : cols.Col) → self.now ≡ Table c → cols.Fine c }
+        ensures table {
+            (at : List ℕ × cols.Col) (c : cols.Col) → result ≡ Ok at → self.now ≡ Table c → (o : Option (List Val)) → cols.Tables o c
+              → cols.Answers (λ x. follow o λ ps. some (raw.spread (raw.look x) ps)) xs.now at.0 at.1
+        }
+        ensures ranks {
+            (at : List ℕ × cols.Col) (r : _) → result ≡ Ok at → self.now ≡ Ranks r → (o : Option (List Val)) → cols.Numbers o (cols.laid (cols.only r.l))
+              → cols.Answers (λ x. follow o λ ps. some (raw.spread (raw.look x) ps)) xs.now at.0 at.1
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match self {
+            Pairs::Table(c) => nodes::look(c, xs, &by.read, by.threads),
+            Pairs::Ranks(o) => o.look(xs, &by.read, by.threads),
+        }
+    }
+
+    fn table(&self, by: &By) -> Result<Col, Failed>
+        ensures table { (out c : cols.Col) → result ≡ Ok out → self.now ≡ Table c → out ≡ c }
+        ensures ranks {
+            (out : cols.Col) (r : _) → result ≡ Ok out → self.now ≡ Ranks r → (o : Option (List Val)) → cols.Numbers o (cols.laid (cols.only r.l))
+              → cols.Tables o out
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match self {
+            Pairs::Table(c) => Ok(copy(c)),
+            Pairs::Ranks(o) => o.table(&by.read, by.threads),
+        }
+    }
+}
+
+/// The images of every row, by the pairs in the cell. The first use lists them; an error is not kept.
+pub fn look<K, W: Keyed<K>, M: Searched>(cell: &KeyedOnce<K, Kept<W>>, m: &M, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+    requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+    requires same { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    ensures { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Answers (raw.run (M-Makes.term m.now)) xs.now at.0 at.1 }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    if let Some(kept) = cell.get() {
+        return kept.pairs.look(xs, by);
+    }
+    let pairs = m.make(by)?;
+    let out = pairs.look(xs, by);
+    // Where another thread was first, its copy holds the same pairs.
+    let _spare = cell.set(Kept { pairs, of: PhantomData });
+    out
+}
+
+/// `look` where nothing else runs the sort: no order is made for it alone.
+pub fn rank<K, W: Keyed<K>, R: Listed>(cell: &KeyedOnce<K, Kept<W>>, m: &Asc<R>, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+    requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+    requires same { raw.asc m.now.field-0 (R-Rows.word m.now.field-1) ≡ W-Keyed.term cell.now }
+    ensures { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Answers (raw.run (raw.asc m.now.field-0 (R-Rows.word m.now.field-1))) xs.now at.0 at.1 }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.lefts-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{ if cell.get().is_none() { m.run(xs, by) } else { look(cell, m, xs, by) } }
+
+/// `list` where nothing else runs the sort.
+pub fn rank_list<K, W: Keyed<K>, R: Listed>(cell: &KeyedOnce<K, Kept<W>>, m: &Asc<R>, by: &By) -> Result<Col, Failed>
+    requires { raw.asc m.now.field-0 (R-Rows.word m.now.field-1) ≡ W-Keyed.term cell.now }
+    ensures { (c : cols.Col) → result ≡ Ok c → cols.Tables (raw.table (raw.asc m.now.field-0 (R-Rows.word m.now.field-1))) c }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.lefts-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{ if cell.get().is_none() { m.table(by) } else { list(cell, m, by) } }
+
+/// The images of every row, by the pairs in the cell where they have some for each row, and else by the relation itself.
+pub fn share<K, W: Keyed<K>, R: Listed>(cell: &KeyedOnce<K, Kept<W>>, m: &Whole<R>, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+    requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+    requires same { R-Rows.word m.now.field-0 ≡ W-Keyed.term cell.now }
+    requires tabled { cols.Tabled (R-Rows.word m.now.field-0) }
+    ensures { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Answers (raw.run (R-Rows.word m.now.field-0)) xs.now at.0 at.1 }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → R-Rows.run-total_if call s xs by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    // Only the ranks that the rows ask for are sorted, where the pairs aren't listed yet.
+    if cell.get().is_none() && m.0.reads(by)?.late {
+        return m.0.run(xs, by);
+    }
+    if let Some(c) = spare(list(cell, m, by))? {
+        if let Some(at) = nodes::found(&c, xs, &by.read, by.threads)? {
+            return Ok(at);
+        }
+    }
+    m.0.run(xs, by)
+}
+
+/// The table, by the same cell.
+pub fn list<K, W: Keyed<K>, M: Makes>(cell: &KeyedOnce<K, Kept<W>>, m: &M, by: &By) -> Result<Col, Failed>
+    requires { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    ensures { (c : cols.Col) → result ≡ Ok c → cols.Tables (raw.table (M-Makes.term m.now)) c }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    if let Some(kept) = cell.get() {
+        return kept.pairs.table(by);
+    }
+    let pairs = m.make(by)?;
+    let out = pairs.table(by);
+    let _spare = cell.set(Kept { pairs, of: PhantomData });
+    out
+}
+
+/// Fills the cell. Where another thread was first, its copy holds the same pairs.
+fn fill<K, W: Keyed<K>, M: Makes>(cell: &KeyedOnce<K, Kept<W>>, m: &M, by: &By) -> Result<(), Failed>
+    requires { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    if cell.get().is_none() {
+        let pairs = m.make(by)?;
+        let _spare = cell.set(Kept { pairs, of: PhantomData });
+    }
+    Ok(())
+}
+
+/// Whether the cell holds an order. One that can't be made says so where it is run.
+pub fn reads<K, W: Keyed<K>, M: Makes>(cell: &KeyedOnce<K, Kept<W>>, m: &M, by: &By) -> Result<Reads, Failed>
+    requires { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    if spare(fill(cell, m, by))?.is_none() {
+        return Ok(Reads { late: false, lies: false });
+    }
+    Ok(match cell.get() {
+        Some(Kept { pairs: Pairs::Ranks(_), .. }) => Reads { late: true, lies: true },
+        _ => Reads { late: false, lies: true },
+    })
+}
+
+/// What the images lie within, by the pairs in the cell.
+pub fn hull<K, W: Keyed<K>, M: Makes>(cell: &KeyedOnce<K, Kept<W>>, m: &M, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+    requires same { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    requires tabled { cols.Tabled (M-Makes.term m.now) }
+    ensures {
+        (g : cols.Extent) → result ≡ Ok (Some g) → cols.Single (raw.run (M-Makes.term m.now)) (cols.told-in h.now) (cols.told-in g)
+    }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    fill(cell, m, by)?;
+    if let Some(kept) = cell.get() {
+        return Ok(match &kept.pairs {
+            Pairs::Table(c) => numbered(c, h)?,
+            Pairs::Ranks(o) => o.images(h),
+        });
+    }
+    Ok(None)
+}
+
+/// The left ends of the pairs in the cell, and what the right ones lie within. No order is sorted for that.
+pub fn edge<K, W: Keyed<K>, M: Makes>(cell: &KeyedOnce<K, Kept<W>>, m: &M, by: &By) -> Result<Option<(Col, Hull)>, Failed>
+    requires { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    ensures {
+        (at : cols.Col × cols.Extent) → result ≡ Ok (Some at)
+          → cols.Fine at.0 × cols.Edges (raw.table (M-Makes.term m.now)) at.0 (some (cols.told-in at.1))
+    }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    fill(cell, m, by)?;
+    if let Some(kept) = cell.get() {
+        return match &kept.pairs {
+            Pairs::Table(c) => edged(copy(c)),
+            Pairs::Ranks(o) => Ok(Some((Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n: o.n })), o.hull()))),
+        };
+    }
+    Ok(None)
+}
+
+/// `reads` where `share` runs the relation.
+pub fn share_reads<K, W: Keyed<K>, R: Listed>(cell: &KeyedOnce<K, Kept<W>>, m: &Whole<R>, by: &By) -> Result<Reads, Failed>
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) }
+{
+    if cell.get().is_some() {
+        return Ok(Reads { late: false, lies: true });
+    }
+    let way = m.0.reads(by)?;
+    // What the parts don't tell the table does, and that is not made of an order.
+    Ok(Reads { late: way.late, lies: !way.late || way.lies })
+}
+
+/// `hull` where `share` runs the relation.
+pub fn share_hull<K, W: Keyed<K>, R: Listed>(cell: &KeyedOnce<K, Kept<W>>, m: &Whole<R>, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+    requires same { R-Rows.word m.now.field-0 ≡ W-Keyed.term cell.now }
+    requires tabled { cols.Tabled (R-Rows.word m.now.field-0) }
+    ensures {
+        (g : cols.Extent) → result ≡ Ok (Some g) → cols.Single (raw.run (R-Rows.word m.now.field-0)) (cols.told-in h.now) (cols.told-in g)
+    }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → R-Rows.hull-total_if call s h by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    if let Some(g) = m.0.hull(h, by)? {
+        return Ok(Some(g));
+    }
+    if share_reads(cell, m, by)?.late { Ok(None) } else { hull(cell, m, h, by) }
+}
+
+/// `edge` where `share` runs the relation.
+pub fn share_edge<K, W: Keyed<K>, R: Listed>(cell: &KeyedOnce<K, Kept<W>>, m: &Whole<R>, by: &By) -> Result<Option<(Col, Hull)>, Failed>
+    requires { R-Rows.word m.now.field-0 ≡ W-Keyed.term cell.now }
+    ensures {
+        (at : cols.Col × cols.Extent) → result ≡ Ok (Some at)
+          → cols.Fine at.0 × cols.Edges (raw.table (R-Rows.word m.now.field-0)) at.0 (some (cols.told-in at.1))
+    }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.edge-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{ if share_reads(cell, m, by)?.late { m.0.edge(by) } else { edge(cell, m, by) } }

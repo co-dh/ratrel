@@ -1,0 +1,139 @@
+//! The compiled programs of tick on its columns, timed.
+//! cols_bench PROGRAM DATA REPS THREADS prints, per run, tab separated: program rep run_us rows hash. `all` is each program.
+//! DATA/tick and DATA/ref have rel's column files, whose compressed columns the programs are given as they are.
+
+#![dialect(Rust)]
+
+use codecol::By;
+use core::sync::SetOnce;
+use relcol::col::{copy, is_level, Col};
+use relcol::failed::Failed;
+use relcol::nums::{Nums, Stored};
+use relcol::tab::Tab;
+use relk_agg::own;
+use std::sync::Arc;
+use std::time::Instant;
+
+ghost { use Rattle.relcol.specs as cols };
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+/// A column file, checked.
+fn encoded(path: &str) -> Nums {
+    match own::map_at(path, own::QT_I64, false).and_then(|m| own::stored(1, m, path)) {
+        Ok(c) => Nums::Stored(Stored::For(Arc::new(c))),
+        Err(e) => fail(format!("{}: {}", path, e)),
+    }
+}
+
+fn both(a: Col, b: Col) -> Col {
+    Col::Pair(Box::new(a), Box::new(b))
+}
+
+/// The answer with every column stored: one that is made only when it is read counts as run.
+fn made(c: Col, threads: u32) -> Result<Col, Failed> {
+    match c {
+        Col::Long(xs) => Ok(Col::Long(Nums::Stored(xs.stored(threads)?))),
+        Col::Pair(a, b) => Ok(both(made(*a, threads)?, made(*b, threads)?)),
+        c => Ok(c),
+    }
+}
+
+/// Every program of tick, by whether it takes the second table too.
+macro_rules! programs { ($go:ident) => { $go! {
+    [proj wh notional lastPx bySym dist take1 rtake1 take2 take5 rtake5 gradePx ascSym rankPx cProj cWhere cNotional]
+    [joined semi cJoin]
+} } }
+
+macro_rules! names { ([$($one:ident)*] [$($two:ident)*]) => { [$(stringify!($one),)* $(stringify!($two)),*] } }
+
+fn compiled(q: &str, c: &Col, d: &Col, threads: u32) -> Result<Col, Failed>
+    requires { cols.Fine c.now × cols.Fine d.now }
+{
+    let by = By { read: vec![SetOnce::new()], threads };
+    let t = Tab::columns(copy(c));
+    let r = Tab::columns(copy(d));
+    macro_rules! run { ([$($one:ident)*] [$($two:ident)*]) => { match q {
+        $(stringify!($one) => tick_cols::$one(&t, &by),)*
+        $(stringify!($two) => tick_cols::$two(&t, &r, &by),)*
+        _ => fail(format!("{}: tick has no such program", q)),
+    } } }
+    let answer: Result<Tab, Failed> = programs!(run);
+    answer?.column()
+}
+
+/// The longs of an answer into its hash, column by column; gives the rows.
+fn hash(c: &Col, h: &mut u64) -> usize {
+    match c {
+        Col::Long(xs) => match xs.whole(1) {
+            Ok(xs) => {
+                for x in xs.iter() {
+                    *h = h.wrapping_mul(6364136223846793005).wrapping_add(*x as u64);
+                }
+                xs.len()
+            }
+            Err(why) => fail(format!("the numbers of a column: {}", why)),
+        },
+        Col::Pair(a, b) => {
+            hash(a, h);
+            hash(b, h)
+        }
+        _ => fail(String::from("an answer has only longs and pairs")),
+    }
+}
+
+/// The columns under the row numbers.
+fn table(data: &str, name: &str, columns: &[&str]) -> Col
+    ensures { cols.Fine result }
+{
+    let mut all: Option<Col> = None;
+    let mut n = 0;
+    for column in columns {
+        let xs = encoded(format!("{}/{}/{}", data, name, column).as_str());
+        n = xs.len();
+        let xs = Col::Long(xs);
+        all = Some(match all {
+            Some(all) => both(all, xs),
+            None => xs,
+        });
+    }
+    let Some(all) = all else { fail(format!("{}: no columns", name)) };
+    let c = both(Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n })), all);
+    if !is_level(&c) {
+        fail(format!("the columns of {} differ in length", name));
+    }
+    c
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let (Some(q), Some(data), Some(Ok(reps)), Some(Ok(threads))) =
+        (args.get(1), args.get(2), args.get(3).map(|a| a.parse::<usize>()), args.get(4).map(|a| a.parse::<u32>()))
+    else {
+        fail(String::from("usage: cols_bench PROGRAM|all DATA REPS THREADS"))
+    };
+    let all = programs!(names);
+    let chosen: Vec<&str> = all.iter().copied().filter(|name| q == "all" || q == name).collect();
+    if chosen.is_empty() {
+        fail(format!("{}: tick has no such program", q));
+    }
+    let c = table(data, "tick", &["time", "sym", "price", "size"]);
+    let d = table(data, "ref", &["sym", "sector"]);
+    for q in chosen {
+        for rep in 0..reps {
+            let start = Instant::now();
+            match compiled(q, &c, &d, threads).and_then(|c| made(c, threads)) {
+                Ok(answer) => {
+                    let ran = start.elapsed().as_micros();
+                    let mut h = 0;
+                    let rows = hash(&answer, &mut h);
+                    println!("{}\t{}\t{}\t{}\t{}", q, rep, ran, rows, h);
+                }
+                Err(why) => println!("{}\t{}\t{}\trefused\t{}", q, rep, start.elapsed().as_micros(), why),
+            }
+        }
+    }
+}

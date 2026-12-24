@@ -118,12 +118,11 @@ the same rows into a file and differs from rel's `write` in this:
 
 relcol answers a column or a reason (`relcol/src/failed.rt`). No refusal falls back to the lists of the proofs.
 
-| reason     | text                                                                      | whose limit   |
-|------------|---------------------------------------------------------------------------|---------------|
-| `Overflow` | overflow: no i64 holds a number of the answer                             | the program's |
-| `Infinite` | infinite: a relation without a finite table is read backwards or numbered | the program's |
-| `Memory`   | memory: no room for a column of the answer                                | the engine's  |
-| `Missing`  | missing: OPERATOR on CASE                                                 | the engine's  |
+| reason     | text                                          | whose limit   |
+|------------|-----------------------------------------------|---------------|
+| `Overflow` | overflow: no i64 holds a number of the answer | the program's |
+| `Memory`   | memory: no room for a column of the answer    | the engine's  |
+| `Missing`  | missing: OPERATOR on CASE                     | the engine's  |
 
 `Memory` is also the answer where a column would pass the number of rows that the engine counts.
 
@@ -132,10 +131,10 @@ sides have other shapes, a column of lists, a column of several shapes. The oper
 
 | kind          | operators                                                                                  |
 |---------------|--------------------------------------------------------------------------------------------|
-| relations     | converse, dom, composition, pair, div, est, nu, asc                                        |
+| relations     | converse, dom, composition, pair, div, asc                                                 |
 | pairs, sums   | outl, outr, "back from a sum"                                                              |
-| lists         | cons, app, reverse, mem, last, at, splitAt, splits, look                                   |
-| folds         | fold, foldl, foldr, loop, loopr                                                            |
+| lists         | cons, app, reverse, mem, last, at, splitAt, splits, look, length                           |
+| folds         | fold, foldr, sum                                                                           |
 | numbers       | plus, minus, lt, geq, add, sub, mul, divide, lesser, greater, idiv, imod, mix, power, cast |
 | other scalars | "a verb on floats", "a function of a float", "a function of values", ymd                   |
 
@@ -147,14 +146,11 @@ sides have other shapes, a column of lists, a column of several shapes. The oper
 | fold          | a start that isn't one value                                       |
 | fold          | a null that the step doesn't take                                  |
 | fold          | members that are neither a number nor a null                       |
-| foldl         | a start other than 0                                               |
-| foldl         | a step other than the sum, the count and the reverse               |
 | foldr         | a member without just one image                                    |
 | div, matching | ranks that lie far apart                                           |
 | sort          | a column whose groups do not show                                  |
 | keys          | lists whose least member has the least number as its key           |
 | keys          | members of several shapes                                          |
-| cons          | a second part that is no list                                      |
 | distinct      | no rows                                                            |
 | a literal     | a list that does not end in nil                                    |
 
@@ -164,5 +160,5 @@ Where no room still ends the program, because the standard library has no form t
 
 - the stack of a new thread;
 - zeros of more than 4 MiB, if another thread takes the room between the check and the allocation;
-- one node of a list (`Arc::new`), so a long list of the evaluator;
+- one node of a list (`Arc::new`), so a long list of values;
 - `Tab::listed`, a column read back as a list: rel's `Table::listed` returns the list itself and no reason.

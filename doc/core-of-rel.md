@@ -2,6 +2,7 @@
 
 Written by tools/port-table.sh from rel's index, antt's answer and the file of answers beside this one. Don't edit it.
 In the third column, "same" is a statement equal up to notation. A clause says how ours differs, or why there is none.
+A theorem with open parameters is a law and no program, so no code is made for it.
 
 ## Rel.Core.Allegory
 

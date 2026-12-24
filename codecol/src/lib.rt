@@ -1,0 +1,479 @@
+//! What compiled programs on columns are made of: one type for each constructor of `⟶`, or for a group of them that has a
+//! kernel of its own, so that a program is a value whose type is its shape and no `Tm` is read. The kernels are relcol's.
+
+#![targets("x86_64-linux")]
+#![total]
+#![never_panics]
+
+use core::sync::SetOnce;
+use rel::Table;
+use relcol::col::{copy, gather, size, Col};
+use relcol::failed::{full, missing, Failed};
+use relcol::hull::{numbered, of, same as alike, Hull};
+use relcol::lists::{by_number, dealt};
+use relcol::nodes;
+use relcol::order::Read;
+use relcol::runs::{nested, steps, Runs};
+use relcol::shared::{again, same};
+use relcol::tab::Tab;
+use relcol::tables::{onward, twins};
+
+ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from Rattle.rel.specs.Untyped use Tm };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { use Rattle.rel.specs.Values as values };
+ghost { use Rattle.relcol.specs as cols };
+ghost { from std.List use List };
+ghost { from std.Option use none, some };
+
+mod folds;
+mod groups;
+mod kept;
+mod numbers;
+mod pieces;
+mod sets;
+mod tables;
+mod words;
+pub use folds::{Acting, Added, Count, Foldl, Foldr, Map, Null, Reverse};
+pub use groups::{Adds, Forked, Ones, Sums, Tally, Totals, Weighs};
+pub use kept::{edge, hull, list, look, rank, rank_list, reads, share, share_edge, share_hull, share_reads, Kept, Keyed, Makes, Pairs, Searched, Whole};
+pub use numbers::{Geq, Lit, Minus, Plus};
+pub use sets::{Diff, Div, Grouped, Join, Lam, Meet, Mem};
+pub use tables::{Asc, Conv};
+pub use words::{App, At, Call, Cons, Last, Range, SplitAt};
+
+/// What a run goes by: room for the rows that each sort gives, and the threads it may take. No answer depends on either.
+#[derive(Drop)]
+pub struct By {
+    pub read: Vec<SetOnce<Read>>,
+    pub threads: u32,
+}
+
+/// How a program comes to its images. No answer depends on it.
+#[derive(Drop, Clone, Copy)]
+pub struct Reads {
+    /// By rank, from an order whose sort is put off: a table of the whole relation would sort every row.
+    pub late: bool,
+    /// Whether `hull` has a case for every part.
+    pub lies: bool,
+}
+
+/// A compiled program that runs on every row of a column at once.
+pub trait Rows: Drop {
+    /// Only there because `keyed_by` asks for an associated type.
+    type Kind;
+    ghost word: { Self → Tm };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+        ensures { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Answers (raw.run (word self.now)) xs.now at.0 at.1 };
+
+    fn reads(&self, by: &By) -> Result<Reads, Failed>;
+
+    /// What the images lie within, where each value within `h` has exactly one. None says nothing.
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        ensures {
+            (g : cols.Extent) → result ≡ Ok (Some g) → cols.Single (raw.run (word self.now)) (cols.told-in h.now) (cols.told-in g)
+        };
+}
+
+/// A compiled relation that lists its pairs.
+pub trait Listed: Rows {
+    fn table(&self, by: &By) -> Result<Col, Failed>
+        ensures { (c : cols.Col) → result ≡ Ok c → cols.Tables (raw.table (Self-Rows.word self.now)) c };
+
+    /// Its left ends, repeated as they are, where they cost less than its table.
+    fn lefts(&self, _by: &By) -> Result<Option<Col>, Failed>
+        ensures {
+            (x : cols.Col) → result ≡ Ok (Some x)
+              → cols.Fine x × ((a : _) → cols.Has a x → cols.Numbers (raw.table (raw.asc a (Self-Rows.word self.now))) x)
+        };
+
+    /// The left ends of its pairs and what the right ones lie within, where those need not be read.
+    fn edge(&self, _by: &By) -> Result<Option<(Col, Hull)>, Failed>
+        ensures {
+            (at : cols.Col × cols.Extent) → result ≡ Ok (Some at)
+              → cols.Fine at.0 × cols.Edges (raw.table (Self-Rows.word self.now)) at.0 (some (cols.told-in at.1))
+        };
+}
+
+/// `lefts` where the table is as cheap. A default body in the trait would leave each caller to show that it doesn't panic.
+macro_rules! no_lefts { () => {
+    fn lefts(&self, _by: &By) -> Result<Option<Col>, Failed>
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    { Ok(None) }
+} }
+pub(crate) use no_lefts;
+
+/// `reads` and `hull` of a program whose images are always read.
+macro_rules! no_hull { () => {
+    fn reads(&self, _by: &By) -> Result<Reads, Failed>
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    { Ok(Reads { late: false, lies: false }) }
+
+    fn hull(&self, _h: &Hull, _by: &By) -> Result<Option<Hull>, Failed>
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    { Ok(None) }
+} }
+pub(crate) use no_hull;
+
+/// `edge` of a relation whose right ends are always read.
+macro_rules! no_edge { () => {
+    fn edge(&self, _by: &By) -> Result<Option<(Col, Hull)>, Failed>
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    { Ok(None) }
+} }
+pub(crate) use no_edge;
+
+/// `reads` of a program that needs no table, and has a hull.
+macro_rules! told { () => {
+    fn reads(&self, _by: &By) -> Result<Reads, Failed>
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    { Ok(Reads { late: false, lies: true }) }
+} }
+pub(crate) use told;
+
+/// The left ends of a table and what its right ones lie within.
+fn edged(c: Col) -> Result<Option<(Col, Hull)>, Failed>
+    requires { cols.Fine c }
+    ensures {
+        (at : cols.Col × cols.Extent) → result ≡ Ok (Some at) → (t : Tm) → cols.Tables (raw.table t) c
+          → cols.Fine at.0 × cols.Edges (raw.table t) at.0 (some (cols.told-in at.1))
+    }
+{
+    if let Col::Pair(a, b) = c {
+        let Some(h) = of(&b)? else {
+            return Ok(None);
+        };
+        return Ok(Some((*a, h)));
+    }
+    Err(missing("dom", &c))
+}
+
+/// The table of `dom r`.
+fn doms<R: Listed>(r: &R, by: &By) -> Result<Col, Failed>
+    ensures { (c : cols.Col) → result ≡ Ok c → cols.Tables (raw.table (raw.dom (R-Rows.word r.now))) c }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.edge-total_if call s by) }
+{
+    let a = sourced(r, by)?;
+    let n = size(&a);
+    twins(Col::Pair(Box::new(a), Box::new(Col::One(n))), by.threads)
+}
+
+/// The left ends of the pairs of `r`, as its table has them. An order on the way to the right ones is not sorted for that.
+fn sourced<R: Listed>(r: &R, by: &By) -> Result<Col, Failed>
+    ensures { (a : cols.Col) → result ≡ Ok a → cols.Fine a × cols.Edges (raw.table (R-Rows.word r.now)) a none }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.edge-total_if call s by) }
+{
+    let way = r.reads(by)?;
+    if way.late && way.lies {
+        if let Some((a, _h)) = r.edge(by)? {
+            return Ok(a);
+        }
+    }
+    let c = r.table(by)?;
+    if let Col::Pair(a, _b) = c {
+        return Ok(*a);
+    }
+    Err(missing("dom", &c))
+}
+
+/// The images of every row. No row has none, whatever the column's shape: a column without rows doesn't tell its object.
+/// A row that all the others repeat is run once: a count over the whole table for each row would be quadratic.
+pub fn batch<W: Rows>(w: &W, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+    requires { cols.Fine xs.now }
+    ensures { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Answers (raw.run (W-Rows.word w.now)) xs.now at.0 at.1 }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → W-Rows.run-total_if call s xs by) }
+{
+    let n = size(xs);
+    if n >= 4611686018427387904 {
+        return Err(full("batch", "the rows", n));
+    }
+    if n == 0 {
+        return Ok((steps(0), Col::One(0)));
+    }
+    if n > 1 && same(xs, by.threads) {
+        let one = gather(xs, &[0], by.threads)?;
+        let (ends, ys) = w.run(&one, by)?;
+        return again(&ends, &ys, n, by.threads);
+    }
+    // A list that stands beside many rows is stored once, and run once.
+    if let Some((ix, lists)) = by_number(xs) {
+        let m = size(lists);
+        if m >= 4611686018427387904 {
+            return Err(full("batch", "the lists", m));
+        }
+        let (ends, ys) = w.run(lists, by)?;
+        return dealt(&ends, &ys, ix, by.threads);
+    }
+    w.run(xs, by)
+}
+
+#[derive(Drop)]
+pub struct Id;
+#[derive(Drop)]
+pub struct Outl;
+#[derive(Drop)]
+pub struct Outr;
+#[derive(Drop)]
+pub struct Lt;
+#[derive(Drop)]
+pub struct Comp<R: Drop, S: Drop>(pub R, pub S);
+#[derive(Drop)]
+pub struct Both<R: Drop, S: Drop>(pub R, pub S);
+#[derive(Drop)]
+pub struct Dom<R: Drop>(pub R);
+
+impl Rows for Id {
+    type Kind = ();
+    ghost word = { λ _. raw.id };
+
+    fn run(&self, xs: &Col, _by: &By) -> Result<(Runs, Col), Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok((steps(size(xs)), copy(xs))) }
+
+    told! {}
+
+    fn hull(&self, h: &Hull, _by: &By) -> Result<Option<Hull>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(Some(alike(h))) }
+}
+
+impl Rows for Outl {
+    type Kind = ();
+    ghost word = { λ _. raw.outl };
+
+    fn run(&self, xs: &Col, _by: &By) -> Result<(Runs, Col), Failed>
+        total_if { 2 < this-call.lock_limit }
+    { nodes::outl(xs) }
+
+    told! {}
+
+    fn hull(&self, h: &Hull, _by: &By) -> Result<Option<Hull>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(if let Hull::Pair(a, _) = h { Some(alike(a)) } else { None }) }
+}
+
+impl Rows for Outr {
+    type Kind = ();
+    ghost word = { λ _. raw.outr };
+
+    fn run(&self, xs: &Col, _by: &By) -> Result<(Runs, Col), Failed>
+        total_if { 2 < this-call.lock_limit }
+    { nodes::outr(xs) }
+
+    told! {}
+
+    fn hull(&self, h: &Hull, _by: &By) -> Result<Option<Hull>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(if let Hull::Pair(_, b) = h { Some(alike(b)) } else { None }) }
+}
+
+impl Rows for Lt {
+    type Kind = ();
+    ghost word = { λ _. raw.lt };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { 2 < this-call.lock_limit }
+    { nodes::lt(xs, by.threads) }
+
+    no_hull! {}
+}
+
+impl<R: Rows, S: Rows> Rows for Comp<R, S> {
+    type Kind = ();
+    ghost word = { λ p. raw.comp (R-Rows.word p.field-0) (S-Rows.word p.field-1) };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → R-Rows.run-total_if call s xs by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → S-Rows.run-total_if call s xs by) }
+    {
+        let (outer, ys) = batch(&self.0, xs, by)?;
+        let (inner, zs) = batch(&self.1, &ys, by)?;
+        Ok((nested(&outer, &inner)?, zs))
+    }
+
+    fn reads(&self, by: &By) -> Result<Reads, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → S-Rows.reads-total_if call s by) }
+    {
+        let (r, s) = (self.0.reads(by)?, self.1.reads(by)?);
+        Ok(Reads { late: r.late || s.late, lies: r.lies && s.lies })
+    }
+
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → R-Rows.hull-total_if call s h by) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → S-Rows.hull-total_if call s h by) }
+    {
+        let Some(m) = self.0.hull(h, by)? else {
+            return Ok(None);
+        };
+        self.1.hull(&m, by)
+    }
+}
+
+impl<R: Rows, S: Rows> Rows for Both<R, S> {
+    type Kind = ();
+    ghost word = { λ p. raw.pair (R-Rows.word p.field-0) (S-Rows.word p.field-1) };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → R-Rows.run-total_if call s xs by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → S-Rows.run-total_if call s xs by) }
+    {
+        let (left, ys) = batch(&self.0, xs, by)?;
+        let (right, zs) = batch(&self.1, xs, by)?;
+        nodes::fits(&left, &ys, &right, &zs)?;
+        nodes::pair(left, ys, right, zs, by.threads)
+    }
+
+    fn reads(&self, by: &By) -> Result<Reads, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → S-Rows.reads-total_if call s by) }
+    {
+        let (r, s) = (self.0.reads(by)?, self.1.reads(by)?);
+        Ok(Reads { late: r.late || s.late, lies: r.lies && s.lies })
+    }
+
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → R-Rows.hull-total_if call s h by) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → S-Rows.hull-total_if call s h by) }
+    {
+        let Some(a) = self.0.hull(h, by)? else {
+            return Ok(None);
+        };
+        let Some(b) = self.1.hull(h, by)? else {
+            return Ok(None);
+        };
+        Ok(Some(Hull::Pair(Box::new(a), Box::new(b))))
+    }
+}
+
+impl<R: Rows> Rows for Dom<R> {
+    type Kind = ();
+    ghost word = { λ p. raw.dom (R-Rows.word p.field-0) };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → R-Rows.run-total_if call s xs by) }
+    {
+        let (ends, _ys) = batch(&self.0, xs, by)?;
+        nodes::dom(&ends, xs, by.threads)
+    }
+
+    fn reads(&self, by: &By) -> Result<Reads, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) }
+    { Ok(Reads { late: false, lies: self.0.reads(by)?.lies }) }
+
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → R-Rows.hull-total_if call s h by) }
+    { Ok(if self.0.hull(h, by)?.is_some() { Some(alike(h)) } else { None }) }
+}
+
+impl Listed for Tab {
+    fn table(&self, _by: &By) -> Result<Col, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { self.column() }
+
+    no_lefts! {}
+
+    fn edge(&self, _by: &By) -> Result<Option<(Col, Hull)>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { edged(self.column()?) }
+}
+
+impl Rows for Tab {
+    type Kind = ();
+    ghost word = { λ v. raw.tab v };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { 2 < this-call.lock_limit }
+    {
+        nodes::look(&self.column()?, xs, &by.read, by.threads)
+    }
+
+    told! {}
+
+    fn hull(&self, h: &Hull, _by: &By) -> Result<Option<Hull>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(numbered(&self.column()?, h)?) }
+}
+
+/// A table that the program takes, which its pieces only borrow.
+#[derive(Drop)]
+pub struct Frame<'a>(pub &'a Tab);
+
+impl<'a> Listed for Frame<'a> {
+    fn table(&self, _by: &By) -> Result<Col, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { self.0.column() }
+
+    no_lefts! {}
+
+    fn edge(&self, _by: &By) -> Result<Option<(Col, Hull)>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { edged(self.0.column()?) }
+}
+
+impl<'a> Rows for Frame<'a> {
+    type Kind = ();
+    ghost word = { λ p. raw.tab p.field-0.now };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { 2 < this-call.lock_limit }
+    { self.0.run(xs, by) }
+
+    told! {}
+
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { self.0.hull(h, by) }
+}
+
+impl<R: Listed> Listed for Dom<R> {
+    fn table(&self, by: &By) -> Result<Col, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.edge-total_if call s by) }
+    { doms(&self.0, by) }
+
+    // Their set would be made for the table and then ranked again.
+    fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.edge-total_if call s by) }
+    { Ok(Some(sourced(&self.0, by)?)) }
+
+    fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.edge-total_if call s by) }
+    { edged(doms(&self.0, by)?) }
+}
+
+impl<R: Listed, S: Rows> Listed for Comp<R, S> {
+    fn table(&self, by: &By) -> Result<Col, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → S-Rows.run-total_if call s xs by) }
+    {
+        let c = self.0.table(by)?;
+        if let Col::Pair(a, b) = c {
+            let (ends, ys) = batch(&self.1, &b, by)?;
+            return onward(&a, &ends, ys, by.threads);
+        }
+        Err(missing("composition", &c))
+    }
+
+    no_lefts! {}
+
+    fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.edge-total_if call s by) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → S-Rows.hull-total_if call s h by) }
+    {
+        let Some((a, h)) = self.0.edge(by)? else {
+            return Ok(None);
+        };
+        let Some(g) = self.1.hull(&h, by)? else {
+            return Ok(None);
+        };
+        Ok(Some((a, g)))
+    }
+}
+
+/// The table of a compiled relation on an engine's tables, whose columns are used as they lie.
+pub fn run<R: Listed>(r: &R, by: &By) -> Result<Tab, Failed>
+    ensures { (out : Val) → result ≡ Ok out → raw.Gives (raw.table (R-Rows.word r.now)) (values.members out) }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) }
+{
+    Ok(Tab::columns(r.table(by)?))
+}

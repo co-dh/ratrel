@@ -1,10 +1,13 @@
-//! Table directories. `dir_demo DB OUT`: DB holds the tables `tick` and `ref` as rel wrote them; two queries run on them plainly
-//! and by columns, and both tables go under the new directory OUT. `dir_demo laws OUT` writes a side of every kind of object
-//! there, reads it back, and shows what is refused. `dir_demo schema DIR` prints a schema and the rows; `dir_demo copy DIR OUT`
-//! copies one table and times it. `dir_demo bench DB` times two queries on DB, from its files to the answer, and gives the peak.
+//! Table directories. `dir_demo DB OUT`: DB holds the tables `tick` and `ref` as rel wrote them; two queries run on them by
+//! direct loops and by columns, and both tables go under the new directory OUT. `dir_demo laws OUT` writes a side of every kind
+//! of object there, reads it back, and shows what is refused. `dir_demo schema DIR` prints a schema and the rows; `dir_demo copy
+//! DIR OUT` copies one table and times it. `dir_demo bench DB` times two queries on DB, from its files to the answer, and gives
+//! the peak.
 
-use rel::{Described, Long, Obj, Object, Pair, Program, QAtomicType, Set, Shared, Table, Value};
+use demo_rows::by;
+use rel::{Described, Long, Obj, Pair, QAtomicType, Set, Shared, Table, Value};
 use relcol::col::{append, gather, size, Col};
+use relcol::failed::Failed;
 use relcol::nums::Nums;
 use relcol::runs::Runs;
 use relcol::schema::{render, Schema};
@@ -15,7 +18,7 @@ use relk::blocks::Blocks;
 use relk::sink::Sink;
 use std::sync::Arc;
 use std::time::Instant;
-use tick_programs::{bySym, joined};
+use tick_cols::{bySym, joined};
 
 type Tick = Shared<Set<Pair<Long, Pair<Pair<Pair<Long, Long>, Long>, Long>>>, Tab>;
 type Ref = Shared<Set<Pair<Long, Pair<Long, Long>>>, Tab>;
@@ -85,24 +88,59 @@ fn loaded<A: Described + Drop>(db: &str, name: &str) -> Shared<Set<Pair<Long, A>
     t
 }
 
-fn run<B: Object + Drop>(name: &str, p: &Program<Long, B, Tab>) {
-    let start = Instant::now();
-    let Ok(plain) = p.over::<Arc<Value>>().table() else {
-        println!("{}: the plain evaluator has no answer", name);
-        return;
-    };
-    let first = start.elapsed();
-    let mut all = Vec::new();
-    for x in &plain {
-        all.push(rel::copy(x.value()));
+/// The numbers of each row, its key first.
+fn table_rows(t: &Tab) -> Vec<Vec<i64>> {
+    demo_rows::rows(&done(rows(&held(t))))
+}
+
+fn pair(a: i64, b: i64) -> Value {
+    rel::pair(Value::Int(a), Value::Int(b))
+}
+
+/// For each symbol, in the order of its first tick, the sums of price times size and of size.
+fn direct_sums(tick: &[Vec<i64>]) -> Vec<Value> {
+    let mut sums: Vec<(i64, i64, i64)> = Vec::new();
+    for t in tick {
+        let (sym, amount, size) = (t[2], t[3] * t[4], t[4]);
+        match sums.iter().position(|s| s.0 == sym) {
+            Some(i) => {
+                sums[i].1 += amount;
+                sums[i].2 += size;
+            }
+            None => sums.push((sym, amount, size)),
+        }
     }
+    let mut out = Vec::new();
+    for s in sums {
+        out.push(rel::pair(Value::Int(out.len() as i64), rel::pair(pair(s.0, s.1), Value::Int(s.2))));
+    }
+    out
+}
+
+/// The price of each tick beside each sector of its symbol.
+fn direct_join(tick: &[Vec<i64>], sectors: &[Vec<i64>]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for t in tick {
+        for s in sectors {
+            if s[1] == t[2] {
+                out.push(rel::pair(Value::Int(out.len() as i64), pair(t[3], s[2])));
+            }
+        }
+    }
+    out
+}
+
+fn run<D: Drop + Fn() -> Vec<Value>, C: Drop + Fn() -> Result<Tab, Failed>>(name: &str, direct: D, compiled: C) {
     let start = Instant::now();
-    match relcol::entry::run(p, 1) {
+    let all = direct();
+    let first = start.elapsed();
+    let start = Instant::now();
+    match compiled() {
         Ok(t) => {
             let took = start.elapsed();
             let fast = rel::members(&t.listed()).ok().unwrap();
             println!(
-                "{}: {} rows, plain {} us, by columns {} us, {}",
+                "{}: {} rows, direct {} us, by columns {} us, {}",
                 name,
                 all.len(),
                 first.as_micros(),
@@ -309,9 +347,9 @@ fn peak() -> usize {
     std::process::exit(1)
 }
 
-fn timed<B: Object + Drop>(name: &str, p: &Program<Long, B, Tab>) {
+fn timed<C: Drop + Fn() -> Result<Tab, Failed>>(name: &str, compiled: C) {
     let start = Instant::now();
-    match relcol::entry::run(p, 1) {
+    match compiled() {
         Ok(t) => {
             let took = start.elapsed();
             println!("{}: {} rows, {} us, peak {} MiB", name, size(&held(&t)), took.as_micros(), peak());
@@ -326,8 +364,8 @@ fn bench(db: &str) {
     let tick: Tick = loaded(db, "tick");
     let sectors: Ref = loaded(db, "ref");
     println!("tables: {} us, peak {} MiB", start.elapsed().as_micros(), peak());
-    timed("bySym", &bySym(&tick));
-    timed("joined", &joined(&tick, &sectors));
+    timed("bySym", || bySym(tick.value(), &by()));
+    timed("joined", || joined(tick.value(), sectors.value(), &by()));
 }
 
 fn main() {
@@ -358,8 +396,9 @@ fn main() {
         db => {
             let tick: Tick = loaded(db, "tick");
             let sectors: Ref = loaded(db, "ref");
-            run("bySym", &bySym(&tick));
-            run("joined", &joined(&tick, &sectors));
+            let (ticks, refs) = (table_rows(tick.value()), table_rows(sectors.value()));
+            run("bySym", || direct_sums(&ticks), || bySym(tick.value(), &by()));
+            run("joined", || direct_join(&ticks, &refs), || joined(tick.value(), sectors.value(), &by()));
             for name in ["tick", "ref"] {
                 copy(format!("{}/{}", db, name).as_str(), format!("{}/{}", out, name).as_str());
             }

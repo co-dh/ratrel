@@ -1,19 +1,20 @@
 //! The fold of the lists of a column by a function of two numbers: from the left or the right, from any start, and where
 //! the step says so over nulls. The members are read once: a fold from the right takes those of a list from its end.
 use crate::calc::word;
+use crate::nodes::constant;
 use crate::col::{gather, room, size, words, Col};
 use crate::equal::owner;
 use crate::failed::{full, missing, Failed};
 use crate::nums::{Nums, Reader, Stored};
-use crate::runs::{is_steps, Runs};
-use crate::tab::Tm;
+use crate::runs::{is_steps, steps, Runs};
 use crate::verbs;
-use rel::{said, Op, Verb};
+use rel::{said, Op, Value};
 use std::sync::Arc;
 use relk::pod::{self, NoRoom};
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.rel.specs.Values as values };
+ghost { from Rattle.rel.specs.Values use Val };
 ghost { use Rattle.rel.specs.Words as tags };
 ghost { from RattleIntegers.Integer use ℤ };
 ghost { from native.List use get_or, length };
@@ -23,103 +24,10 @@ ghost { from std.Option use none, some };
 
 /// The step of a fold: a function of two numbers, whether it takes nulls beside them, and whether a number wins against a null.
 #[derive(Drop)]
-struct Step {
-    op: Op,
-    nul: bool,
-    wins: bool,
-}
-
-/// The function of two numbers that `t` is.
-fn verb(t: &Tm) -> Option<Op>
-    ensures { (k : tags.Op) → result ≡ Some k → specs.Worker (raw.run t.now) k }
-{
-    match t {
-        Tm::Plus => Some(Op::Verb(Verb::Add)),
-        Tm::Minus => Some(Op::Verb(Verb::Sub)),
-        Tm::Op(k) => if verbs::paired(k) { Some(k.clone()) } else { None },
-        _ => None,
-    }
-}
-
-/// Which side of a pair `t` takes, and under which tag.
-fn untags(t: &Tm) -> Option<(bool, bool)>
-    ensures { (at : Bool × Bool) → result ≡ Some at → t.now ≡ raw.comp (specs.side at.0) (specs.under-tag at.1) }
-{
-    if let Tm::Comp(side, tag) = t {
-        let second = match &**side {
-            Tm::Outl => false,
-            Tm::Outr => true,
-            _ => return None,
-        };
-        return match &**tag {
-            Tm::Op(Op::Unl) => Some((second, false)),
-            Tm::Op(Op::Unr) => Some((second, true)),
-            _ => None,
-        };
-    }
-    None
-}
-
-/// Whether `t` gives the other side where this one is null, or where it gives a null.
-fn null_side(t: &Tm, second: bool) -> Option<bool>
-    ensures { (wins : Bool) → result ≡ Some wins → t.now ≡ specs.null-side second wins }
-{
-    if let Tm::Comp(first, last) = t {
-        if let (Tm::Pair(null, other), Tm::Outr) = (&**first, &**last) {
-            if let Some((s, false)) = untags(null) {
-                let across = match &**other {
-                    Tm::Outl => second,
-                    Tm::Outr => !second,
-                    _ => false,
-                };
-                return if s == second && across { Some(true) } else { None };
-            }
-            return None;
-        }
-        if let Tm::Op(Op::Inl) = &**last {
-            if let Some((s, false)) = untags(first) {
-                return if s == second { Some(false) } else { None };
-            }
-        }
-    }
-    None
-}
-
-/// The function that `t` puts under the tag of the numbers.
-fn both_there(t: &Tm) -> Option<Op>
-    ensures {
-        (k : tags.Op) → result ≡ Some k
-          → (r : raw.Tm) × specs.Worker (raw.run r) k
-            × (t.now ≡ raw.comp (raw.pair (raw.comp raw.outl (raw.op tags.Op.unr)) (raw.comp raw.outr (raw.op tags.Op.unr))) (raw.comp r (raw.op tags.Op.inr)))
-    }
-{
-    if let Tm::Comp(numbers, rest) = t {
-        if let (Tm::Pair(a, b), Tm::Comp(r, last)) = (&**numbers, &**rest) {
-            if let (Some((false, true)), Some((true, true)), Tm::Op(Op::Inr)) = (untags(a), untags(b), &**last) {
-                return verb(r);
-            }
-        }
-    }
-    None
-}
-
-fn acting(t: &Tm) -> Option<Step>
-    ensures { (s : types.reduce-Step) → result ≡ Some s → specs.Acts (raw.run t.now) s.op s.nul s.wins }
-{
-    if let Tm::Join(nulls, numbers) = t {
-        if let Tm::Join(left, right) = &**nulls {
-            let a = null_side(left, false)?;
-            let b = null_side(right, true)?;
-            if a != b {
-                return None;
-            }
-            let op = both_there(numbers)?;
-            return Some(Step { op, nul: true, wins: a });
-        }
-        return None;
-    }
-    let op = verb(t)?;
-    Some(Step { op, nul: false, wins: false })
+pub struct Step {
+    pub op: Op,
+    pub nul: bool,
+    pub wins: bool,
 }
 
 /// The column as numbers and nulls: the runs that say which rows have a number, and the numbers. Without nulls there are no runs.
@@ -305,21 +213,47 @@ pub fn bare(xs: &Col) -> bool
     size(xs) == 0
 }
 
+/// The answer of an operator without an image of any of `n` rows. One that reads the members of lists has no others to go by
+/// where every list is empty: their column doesn't tell its object.
+pub fn silent(n: usize) -> Result<(Runs, Col), Failed>
+    ensures {
+        (at : List ℕ × specs.Col) → result ≡ Ok at → (f : Val → Option (List Val)) (xs : specs.Col) → specs.size xs ≡ n
+          → ((i : ℕ) → i < specs.size xs → f (specs.at xs i) ≡ some []) → specs.Answers f xs at.0 at.1
+    }
+{
+    if n >= 4611686018427387904 {
+        return Err(full("silent", "the rows", n));
+    }
+    Ok((Runs::of(pod::vec_of("silent", "the ends of no images", n + 1, 0)?), Col::One(0)))
+}
+
+/// The fold of lists without a member: the start, whatever the step is.
+pub fn unfolded(v: &Value, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
+    requires { specs.Fine xs.now × specs.Bare xs.now × (specs.size xs.now < 4611686018427387904) }
+    ensures {
+        (at : List ℕ × specs.Col) → result ≡ Ok at → (back : Bool) (step : raw.Tm)
+          → specs.Answers (raw.run (specs.folding-term back (raw.lit v.now) step)) xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = size(xs);
+    let c = constant(v, n, threads)?;
+    Ok((steps(n), c))
+}
+
 /// The fold of each list from the one image that `s` has.
-pub fn reduced(back: bool, step: &Tm, begins: &Runs, s: &Col, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
+pub fn stepped(back: bool, step: &Step, begins: &Runs, s: &Col, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
     requires fine { specs.Fine xs.now × specs.Fine s.now }
     ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
     ensures value {
-        (at : List ℕ × specs.Col) (start : raw.Tm) → result ≡ Ok at → specs.Answers (raw.run start) (specs.one 1) begins.now s.now
-          → specs.Answers (raw.run (specs.folding-term back start step.now)) xs.now at.0 at.1
+        (at : List ℕ × specs.Col) (start t : raw.Tm) → result ≡ Ok at → specs.Acts (raw.run t) step.now.op step.now.nul step.now.wins
+          → specs.Answers (raw.run start) (specs.one 1) begins.now s.now
+          → specs.Answers (raw.run (specs.folding-term back start t)) xs.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
 {
     let Col::List(ends, c) = xs else {
         return Err(missing("fold", xs));
-    };
-    let Some(step) = acting(step) else {
-        return Err(Failed::Missing { operator: "fold", case: "a step that isn't a function of two numbers, with or without nulls" });
     };
     if !is_steps(begins) || size(s) != 1 {
         return Err(Failed::Missing { operator: "fold", case: "a start that isn't one value" });
@@ -327,7 +261,7 @@ pub fn reduced(back: bool, step: &Tm, begins: &Runs, s: &Col, xs: &Col, threads:
     let (first, one) = cells(step.nul, s, threads)?;
     let start = cell(step.nul, &first, &one, 0);
     let (has, ks) = cells(step.nul, c, threads)?;
-    let (us, new) = reduce(back, &step, start, &ends.whole()?, &has, &ks)?;
+    let (us, new) = reduce(back, step, start, &ends.whole()?, &has, &ks)?;
     let Some(base) = column(step.nul, &us)? else {
         return Err(Failed::Missing { operator: "fold", case: "a null that the step doesn't take" });
     };

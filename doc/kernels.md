@@ -878,7 +878,7 @@ misses the cache somewhat less.
 
 A list column is stored as the ends of its rows' lists and a column of the items. The items keep the form of their source, coc or
 plain. The ends are a plain `Vec<usize>` (`relcol/src/runs.rt`) or a formula, never coc. `bench/nested`, a proved build, measured
-the four forms: p = plain, c = coc, ends first. Time in ms, median of 21 runs on a Ryzen 9 9900X; scan sums each list.
+the four forms, of which it has only cc now: p = plain, c = coc, ends first. Time in ms, median of 21 runs on a Ryzen 9 9900X; scan sums each list.
 
 | data                    | form | MB    | scan, 1 thread | scan, 8 | scan, 24 | 100000 random rows, 1 thread |
 |-------------------------|------|-------|----------------|---------|----------|------------------------------|

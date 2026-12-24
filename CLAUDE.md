@@ -1,0 +1,12 @@
+# ratrel
+
+Every rule is `imperative — because <reason>`.
+
+## Columns
+
+- **COC, the compressed column (`relk/src/coc.rt`), is the first-class column: design, prove, optimise and benchmark for it
+  first** — because the stored tables are COC files, and a gain that shows only on uncompressed columns is a gain on data
+  that nobody has.
+- **An uncompressed column needs a reason to stay: a measurement on real data, written beside it, that shows COC slower
+  there** — because each column format adds a case to every reader and to every proof about one. Scratch arrays inside a
+  kernel, such as the cells of a tally, are not columns.

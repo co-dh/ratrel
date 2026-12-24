@@ -1,0 +1,364 @@
+//! The words of columns that no other demo runs, each on N rows made here: kernels_demo [N [ROW]]. Every answer, at 1 and at 8
+//! threads, is compared with a direct loop over the same rows. Then each reason to have no answer, with what a program prints of it.
+
+#![dialect(Rust)]
+
+use codecol::By;
+use core::num::MaybeNan;
+use core::sync::atomic::{AtomicBool, Ordering};
+use demo_rows::{by_on, pairs, shown, Valued};
+use kernels_cols::*;
+use rel::{rank_at, Format, Value};
+use relcol::failed::Failed;
+use relcol::tab::Tab;
+use std::sync::Arc;
+
+/// Numbers below `below` that look random and are the same in each run.
+struct Mix {
+    state: u64,
+}
+
+impl Mix {
+    fn next(&mut self, below: u64) -> i64 {
+        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.state >> 33) % below) as i64
+    }
+
+    fn rows<A: Drop, F: Drop + Fn(&mut Mix) -> A>(&mut self, n: usize, row: F) -> Vec<A> {
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            out.push(row(self));
+        }
+        out
+    }
+
+    /// Fewer than `below` members.
+    fn list<A: Drop, F: Drop + Fn(&mut Mix) -> A>(&mut self, below: u64, member: F) -> Vec<A> {
+        let n = self.next(below) as usize;
+        self.rows(n, member)
+    }
+
+    fn longs(&mut self, below: u64, top: u64) -> Vec<i64> {
+        self.list(below, |m| m.next(top))
+    }
+
+    /// A short list of small numbers, so that many are the same.
+    fn short(&mut self) -> Vec<i64> {
+        self.longs(3, 2)
+    }
+
+    /// A set of pairs: a list that ascends.
+    fn set<A: Ord + Drop, F: Drop + Fn(&mut Mix) -> A>(&mut self, below: u64, member: F) -> Vec<A> {
+        let mut out = self.list(below, member);
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+/// The rows under their numbers from 0.
+fn frame<A: Valued>(rows: &[A]) -> Tab {
+    let mut out = Vec::with_capacity(rows.len());
+    for i in 0..rows.len() {
+        out.push(rel::pair(Value::Int(i as i64), rows[i].value()));
+    }
+    <Tab as rel::Table>::of(Arc::new(rel::packed(out)))
+}
+
+/// Whether a program that should have an answer has none.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Compares the program's pairs with the images that `direct` gives each row, at 1 and at 8 threads.
+fn show<A, B, P, F>(name: &str, rows: &[A], program: P, direct: F)
+where
+    B: Valued + Drop,
+    P: Drop + Fn(&By) -> Result<Tab, Failed>,
+    F: Drop + Fn(&A) -> Vec<B>,
+{
+    if std::env::args().nth(2).is_some_and(|only| only != name) {
+        return;
+    }
+    let mut want = Vec::new();
+    for i in 0..rows.len() {
+        for y in direct(&rows[i]) {
+            want.push(demo_rows::show(&rel::pair(Value::Int(i as i64), y.value())));
+        }
+    }
+    want.sort();
+    want.dedup();
+    for threads in [1u32, 8] {
+        let mut ours = match pairs(program(&by_on(threads))) {
+            Ok(all) => shown(&all),
+            Err(why) => {
+                println!("{:<12} {} ({} rows, {} threads)", name, why, rows.len(), threads);
+                REFUSED.store(true, Ordering::Relaxed);
+                continue;
+            }
+        };
+        ours.sort();
+        ours.dedup();
+        assert!(ours == want, "{}: {} images at {} threads, and {} by the loop", name, ours.len(), threads, want.len());
+        println!("{:<12} {:>9} images of {} rows, {} threads", name, ours.len(), rows.len(), threads);
+    }
+}
+
+fn ascends<A: Ord>(xs: &[A]) -> bool {
+    (1..xs.len()).all(|i| xs[i - 1] < xs[i])
+}
+
+/// The second parts of the pairs whose first part is `x`.
+fn under<A: Eq>(set: &[(A, i64)], x: &A) -> Vec<i64> {
+    let mut out = Vec::new();
+    for (a, b) in set {
+        if a == x {
+            out.push(*b);
+        }
+    }
+    out
+}
+
+fn numbers(mix: &mut Mix, n: usize) {
+    let xs = mix.rows(n, |m| (m.next(1000000), m.next(5)));
+    let t = frame(&xs);
+    show("add", &xs, |by| adds(&t, by), |x| vec![x.0 + x.1]);
+    show("idiv", &xs, |by| quotients(&t, by), |x| if x.1 == 0 { vec![] } else { vec![x.0 / x.1] });
+    let xs = mix.rows(n, |m| m.next(1000));
+    let t = frame(&xs);
+    show("mix", &xs, |by| mixes(&t, by), |x| vec![rel::mixed(*x)]);
+    show("to u8", &xs, |by| bytes(&t, by), |x| if *x < 256 { vec![*x] } else { vec![] });
+    // Quarters around zero, so that many lie halfway between two whole numbers, some from where every `f32` is whole, and -0.
+    let mut reals = Vec::with_capacity(n);
+    for i in 0..n {
+        reals.push(match i % 16 {
+            0 => -0.0,
+            1 => 8388608.0 + mix.next(9) as f64,
+            _ => (mix.next(81) as f64 - 40.0) / 4.0,
+        });
+    }
+    let rank = |x: f64| rank_at(Format::Binary32, MaybeNan::new(x)).unwrap();
+    let ranks: Vec<i64> = reals.iter().map(|x| rank(*x)).collect();
+    let t = frame(&ranks);
+    show("floor f32", &reals, |by| floors32(&t, by), |x| vec![rank(x.floor())]);
+    show("round f32", &reals, |by| rounds32(&t, by), |x| {
+        let (low, half) = (x.floor(), x - x.floor());
+        let up = half > 0.5 || (half == 0.5 && low as i64 % 2 != 0);
+        vec![rank(if up { low + 1.0 } else { low })]
+    });
+}
+
+fn objects(mix: &mut Mix, n: usize) {
+    let xs = mix.rows(n, |m| m.longs(9, 1000));
+    let t = frame(&xs);
+    let kept = |x: &Vec<i64>, yes: bool| if yes { vec![x.clone()] } else { vec![] };
+    show("to nonempty", &xs, |by| filled(&t, by), |x| kept(x, x.len() > 0));
+    show("to list u8", &xs, |by| byteLists(&t, by), |x| kept(x, x.iter().all(|y| *y < 256)));
+    show("to vector", &xs, |by| fours(&t, by), |x| kept(x, x.len() == 4));
+    show("to set", &xs, |by| sets(&t, by), |x| kept(x, ascends(x)));
+    show("to set u8", &xs, |by| byteSets(&t, by), |x| kept(x, ascends(x) && x.iter().all(|y| *y < 256)));
+    let three = [vec![1, 2, 5], vec![1, 5, 2], vec![1, 2, 2], vec![1, 2, 256]];
+    let t = frame(&three);
+    show("to set in", &three, |by| sets(&t, by), |x| kept(x, ascends(x)));
+    let xs = mix.rows(n, |m| m.list(4, |m| m.short()));
+    let t = frame(&xs);
+    show("to set lists", &xs, |by| listSets(&t, by), |x| if ascends(x) { vec![x.clone()] } else { vec![] });
+    let xs = mix.rows(n, |m| (m.next(3), m.next(1000)));
+    let t = frame(&xs);
+    show("to sum", &xs, |by| tagged(&t, by), |x| if x.0 == 0 { vec![*x] } else { vec![] });
+    let xs = mix.rows(n, |m| (m.next(3), m.short()));
+    let t = frame(&xs);
+    show("to sum list", &xs, |by| taggedLists(&t, by), |x| if x.0 == 1 { vec![(1i64, x.1.clone())] } else { vec![] });
+}
+
+fn before<A: Clone + Drop>(x: &(A, Vec<A>)) -> Vec<Vec<A>> {
+    let mut out = vec![x.0.clone()];
+    out.extend(x.1.iter().cloned());
+    vec![out]
+}
+
+fn lists(mix: &mut Mix, n: usize) {
+    let xs = mix.rows(n, |m| (m.next(1000), m.longs(9, 1000)));
+    let t = frame(&xs);
+    show("cons long", &xs, |by| consLong(&t, by), before);
+    let xs = mix.rows(n, |m| ((m.next(50), m.next(1000000)), m.list(9, |m| (m.next(50), m.next(1000000)))));
+    let t = frame(&xs);
+    show("cons pair", &xs, |by| consPair(&t, by), before);
+    let xs = mix.rows(n, |m| (m.next(1000), Vec::<i64>::new()));
+    let t = frame(&xs);
+    show("cons nil", &xs, |by| consLong(&t, by), before);
+    let xs = mix.rows(n, |m| (m.longs(5, 1000), m.list(5, |m| m.longs(5, 1000))));
+    let t = frame(&xs);
+    show("cons list", &xs, |by| consList(&t, by), before);
+    let xs = mix.rows(n, |m| m.next(1000000));
+    let t = frame(&xs);
+    show("range 10", &xs, |by| ranges(&t, by), |_| (-3..7).collect::<Vec<i64>>());
+    show("range none", &xs, |by| noRange(&t, by), |_| Vec::<i64>::new());
+    show("lit list", &xs, |by| litList(&t, by), |_| vec![vec![0i64, 1, 1]]);
+    let xs = vec![(); n];
+    let t = frame(&xs);
+    show("range same", &xs, |by| unitRanges(&t, by), |_| (-3..7).collect::<Vec<i64>>());
+    let xs = [()];
+    let t = frame(&xs);
+    show("range long", &xs, |by| longRange(&t, by), |_| (1..30001).collect::<Vec<i64>>());
+}
+
+/// Each row's own pairs, some of them at the row's value.
+fn applied(mix: &mut Mix, n: usize) {
+    let xs = mix.rows(n, |m| (m.set(9, |m| (m.next(4), m.next(1000000))), m.next(4)));
+    let t = frame(&xs);
+    show("app", &xs, |by| appLong(&t, by), |x| under(&x.0, &x.1));
+    let xs = mix.rows(n, |m| (m.set(9, |m| ((m.next(2), m.next(2)), m.next(1000000))), (m.next(2), m.next(2))));
+    let t = frame(&xs);
+    show("app pair", &xs, |by| appPair(&t, by), |x| under(&x.0, &x.1));
+    let xs = mix.rows(n, |m| (m.set(9, |m| (m.longs(2, 1000), m.next(1000000))), m.longs(2, 1000)));
+    let t = frame(&xs);
+    show("app list", &xs, |by| appList(&t, by), |x| under(&x.0, &x.1));
+    // Lists of pairs of a number and a list.
+    let deep = |m: &mut Mix| m.list(3, |m| (m.next(2), m.short()));
+    let xs = mix.rows(n, |m| (m.set(9, |m| (deep(m), m.next(1000000))), deep(m)));
+    let t = frame(&xs);
+    show("app deep", &xs, |by| appDeep(&t, by), |x| under(&x.0, &x.1));
+    // One row's set has all the pairs.
+    let mut set = mix.rows(10 * n, |m| (m.next(1000), m.next(1000000)));
+    set.sort();
+    set.dedup();
+    let xs = [(set, mix.next(1000))];
+    let t = frame(&xs);
+    show("app one", &xs, |by| appLong(&t, by), |x| under(&x.0, &x.1));
+}
+
+/// Up to 8 candidates and 3 lists of up to 11 members each.
+fn in_all<A: Eq + Clone + Drop>(x: &(Vec<A>, Vec<Vec<A>>)) -> Vec<A> {
+    let mut out = x.0.clone();
+    out.retain(|a| x.1.iter().all(|l| l.contains(a)));
+    out
+}
+
+fn members(mix: &mut Mix, n: usize) {
+    let xs = mix.rows(n, |m| (m.list(9, |m| m.short()), m.list(9, |m| m.short())));
+    let t = frame(&xs);
+    show("meet lists", &xs, |by| meetLists(&t, by), |x| {
+        let mut out = x.0.clone();
+        out.retain(|a| x.1.contains(a));
+        out
+    });
+    show("diff lists", &xs, |by| diffLists(&t, by), |x| {
+        let mut out = x.0.clone();
+        out.retain(|a| !x.1.contains(a));
+        out
+    });
+    let xs = mix.rows(n, |m| m.list(9, |m| m.short()));
+    let t = frame(&xs);
+    show("set lists", &xs, |by| setOfLists(&t, by), |x| {
+        let mut out = x.clone();
+        out.sort();
+        out.dedup();
+        vec![out]
+    });
+    // Numbers below 8, so that some candidates stay.
+    let xs = mix.rows(n, |m| (m.longs(9, 8), m.list(4, |m| m.longs(12, 8))));
+    let t = frame(&xs);
+    show("div near", &xs, |by| inAll(&t, by), in_all);
+    // The same with pairs, one side of them far apart, whose keys are ranked first.
+    let far = |m: &mut Mix| (m.next(2), m.next(3) * 4000000000000);
+    let xs = mix.rows(n, |m| (m.list(9, far), m.list(4, |m| m.list(12, far))));
+    let t = frame(&xs);
+    show("div far", &xs, |by| inAllPairs(&t, by), in_all);
+}
+
+/// 20 lists beside all the rows, which stay in one copy where the rows have more members than the lists.
+fn few(mix: &mut Mix, n: usize) {
+    let all = mix.rows(20, |m| m.longs(60, 1000));
+    let t = frame(&all);
+    let xs = mix.rows(n, |m| m.next(20));
+    let r = frame(&xs);
+    let of = |i: &i64| &all[*i as usize];
+    show("few lists", &xs, |by| lookLists(&r, &t, by), |x| vec![of(x).clone()]);
+    show("few mem", &xs, |by| fewMem(&r, &t, by), |x| of(x).clone());
+    show("few back", &xs, |by| lookBack(&r, &t, by), |x| {
+        let mut out = Vec::new();
+        for i in 0..20i64 {
+            if of(&i) == of(x) {
+                out.push(i);
+            }
+        }
+        out
+    });
+    let cuts = |x: &Vec<i64>, k: usize| (x[..k].to_vec(), x[k..].to_vec());
+    show("few splits", &xs, |by| fewSplits(&r, &t, by), |x| (0..of(x).len() + 1).map(|k| cuts(of(x), k)).collect::<Vec<_>>());
+    let xs = mix.rows(n, |m| (m.next(20), m.next(5)));
+    let r = frame(&xs);
+    // A list shorter than the count has no image.
+    show("few split", &xs, |by| fewSplit(&r, &t, by), |x| if x.1 as usize > of(&x.0).len() { vec![] } else { vec![cuts(of(&x.0), x.1 as usize)] });
+    show("few cons", &xs, |by| fewCons(&r, &t, by), |x| before(&(x.1, of(&x.0).clone())));
+    show("few copy", &xs, |by| fewCopy(&r, &t, by), |x| vec![(of(&x.0).clone(), x.1)]);
+    let sets = mix.rows(20, |m| m.set(60, |m| (m.next(40), m.next(1000000))));
+    let t = frame(&sets);
+    let xs = mix.rows(n, |m| (m.next(20), m.next(40)));
+    let r = frame(&xs);
+    show("few app", &xs, |by| fewApp(&r, &t, by), |x| under(&sets[x.0 as usize], &x.1));
+    let sets = mix.rows(20, |m| m.set(60, |m| ((m.next(7), m.next(7)), m.next(1000000))));
+    let t = frame(&sets);
+    let xs = mix.rows(n, |m| (m.next(20), (m.next(7), m.next(7))));
+    let r = frame(&xs);
+    show("few app pair", &xs, |by| fewAppPair(&r, &t, by), |x| under(&sets[x.0 as usize], &x.1));
+    // Lists as the first parts of the pairs, and the keys in one copy too.
+    let sets = mix.rows(20, |m| m.set(60, |m| (m.longs(2, 1000), m.next(1000000))));
+    let t = frame(&sets);
+    let xs = mix.rows(n, |m| (m.next(20), m.longs(2, 1000)));
+    let r = frame(&xs);
+    show("few app list", &xs, |by| fewAppList(&r, &t, by), |x| under(&sets[x.0 as usize], &x.1));
+    let mut keys = mix.rows(20, |m| m.longs(2, 1000));
+    // Some keys that the sets have.
+    for i in 0..10 {
+        if let Some(first) = sets[i].first() {
+            keys[i] = first.0.clone();
+        }
+    }
+    let k = frame(&keys);
+    let xs = mix.rows(n, |m| (m.next(20), m.next(20)));
+    let r = frame(&xs);
+    show("few app both", &xs, |by| fewAppBoth(&r, &t, &k, by), |x| under(&sets[x.0 as usize], &keys[x.1 as usize]));
+}
+
+/// A program that has no answer, and what it says.
+fn fails(name: &str, answer: Result<Tab, Failed>, said: &str) {
+    match answer {
+        Ok(_) => panic!("{}: an answer, and not {}", name, said),
+        Err(why) => {
+            let why = format!("{}", why);
+            if why.as_str() == said {
+                println!("{:<12} {}", name, why);
+            } else {
+                println!("{:<12} {}, and not {}", name, why, said);
+                REFUSED.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+fn main() {
+    let n = match std::env::args().nth(1) {
+        Some(n) => n.parse().ok().unwrap(),
+        None => 3000,
+    };
+    let mut mix = Mix { state: 7 };
+    println!("{} rows", n);
+    numbers(&mut mix, n);
+    objects(&mut mix, n);
+    lists(&mut mix, n);
+    applied(&mut mix, n);
+    members(&mut mix, n);
+    few(&mut mix, n);
+    let one = by_on(1);
+    fails("overflow", plusses(&frame(&[(i64::MAX, 1i64)]), &one), "overflow: no i64 holds a number of the answer");
+    // 2^40 rows have no room in any memory: the columns say so before they ask for it.
+    let wide = frame(&[(0..1i64 << 20).collect::<Vec<i64>>()]);
+    fails("pairs", allPairs(&wide, &one), "memory: pair: no room for the 1099511627776 elements of the pairs of images");
+    let rows = frame(&vec![0i64; 1 << 20]);
+    fails("many mem", fewMem(&rows, &wide, &one), "memory: dealt: no room for the 1099511627776 elements of the images");
+    let apart = frame(&(0..1i64 << 20).collect::<Vec<i64>>());
+    fails("many range", wideRange(&apart, &one), "memory: Sink: no room for the 1125899906843648 elements of the metadata");
+    if REFUSED.load(Ordering::Relaxed) {
+        std::process::exit(1);
+    }
+}

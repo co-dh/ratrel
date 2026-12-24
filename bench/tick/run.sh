@@ -4,7 +4,7 @@
 # tick.csv and ref.csv, so nothing is written to DATA. The query "load" makes the tables that the others read.
 # cold and once: one run; hot: three. rel also evicts the files for cold; here each query reads its tables once, so nothing does.
 # A cell past TICK_TIMEOUT seconds (600) is killed. Prints the TICK lines; the whole log is WORK/QUERY-MODE.log.
-# rel's fourth argument, the number of threads, has no counterpart: the evaluators run on one.
+# rel's fourth argument, the number of threads, has no counterpart: the programs run on one.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 data=$(cd "$1" && pwd) query=$2 mode=$3
