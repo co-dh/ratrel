@@ -1,11 +1,19 @@
 //! A table cut at its segments: the rows of one value of the parted column start a new block, which a reader then has without
 //! the rows of another. specs/Cut.antt says which slot has which row.
+use crate::calc::kept;
+use crate::col::{size, take, Col};
+use crate::failed::Failed;
+use crate::nums::Nums;
 use crate::picks::{lit, Picks};
-use crate::places::extend;
+use crate::places::{extend, Places};
+use crate::sets::distinct;
 use relk::pod::{self, NoRoom};
 use relk::BLK;
-ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
-ghost { from native.List use length };
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from native.List use get_or, length };
+ghost { from std.List use List, map };
 ghost { from std.Path use ◌≡◌ };
 
 /// The slots that a segment of `n` rows leaves without one.
@@ -81,19 +89,50 @@ pub fn runs(by: &[i64]) -> Vec<usize>
     out
 }
 
-/// A row whose number an earlier one has. `at` are the distinct rows, ascending by their numbers, as `sets::distinct` gives them;
-/// that they are is checked here again, which costs less than a proof from its contract.
-pub fn again(xs: &[i64], at: &[usize]) -> Result<Option<usize>, NoRoom>
-    ensures { result ≡ Ok None → specs.Apart-all xs.now }
+/// The blocks that segments of `ns` rows take, `n` rows in all.
+fn blocks(ns: &[usize], n: usize) -> usize
+    requires { specs.rows-in ns.now ≡ n }
+    ensures { result ≤ n }
+{
+    let mut out = 0;
+    let mut s = 0;
+    while s < ns.len() {
+        out += ns[s].div_ceil(BLK);
+        s += 1;
+    }
+    out
+}
+
+/// The number of each segment: `by` in its first row.
+fn heads(by: &[i64], ns: &[usize]) -> Vec<i64>
+    requires { specs.rows-in ns.now ≡ length by.now }
+    ensures { result ≡ map (λ i. get_or by.now i (pos 0)) (specs.firsts 0 ns.now) }
+{
+    let mut out = Vec::new();
+    let mut r = 0;
+    let mut s = 0;
+    while s < ns.len() {
+        out.push(if r < by.len() { by[r] } else { 0 });
+        r += ns[s];
+        s += 1;
+    }
+    out
+}
+
+/// The place of a number that is there twice. `at` are the places of the distinct numbers, ascending by them, as `distinct`
+/// gives them; that they ascend is checked here, which costs less than a proof from its contract.
+fn again(xs: &[i64], at: &[usize]) -> Result<Option<usize>, NoRoom>
+    requires { (k : ℕ) → k < length at.now → get_or at.now k 0 < length xs.now }
+    ensures none { result ≡ Ok None → specs.Apart-all xs.now }
+    ensures some { (i : ℕ) → result ≡ Ok (Some i) → i < length xs.now }
 {
     let mut rank = pod::zeroed::<usize>("cut", "the places of the values", xs.len())?;
     let mut k = 0;
     while k < at.len() {
-        let i = at[k];
-        if i >= rank.len() || (k > 0 && xs[at[k - 1]] >= xs[i]) {
-            return Ok(Some(i));
+        if k > 0 && xs[at[k - 1]] >= xs[at[k]] {
+            return Ok(Some(at[k]));
         }
-        rank[i] = k;
+        rank[at[k]] = k;
         k += 1;
     }
     let mut i = 0;
@@ -119,4 +158,72 @@ pub fn falls(by: &[i64], up: &[i64]) -> Option<usize>
         i += 1;
     }
     None
+}
+
+/// Why rows can't be written as a cut table.
+#[derive(Drop)]
+pub enum Uncut {
+    /// This number of the parted column has rows in two places.
+    Twice(i64),
+    /// The sorted column in this row is below the row before, which is of the same segment.
+    Falls(usize),
+    /// The segments take `blocks` blocks, where `of` hold the rows one after another.
+    Sparse { blocks: usize, of: usize },
+    Failed(Failed),
+}
+
+impl From<Failed> for Uncut {
+    fn from(why: Failed) -> Uncut {
+        Uncut::Failed(why)
+    }
+}
+
+impl From<NoRoom> for Uncut {
+    fn from(why: NoRoom) -> Uncut {
+        Uncut::Failed(Failed::Memory(why))
+    }
+}
+
+/// The rows of each segment and the slots of the rows `x`, whose parted column is `by` and whose sorted one is `up`. Segments that
+/// take more than twice the blocks of the uncut rows are refused: every pass over the table would pay for the empty slots.
+pub fn cut(x: &Col, by: &[i64], up: &[i64], threads: u32) -> Result<(Vec<usize>, Col), Uncut>
+    requires fine { specs.Fine x.now }
+    requires rows { (length by.now ≡ specs.size x.now) × (length up.now ≡ length by.now) }
+    ensures {
+        (ns : List ℕ) (y : specs.Col) → result ≡ Ok (ns, y)
+          → (ns ≡ specs.lengths-of-runs by.now) × specs.Segmented by.now up.now × specs.Taken x.now y (specs.filled-slots 0 ns)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Some(i) = falls(by, up) {
+        return Err(Uncut::Falls(i));
+    }
+    let ns = runs(by);
+    let firsts = heads(by, &ns);
+    let once = distinct(&Col::Long(Nums::Stored(kept(&firsts, threads)?)), threads)?.whole()?;
+    if let Some(i) = again(&firsts, &once)? {
+        return Err(Uncut::Twice(firsts[i]));
+    }
+    // after the search for rows apart, which make short segments too
+    let (blocks, of) = (blocks(&ns, by.len()), by.len().div_ceil(BLK));
+    if blocks > 2 * of {
+        return Err(Uncut::Sparse { blocks, of });
+    }
+    let y = take(x, Places::Each(filled(&ns, by.len())?), threads)?;
+    Ok((ns, y))
+}
+
+/// The rows in the slots `y` of segments of `ns` rows: the converse of `cut`. None where these segments don't take as many slots.
+pub fn joined(y: &Col, ns: &[usize], threads: u32) -> Result<Option<Col>, Failed>
+    requires { specs.Fine y.now }
+    ensures rows { (x : specs.Col) → result ≡ Ok (Some x) → specs.Taken y.now x (specs.turns 0 ns.now) }
+    ensures inside {
+        (x : specs.Col) → result ≡ Ok (Some x) → (p : ℕ) → p < specs.size x → get_or (specs.turns 0 ns.now) p 0 < specs.size y.now
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    match live(ns, size(y))? {
+        Some(p) => Ok(Some(take(y, Places::Picked(Arc::new(p)), threads)?)),
+        None => Ok(None),
+    }
 }
