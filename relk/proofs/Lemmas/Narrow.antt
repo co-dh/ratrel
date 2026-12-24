@@ -1,0 +1,407 @@
+-- The residuals of a turn, unpacked to lanes that hold several in a word: the one proof for every size of lane.
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.relk.crate.proofs.Lemmas.Vectors use counted, numbered
+from Rattle.relk.specs.Stream use bits, digit-high, digit-low, low-three
+from RattleAssembly.Proofs.Lanes use lane-joined, lane-lane
+from Rattle.relk.specs.Turns use begins, factors, in_word
+from Rattle.relk.specs.Vectors use Words, all, from_byte, op
+from RattleAssembly.Operands use low_part
+from RattleAssembly.State use Register, Registers, Size, bytes, joined, lane, r10, size16, size32, size64, size8
+from RattleAssembly.State use bits as size_bits
+from RattleAssembly.Wide use byte_at
+from native.Bool use eq_of_all_below, leb
+from native.Bits use digit_laws, eq_of_test_bit-eq, test_bit, test_bit-bit_and, test_bit-two-pow-sub-one,
+    two-pow-le-two-pow, two-pow-pos
+from native.Nat use mod-add-div, mod-eq_of_lt, mod-lt, mod-mod, mul_comm, mul-le-mul_left, mul-le-mul_right
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌≡◌, ◌∙◌
+
+-- ---- one bit of a vector
+
+bit-of-lane : (s : Size) (k r v : ℕ) → r < size_bits s → test_bit v (size_bits s * k + r) ≡ test_bit (lane s k v) r
+unfolding lane
+bit-of-lane s k r v h = grind (digit_laws)
+
+bit-of-joined : (s : Size) (count k r : ℕ) (g : ℕ → ℕ) → k < count → r < size_bits s
+    → test_bit (joined s count g) (size_bits s * k + r) ≡ test_bit (g k) r
+bit-of-joined s count k r g h small =
+    bit-of-lane s k r _ small ∙ ap (λ x. test_bit x r) (lane-joined s k count g h) ∙ grind (digit_laws)
+
+low : (v m i : ℕ) → i < m → test_bit v i ≡ test_bit (v % 2 ^ m) i
+low v m i h = grind (digit_laws)
+
+of_field : (n at m i : ℕ) → i < m → test_bit (bits n at m) i ≡ test_bit n (at + i)
+of_field n at m i h = grind (digit_laws)
+
+ones : (w i : ℕ) → i < w → test_bit (2 ^ w - 1) i ≡ true
+ones w i h = test_bit-two-pow-sub-one w i ∙ grind
+
+and-true : (b : Bool) → (b && true) ≡ b
+and-true false = refl
+and-true true = refl
+
+and-false : (b : Bool) → (b && false) ≡ false
+and-false false = refl
+and-false true = refl
+
+scale : (l f q t m : ℕ) → 8 * l * (f * q + t) + m ≡ 8 * (l * f * q) + (8 * l * t + m)
+scale l f q t m = grind_qf
+
+inner : (f q t : ℕ) → q < 8 → t < f → f * q + t < 8 * f
+inner f q t h k = let most : (q + 1) * f ≤ 8 * f = mul-le-mul_right f omega in omega (most)
+
+less : (f q k : ℕ) → f * q ≤ k → k < 8 * f → q < 8
+less f q k a b =
+    let cases : (q < 8) ⊎ (8 ≤ q) = omega in
+    elim cases [ inl h ↦ h | inr big ↦ let most : f * 8 ≤ f * q = mul-le-mul_left f big in absurd omega ]
+
+bit-of-byte_at : (start x r : ℕ) → start + r < 64 → r < 8 → test_bit (byte_at start x) r ≡ test_bit x (start + r)
+bit-of-byte_at start x r h small =
+    let v = x * 2 ^ 64 + x in
+    of_field v start 8 r small ∙ low v 64 (start + r) h ∙ ap (λ y. test_bit y
+        (start + r)) {x = v % 2 ^ 64} {y = x % 2 ^ 64} omega
+      ∙ sym (low x 64 (start + r) h)
+
+past-lane : (s : Size) (k v i : ℕ) → size_bits s ≤ i → test_bit (lane s k v) i ≡ false
+unfolding lane
+past-lane s k v i h = grind (digit_laws)
+
+past-field : (n at m i : ℕ) → m ≤ i → test_bit (bits n at m) i ≡ false
+past-field n at m i h = grind (digit_laws)
+
+past-ones : (w i : ℕ) → w ≤ i → test_bit (2 ^ w - 1) i ≡ false
+past-ones w i h = test_bit-two-pow-sub-one w i ∙ grind
+
+-- ---- the turn
+
+-- A turn has `f` rows for each of 8 words, and a word has `f` lanes. Word q begins at byte `f * q * w / 8 + d` of the 64 loaded
+-- ones, which begin at byte `o` of `n`. `d` is above 0 where the load ends with the turn instead of beginning with it.
+pub record Turn (s : Size) (f w d : ℕ) (picks starts masks : ℕ) : Type 0 where
+  pub parts : bytes s * f ≡ 8
+  pub narrow : w ≤ size_bits s
+  pub fits : (q : ℕ) → q < 8 → f * q * w % 8 + f * w ≤ 64
+  pub inside : f * w + d ≤ 64
+  pub picked : (q h : ℕ) → q < 8 → h < 8 → f * q * w / 8 + d + h < 64
+      → lane size8 (8 * q + h) picks % 64 ≡ f * q * w / 8 + d + h
+  pub started : (q t b : ℕ) → q < 8 → t < f → b < bytes s
+      → lane size8 (8 * q + (bytes s * t + b)) starts ≡ f * q * w % 8 + t * w + 8 * b
+  pub mask : (k : ℕ) → k < 8 * f → lane s k masks ≡ 2 ^ w - 1
+
+abbrev pub unpacked : (picks starts masks : ℕ) (x : ℕ → ℕ) → ℕ
+unpacked picks starts masks x =
+    let words = joined size8 64 λ j. lane size8 (lane size8 j picks % 64) (joined size8 64 x) in
+    let parts = joined size8 64 λ j. byte_at (lane size8 j starts % 64) (lane size64 (j / 8) words) in
+    joined size64 8 λ k. bit_and (lane size64 k parts) (lane size64 k masks)
+
+mod _ {s : Size} {f w d picks starts masks : ℕ} (turn : Turn s f w d picks starts masks)
+    (n o : ℕ) (x : ℕ → ℕ) (same : (j : ℕ) → j < 64 → x j % 256 ≡ bits n (8 * (o + j)) 8) where
+  -- Bit m of lane t of word q.
+  bit : (q t m : ℕ) → q < 8 → t < f → m < w
+      → test_bit (unpacked picks starts masks x) (64 * q + (size_bits s * t + m)) ≡ test_bit n (8 * (o + d) +
+          ((f * q + t) * w + m))
+  bit q t m is_word is_lane is_bit =
+      let below : (t + 1) * w ≤ f * w = mul-le-mul_right w omega in
+      let row : t * w + m < f * w = omega (below) in
+      let word : bytes s * (t + 1) ≤ 8 = subst (λ n. bytes s * (t + 1) ≤ n) turn.parts (mul-le-mul_left
+            (bytes s) omega) in
+      let b = m / 8 in
+      let start = f * q * w % 8 + t * w in
+      let has_byte : b < bytes s = omega (turn.narrow) in
+      let split : bytes s * t + b < 8 = omega (word) in
+      let fits = turn.fits q is_word in
+      let e = start + m in
+      let byte = f * q * w / 8 + d + e / 8 in
+      let most : q * (f * w) ≤ 7 * (f * w) = mul-le-mul_right (f * w) omega in
+      let whole : f * q * w ≡ q * (f * w) = grind_qf in
+      let is_in : byte < 64 = omega (turn.inside) in
+      let begun = turn.started q t b is_word is_lane has_byte in
+      let at : size_bits s * t + m ≡ 8 * (bytes s * t + b) + m % 8 = grind_qf in
+      let here : 64 * q + (size_bits s * t + m) ≡ 8 * (8 * q + (bytes s * t + b)) + m % 8 = omega (at) in
+      let there : 64 * q + e ≡ 8 * (8 * q + e / 8) + e % 8 = omega in
+      let word_of : (8 * q + (bytes s * t + b)) / 8 ≡ q = omega in
+      let start_of : (start + 8 * b) % 64 ≡ start + 8 * b = omega in
+      let e_of : start + 8 * b + m % 8 ≡ e = omega in
+      let row_of : (f * q + t) * w ≡ f * q * w + t * w = grind_qf in
+      let loads = joined size8 64 x in
+      let words = joined size8 64 (λ j. lane size8 (lane size8 j picks % 64) loads) in
+      let parts = joined size8 64 (λ j. byte_at (lane size8 j starts % 64) (lane size64 (j / 8) words)) in
+      let to_word : test_bit parts (64 * q + (size_bits s * t + m)) ≡ test_bit (lane size64 q words) e =
+        ap (test_bit parts) here
+        ∙ bit-of-joined size8 64 (8 * q + (bytes s * t + b)) (m % 8) _ omega omega
+        ∙ ap (λ y. test_bit (byte_at (y % 64) (lane size64 ((8 * q + (bytes s * t + b)) / 8) words)) (m % 8)) begun
+        ∙ ap₂ (λ y z. test_bit (byte_at y (lane size64 z words)) (m % 8)) start_of word_of
+        ∙ bit-of-byte_at (start + 8 * b) (lane size64 q words) (m % 8) omega omega
+        ∙ ap (test_bit (lane size64 q words)) e_of in
+      let to_load : test_bit (lane size64 q words) e ≡ test_bit (x byte) (e % 8) =
+        sym (bit-of-lane size64 q e words omega)
+        ∙ ap (test_bit words) there
+        ∙ bit-of-joined size8 64 (8 * q + e / 8) (e % 8) _ omega omega
+        ∙ ap (λ y. test_bit (lane size8 y loads) (e % 8)) (turn.picked q (e / 8) is_word omega is_in)
+        ∙ sym (bit-of-lane size8 byte (e % 8) loads omega)
+        ∙ bit-of-joined size8 64 byte (e % 8) x is_in omega in
+      let to_pack : test_bit (x byte) (e % 8) ≡ test_bit n (8 * (o + d) + ((f * q + t) * w + m)) =
+        low (x byte) 8 (e % 8) omega
+        ∙ ap (λ y. test_bit y (e % 8)) (same byte is_in)
+        ∙ of_field n (8 * (o + byte)) 8 (e % 8) omega
+        ∙ ap (test_bit n) (omega (row_of)) in
+      let in_mask : test_bit (lane size64 q masks) (size_bits s * t + m) ≡ true =
+        sym (bit-of-lane size64 q (size_bits s * t + m) masks omega)
+        ∙ ap (test_bit masks) {y = size_bits s * (f * q + t) + m} (omega (ap (λ y. y * q) turn.parts, scale
+            (bytes s) f q t m))
+        ∙ bit-of-lane s (f * q + t) m masks omega
+        ∙ ap (λ y. test_bit y m) (turn.mask (f * q + t) (inner f q t is_word is_lane))
+        ∙ ones w m is_bit in
+      bit-of-joined size64 8 q (size_bits s * t + m) _ is_word omega
+      ∙ test_bit-bit_and _ _ _
+      ∙ ap₂ (λ y z. y && z) (sym (bit-of-lane size64 q (size_bits s * t + m) parts omega) ∙ to_word ∙ to_load
+          ∙ to_pack) in_mask
+      ∙ and-true _
+
+  -- Lane k has residual k of the turn.
+  pub residual : (k : ℕ) → k < 8 * f → lane s k (unpacked picks starts masks x) ≡ bits n (8 * (o + d) + k * w) w
+  residual k h =
+      let sum : k % f + f * (k / f) ≡ k = mod-add-div k f in
+      let is_lane : k % f < f = mod-lt k omega in
+      let is_word : k / f < 8 = less f (k / f) k omega h in
+      let split : f * (k / f) + k % f ≡ k = omega in
+      let index : (i : ℕ) → size_bits s * k + i ≡ 64 * (k / f) + (size_bits s * (k % f) + i) = λ i.
+        ap (λ y. size_bits s * y + i) (sym split) ∙ omega (ap (λ y. y * (k / f)) turn.parts, scale (bytes s) f (k / f)
+            (k % f) i) in
+      eq_of_test_bit-eq _ _ λ i.
+        let cases : (i < w) ⊎ ((w ≤ i) × (i < size_bits s)) ⊎ (size_bits s ≤ i) = omega in
+        elim cases [
+          inl is_bit ↦
+            sym (bit-of-lane s k i _ (omega (turn.narrow)))
+            ∙ ap (test_bit (unpacked picks starts masks x)) (index i)
+            ∙ bit (k / f) (k % f) i is_word is_lane is_bit
+            ∙ ap (λ y. test_bit n (8 * (o + d) + (y * w + i))) split
+            ∙ ap (test_bit n) omega
+            ∙ sym (of_field n (8 * (o + d) + k * w) w i is_bit)
+        | inr (inl past) ↦
+            let word : bytes s * (k % f + 1) ≤ 8 = subst (λ n. bytes s * (k % f + 1) ≤ n) turn.parts (mul-le-mul_left
+                  (bytes s) omega) in
+            let small : size_bits s * (k % f) + i < 64 = omega (word) in
+            sym (bit-of-lane s k i _ past.1)
+            ∙ ap (test_bit (unpacked picks starts masks x)) (index i)
+            ∙ bit-of-joined size64 8 (k / f) (size_bits s * (k % f) + i) _ is_word small
+            ∙ test_bit-bit_and _ _ _
+            ∙ ap (λ y. test_bit (lane size64 (k / f) (joined size8 64 λ j. byte_at (lane size8 j starts % 64)
+                (lane size64 (j / 8) (joined size8 64 λ j. lane size8 (lane size8 j picks % 64)
+                (joined size8 64 x))))) (size_bits s * (k % f) + i) && y)
+                (sym (bit-of-lane size64 (k / f) (size_bits s * (k % f) + i) masks small)
+                 ∙ ap (test_bit masks) (sym (index i))
+                 ∙ bit-of-lane s k i masks past.1
+                 ∙ ap (λ y. test_bit y i) (turn.mask k h)
+                 ∙ past-ones w i past.0)
+            ∙ and-false _
+            ∙ sym (past-field n (8 * (o + d) + k * w) w i past.0)
+        | inr (inr far) ↦ past-lane s k _ i far ∙ sym (past-field n (8 * (o + d) + k * w) w i (omega (turn.narrow))) ]
+
+-- ---- the vectors that `prepare` sets
+
+-- A word of 64 bits takes f fields of w bits, so with the bit that it begins at they must end in the word.
+abbrev pub Fits : (s : Size) (w : ℕ) → Type 0
+Fits s w = (0 < w) × (w ≤ size_bits s) × ((q : ℕ) → q < 8 → in_word s * q * w % 8 + in_word s * w ≤ 64)
+
+pub shared : (s : Size) → bytes s * in_word s ≡ 8
+shared size8 = refl
+shared size16 = refl
+shared size32 = refl
+shared size64 = refl
+
+pub lanes : (s : Size) → 64 / bytes s ≡ 8 * in_word s
+lanes size8 = refl
+lanes size16 = refl
+lanes size32 = refl
+lanes size64 = refl
+
+pub some-rows : (s : Size) → 1 ≤ in_word s
+some-rows size8 = omega
+some-rows size16 = omega
+some-rows size32 = omega
+some-rows size64 = omega
+
+pub in_word-le : (s : Size) → in_word s ≤ 8
+in_word-le size8 = omega
+in_word-le size16 = omega
+in_word-le size32 = omega
+in_word-le size64 = omega
+
+pub size-le : (s : Size) → size_bits s ≤ 64
+size-le size8 = omega
+size-le size16 = omega
+size-le size32 = omega
+size-le size64 = omega
+
+chosen : (n : ℕ) → n < 1024 → lane size8 (n % 8) (from_byte (n / 8)) ≡ n / 8 + n % 8
+unfolding lane
+chosen = eq_of_all_below 1024 _ _ refl
+
+-- Byte j of a word whose fields have w bits, the first from bit st on, for every j, st and w at once.
+begun_at : (s : Size) (j st w : ℕ) → ℕ
+begun_at s j st w = cond (leb (st + in_word s * w) 64) (lane size8 j
+    (w * factors s + begins s + st * 0x0101_0101_0101_0101)) 0
+
+begins_at : (s : Size) (j st w : ℕ) → ℕ
+begins_at s j st w = cond (leb (st + in_word s * w) 64) (st + j / bytes s * w + 8 * (j % bytes s)) 0
+
+begun_table : (s : Size) (n : ℕ) → n < 4160 → begun_at s (n / 520) (n / 65 % 8) (n % 65) ≡ begins_at s (n / 520)
+    (n / 65 % 8) (n % 65)
+unfolding lane begun_at begins_at
+begun_table size8 = eq_of_all_below 4160 _ _ refl
+begun_table size16 = eq_of_all_below 4160 _ _ refl
+begun_table size32 = eq_of_all_below 4160 _ _ refl
+begun_table size64 = eq_of_all_below 4160 _ _ refl
+
+begun : (s : Size) (w st j : ℕ) → j < 8 → st < 8 → w ≤ 64 → st + in_word s * w ≤ 64
+    → lane size8 j (w * factors s + begins s + st * 0x0101_0101_0101_0101) ≡ st + j / bytes s * w + 8 * (j % bytes s)
+unfolding begun_at begins_at
+begun s w st j a b c d =
+    let n = j * 520 + st * 65 + w in
+    let first : n / 520 ≡ j = omega in
+    let second : n / 65 % 8 ≡ st = omega in
+    let third : n % 65 ≡ w = omega in
+    let fits : leb (st + in_word s * w) 64 ≡ true = grind in
+    let row = rw (first, second, third) at (begun_table s n omega) in
+    rw fits at row
+
+-- What `prepare` leaves, with `d` added to each byte that a word begins at.
+pub record Prepared (s : Size) (w d : ℕ) (picks starts masks : ℕ) : Type 0 where
+  pub picked : Words picks λ q. from_byte (q * (in_word s * w) / 8 + d)
+  pub started : Words starts λ q. w * factors s + begins s + q * (in_word s * w) % 8 * 0x0101_0101_0101_0101
+  pub masked : (k : ℕ) → k < 8 * in_word s → lane s k masks ≡ 2 ^ w - 1
+
+pub turn_of : (s : Size) (w d picks starts masks : ℕ) → Fits s w → in_word s * w + d ≤ 64
+    → Prepared s w d picks starts masks
+    → Turn s (in_word s) w d picks starts masks
+turn_of s w d picks starts masks fits inside it =
+    let order : (q : ℕ) → in_word s * q * w ≡ q * (in_word s * w) = λ q. grind_qf in
+    record {
+      parts = shared s;
+      narrow = fits.1;
+      fits = fits.2;
+      inside = inside;
+      picked = λ q h a b c.
+          let most : q * (in_word s * w) ≤ 7 * (in_word s * w) = mul-le-mul_right (in_word s * w) omega in
+          let first = q * (in_word s * w) / 8 + d in
+          let quotient : (8 * first + h) / 8 ≡ first = omega in
+          let rest : (8 * first + h) % 8 ≡ h = omega in
+          let byte = rw (quotient, rest) at (chosen (8 * first + h) omega) in
+          ap (λ v. v % 64) (sym (lane-lane size8 size64 8 h q picks refl b) ∙ ap (lane size8 h) (it.picked.at q a)
+              ∙ byte)
+          ∙ ap (λ a. (a / 8 + d + h) % 64) (sym (order q)) ∙ mod-eq_of_lt c;
+      started = λ q t b x y z.
+          let word : bytes s * (t + 1) ≤ 8 = subst (λ n. bytes s * (t + 1) ≤ n) (shared s) (mul-le-mul_left
+                (bytes s) omega) in
+          let j = bytes s * t + b in
+          let quotient : j / bytes s ≡ t = ap (λ n. n / bytes s) {x = j} {y = b + bytes s * t} omega
+                ∙ digit-high (bytes s) t b z in
+          let rest : j % bytes s ≡ b = ap (λ n. n % bytes s) {x = j} {y = b + bytes s * t} omega
+                ∙ digit-low (bytes s) t b z in
+          sym (lane-lane size8 size64 8 j q starts refl omega) ∙ ap (lane size8 j) (it.started.at q x)
+          ∙ begun s w (q * (in_word s * w) % 8) j omega omega (omega (size-le s, fits.1)) (rw (order q) at (fits.2 q x))
+          ∙ ap₂ (λ a b. q * (in_word s * w) % 8 + a * w + 8 * b) quotient rest
+          ∙ ap (λ a. a % 8 + t * w + 8 * b) (sym (order q));
+      mask = it.masked;
+    }
+
+ramp-lt : (s : Size) (w st : ℕ) → w ≤ size_bits s → st < 8
+    → w * factors s + begins s + st * 0x0101_0101_0101_0101 < 2 ^ 64
+ramp-lt size8 w st a b = omega
+ramp-lt size16 w st a b = omega
+ramp-lt size32 w st a b = omega
+ramp-lt size64 w st a b = omega
+
+ramp_is : (s : Size) (w : ℕ) → w ≤ size_bits s → (factors s % 2 ^ 64 * w % 2 ^ 64 + begins s % 2 ^ 64) % 2 ^ 64 ≡ w *
+    factors s + begins s
+ramp_is size8 w a = omega
+ramp_is size16 w a = omega
+ramp_is size32 w a = omega
+ramp_is size64 w a = omega
+
+mask_is : (w : ℕ) → w < 65 → (2 ^ 64 - 1) / 2 ^ (64 - w) ≡ 2 ^ w - 1
+mask_is = eq_of_all_below 65 _ _ refl
+
+low_is : (s : Size) (r : Register) (v : Registers) → low_part s r v % 2 ^ size_bits s ≡ v.general r % 2 ^ size_bits s
+low_is size8 r v = mod-mod _ _
+low_is size16 r v = mod-mod _ _
+low_is size32 r v = mod-mod _ _
+low_is size64 r v = refl
+
+-- A register that a broadcast puts in every lane.
+pub spread : (s : Size) (r : Register) (v : Registers) (x k : ℕ) → v.general r ≡ x → x < 2 ^ size_bits s
+    → k < 8 * in_word s
+    → lane s k (joined s (64 / bytes s) λ _. low_part s r v) ≡ x
+spread s r v x k is small h =
+    lane-joined s k (64 / bytes s) _ (omega (lanes s, h)) ∙ low_is s r v ∙ ap (λ x. x % 2 ^ size_bits s) is
+        ∙ mod-eq_of_lt small
+
+abbrev pub every : ℕ → ℕ
+every x = joined size64 8 λ _. x
+
+abbrev pub by_lane : (o : ℕ → ℕ → ℕ) (a b : ℕ) → ℕ
+by_lane o a b = joined size64 8 λ k. o (lane size64 k a) (lane size64 k b)
+
+abbrev pub products : ℕ → ℕ
+products bytes_in_turn = by_lane (λ x y. x * y) counted (every bytes_in_turn)
+
+-- The registers of `prepare`, by the numbers that it computes in rdx and rax.
+pub record Ready (s : Size) (w bytes_in_turn ramp back : ℕ) : Type 0 where
+  pub taken : bytes_in_turn ≡ in_word s * w
+  pub picks : Words
+      (by_lane (λ x y. x + y) (every 0x0706_0504_0302_0100)
+        (by_lane (λ x y. x * y) (joined size64 8 λ k. lane size64 k (products bytes_in_turn) / 8)
+            (every 0x0101_0101_0101_0101)))
+      λ q. from_byte (q * (in_word s * w) / 8 + 0)
+  pub starts : Words
+      (by_lane (λ x y. x + y) (every ramp)
+        (by_lane (λ x y. x * y) (by_lane bit_and (products bytes_in_turn) (every 7)) (every 0x0101_0101_0101_0101)))
+      λ q. w * factors s + begins s + q * (in_word s * w) % 8 * 0x0101_0101_0101_0101
+  pub steps : Words (by_lane (λ x y. x * y) (every back) (every 0x0101_0101_0101_0101)) λ _.
+      (64 - in_word s * w) * 0x0101_0101_0101_0101
+
+pub ready : (s : Size) (w dl : ℕ) → Fits s w → dl ≡ w
+    → Ready s w
+        (dl * (in_word s % 2 ^ 64) % 2 ^ 64)
+        ((factors s % 2 ^ 64 * dl % 2 ^ 64 + begins s % 2 ^ 64) % 2 ^ 64)
+        ((64 + 2 ^ 64 - dl * (in_word s % 2 ^ 64) % 2 ^ 64) % 2 ^ 64)
+ready s w dl fits is =
+    let tb = in_word s * w in
+    let most : tb ≤ 64 = omega (fits.2 0 omega) in
+    let below : (q : ℕ) → q < 8 → q * tb ≤ 7 * tb = λ q h. mul-le-mul_right tb omega in
+    let turn_bytes : dl * (in_word s % 2 ^ 64) % 2 ^ 64 ≡ tb =
+      ap (λ x. x * (in_word s % 2 ^ 64) % 2 ^ 64) is
+      ∙ ap (λ x. w * x % 2 ^ 64) (mod-eq_of_lt (omega (in_word-le s))) ∙ ap (λ x. x % 2 ^ 64) (mul_comm w (in_word s))
+          ∙ mod-eq_of_lt omega in
+    let ramp-small : w * factors s + begins s < 2 ^ 64 = omega (ramp-lt s w 0 fits.1 omega) in
+    let ramp : (factors s % 2 ^ 64 * dl % 2 ^ 64 + begins s % 2 ^ 64) % 2 ^ 64 ≡ w * factors s + begins s = ap (λ x.
+          (factors s % 2 ^ 64 * x % 2 ^ 64 + begins s % 2 ^ 64) % 2 ^ 64) is ∙ ramp_is s w fits.1 in
+    let ones = all 0x0101_0101_0101_0101 (λ _. refl) omega in
+    let first = op {h = λ q. q * tb} (λ x y. x * y) numbered (all tb (λ _. turn_bytes) omega) λ q h. mod-eq_of_lt
+          (omega (below q h)) in
+    let bit = op {h = λ q. q * tb % 8} bit_and first (all 7 (λ _. refl) omega) λ q h. ap (λ x. x % 2 ^ 64) (low-three
+          (q * tb)) ∙ omega in
+    let from = op {h = λ q. q * tb / 8} (λ x _. x / 8) first first λ q h. omega (below q h) in
+    record {
+      taken = turn_bytes;
+      picks = op (λ x y. x + y) (all 0x0706_0504_0302_0100 (λ _. refl) omega)
+        (op {h = λ q. q * tb / 8 * 0x0101_0101_0101_0101} (λ x y. x * y) from ones λ q h. omega
+            (below q h)) λ q h. omega (below q h);
+      starts = op (λ x y. x + y) (all (w * factors s + begins s) (λ _. ramp) ramp-small)
+        (op {h = λ q. q * tb % 8 * 0x0101_0101_0101_0101} (λ x y. x * y) bit ones λ q h. omega)
+        λ q h. mod-eq_of_lt (ramp-lt s w (q * tb % 8) fits.1 omega);
+      steps = op (λ x y. x * y) (all (64 - tb) (λ _. ap (λ x. (64 + 2 ^ 64 - x) % 2 ^ 64) turn_bytes
+          ∙ omega) omega) ones λ q h. omega;
+    }
+
+-- What the mask of a residual is, from the shift that `prepare` makes it by.
+pub mask-of : (s : Size) (w dl k : ℕ) (v : Registers) → Fits s w → dl ≡ w
+    → v.general r10 ≡ (2 ^ 64 - 1) / 2 ^ ((64 + 2 ^ 64 - dl) % 2 ^ 64 % 64)
+    → k < 8 * in_word s
+    → lane s k (joined s (64 / bytes s) λ _. low_part s r10 v) ≡ 2 ^ w - 1
+mask-of s w dl k v fits is made h =
+    let shift : (64 + 2 ^ 64 - dl) % 2 ^ 64 % 64 ≡ 64 - w = omega (fits.1, size-le s) in
+    spread s r10 v (2 ^ w - 1) k (made ∙ ap (λ e. (2 ^ 64 - 1) / 2 ^ e) shift ∙ mask_is w (omega (fits.1, size-le s)))
+      (omega (two-pow-le-two-pow w (size_bits s) fits.1, two-pow-pos w)) h
