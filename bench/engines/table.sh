@@ -320,7 +320,7 @@ report() {
     echo "- coc: the engine of commit $(cat "$bin/new.commit"), from rel's compressed files. Lean: rel at $(git -C "$rel" rev-parse --short=7 HEAD)."
     echo "- Our engine is a proved program built for $(cat "$bin/new.processor")."
     echo "- A heading's number is the count of threads: CPU $one for 1, $eight for 8, $all for $many."
-    echo "- check, in the last table, is the pass over a query's compressed columns that finds a wrong bound in a file. It is in no time here: a run on files needs both."
+    echo "- check, in the last table, is the time that making the query's columns from their files' parts takes. No row is read for it, and it is in no other time here."
     ((rows != 10000000)) || echo "- The reported times of rel are one number each; whether they include the files' reading and writing isn't recorded."
     echo "- Every file is in the page cache. Lean maps its tables, so it reads their pages in the query; ours are in memory by then."
     echo "- The answers of each row have the same hash on every engine that has a cell."
