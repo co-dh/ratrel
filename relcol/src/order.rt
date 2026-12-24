@@ -29,6 +29,10 @@ ghost { from std.List use List };
 ghost { from std.Logic use ◌⊎◌ };
 ghost { from std.Option use Option, some };
 
+/// The rows that a sample reads, and how many of its ranks are left on either side of one looked for: four standard deviations.
+const SAMPLE: usize = 8192;
+const SPREAD: usize = 182;
+
 /// Whether no two rows are equal, where one of the columns shows that by itself.
 fn distinct(c: &Col) -> bool
     requires { specs.Fine c.now }
@@ -181,6 +185,106 @@ fn best(l: &Lay, bits: u32, n: usize, k: usize, last: bool) -> Result<Vec<u64>, 
     Ok(few)
 }
 
+/// Two words that the ranks `a ..= z` most likely lie between, by every `step`-th row. Any two in this order are right: where
+/// they miss a rank, their reader sees it.
+fn guess(l: &Lay, n: usize, a: usize, z: usize) -> Result<(u64, u64), NoRoom>
+    requires well { specs.Well l.now }
+    requires size { (n ≡ specs.size (specs.laid l.now)) × (8192 ≤ n) × (n < 4611686018427387904) }
+    requires bits { specs.bits l.now < 64 }
+    requires ranks { (a ≤ z) × (z < n) }
+    ensures { (at : ℕ × ℕ) → result ≡ Ok at → at.0 ≤ at.1 }
+{
+    let step = n / SAMPLE;
+    let mut few = pod::room("order", "a sample of the words", SAMPLE)?;
+    let mut i = 0;
+    while i < SAMPLE {
+        let mut word = [0u64; 1];
+        codes(l, 0, i * step, word.as_mut_slice());
+        few.push(word[0]);
+        i += 1;
+    }
+    few.sort_unstable();
+    let (p, q) = (a / step, z / step);
+    let lo = if p < SPREAD { 0 } else { few[(p - SPREAD).min(SAMPLE - 1)] };
+    let hi = if q >= SAMPLE - SPREAD { !0 } else { few[q + SPREAD] };
+    Ok((lo, hi.max(lo)))
+}
+
+/// Counts the words below `lo`, and adds those from there up to `hi`.
+fn count(words: &[u64], lo: u64, hi: u64, few: &mut Vec<u64>) -> usize
+    ensures {
+        (f : ℕ → ℕ) (m c : ℕ) → ((j : ℕ) → j < length words.now → get_or words.now j 0 ≡ f (m + j)) → specs.Around f lo hi m c few.old
+          → specs.Around f lo hi (m + length words.now) (c + result) few.new
+    }
+{
+    let mut below = 0;
+    let mut j = 0;
+    while j < words.len() {
+        let w = words[j];
+        if w < lo {
+            below += 1;
+        } else if w <= hi {
+            few.push(w);
+        }
+        j += 1;
+    }
+    below
+}
+
+/// `count` on the rows from `m`, as many as `room` has.
+fn close(l: &Lay, m: usize, lo: u64, hi: u64, room: &mut [u64], few: &mut Vec<u64>) -> usize
+    requires well { specs.Well l.now }
+    requires rows { (length room.old ≤ 1024) × (m + length room.old ≤ specs.size (specs.laid l.now)) }
+    requires bits { specs.bits l.now < 64 }
+    ensures {
+        (c : ℕ) → specs.Around (specs.code l.now) lo hi m c few.old → specs.Around (specs.code l.now) lo hi (m + length room.old) (c + result) few.new
+    }
+{
+    room.fill(0);
+    codes(l, 0, m, room);
+    count(room, lo, hi, few)
+}
+
+/// The words of the ranks from some c up to `z`, and c, which is `a` or less. The words before them are counted, so that only those
+/// close to `a ..= z` are sorted. None where the sample missed one of them.
+fn middle(l: &Lay, n: usize, a: usize, z: usize) -> Result<Option<(Vec<u64>, usize)>, NoRoom>
+    requires well { specs.Well l.now }
+    requires size { (n ≡ specs.size (specs.laid l.now)) × (8192 ≤ n) × (n < 4611686018427387904) }
+    requires bits { specs.bits l.now < 64 }
+    requires apart { specs.Apart (specs.code l.now) n }
+    requires ranks { (a ≤ z) × (z < n) }
+    ensures {
+        (out : _) → result ≡ Ok (Some out) → (out.1 ≤ a) × (length out.0 ≡ z + 1 - out.1)
+          × ((v : ℕ → ℕ) → specs.Rising v n → specs.Same-set (specs.code l.now) n v n → (p : ℕ) → p < length out.0 → get_or out.0 p 0 ≡ v (out.1 + p))
+    }
+{
+    let (lo, hi) = guess(l, n, a, z)?;
+    let mut few = pod::room("order", "the words close to the ranks", 0)?;
+    let mut words = [0u64; 1024];
+    let mut below = 0;
+    let mut b = 0;
+    while b < n.div_ceil(BLK) {
+        let m = b * BLK;
+        let nb = (n - m).min(BLK);
+        let (least, most) = ends(l, b, nb);
+        if most < lo {
+            below += nb;
+        } else if least <= hi {
+            below += close(l, m, lo, hi, &mut words[..nb], &mut few);
+        }
+        b += 1;
+    }
+    if a < below {
+        return Ok(None);
+    }
+    let k = z + 1 - below;
+    settle(&mut few, k, 0);
+    if few.len() < k {
+        return Ok(None);
+    }
+    Ok(Some((few, below)))
+}
+
 /// The set of a layout's rows. The layout is held with it, so that a reader can see that it is of its own rows.
 #[derive(Drop)]
 struct Made {
@@ -244,6 +348,20 @@ fn from_end(ix: &Places, n: usize) -> Result<Vec<usize>, NoRoom>
     let mut i = 0;
     while i < ix.len() {
         out.push(n - 1 - ix.get(i));
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// The places counted from `lo`.
+fn from(ix: &Places, lo: usize) -> Result<Vec<usize>, NoRoom>
+    requires { (p : ℕ) → p < length ix.now → lo ≤ get_or ix.now p 0 }
+    ensures { (out : _) → result ≡ Ok out → (length out ≡ length ix.now) × ((p : ℕ) → p < length ix.now → get_or out p 0 ≡ get_or ix.now p 0 - lo) }
+{
+    let mut out = pod::room("order", "the places from the first", ix.len())?;
+    let mut i = 0;
+    while i < ix.len() {
+        out.push(ix.get(i) - lo);
         i += 1;
     }
     Ok(out)
@@ -444,6 +562,12 @@ impl Order {
             if self.n - lo <= most {
                 let c = read(l, 0, &best(l, self.bits, self.n, self.n - lo, true)?, threads)?;
                 return Ok(take(&c, Places::Each(from_end(&ix, self.n)?), threads)?);
+            }
+            if hi - lo < most && self.n >= SAMPLE * 64 {
+                if let Some((words, below)) = middle(l, self.n, lo, hi)? {
+                    let c = read(l, 0, &words, threads)?;
+                    return Ok(take(&c, Places::Each(from(&ix, below)?), threads)?);
+                }
             }
         }
         Ok(take(&self.whole(threads)?, ix, threads)?)
