@@ -2,7 +2,7 @@
 
 Relation programs in Rattle, a port of rel from Lean: a program is a relation, and it is compiled. The laws of the
 relations are proved in AnTT, and a compiled program's contract says that its answers are the relation's. Tables are held as
-columns, plain or compressed, on kernels whose code is proved too.
+compressed columns, on kernels whose code is proved too.
 
 ## Building
 

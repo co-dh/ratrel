@@ -1,5 +1,6 @@
 //! A table directory, as rel's Table.lean lays it out: a directory is a table and a file one column.
 use relk::pod::{self, NoRoom};
+use crate::calc::{kept, repeated};
 use crate::cast::values;
 use crate::col::{all, append, Col, copy, size, take};
 use crate::failed::Failed;
@@ -136,8 +137,9 @@ fn element(f: Format, w: i64) -> Option<i64>
 }
 
 /// The words of file `at` that holds these elements.
-fn words(t: QAtomicType, xs: &Stored, at: usize) -> Result<Stored, Wrong>
+fn words(t: QAtomicType, xs: &Stored, at: usize, threads: u32) -> Result<Stored, Wrong>
     ensures { (ws : List ℤ) → result ≡ Ok ws → specs.read-as t ws ≡ Some xs.now }
+    total_if { 2 < this-call.lock_limit }
 {
     let Some(rel::Stored::Real(f)) = rel::stored(t) else {
         return Ok(xs.share());
@@ -154,12 +156,13 @@ fn words(t: QAtomicType, xs: &Stored, at: usize) -> Result<Stored, Wrong>
         out.push(word(f, x));
         i += 1;
     }
-    Ok(Stored::Dense(Arc::new(out)))
+    Ok(kept(&out, threads)?)
 }
 
 /// The elements that the words of file `at` are, or the first word that is none.
-fn elements(t: QAtomicType, ws: &Stored, at: usize) -> Result<Stored, Wrong>
+fn elements(t: QAtomicType, ws: &Stored, at: usize, threads: u32) -> Result<Stored, Wrong>
     ensures { (xs : List ℤ) → result ≡ Ok xs → specs.read-as t ws.now ≡ Some xs }
+    total_if { 2 < this-call.lock_limit }
 {
     let Some(rel::Stored::Real(f)) = rel::stored(t) else {
         return Ok(ws.share());
@@ -176,7 +179,7 @@ fn elements(t: QAtomicType, ws: &Stored, at: usize) -> Result<Stored, Wrong>
         out.push(x);
         i += 1;
     }
-    Ok(Stored::Dense(Arc::new(out)))
+    Ok(kept(&out, threads)?)
 }
 
 /// The word of the file that holds this element, None where it is none.
@@ -199,8 +202,9 @@ fn one_element(t: QAtomicType, w: i64) -> Option<i64>
 }
 
 /// `elements` of a summand's column: a null in each row that is not its `own`. File `tag` has the rows of the sum.
-fn seats(t: QAtomicType, ws: &Stored, own: &[bool], at: usize, tag: usize) -> Result<Stored, Wrong>
+fn seats(t: QAtomicType, ws: &Stored, own: &[bool], at: usize, tag: usize, threads: u32) -> Result<Stored, Wrong>
     ensures { (xs : List ℤ) → result ≡ Ok xs → specs.read-seats t own.now ws.now ≡ Some xs }
+    total_if { 2 < this-call.lock_limit }
 {
     let n = own.len();
     if ws.len() != n {
@@ -228,7 +232,7 @@ fn seats(t: QAtomicType, ws: &Stored, own: &[bool], at: usize, tag: usize) -> Re
         out.push(x);
         i += 1;
     }
-    Ok(Stored::Dense(Arc::new(out)))
+    Ok(kept(&out, threads)?)
 }
 
 /// The atom of a sum that is stored as one nullable column: `1 ⊕ t`, whose null is the left summand.
@@ -324,7 +328,7 @@ fn write_vals(a: &Obj, c: &Col, out: &mut Vec<Leaf>, threads: u32) -> Result<(),
 {
     // No row is written without its column, whose shape is then that of no row.
     if size(c) == 0 {
-        return Ok(blank(a, 0, out)?);
+        return Ok(blank(a, 0, out, threads)?);
     }
     match (a, c) {
         (Obj::One, Col::One(n)) => {
@@ -332,7 +336,7 @@ fn write_vals(a: &Obj, c: &Col, out: &mut Vec<Leaf>, threads: u32) -> Result<(),
             Ok(())
         }
         (Obj::Atom(t), Col::Long(xs)) => {
-            let ws = words(*t, &xs.stored(threads)?, out.len())?;
+            let ws = words(*t, &xs.stored(threads)?, out.len(), threads)?;
             out.push(Leaf::Column(ws));
             Ok(())
         }
@@ -355,8 +359,9 @@ fn write_vals(a: &Obj, c: &Col, out: &mut Vec<Leaf>, threads: u32) -> Result<(),
 }
 
 /// The files of `n` rows none of which is the side's.
-fn blank(a: &Obj, n: usize, out: &mut Vec<Leaf>) -> Result<(), NoRoom>
+fn blank(a: &Obj, n: usize, out: &mut Vec<Leaf>, threads: u32) -> Result<(), Failed>
     ensures { (u : ⊤) → result ≡ Ok u → (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls) × specs.Blank n a.now ls }
+    total_if { 2 < this-call.lock_limit }
 {
     match a {
         Obj::One => {
@@ -364,53 +369,55 @@ fn blank(a: &Obj, n: usize, out: &mut Vec<Leaf>) -> Result<(), NoRoom>
             Ok(())
         }
         Obj::Atom(_) => {
-            out.push(nulls(n)?);
+            out.push(nulls(n, threads)?);
             Ok(())
         }
         Obj::Prod(a, b) => {
-            blank(a, n, out)?;
-            blank(b, n, out)
+            blank(a, n, out, threads)?;
+            blank(b, n, out, threads)
         }
         Obj::Sum(a, b) => {
             if band(a, b).is_none() {
-                let tags = pod::vec_of("blank", "the tags of the rows", n, 0)?;
-                out.push(Leaf::Column(Stored::Dense(Arc::new(tags))));
-                blank(a, n, out)?;
+                out.push(Leaf::Column(repeated(0, n, threads)?.stored(threads)?));
+                blank(a, n, out, threads)?;
             }
-            blank(b, n, out)
+            blank(b, n, out, threads)
         }
-        Obj::List(b) => blank_cells(b, n, out),
-        Obj::Set(b) => blank_cells(b, n, out),
-        Obj::NonEmpty(b) => blank_cells(b, n, out),
-        Obj::Vector(_, b) => blank_cells(b, n, out),
+        Obj::List(b) => blank_cells(b, n, out, threads),
+        Obj::Set(b) => blank_cells(b, n, out, threads),
+        Obj::NonEmpty(b) => blank_cells(b, n, out, threads),
+        Obj::Vector(_, b) => blank_cells(b, n, out, threads),
     }
 }
 
-fn nulls(n: usize) -> Result<Leaf, NoRoom>
+fn nulls(n: usize, threads: u32) -> Result<Leaf, Failed>
     ensures { (out : _) → result ≡ Ok out → out ≡ specs.column (replicate n specs.null) }
+    total_if { 2 < this-call.lock_limit }
 {
-    Ok(Leaf::Column(Stored::Dense(Arc::new(pod::vec_of("nulls", "the nulls of the rows", n, i64::MIN)?))))
+    Ok(Leaf::Column(repeated(i64::MIN, n, threads)?.stored(threads)?))
 }
 
-fn blank_cells(b: &Obj, n: usize, out: &mut Vec<Leaf>) -> Result<(), NoRoom>
+fn blank_cells(b: &Obj, n: usize, out: &mut Vec<Leaf>, threads: u32) -> Result<(), Failed>
     ensures {
         (u : ⊤) → result ≡ Ok u → (ls : List specs.Leaf) × (out.new ≡ out.old ++ ls)
           × ((own : _) → specs.Nobody own n → (rest : List specs.Leaf)
               → (xs : List Val) × (specs.readCells own (specs.readVals b.now) (ls ++ rest) ≡ Some (xs, rest)) × (length xs ≡ n))
     }
+    total_if { 2 < this-call.lock_limit }
 {
-    out.push(nulls(n)?);
-    out.push(nulls(n)?);
-    blank(b, 0, out)
+    out.push(nulls(n, threads)?);
+    out.push(nulls(n, threads)?);
+    blank(b, 0, out, threads)
 }
 
 /// The words of a summand's column of the numbers `xs`: row `i` is at `ix[i]` where it is its `own`, and else a null.
 /// An error where a number has no word, or that of the null.
-fn seat_words(t: QAtomicType, xs: &Stored, own: &[bool], ix: &[usize], at: usize) -> Result<Stored, Wrong>
+fn seat_words(t: QAtomicType, xs: &Stored, own: &[bool], ix: &[usize], at: usize, threads: u32) -> Result<Stored, Wrong>
     requires { specs.Within-rows own.now ix.now (length xs.now) }
     ensures {
         (ws : List ℤ) → result ≡ Ok ws → specs.read-seats t own.now ws ≡ Some (specs.seated own.now (λ i. specs.num xs.now (get_or ix.now i 0)))
     }
+    total_if { 2 < this-call.lock_limit }
 {
     let n = own.len();
     let mut rows = Reader::of(xs);
@@ -431,7 +438,7 @@ fn seat_words(t: QAtomicType, xs: &Stored, own: &[bool], ix: &[usize], at: usize
         });
         i += 1;
     }
-    Ok(Stored::Dense(Arc::new(out)))
+    Ok(kept(&out, threads)?)
 }
 
 /// The bounds of a summand's cells: those of row `i` where it is its `own`, and else a null.
@@ -562,7 +569,7 @@ fn write_own(a: &Obj, c: &Col, own: &[bool], ix: &[usize], out: &mut Vec<Leaf>, 
     total_if { 2 < this-call.lock_limit }
 {
     if all(own, false) {
-        return Ok(blank(a, own.len(), out)?);
+        return Ok(blank(a, own.len(), out, threads)?);
     }
     let (c, ix) = shape(c, own, ix, out.len(), threads)?;
     match (a, &c) {
@@ -571,7 +578,7 @@ fn write_own(a: &Obj, c: &Col, own: &[bool], ix: &[usize], out: &mut Vec<Leaf>, 
             Ok(())
         }
         (Obj::Atom(t), Col::Long(xs)) => {
-            let ws = seat_words(*t, &xs.stored(threads)?, own, &ix, out.len())?;
+            let ws = seat_words(*t, &xs.stored(threads)?, own, &ix, out.len(), threads)?;
             out.push(Leaf::Column(ws));
             Ok(())
         }
@@ -612,7 +619,7 @@ fn write_sum(a: &Obj, b: &Obj, t: &Col, x: &Col, own: &[bool], ix: &[usize], out
         out.truncate(at);
         return write_own(b, x, &right, ix, out, threads);
     }
-    out.push(Leaf::Column(Stored::Dense(Arc::new(tag_words(&right)?))));
+    out.push(Leaf::Column(kept(&tag_words(&right)?, threads)?));
     write_own(a, x, &left, ix, out, threads)?;
     write_own(b, x, &right, ix, out, threads)
 }
@@ -656,8 +663,8 @@ fn write_seats(b: &Obj, ends: &[usize], m: &Col, own: &[bool], ix: &[usize], out
     let (new, at) = cells(&lo, &hi)?;
     let first = seat_bounds(&new[..n], own, out.len())?;
     let last = seat_bounds(&new[1..], own, out.len())?;
-    out.push(Leaf::Column(Stored::Dense(Arc::new(first))));
-    out.push(Leaf::Column(Stored::Dense(Arc::new(last))));
+    out.push(Leaf::Column(kept(&first, threads)?));
+    out.push(Leaf::Column(kept(&last, threads)?));
     let g = take(m, Places::Each(at), threads)?;
     write_vals(b, &g, out, threads)
 }
@@ -673,8 +680,8 @@ fn write_cells(b: &Obj, ends: &[usize], m: &Col, out: &mut Vec<Leaf>, threads: u
     total_if { 2 < this-call.lock_limit }
 {
     let n = ends.len() - 1;
-    out.push(Leaf::Column(Stored::Dense(Arc::new(numbers(&ends[..n])?))));
-    out.push(Leaf::Column(Stored::Dense(Arc::new(numbers(&ends[1..])?))));
+    out.push(Leaf::Column(kept(&numbers(&ends[..n])?, threads)?));
+    out.push(Leaf::Column(kept(&numbers(&ends[1..])?, threads)?));
     write_vals(b, m, out, threads)
 }
 
@@ -730,8 +737,8 @@ fn read_vals(a: &Obj, ls: &[Leaf], at: usize, own: &Option<Vec<bool>>, tag: usiz
         Obj::Atom(t) => match ls.get(at) {
             Some(Leaf::Column(ws)) => Ok((
                 Col::Long(Nums::Stored(match own {
-                    Some(own) => seats(*t, ws, own, at, tag)?,
-                    None => elements(*t, ws, at)?,
+                    Some(own) => seats(*t, ws, own, at, tag, threads)?,
+                    None => elements(*t, ws, at, threads)?,
                 })),
                 at + 1,
             )),
@@ -794,15 +801,16 @@ fn read_sum(a: &Obj, b: &Obj, ls: &[Leaf], at: usize, own: &Option<Vec<bool>>, t
     let Some(right) = right else {
         return Err(Wrong::Refused);
     };
-    Ok((Col::Pair(Box::new(Col::Long(Nums::of(words))), Box::new(Col::Mixed(Arc::new(right), Arc::new(ix), Box::new(x), Box::new(y)))), end))
+    Ok((Col::Pair(Box::new(Col::Long(Nums::Stored(kept(&words, threads)?))), Box::new(Col::Mixed(Arc::new(right), Arc::new(ix), Box::new(x), Box::new(y)))), end))
 }
 
 /// One bound of each cell; a row that the summand hasn't is an empty cell.
-fn bounds(ws: &Stored, own: &Option<Vec<bool>>, at: usize, tag: usize) -> Result<Vec<usize>, Wrong>
+fn bounds(ws: &Stored, own: &Option<Vec<bool>>, at: usize, tag: usize, threads: u32) -> Result<Vec<usize>, Wrong>
     ensures { (ns : List ℕ) → result ≡ Ok ns → (xs : List ℤ) × (specs.bounds own.now ws.now ≡ Some xs) × (ns ≡ specs.counted xs) }
+    total_if { 2 < this-call.lock_limit }
 {
     Ok(match own {
-        Some(own) => counted(&Nums::Stored(seats(QAtomicType::I64, ws, own, at, tag)?))?,
+        Some(own) => counted(&Nums::Stored(seats(QAtomicType::I64, ws, own, at, tag, threads)?))?,
         None => counted(&Nums::Stored(ws.share()))?,
     })
 }
@@ -821,7 +829,7 @@ fn read_cells(b: &Obj, ls: &[Leaf], at: usize, own: &Option<Vec<bool>>, tag: usi
     let (Leaf::Column(lo), Leaf::Column(hi)) = (&ls[at], &ls[at + 1]) else {
         return Err(Wrong::Missing { at });
     };
-    let (lo, hi) = (bounds(lo, own, at, tag)?, bounds(hi, own, at + 1, tag)?);
+    let (lo, hi) = (bounds(lo, own, at, tag, threads)?, bounds(hi, own, at + 1, tag, threads)?);
     if hi.len() != lo.len() {
         return Err(Wrong::Count { at: at + 1, n: hi.len(), first: at, want: lo.len() });
     }
@@ -1310,7 +1318,7 @@ fn nulled(c: Enc, path: &str, threads: u32) -> Result<Stored, Refused>
             out.push(ws[i]);
         }
     }
-    Ok(Stored::Dense(Arc::new(out)))
+    kept(&out, threads).map_err(|why| Refused::Failed(String::from(path), why))
 }
 
 /// The columns of `S`, whose object is `a`.
