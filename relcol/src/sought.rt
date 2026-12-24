@@ -4,19 +4,20 @@ use crate::col::{size, Col};
 use crate::failed::{full, Failed};
 use crate::hashed::seats;
 use crate::matching::{apart, matching, nothing, settled};
-use crate::nums::Nums;
-use crate::picks::{compared, narrowed, Picks};
+use crate::nums::{Nums, Stored};
+use crate::picks::{compared, equal, narrowed, Picks};
 use crate::runs::{steps, Runs};
 use crate::sets::placed;
 use crate::tables::set;
 use relk::bitblk::live;
 use relk::pod::{self, NoRoom};
+use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
 ghost { from native.Bits use test_bit };
 ghost { from native.List use length };
 ghost { from std.Bool use beq };
-ghost { from std.List use List };
+ghost { from std.List use List, map };
 
 /// The rows of `x` that are equal to a row of `b`: those have a run that isn't empty.
 pub fn hit(b: &Col, x: &Col, threads: u32) -> Result<Runs, Failed>
@@ -55,7 +56,43 @@ fn once(b: &Col, x: &Col, threads: u32) -> Result<Runs, Failed>
     if m < 4611686018427387904 { Ok(matching(b, x, threads)?.0) } else { Err(full("hit", "the rows", m)) }
 }
 
-/// `hit` of numbers. Few different ones are looked up by their hash, however far apart they lie.
+/// The rows that are looked up by their hash in the time in which a block is compared with one key: on 6·10^6 rows of 23 and 24 bits
+/// (TPC-H's l_comment and l_extendedprice) a key took 1.0 ms, and the hash 22 ms or more. Narrower columns take less for a key.
+const WORTH: usize = 48;
+
+/// `hit` of few numbers, each compared with whole blocks of `c`, of which `p` picks the rows: a block without one is passed over.
+/// None where the numbers are too many for it.
+fn passed(ks: &Stored, c: &Stored, p: Arc<Picks>) -> Result<Option<Runs>, NoRoom>
+    requires { length c.now ≡ p.n }
+    ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Hit (specs.long ks.now) (specs.long (map (specs.num c.now) (specs.places p))) out }
+{
+    let m = ks.len();
+    if m == 0 || p.n.div_ceil(BLK).saturating_mul(WORTH).saturating_mul(m) > p.count {
+        return Ok(None);
+    }
+    let c = Nums::Stored(c.share());
+    let mut r = equal(ks.get(0), &c, &p)?;
+    let mut j = 1;
+    while j < m {
+        r = mingled(false, false, false, &r, &equal(ks.get(j), &c, &p)?)?;
+        j += 1;
+    }
+    Ok(Some(Runs::Picked { p, r: Arc::new(r) }))
+}
+
+/// `passed` of a column that is stored, or of rows picked from one: those would be computed again for each number otherwise.
+fn few(ks: &Stored, xs: &Nums) -> Result<Option<Runs>, NoRoom>
+    ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Hit (specs.long ks.now) (specs.long xs.now) out }
+{
+    match xs {
+        Nums::Stored(c) => passed(ks, c, Arc::new(Picks::all(c.len()))),
+        Nums::At { xs: c, p } => passed(ks, c, p.clone()),
+        _ => Ok(None),
+    }
+}
+
+/// `hit` of numbers. Of the different ones, few are compared with whole blocks, and more are looked up by their hash, however far
+/// apart they lie.
 fn known(b: &Col, xs: &Nums, threads: u32) -> Result<Runs, Failed>
     requires { specs.Fine b.now × (length xs.now < 4611686018427387904) }
     ensures { (out : List ℕ) → result ≡ Ok out → specs.Hit b.now (specs.long xs.now) out }
@@ -63,8 +100,12 @@ fn known(b: &Col, xs: &Nums, threads: u32) -> Result<Runs, Failed>
 {
     let d = set(b, placed(b, threads)?, threads)?;
     if let Col::Long(ks) = &d {
+        let keys = ks.stored(threads)?;
+        if let Some(ends) = few(&keys, xs)? {
+            return Ok(ends);
+        }
         if ks.len() < 4611686018427387904 {
-            if let Some(at) = seats(&ks.stored(threads)?, xs, threads)? {
+            if let Some(at) = seats(&keys, xs, threads)? {
                 ks.fits();
                 xs.fits();
                 let at = Nums::Stored(at);
