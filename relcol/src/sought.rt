@@ -1,0 +1,116 @@
+//! Which rows of a column are equal to a row of another. The places of those aren't listed: there can be as many for each row as
+//! the other has.
+use crate::col::{size, Col};
+use crate::failed::{full, Failed};
+use crate::hashed::seats;
+use crate::matching::{apart, matching, nothing, settled};
+use crate::nums::Nums;
+use crate::picks::{compared, narrowed, Picks};
+use crate::runs::{steps, Runs};
+use crate::sets::placed;
+use crate::tables::set;
+use relk::bitblk::live;
+use relk::pod::{self, NoRoom};
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from native.Bits use test_bit };
+ghost { from native.List use length };
+ghost { from std.Bool use beq };
+ghost { from std.List use List };
+
+/// The rows of `x` that are equal to a row of `b`: those have a run that isn't empty.
+pub fn hit(b: &Col, x: &Col, threads: u32) -> Result<Runs, Failed>
+    requires { specs.Fine b.now × specs.Fine x.now × (specs.size x.now < 4611686018427387904) }
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.Hit b.now x.now out }
+    total_if { 2 < this-call.lock_limit }
+{
+    if size(b) == 0 {
+        return Ok(nothing(size(x))?.0);
+    }
+    if let Some(all) = settled(b, x) {
+        return Ok(if all { steps(size(x)) } else { nothing(size(x))?.0 });
+    }
+    // A part that is one value in all rows of both decides no comparison.
+    if let (Col::Pair(a, c), Col::Pair(y, z)) = (b, x) {
+        if let Some(true) = settled(a, y) {
+            return hit(c, z, threads);
+        }
+        if let Some(true) = settled(c, z) {
+            return hit(a, y, threads);
+        }
+    }
+    match apart(b, x, threads)? {
+        Some((l, r)) => known(&Col::Long(l), &r, threads),
+        None => once(&set(b, placed(b, threads)?, threads)?, x, threads),
+    }
+}
+
+/// `hit` of rows that are all different, so that none is met twice.
+fn once(b: &Col, x: &Col, threads: u32) -> Result<Runs, Failed>
+    requires { specs.Fine b.now × specs.Fine x.now × (specs.size x.now < 4611686018427387904) }
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.Hit b.now x.now out }
+    total_if { 2 < this-call.lock_limit }
+{
+    let m = size(b);
+    if m < 4611686018427387904 { Ok(matching(b, x, threads)?.0) } else { Err(full("hit", "the rows", m)) }
+}
+
+/// `hit` of numbers. Few different ones are looked up by their hash, however far apart they lie.
+fn known(b: &Col, xs: &Nums, threads: u32) -> Result<Runs, Failed>
+    requires { specs.Fine b.now × (length xs.now < 4611686018427387904) }
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.Hit b.now (specs.long xs.now) out }
+    total_if { 2 < this-call.lock_limit }
+{
+    let d = set(b, placed(b, threads)?, threads)?;
+    if let Col::Long(ks) = &d {
+        if ks.len() < 4611686018427387904 {
+            if let Some(at) = seats(&ks.stored(threads)?, xs, threads)? {
+                ks.fits();
+                xs.fits();
+                let at = Nums::Stored(at);
+                let p = Arc::new(Picks::all(at.len()));
+                let r = Arc::new(compared(true, &at, Some(ks.len() as i64), &at, &p)?);
+                return Ok(Runs::Picked { p, r });
+            }
+        }
+    }
+    once(&d, &Col::Long(xs.share()), threads)
+}
+
+/// Bit for bit whether `w` has what `by` says.
+#[inline(always)]
+fn turned(by: bool, w: u64) -> u64
+    ensures { (i : ℕ) → i < 64 → test_bit result i ≡ beq (test_bit w i) by }
+{
+    if by { w } else { w ^ !0 }
+}
+
+/// The rows that two answers about the same rows leave: those of both, where each is turned without its bit, and then the others
+/// without `keep`. A word at a time, so no row is looked at.
+pub fn mixed(p: bool, q: bool, keep: bool, left: &Runs, right: &Runs) -> Result<Runs, NoRoom>
+    requires { (0 < length left.now) × (length right.now ≡ length left.now) }
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.Mixed p q keep left.now right.now out }
+{
+    let (at, on) = left.picked()?;
+    let a = narrowed(&at, &on)?;
+    let (at, on) = right.picked()?;
+    let b = narrowed(&at, &on)?;
+    let r = mingled(p, q, keep, &a, &b)?;
+    Ok(Runs::Picked { p: Arc::new(Picks::all(r.n)), r: Arc::new(r) })
+}
+
+fn mingled(p: bool, q: bool, keep: bool, a: &Picks, b: &Picks) -> Result<Picks, NoRoom>
+    requires { b.now.n ≡ a.now.n }
+    ensures {
+        (out : _) → result ≡ Ok out → (out.n ≡ a.now.n) × ((i : ℕ) → i < a.now.n → specs.pick out i ≡ specs.joined p q keep (specs.pick a.now i) (specs.pick b.now i))
+    }
+{
+    let n = a.n;
+    let mut words = pod::room("hit", "the bits of the rows", n.div_ceil(64))?;
+    let mut j = 0;
+    while j < n.div_ceil(64) {
+        words.push(turned(keep, turned(p, a.word(j)) & turned(q, b.word(j))) & live(n, j));
+        j += 1;
+    }
+    Picks::of(n, words)
+}

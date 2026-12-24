@@ -197,15 +197,18 @@ piece_code() { # N ENTRY
 
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
 piece_codecol() { # N ENTRY
-    local rows="rows!($2)" run= table= reads= hull= edge=
-    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)"
+    local rows="rows!($2)" run= table= reads= hull= edge= any= lefts=
+    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)"
     if [[ -n ${kept[$1]:-} ]]; then
         printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
             "$1" "$1" "$name" "$1" "${held//@/k}"
+        # Its pairs are asked for elsewhere too, so its left ends come from the cell and aren't made a second time.
+        lefts=' Ok(None)'
         case $2 in
         Listing*)
             run="${once[$1]:-look}(&held.k$1, &$rows, xs, by)" table="${once[$1]:+rank_}list(&held.k$1, &$rows, by)"
             reads="reads(&held.k$1, &$rows, by)" hull="hull(&held.k$1, &$rows, h, by)" edge="edge(&held.k$1, &$rows, by)"
+            [[ -n ${once[$1]:-} ]] || any="any(&held.k$1, &$rows, xs, by)"
             ;;
         Shared*)
             run="share(&held.k$1, &Whole($rows), xs, by)" table="list(&held.k$1, &Whole($rows), by)"
@@ -215,10 +218,10 @@ piece_codecol() { # N ENTRY
         *) table="list(&held.k$1, &Whole($rows), by)" ;;
         esac
     fi
-    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
-        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$bound" "$reads" "$bound" "$hull"
-    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.lefts(by) }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
-        "$1" "$bound" "$table" "$bound" "$rows" "$bound" "$edge"
+    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n    }\n' \
+        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows"
+    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "$bound" "$table" "$lefts" "$bound" "$edge"
 }
 
 # The tables of one run, and a cell for the pairs of each piece that keeps them.
@@ -255,16 +258,18 @@ opened_codecol() { # N ENTRY
             [[ $run == share ]] || opened "$at-reads-reads-requires" grind_qf
             opened "$at-hull-$hull-requires-clause-same" grind_qf
             opened "$at-hull-$hull-requires-clause-tabled" tt "$words_are"
+            [[ $run != look ]] || opened "$at-any-any-requires-clause-same" grind_qf
             opened "$listed-edge-$edge-requires" grind_qf
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
     if [[ $2 =~ \((Firsts|Forked|Sums|Totals)\  ]]; then
         opened "$at-run-returns" grind_qf
-        opened "$at-hull-returns" grind_qf
-        for it in run reads hull; do opened "$at-$it-rows!of-requires" grind_qf "$words_are"; done
+        for it in hull any core; do opened "$at-$it-returns" grind_qf; done
+        for it in run reads hull any core; do opened "$at-$it-rows!of-requires" grind_qf "$words_are"; done
         [[ $2 != Named* ]] || return 0
         for it in table lefts edge; do
+            [[ $it != lefts || -z ${kept[$1]:-} ]] || continue
             opened "$listed-$it-returns" grind_qf
             opened "$listed-$it-rows!of-requires" grind_qf "$words_are"
         done
@@ -272,9 +277,11 @@ opened_codecol() { # N ENTRY
     fi
     opened "$at-run-returns" "λ at is. let said = known.$run.ensures.value at is in first_of (assumption, grind_qf)"
     opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
+    opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
+    opened "$at-core-returns" "λ is. let said = known.core.ensures.value is in first_of (assumption, grind_qf)"
     [[ $2 != Named* ]] || return 0
     opened "$listed-table-returns" "λ c is. let said = known.$table.ensures.value c is in first_of (assumption, grind_qf)"
-    opened "$listed-lefts-returns" "λ x is. let said = known.lefts.ensures.value x is in first_of (assumption, grind_qf)"
+    [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. let said = known.lefts.ensures.value x is in first_of (assumption, grind_qf)"
     opened "$listed-edge-returns" "λ at is. let said = known.$edge.ensures.value at is in first_of (assumption, grind_qf)"
 }
 
