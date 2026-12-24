@@ -20,6 +20,10 @@ ghost { from native.List use get_or, length };
 ghost { from std.List use List };
 ghost { from std.Option use Option, none, some };
 
+/// A block's rows within `SMALL` of 0 add less than 2^62, so that from a carry within `FAR` of 0 no state is over 2^63.
+const SMALL: i64 = 1 << 52;
+const FAR: i64 = 1 << 61;
+
 /// What a scan keeps of the rows so far: the last number (forward fill), or their sum.
 #[derive(Clone, Copy)]
 pub enum Keep {
@@ -97,6 +101,9 @@ impl Scan<'_> {
                 × (get_or out.new j specs.least ≡ specs.shown (specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c (min (suc j) live)))
         }
     {
+        if let Some(s) = self.lanes(b, live, c, out) {
+            return Some(Some(s));
+        }
         let mut res = [0u64; BLK];
         self.q.unpack_blk::<u64>(b, BLK, 0, 1, res.as_mut_slice());
         let (nul, base, step) = (self.q.meta.nul(b), self.q.meta.base[b].cast_unsigned(), self.q.meta.step[b]);
@@ -114,6 +121,41 @@ impl Scan<'_> {
             j += 1;
         }
         Some(state)
+    }
+
+    /// The same for a sum whose states can't leave an `i64`, which the block's metadata and the carry tell: no state is checked, so
+    /// that lanes add them.
+    fn lanes(&self, b: usize, live: usize, c: Option<i64>, out: &mut [i64]) -> Option<i64>
+        requires block { b < length self.now.homes.now }
+        requires rows { live ≤ 1024 }
+        requires room { length out.old ≡ 1024 }
+        ensures length { length out.new ≡ 1024 }
+        ensures last {
+            (s : ℤ) → result ≡ Some s → some s ≡ specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c live
+        }
+        ensures each {
+            (s : ℤ) → result ≡ Some s → (j : ℕ) → j < 1024
+              → specs.Plain (specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c (min (suc j) live))
+                × (get_or out.new j specs.least ≡ specs.shown (specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c (min (suc j) live)))
+        }
+    {
+        let from = match c {
+            Some(v) => v,
+            None => 0,
+        };
+        let Keep::Sum = self.op else { return None };
+        let (lo, hi) = (self.q.meta.base[b], self.q.meta.top(b)?);
+        if live == 0 || lo < -SMALL || hi > SMALL || from < -FAR || from > FAR {
+            return None;
+        }
+        self.q.sums_blk(b, from.cast_unsigned(), out);
+        let s = out[live - 1];
+        let mut j = live;
+        while j < BLK {
+            out[j] = s;
+            j += 1;
+        }
+        Some(s)
     }
 
     /// What block `b` is to the blocks of its segment after it, if there are any. None where that is no `i64`.
