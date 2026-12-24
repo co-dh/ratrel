@@ -3,53 +3,40 @@
 
 #![dialect(Rust)]
 
-use edit_programs::{mle, spec1, spec2, Dmle1, Dmle2};
-use rel::{list, Element, List, Long, Pair, Program, Rest, Sum, Value};
+use code::{Code, List, Sum};
+use edit_code::{short, spec1, spec2, Dmle1, Dmle2};
 
-type Edits = Program<Pair<List<Long>, List<Long>>, List<Sum<Long, Sum<Long, Long>>>>;
+type Strings = (List<i64>, List<i64>);
+type Ops = List<Sum<i64, Sum<i64, i64>>>;
 
-/// The members of a list, or nothing for another value.
-fn row(v: &Value) -> Vec<&Value> {
-    let mut out = Vec::new();
-    let mut rest = Rest::of(v);
-    while let Some(first) = rest.next() {
-        out.push(first);
-    }
-    out
-}
-
-fn int(v: &Value) -> i64 {
-    if let Value::Int(n) = v {
-        return *n;
-    }
-    panic!("not a number")
-}
-
-/// The least length of an edit sequence: every operation that applies at the heads, the cheapest rest taken.
+/// The least length of an edit sequence: one column of distances per letter of `y`, over the prefixes of `x`.
 fn cost(x: &[i64], y: &[i64]) -> usize {
-    if x.len() == 0 {
-        return y.len();
+    let mut column: Vec<usize> = (0..x.len() + 1).collect();
+    for b in y {
+        let mut corner = column[0];
+        column[0] += 1;
+        for i in 0..x.len() {
+            let rest = column[i].min(column[i + 1]) + 1;
+            let next = if x[i] == *b { rest.min(corner + 1) } else { rest };
+            corner = column[i + 1];
+            column[i + 1] = next;
+        }
     }
-    if y.len() == 0 {
-        return x.len();
-    }
-    let rest = cost(&x[1..], y).min(cost(x, &y[1..])) + 1;
-    if x[0] == y[0] { rest.min(1 + cost(&x[1..], &y[1..])) } else { rest }
+    column[x.len()]
 }
 
 /// The images of a pair, each as its tags and letters: 0 copies, 1 deletes, 2 inserts.
-fn edits(program: &Edits, x: &[i64], y: &[i64]) -> Vec<Vec<(i64, i64)>> {
+fn edits<P: Code<Strings, To = Ops>>(program: &P, x: &[i64], y: &[i64]) -> Vec<Vec<(i64, i64)>> {
     let mut out = Vec::new();
-    for image in program.run(&Element::pair(list(x), list(y))).ok().unwrap() {
+    for image in program.run(&(List::of(x.to_vec()), List::of(y.to_vec()))).ok().unwrap().all().ok().unwrap() {
         let mut ops = Vec::new();
-        for op in row(image.value()) {
-            if let Value::Pair(tag, more) = op {
-                if int(tag) == 0 {
-                    ops.push((0, int(more)));
-                } else if let Value::Pair(tag, letter) = &**more {
-                    ops.push((1 + int(tag), int(letter)));
-                }
-            }
+        let mut rest = image.walk();
+        while let Some(op) = rest.next() {
+            ops.push(match op {
+                Sum::Inl(letter) => (0, *letter),
+                Sum::Inr(Sum::Inl(letter)) => (1, *letter),
+                Sum::Inr(Sum::Inr(letter)) => (2, *letter),
+            });
         }
         out.push(ops);
     }
@@ -90,13 +77,9 @@ fn strings(n: usize) -> Vec<Vec<i64>> {
 }
 
 /// rel's guards on every pair of strings of length at most `n`.
-fn guards(n: usize, derived: &Edits, spec: &Edits) {
+fn guards<P: Code<Strings, To = Ops>, Q: Code<Strings, To = Ops>>(n: usize, derived: &P, spec: &Q) {
     let all = strings(n);
     let mut times = [0u128; 2];
-    let begin = std::time::Instant::now();
-    // The edit sequences do not depend on the pair, so they are listed once.
-    let spec = &spec.settle().ok().unwrap();
-    times[1] += begin.elapsed().as_nanos();
     for x in &all {
         for y in &all {
             let begin = std::time::Instant::now();
@@ -111,32 +94,56 @@ fn guards(n: usize, derived: &Edits, spec: &Edits) {
                 assert!(ops.len() == cost(x, y), "the least length");
                 assert!(builds(ops) == (x.clone(), y.clone()), "an edit of the pair");
             }
-            assert!(shortest.contains(&one[0]), "mle is one of the shortest");
+            assert!(shortest.contains(&one[0]), "the derived one is one of the shortest");
         }
     }
-    println!("length {n}: {} pairs, Dmle {} us, spec {} us", all.len() * all.len(), times[0] / 1000, times[1] / 1000);
+    println!("length {n}: {} pairs, derived {} us, spec {} us", all.len() * all.len(), times[0] / 1000, times[1] / 1000);
 }
 
-fn main() {
-    guards(1, &Dmle1(), &spec1());
-    guards(2, &Dmle2(), &spec2());
-    println!("the shortest edits of the pairs of one letter, 0 copies, 1 deletes and 2 inserts:");
-    for x in 0..2 {
-        for y in 0..2 {
-            println!("[{x}] [{y}]: {:?}", edits(&spec1(), &[x], &[y]));
-        }
-    }
-    let program = mle();
-    // rel's order on lengths ends at 6 (`N-U`), so longer edits are not compared: three letters each is the most.
-    let x: Vec<i64> = vec![0, 1, 1];
-    let y: Vec<i64> = vec![1, 0, 0];
+/// The least time of three runs in us, each checked against the distance.
+fn timed<P: Code<Strings, To = Ops>>(program: &P, x: &Vec<i64>, y: &Vec<i64>) -> u64 {
     let mut least = u64::MAX;
     for _ in 0..3 {
         let begin = std::time::Instant::now();
-        let found = edits(&program, &x, &y);
+        let found = edits(program, x, y);
         least = least.min(begin.elapsed().as_micros() as u64);
-        assert!(found.len() == 1 && found[0].len() == cost(&x, &y), "mle at length 3");
+        assert!(found.len() == 1 && found[0].len() == cost(x, y), "one shortest sequence");
         assert!(builds(&found[0]) == (x.clone(), y.clone()), "an edit of the strings");
     }
-    println!("mle at length 3: {least} us");
+    least
+}
+
+/// `n` letters below `letters`, from a linear congruential generator.
+fn letters(n: usize, letters: i64, mut seed: i64) -> Vec<i64> {
+    let mut out = Vec::new();
+    for _ in 0..n {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        out.push(seed / 65536 % letters);
+    }
+    out
+}
+
+fn main() {
+    guards(1, &Dmle1, &spec1);
+    guards(2, &Dmle2, &spec2);
+    guards(1, &short, &spec1);
+    guards(2, &short, &spec2);
+    println!("the shortest edits of the pairs of one letter, 0 copies, 1 deletes and 2 inserts:");
+    for x in 0..2 {
+        for y in 0..2 {
+            println!("[{x}] [{y}]: {:?}", edits(&spec1, &[x], &[y]));
+        }
+    }
+    for x in &strings(4) {
+        for y in &strings(4) {
+            let found = edits(&short, x, y);
+            assert!(found.len() == 1 && found[0].len() == cost(x, y), "one shortest sequence");
+            assert!(builds(&found[0]) == (x.clone(), y.clone()), "an edit of the strings");
+        }
+    }
+    let extreme = vec![i64::MAX, 0, i64::MIN];
+    println!("letters at the ends of i64: {} us", timed(&short, &extreme, &vec![i64::MIN, i64::MAX, 0]));
+    for n in [3, 10, 30, 100, 300] {
+        println!("short at length {n}: {} us", timed(&short, &letters(n, 4, 1), &letters(n, 4, 2)));
+    }
 }

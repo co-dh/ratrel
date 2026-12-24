@@ -1,0 +1,290 @@
+//! Sums over groups in one pass, where the program as it stands would gather each group first. Each type holds that program too,
+//! for what the pass can't do, and a proof that both have the same images: the word is the program's.
+
+use crate::{batch, By, Hull, Listed, Reads, Rows};
+use rel::Obj;
+use relcol::calc::repeated;
+use relcol::col::{size, Col};
+use relcol::failed::{spare, Failed};
+use relcol::look::groups;
+use relcol::nums::Nums;
+use relcol::prefix;
+use relcol::runs::{is_steps, steps, Runs};
+use relcol::sets::strict;
+use relcol::tables::{beside, swapped};
+use relcol::tally;
+
+ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌ };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from Rattle.rel.specs.Untyped use Tm };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { use Rattle.relcol.specs as cols };
+ghost { from native.List use length };
+ghost { from std.List use List };
+
+/// The prelude's `sums`: at each image `j` of a row under `c`, what `d` gives in all at the images `i ≤ j` of j's key.
+#[derive(Drop)]
+#[keyed_by(Rows, Listed)]
+pub struct Sums<C: Rows, B: Listed, D: Rows, G: Rows> {
+    pub c: C,
+    pub a: Obj,
+    pub back: B,
+    pub d: D,
+    pub general: G,
+    pub ghost same: { (x : Val) → raw.run (G-Rows.word general) x ≡ raw.run (cols.summing (C-Rows.word c) a (B-Rows.word back) (D-Rows.word d)) x },
+}
+
+/// A fold that adds up a number of each member.
+pub trait Weighs: Drop {
+    /// Only there because `keyed_by` asks for an associated type.
+    type Kind;
+    ghost fold: { Self → Tm };
+
+    /// The numbers of the rows. None where one has none.
+    fn weights(&self, ps: &Col, by: &By) -> Result<Option<Nums>, Failed>
+        requires { cols.Fine ps.now × (cols.size ps.now < 4611686018427387904) }
+        ensures long { (vs : List ℤ) → result ≡ Ok (Some vs) → length vs ≡ cols.size ps.now }
+        ensures value {
+            (vs : List ℤ) → result ≡ Ok (Some vs) → cols.reach (cols.num vs) 0 (cols.size ps.now) < 2 ^ 63
+              → cols.Totals (fold self.now) ps.now vs (cols.size ps.now)
+        };
+}
+
+/// The prelude's `length`.
+#[derive(Drop)]
+pub struct Ones;
+/// The sum of the images under `D`.
+#[derive(Drop)]
+pub struct Adds<D: Drop>(pub D);
+
+impl Weighs for Ones {
+    type Kind = ();
+    ghost fold = { λ _. cols.lengthening };
+
+    fn weights(&self, ps: &Col, by: &By) -> Result<Option<Nums>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(spare(repeated(1, size(ps), by.threads))?) }
+}
+
+impl<D: Rows> Weighs for Adds<D> {
+    type Kind = ();
+    ghost fold = { λ p. cols.adding (D-Rows.word p.field-0) };
+
+    fn weights(&self, ps: &Col, by: &By) -> Result<Option<Nums>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) }
+    {
+        let Some((one, vs)) = spare(batch(&self.0, ps, by))? else {
+            return Ok(None);
+        };
+        if let Col::Long(vs) = vs {
+            if is_steps(&one) {
+                return Ok(Some(vs));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// What `sum` makes of the images in `a` that `back` has at each row's key.
+#[derive(Drop)]
+pub struct Tally<Q: Drop, B: Drop, F: Drop> {
+    pub key: Q,
+    pub a: Obj,
+    pub back: B,
+    pub sum: F,
+}
+
+/// A program that adds up the images of each row's key.
+#[derive(Drop)]
+#[keyed_by(Rows, Listed, Weighs)]
+pub struct Totals<Q: Rows, B: Listed, F: Weighs, G: Rows> {
+    pub tally: Tally<Q, B, F>,
+    pub general: G,
+    pub ghost same: { (x : Val) → raw.run (G-Rows.word general) x ≡ raw.run (cols.gathering (raw.comp (Q-Rows.word tally.key) (raw.conv tally.a (B-Rows.word tally.back))) (F-Weighs.fold tally.sum)) x },
+}
+
+/// The pairs of `left`, each with what its left end adds up to.
+#[derive(Drop)]
+#[keyed_by(Rows, Listed, Weighs)]
+pub struct Forked<P: Listed, Q: Rows, B: Listed, F: Weighs, G: Rows> {
+    pub left: P,
+    pub tally: Tally<Q, B, F>,
+    pub general: G,
+    pub ghost same: { raw.table (G-Rows.word general) ≡ raw.table (raw.pair (P-Rows.word left) (cols.gathering (raw.comp (Q-Rows.word tally.key) (raw.conv tally.a (B-Rows.word tally.back))) (F-Weighs.fold tally.sum))) },
+}
+
+impl<C: Rows, B: Listed, D: Rows, G: Rows> Sums<C, B, D, G> {
+    /// From the program as it is written.
+    pub fn of(c: C, a: Obj, back: B, d: D, general: G) -> Self
+        requires { G-Rows.word general ≡ cols.summing (C-Rows.word c) a (B-Rows.word back) (D-Rows.word d) }
+        ensures { result.general ≡ general }
+    { Sums { c, a, back, d, general } }
+
+    /// In one pass over the keys. None where it can't.
+    fn pass(&self, xs: &Col, by: &By) -> Result<Option<(Runs, Col)>, Failed>
+        requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+        ensures {
+            (at : List ℕ × cols.Col) → result ≡ Ok (Some at)
+              → cols.Answers (raw.run (cols.summing (C-Rows.word self.now.c) self.now.a (B-Rows.word self.now.back) (D-Rows.word self.now.d))) xs.now at.0 at.1
+        }
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → C-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) }
+    {
+        let Some((inner, _ys)) = spare(batch(&self.c, xs, by))? else {
+            return Ok(None);
+        };
+        let Some(whole) = spare(self.back.table(by))? else {
+            return Ok(None);
+        };
+        let Some(table) = spare(swapped(&self.a, whole, by.threads))? else {
+            return Ok(None);
+        };
+        if let Col::Pair(k, g) = &table {
+            if size(k) < 4611686018427387904 {
+                let Some((one, v)) = spare(batch(&self.d, g, by))? else {
+                    return Ok(None);
+                };
+                return prefix::sums(&inner, xs, k, g, &one, &v, by.threads);
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<C: Rows, B: Listed, D: Rows, G: Rows> Rows for Sums<C, B, D, G> {
+    type Kind = ();
+    ghost word = { λ p. G-Rows.word p.general };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → C-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → G-Rows.run-total_if call s xs by) }
+    {
+        if let Some(at) = self.pass(xs, by)? {
+            return Ok(at);
+        }
+        self.general.run(xs, by)
+    }
+
+    fn reads(&self, by: &By) -> Result<Reads, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Rows.reads-total_if call s by) }
+    { self.general.reads(by) }
+
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → G-Rows.hull-total_if call s h by) }
+    { self.general.hull(h, by) }
+}
+
+impl<Q: Rows, B: Listed, F: Weighs, G: Rows> Totals<Q, B, F, G> {
+    /// From the program as it is written, `agg`'s way: `t` gathers the images and the fold goes over them.
+    pub fn of(tally: Tally<Q, B, F>, general: G) -> Self
+        requires { (t : Tm) × cols.Gathers t (raw.comp (Q-Rows.word tally.key) (raw.conv tally.a (B-Rows.word tally.back))) × (G-Rows.word general ≡ raw.comp t (F-Weighs.fold tally.sum)) }
+        ensures { (result.tally ≡ tally) × (result.general ≡ general) }
+    { Totals { tally, general } }
+}
+
+impl<P: Listed, Q: Rows, B: Listed, F: Weighs, G: Rows> Forked<P, Q, B, F, G> {
+    /// From the program as it is written: `⟨left │ t⟩ ≫ ⟨outl │ outr ≫ sum⟩`, where `t` gathers the images.
+    pub fn of(left: P, tally: Tally<Q, B, F>, general: G) -> Self
+        requires { (t : Tm) × cols.Gathers t (raw.comp (Q-Rows.word tally.key) (raw.conv tally.a (B-Rows.word tally.back))) × (G-Rows.word general ≡ cols.forked (P-Rows.word left) t (F-Weighs.fold tally.sum)) }
+        ensures { (result.left ≡ left) × (result.tally ≡ tally) × (result.general ≡ general) }
+    { Forked { left, tally, general } }
+}
+
+/// By a cell for each key. None where the keys lie too far apart or in order already, or a sum may pass an `i64`: the images are
+/// then gathered into runs before the sum.
+fn totals<Q: Rows, B: Listed, F: Weighs>(t: &Tally<Q, B, F>, xs: &Col, by: &By) -> Result<Option<(Runs, Col)>, Failed>
+    requires { cols.Fine xs.now }
+    ensures {
+        (at : List ℕ × cols.Col) → result ≡ Ok (Some at)
+          → cols.Answers (raw.run (cols.gathering (raw.comp (Q-Rows.word t.now.key) (raw.conv t.now.a (B-Rows.word t.now.back))) (F-Weighs.fold t.now.sum))) xs.now at.0 at.1
+    }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → Q-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (ps : _) (by : _) → 2 < call.lock_limit → F-Weighs.weights-total_if call s ps by) }
+{
+    let (one, qs) = batch(&t.key, xs, by)?;
+    let Col::Long(qs) = qs else {
+        return Ok(None);
+    };
+    if !is_steps(&one) {
+        return Ok(None);
+    }
+    let Some(whole) = spare(t.back.table(by))? else {
+        return Ok(None);
+    };
+    if let Some(Col::Pair(k, p)) = spare(swapped(&t.a, whole, by.threads))? {
+        if let (Col::Long(Nums::Stored(ks)), Col::Long(Nums::Stored(ps))) = (&*k, &*p) {
+            // The rows of an ascending key lie together already, and the metadata of their blocks answers much of the sum.
+            if ks.len() >= 4611686018427387904 || !strict(ps) || groups(ks)?.is_some() {
+                return Ok(None);
+            }
+            let Some((lo, cells)) = tally::span(ks) else {
+                return Ok(None);
+            };
+            let Some(vs) = t.sum.weights(&p, by)? else {
+                return Ok(None);
+            };
+            if let Some(zs) = tally::tallied(&Nums::Stored(ks.share()), &vs, &qs.stored(by.threads)?, lo, cells, by.threads)? {
+                return Ok(Some((steps(size(xs)), Col::Long(Nums::Stored(zs)))));
+            }
+        }
+    }
+    Ok(None)
+}
+
+impl<Q: Rows, B: Listed, F: Weighs, G: Rows> Rows for Totals<Q, B, F, G> {
+    type Kind = ();
+    ghost word = { λ p. G-Rows.word p.general };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → Q-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (ps : _) (by : _) → 2 < call.lock_limit → F-Weighs.weights-total_if call s ps by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → G-Rows.run-total_if call s xs by) }
+    {
+        if let Some(at) = totals(&self.tally, xs, by)? {
+            return Ok(at);
+        }
+        self.general.run(xs, by)
+    }
+
+    fn reads(&self, by: &By) -> Result<Reads, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Rows.reads-total_if call s by) }
+    { self.general.reads(by) }
+
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → G-Rows.hull-total_if call s h by) }
+    { self.general.hull(h, by) }
+}
+
+impl<P: Listed, Q: Rows, B: Listed, F: Weighs, G: Rows> Rows for Forked<P, Q, B, F, G> {
+    type Kind = ();
+    ghost word = { λ p. G-Rows.word p.general };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → G-Rows.run-total_if call s xs by) }
+    { self.general.run(xs, by) }
+
+    fn reads(&self, by: &By) -> Result<Reads, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Rows.reads-total_if call s by) }
+    { self.general.reads(by) }
+
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → G-Rows.hull-total_if call s h by) }
+    { self.general.hull(h, by) }
+}
+
+impl<P: Listed, Q: Rows, B: Listed, F: Weighs, G: Listed> Listed for Forked<P, Q, B, F, G> {
+    fn table(&self, by: &By) -> Result<Col, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → P-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → Q-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (ps : _) (by : _) → 2 < call.lock_limit → F-Weighs.weights-total_if call s ps by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.table-total_if call s by) }
+    {
+        if let Col::Pair(a, b) = self.left.table(by)? {
+            if let Some((ends, ys)) = totals(&self.tally, &a, by)? {
+                return beside(&a, &b, &ends, ys, by.threads);
+            }
+        }
+        self.general.table(by)
+    }
+
+    fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.lefts-total_if call s by) }
+    { self.general.lefts(by) }
+
+    fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.edge-total_if call s by) }
+    { self.general.edge(by) }
+}

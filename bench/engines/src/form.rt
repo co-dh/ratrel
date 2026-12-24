@@ -1,51 +1,30 @@
-//! The columns of this tree's engine, plain and in rel's column files (relk_agg::own).
-//! engine_run DATA plain writes DATA/plain from rel's files. engine_run hash FILE.. prints the hash of an answer of rel, whose
-//! files are its columns or one CSV, as the runs print it.
-use crate::{fail, hash, put_words, say, timed, words, Ref, Run, Source};
-use frames_programs::cs;
-use rel::{over, Element, Held, Object, Set, Table};
-use relcol::col::{copy, is_level, Col};
+//! The columns of this tree's engine in rel's column files (relk_agg::own).
+//! engine_run hash FILE.. prints the hash of an answer of rel, whose files are its columns or one CSV, as the runs print it.
+use crate::{fail, hash, say, timed, Run, Source};
+use demo_rows::{by_on, framed};
+use frames_cols::cs;
+use relcol::col::Col;
 use relcol::failed::Failed;
-use relcol::leaves::{leaves, Known};
 use relcol::nums::{Nums, Stored};
-use relcol::reads::{reads, Need};
 use relcol::runs::Runs;
-use relcol::tab::{Tab, Tm};
+use relcol::tab::Tab;
 use relk::blocks::Blocks;
 use relk_agg::own;
 use relk::sink::{Enc, Sink};
 use std::sync::Arc;
 use std::time::Instant;
-use words_programs::{inverses, logs, waves};
+use words_cols::{inverses, logs, waves};
 
-/// Runs a query whose program the older commit doesn't have; false if there is none of that name.
-pub fn later(q: &str, r: &Ref, s: &Vec<Source>, run: &Run) -> bool {
-    match q {
-        "cs" => timed(q, &cs(r), s, run),
-        "logs" => timed(q, &logs(r), s, run),
-        "inverses" => timed(q, &inverses(r), s, run),
-        "waves" => timed(q, &waves(r), s, run),
-        _ => return false,
-    }
+/// A query is a compiled program by its name.
+pub type Query<'a> = &'a str;
+
+/// False if there is no query of that name.
+pub fn run(q: &str, s: &Vec<Source>, run: &Run) -> bool {
+    timed(q, &q, s, run);
     true
 }
 
-/// The set of one value. The older commit's `Element::set` answers no Result, so each engine has its own.
-pub fn one<A: Object + Drop>(x: Element<A>) -> Element<Set<A>> {
-    match Element::set(vec![x]) {
-        Ok(s) => s,
-        Err(e) => fail(e.to_string()),
-    }
-}
-
 pub fn other(args: &Vec<String>) -> bool {
-    if args.len() == 3 && args[2] == "plain" {
-        for f in &["tick/time", "tick/sym", "tick/price", "tick/size", "ref/sym", "ref/sector"] {
-            let xs = encoded(format!("{}/{}", args[1], f).as_str(), 1, &mut 0);
-            put_words(format!("{}/plain/{}", args[1], f).as_str(), &held(&xs));
-        }
-        return true;
-    }
     if args.len() > 2 && args[1] == "hash" {
         let mut all = Vec::new();
         for path in &args[2..] {
@@ -111,69 +90,54 @@ fn encoded(path: &str, threads: u32, check: &mut u128) -> Nums {
     Nums::Stored(Stored::For(Arc::new(c)))
 }
 
-/// Each table with the columns that the program reads. Of the others nothing is read, and the row numbers stand for them.
-pub fn tables(
-    t: &rel::Tm, sources: &Vec<Source>, data: &str, is_coc: bool, threads: u32, check: &mut u128,
-) -> Vec<(Tm, Col)> {
-    let needs = reads(&over(t));
-    let whole = Need::Whole;
+/// Each table with every column of its files.
+pub fn tables(sources: &Vec<Source>, data: &str, threads: u32, check: &mut u128) -> Vec<Tab> {
     let mut out = Vec::new();
     for s in sources {
-        let at = Held::new(Tab::of(s.at.clone()));
-        let mut need = &whole;
-        for (v, n) in &needs {
-            if v.same(&at) {
-                need = match n {
-                    Need::Both(_, q) => &**q,
-                    _ => n,
-                };
-            }
+        let mut columns = Vec::new();
+        for file in &s.files {
+            columns.push(encoded(format!("{}/{}", data, file).as_str(), threads, check));
         }
-        let keys = Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n: s.rows }));
-        let c = attach(data, &s.files, need, is_coc, s.rows, threads, check);
-        out.push((Tm::Tab(at), Col::Pair(Box::new(keys), Box::new(c))));
+        match framed(columns) {
+            Some(c) => out.push(Tab::columns(c)),
+            None => fail(format!("{}: the columns of a table differ in length", s.files[0])),
+        }
     }
     out
 }
 
-/// The table of `t`, whose tables are `held`.
-pub fn table(t: &rel::Tm, held: &Vec<(Tm, Col)>, threads: u32) -> Result<Col, Failed> {
-    let ours = over(t);
-    let mut known = Known { made: Vec::new(), noted: Vec::new(), read: Vec::new(), threads };
-    for (s, c) in held {
-        if !is_level(c) {
-            fail(String::from("the columns of a table differ in length"));
-        }
-        known.made.push((s, copy(c)));
+/// The table that the query `q` gives on the tables `held`.
+pub fn table(q: &Query, held: &Vec<Tab>, threads: u32) -> Result<Col, Failed> {
+    let by = by_on(threads);
+    let Some(t) = held.first() else { fail(format!("{}: no table", q)) };
+    let q = *q;
+    let answer = match q {
+        "cs" => Some(cs(t, &by)),
+        "logs" => Some(logs(t, &by)),
+        "inverses" => Some(inverses(t, &by)),
+        "waves" => Some(waves(t, &by)),
+        "agz" | "agp" => demo_queries::answer("ag", held, &by),
+        _ => demo_queries::answer(q, held, &by),
+    };
+    match answer {
+        Some(t) => t?.column(),
+        None => fail(format!("{}: no such query", q)),
     }
-    leaves(&ours, true, &mut known)?;
-    relcol::evaluate::table(&ours, &known)
 }
 
-fn attach(data: &str, files: &[&str], n: &Need, is_coc: bool, rows: usize, threads: u32, check: &mut u128) -> Col {
-    let last = files.len() - 1;
-    if last > 0 {
-        let (p, q) = match n {
-            Need::Both(p, q) => (&**p, &**q),
-            _ => (n, n),
-        };
-        let a = attach(data, &files[..last], p, is_coc, rows, threads, check);
-        return Col::Pair(Box::new(a), Box::new(attach(data, &files[last..], q, is_coc, rows, threads, check)));
+/// The bytes of the numbers that a table holds.
+pub fn room(t: &Tab) -> usize {
+    match t.column() {
+        Ok(c) => bytes(&c),
+        Err(why) => fail(format!("a table of columns: {}", why)),
     }
-    Col::Long(match n {
-        Need::Whole if is_coc => encoded(format!("{}/{}", data, files[0]).as_str(), threads, check),
-        Need::Whole => Nums::of(words(format!("{}/plain/{}", data, files[0]).as_str())),
-        _ => Nums::Stored(Stored::Pos { from: 0, down: false, n: rows }),
-    })
 }
 
-/// The bytes of the numbers that a column holds.
-pub fn room(c: &Col) -> usize {
+fn bytes(c: &Col) -> usize {
     match c {
-        Col::Long(Nums::Stored(Stored::Dense(xs))) => 8 * xs.len(),
         // Of each block: base, max, offset, sum and width.
         Col::Long(Nums::Stored(Stored::For(c))) => c.pack.len() + 33 * c.base.len(),
-        Col::Pair(a, b) => room(a) + room(b),
+        Col::Pair(a, b) => bytes(a) + bytes(b),
         _ => 0,
     }
 }
@@ -205,13 +169,9 @@ fn put_encoded(path: &str, c: &Enc) {
     }
 }
 
-fn put_nums(xs: &Nums, out: &str, is_coc: bool, files: &mut usize) {
+fn put_nums(xs: &Nums, out: &str, files: &mut usize) {
     let path = format!("{}/{}", out, *files);
     *files += 1;
-    if !is_coc {
-        put_words(path.as_str(), &held(&xs));
-        return;
-    }
     match xs.stored(1) {
         Err(why) => crate::fail(format!("{}: {}", path, why)),
         Ok(Stored::For(c)) => put_encoded(path.as_str(), &c),
@@ -219,17 +179,17 @@ fn put_nums(xs: &Nums, out: &str, is_coc: bool, files: &mut usize) {
     }
 }
 
-pub fn put(c: &Col, out: &str, is_coc: bool, files: &mut usize) {
+pub fn put(c: &Col, out: &str, files: &mut usize) {
     match c {
         Col::One(_) => {}
-        Col::Long(xs) => put_nums(xs, out, is_coc, files),
+        Col::Long(xs) => put_nums(xs, out, files),
         Col::Pair(a, b) => {
-            put(a, out, is_coc, files);
-            put(b, out, is_coc, files);
+            put(a, out, files);
+            put(b, out, files);
         }
         Col::List(ends, c) => {
-            put_nums(&Nums::of(places(ends)), out, is_coc, files);
-            put(c, out, is_coc, files);
+            put_nums(&Nums::of(places(ends)), out, files);
+            put(c, out, files);
         }
         Col::Mixed(_, _, _, _) => fail(String::from("a mixed answer has no file here")),
     }

@@ -1,0 +1,158 @@
+//! The folds: one type for each that has a kernel of its own, and `Foldl` and `Foldr` for a step on two numbers.
+use crate::{batch, no_hull, By, Hull, Reads, Rows};
+use rel::Value;
+use relcol::col::{size, Col};
+use relcol::failed::{missing, Failed};
+use relcol::folds;
+use relcol::reduce::{bare, stepped, unfolded, Step};
+use relcol::reverse::reverse;
+use relcol::runs::{is_steps, steps, Runs};
+
+ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from Rattle.rel.specs.Untyped use Tm };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { use Rattle.rel.specs.Values as values };
+ghost { use Rattle.relcol.specs as cols };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from std.List use List };
+
+/// A step that is a function of two numbers, with or without nulls.
+pub trait Acting: Drop {
+    /// Only there because `keyed_by` asks for an associated type.
+    type Kind;
+    ghost word: { Self → Tm };
+
+    fn step(&self) -> Option<Step>
+        ensures { (s : _) → result ≡ Some s → cols.Acts (raw.run (word self.now)) s.op s.nul s.wins };
+}
+
+/// The typed `nulStep`: the step on numbers that may be null. With `true` a number wins against a null.
+#[derive(Drop)]
+pub struct Null<K: Drop>(pub bool, pub K);
+
+/// `⦇ lit 0 │ outl ≫ succ ⦈`, the prelude's `length`.
+#[derive(Drop)]
+pub struct Count;
+/// `⦇ lit 0 │ plus ⦈`.
+#[derive(Drop)]
+pub struct Added;
+/// `⦇ nil │ ⟨ outr │ outl ⟩ ≫ cons ⦈`.
+#[derive(Drop)]
+pub struct Reverse;
+/// The prelude's `mapL`, a fold from the right: `R` runs once on all the members.
+#[derive(Drop)]
+pub struct Map<R: Drop>(pub R);
+#[derive(Drop)]
+pub struct Foldl<S: Drop, K: Drop>(pub S, pub K);
+#[derive(Drop)]
+pub struct Foldr<S: Drop, K: Drop>(pub S, pub K);
+
+impl<K: Acting> Acting for Null<K> {
+    type Kind = ();
+    ghost word = { λ p. cols.null-step p.field-0 (K-Acting.word p.field-1) };
+
+    fn step(&self) -> Option<Step>
+        total_if { ((call : _) (k : _) → K-Acting.step-total_if call k) }
+    {
+        let s = self.1.step()?;
+        if s.nul { None } else { Some(Step { op: s.op, nul: true, wins: self.0 }) }
+    }
+}
+
+impl Rows for Count {
+    type Kind = ();
+    ghost word = { λ _. cols.lengthening };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { 2 < this-call.lock_limit }
+    { folds::count(xs, by.threads) }
+
+    no_hull! {}
+}
+
+impl Rows for Added {
+    type Kind = ();
+    ghost word = { λ _. raw.foldl (raw.lit (values.int (pos 0))) raw.plus };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { 2 < this-call.lock_limit }
+    { folds::sums(xs, by.threads) }
+
+    no_hull! {}
+}
+
+impl Rows for Reverse {
+    type Kind = ();
+    ghost word = { λ _. raw.foldl (raw.lit values.nil) cols.turning };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { 2 < this-call.lock_limit }
+    { reverse(xs, by.threads) }
+
+    no_hull! {}
+}
+
+impl<R: Rows> Rows for Map<R> {
+    type Kind = ();
+    ghost word = { λ p. raw.foldr (raw.lit values.nil) (cols.mapping (R-Rows.word p.field-0)) };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → R-Rows.run-total_if call s xs by) }
+    {
+        if bare(xs) {
+            return unfolded(&Value::Nil, xs, by.threads);
+        }
+        if let Col::List(ends, c) = xs {
+            let (inner, g) = batch(&self.0, c, by)?;
+            if is_steps(&inner) {
+                return Ok((steps(size(xs)), Col::List(ends.share(), Box::new(g))));
+            }
+            return Err(Failed::Missing { operator: "foldr", case: "a member without just one image" });
+        }
+        Err(missing("foldr", xs))
+    }
+
+    no_hull! {}
+}
+
+/// The fold of each list by a step on two numbers, from the left or `back`, from the right.
+fn fold<S: Rows, K: Acting>(back: bool, start: &S, step: &K, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+    requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+    ensures {
+        (at : List ℕ × cols.Col) → result ≡ Ok at
+          → cols.Answers (raw.run (cols.folding-term back (S-Rows.word start.now) (K-Acting.word step.now))) xs.now at.0 at.1
+    }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → S-Rows.run-total_if call s xs by) × ((call : _) (k : _) → K-Acting.step-total_if call k) }
+{
+    if bare(xs) {
+        return batch(start, &Col::One(size(xs)), by);
+    }
+    let Some(step) = step.step() else {
+        return Err(Failed::Missing { operator: "fold", case: "a step that isn't a function of two numbers, with or without nulls" });
+    };
+    let one = Col::One(1);
+    let (begins, s) = batch(start, &one, by)?;
+    stepped(back, &step, &begins, &s, xs, by.threads)
+}
+
+impl<S: Rows, K: Acting> Rows for Foldl<S, K> {
+    type Kind = ();
+    ghost word = { λ p. raw.foldl (S-Rows.word p.field-0) (K-Acting.word p.field-1) };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → S-Rows.run-total_if call s xs by) × ((call : _) (k : _) → K-Acting.step-total_if call k) }
+    { fold(false, &self.0, &self.1, xs, by) }
+
+    no_hull! {}
+}
+
+impl<S: Rows, K: Acting> Rows for Foldr<S, K> {
+    type Kind = ();
+    ghost word = { λ p. raw.foldr (S-Rows.word p.field-0) (K-Acting.word p.field-1) };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → S-Rows.run-total_if call s xs by) × ((call : _) (k : _) → K-Acting.step-total_if call k) }
+    { fold(true, &self.0, &self.1, xs, by) }
+
+    no_hull! {}
+}

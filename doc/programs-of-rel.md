@@ -2,6 +2,7 @@
 
 Written by tools/port-table.sh from rel's index, antt's answer and the file of answers beside this one. Don't edit it.
 In the third column, "same" is a statement equal up to notation. A clause says how ours differs, or why there is none.
+A theorem with open parameters is a law and no program, so no code is made for it.
 
 ## Bench.Blocks
 
@@ -1945,22 +1946,22 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Programs.Aop.A2_6
 
-| rel             | ours                          | statement                |
-|-----------------|-------------------------------|--------------------------|
-| Aop.zer         | Programs.Aop.A2_6.zer         | same                     |
-| Aop.suc         | Programs.Aop.A2_6.suc         | same                     |
-| Aop.addN        | Programs.Aop.A2_6.addN        | same                     |
-| Aop.not         | Programs.Aop.A2_6.not         | same                     |
-| Aop.tt          | Programs.Aop.A2_6.tt          | same                     |
-| Aop.even        | Programs.Aop.A2_6.even        | same                     |
-| Aop.geq         | Programs.Aop.A2_6.geq         | same                     |
-| Aop.addZer      | -                             | no proof of ours uses it |
-| Aop.addSuc      | -                             | no proof of ours uses it |
-| Aop.evenZer     | -                             | no proof of ours uses it |
-| Aop.evenSuc     | -                             | no proof of ours uses it |
-| Aop.geqZer      | -                             | no proof of ours uses it |
-| Aop.geqSuc      | -                             | no proof of ours uses it |
-| Aop.natFoldSpec | Programs.Aop.A2_6.natFoldSpec | same                     |
+| rel             | ours                          | statement                                                    |
+|-----------------|-------------------------------|--------------------------------------------------------------|
+| Aop.zer         | Programs.Aop.A2_6.zer         | not compiled: ℕ is `fix (1 + X)`, which has no machine value |
+| Aop.suc         | Programs.Aop.A2_6.suc         | not compiled: ℕ is `fix (1 + X)`, which has no machine value |
+| Aop.addN        | Programs.Aop.A2_6.addN        | not compiled: ℕ is `fix (1 + X)`, which has no machine value |
+| Aop.not         | Programs.Aop.A2_6.not         | same                                                         |
+| Aop.tt          | Programs.Aop.A2_6.tt          | same                                                         |
+| Aop.even        | Programs.Aop.A2_6.even        | not compiled: ℕ is `fix (1 + X)`, which has no machine value |
+| Aop.geq         | Programs.Aop.A2_6.geq         | not compiled: ℕ is `fix (1 + X)`, which has no machine value |
+| Aop.addZer      | -                             | no proof of ours uses it                                     |
+| Aop.addSuc      | -                             | no proof of ours uses it                                     |
+| Aop.evenZer     | -                             | no proof of ours uses it                                     |
+| Aop.evenSuc     | -                             | no proof of ours uses it                                     |
+| Aop.geqZer      | -                             | no proof of ours uses it                                     |
+| Aop.geqSuc      | -                             | no proof of ours uses it                                     |
+| Aop.natFoldSpec | Programs.Aop.A2_6.natFoldSpec | same                                                         |
 
 ## Rel.Programs.Aop.A4_1
 
@@ -3131,18 +3132,18 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 |----------|------|-----------------------------------------------------------------------------------|
 | Mss.prog | -    | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                      | ours                 | how                                                                                         |
-|------------------------------------------------------------------------------------------------------------|----------------------|---------------------------------------------------------------------------------------------|
-| #guard_msgs in #rel_compile prog from Rel.Programs.Mss                                                     | mss_demo/src/main.rt | the run fails where the sum leaves the 64 bits; the text of the error is of rel's evaluator |
-| #guard (prog.xMss.map Tab.toList).toOption == some [(0, 14), (1, 9), (2, 0), (3, 3), (4, 0)]               | mss_demo/src/main.rt | asserted                                                                                    |
-| #guard (prog.xScan.map Tab.toList).toOption == some [(0, 14), (1, 9), (2, 0), (3, 3), (4, 0)]              | mss_demo/src/main.rt | asserted                                                                                    |
-| #guard (prog.xShape.map Tab.toList).toOption == some [(0, 14), (1, 9), (2, 0), (3, 3), (4, 0)]             | mss_demo/src/main.rt | asserted                                                                                    |
-| #guard (prog.xFused.map Tab.toList).toOption == some [(0, 14), (1, 9), (2, 0), (3, 3), (4, 0)]             | mss_demo/src/main.rt | asserted                                                                                    |
-| #guard (prog.xGreedy.map Tab.toList).toOption == some [(0, 14), (1, 9), (2, 0), (3, 3), (4, 0)]            | mss_demo/src/main.rt | asserted                                                                                    |
-| #guard (prog.zMss.map Tab.toList).toOption == some [(0, 7378697629483820640), (1, 6917529027641081850)]    | mss_demo/src/main.rt | asserted                                                                                    |
-| #guard (prog.zScan.map Tab.toList).toOption == some [(0, 7378697629483820640), (1, 6917529027641081850)]   | mss_demo/src/main.rt | asserted                                                                                    |
-| #guard (prog.zFused.map Tab.toList).toOption == some [(0, 7378697629483820640), (1, 6917529027641081850)]  | mss_demo/src/main.rt | asserted                                                                                    |
-| #guard (prog.zGreedy.map Tab.toList).toOption == some [(0, 7378697629483820640), (1, 6917529027641081850)] | mss_demo/src/main.rt | asserted                                                                                    |
+| guard                                                                                                      | ours                 | how                                                                                                                 |
+|------------------------------------------------------------------------------------------------------------|----------------------|---------------------------------------------------------------------------------------------------------------------|
+| #guard_msgs in #rel_compile prog from Rel.Programs.Mss                                                     | mss_demo/src/main.rt | the run fails where the sum leaves the 64 bits; the text of the error is of rel's evaluator                         |
+| #guard (prog.xMss.map Tab.toList).toOption == some [(0, 14), (1, 9), (2, 0), (3, 3), (4, 0)]               | mss_demo/src/main.rt | asserted                                                                                                            |
+| #guard (prog.xScan.map Tab.toList).toOption == some [(0, 14), (1, 9), (2, 0), (3, 3), (4, 0)]              | mss_demo/src/main.rt | asserted                                                                                                            |
+| #guard (prog.xShape.map Tab.toList).toOption == some [(0, 14), (1, 9), (2, 0), (3, 3), (4, 0)]             | mss_demo/src/main.rt | asserted                                                                                                            |
+| #guard (prog.xFused.map Tab.toList).toOption == some [(0, 14), (1, 9), (2, 0), (3, 3), (4, 0)]             | -                    | not run: a step of the derivation, with 2^n sums; shapeFused of mss/proofs/Derivation.antt proves it equal to shape |
+| #guard (prog.xGreedy.map Tab.toList).toOption == some [(0, 14), (1, 9), (2, 0), (3, 3), (4, 0)]            | mss_demo/src/main.rt | asserted                                                                                                            |
+| #guard (prog.zMss.map Tab.toList).toOption == some [(0, 7378697629483820640), (1, 6917529027641081850)]    | mss_demo/src/main.rt | asserted                                                                                                            |
+| #guard (prog.zScan.map Tab.toList).toOption == some [(0, 7378697629483820640), (1, 6917529027641081850)]   | mss_demo/src/main.rt | asserted                                                                                                            |
+| #guard (prog.zFused.map Tab.toList).toOption == some [(0, 7378697629483820640), (1, 6917529027641081850)]  | -                    | not run: a step of the derivation, with 2^n sums; shapeFused of mss/proofs/Derivation.antt proves it equal to shape |
+| #guard (prog.zGreedy.map Tab.toList).toOption == some [(0, 7378697629483820640), (1, 6917529027641081850)] | mss_demo/src/main.rt | asserted                                                                                                            |
 
 ## Rel.Programs.OddEvenJump
 
@@ -3913,12 +3914,12 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |  1616 |
-| the statement differs                                        |   257 |
+| same                                                         |  1611 |
+| the statement differs                                        |   262 |
 | no counterpart                                               |   737 |
 | left out as a whole                                          |  4641 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  | 43653 |
 | all that the index has                                       | 50922 |
-| guards that we check                                         |   318 |
-| guards without a counterpart                                 |    21 |
+| guards that we check                                         |   316 |
+| guards without a counterpart                                 |    23 |

@@ -5,15 +5,12 @@
 
 #![dialect(Rust)]
 
-use rel::{Element, Long, Object, Pair, Program, Set, Shared, Value};
+use demo_queries::is_join;
+use demo_rows::{by, framed, pairs};
+use relcol::nums::Nums;
+use relcol::tab::Tab;
 use std::time::Instant;
-use tick_programs::{
-    ascSym, bySym, cJoin, cNotional, cProj, cWhere, dist, gradePx, joined, lastPx, notional, proj, rankPx, rtake5, semi,
-    take5, wh,
-};
 
-type Tick = Shared<Set<Pair<Long, Pair<Pair<Pair<Long, Long>, Long>, Long>>>>;
-type Ref = Shared<Set<Pair<Long, Pair<Long, Long>>>>;
 type Rows = Vec<Vec<i64>>;
 
 const tickS: &[&str] = &["time", "sym", "price", "size"];
@@ -97,173 +94,105 @@ fn store(names: &[&str], path: &str, rows: &Rows) {
     }
 }
 
-fn load(names: &[&str], path: &str) -> Rows {
-    let mut rows: Rows = Vec::new();
-    for i in 0..names.len() {
-        let name = format!("{}/{}", path, names[i]);
+/// The columns of a stored table under the row numbers.
+fn load(names: &[&str], path: &str) -> Tab {
+    let mut columns = Vec::new();
+    for column in names {
+        let name = format!("{}/{}", path, column);
         let bytes = match std::fs::read(name.as_str()) {
             Ok(bytes) => bytes,
             Err(e) => fail(format!("{}: {}", name, e)),
         };
-        if bytes.len() % 8 != 0 || (i > 0 && bytes.len() / 8 != rows.len()) {
-            fail(format!("{}: {} bytes, which are not a column of {} rows", name, bytes.len(), rows.len()));
+        if bytes.len() % 8 != 0 {
+            fail(format!("{}: {} bytes, which are not a column of i64", name, bytes.len()));
         }
+        let mut xs = Vec::with_capacity(bytes.len() / 8);
         for r in 0..bytes.len() / 8 {
             let mut word = [0u8; 8];
             word.copy_from_slice(&bytes[8 * r..8 * r + 8]);
-            if i == 0 {
-                rows.push(Vec::new());
-            }
-            rows[r].push(i64::from_le_bytes(word));
+            xs.push(i64::from_le_bytes(word));
         }
+        columns.push(Nums::of(xs));
     }
-    rows
-}
-
-fn tick() -> Tick {
-    let rows = load(tickS, "tick");
-    let mut out = Vec::new();
-    for i in 0..rows.len() {
-        let r = &rows[i];
-        let place = Element::pair(Element::pair(Element::long(r[0]), Element::long(r[1])), Element::long(r[2]));
-        out.push(Element::pair(Element::long(i as i64), Element::pair(place, Element::long(r[3]))));
-    }
-    Element::set(out).ok().unwrap().share()
-}
-
-fn reference() -> Ref {
-    let rows = load(refS, "ref");
-    let mut out = Vec::new();
-    for i in 0..rows.len() {
-        out.push(Element::pair(Element::long(i as i64), Element::pair(Element::long(rows[i][0]), Element::long(rows[i][1]))));
-    }
-    Element::set(out).ok().unwrap().share()
-}
-
-/// The numbers of a value, from left to right.
-fn numbers(v: &Value, out: &mut Vec<i64>) {
-    match v {
-        Value::Int(n) => out.push(*n),
-        Value::Pair(a, b) => {
-            numbers(a, out);
-            numbers(b, out);
-        }
-        _ => fail(String::from("an answer holds a value that is no number")),
+    match framed(columns) {
+        Some(c) => Tab::columns(c),
+        None => fail(format!("{}: the columns differ in length", path)),
     }
 }
 
 /// The rows of the answer by their keys. The run ends before the rows are read.
-fn answer<B: Object + Drop>(name: &str, program: &Program<Long, B>, marks: &mut Marks) -> Rows {
-    let mut keyed = Vec::new();
-    match relcol::entry::pairs(program) {
+fn answer(q: &str, tables: &[Tab], marks: &mut Marks) -> Rows {
+    let Some(answer) = demo_queries::answer(q, tables, &by()) else {
+        fail(format!("{}: no program has this name", q))
+    };
+    let keyed = match pairs(answer) {
         Ok(all) => {
             marks.push(("run", Instant::now()));
-            for pair in &all {
-                let mut row = Vec::new();
-                numbers(pair, &mut row);
-                keyed.push(row);
-            }
+            demo_rows::rows(&all)
         }
-        Err(why) => fail(format!("{}: {}", name, why)),
-    }
-    keyed.sort();
-    keyed.dedup();
+        Err(why) => fail(format!("{}: {}", q, why)),
+    };
     let mut rows = Vec::new();
     for i in 0..keyed.len() {
         if keyed[i][0] != i as i64 {
-            fail(format!("{}: row {} has the key {}", name, i, keyed[i][0]));
+            fail(format!("{}: row {} has the key {}", q, i, keyed[i][0]));
         }
         rows.push(keyed[i][1..].to_vec());
     }
     rows
 }
 
+/// Each query with the columns of its answer and where that goes: into a CSV or a stored table.
+const ANSWERS: &[(&str, &[&str], &str)] = &[
+    ("proj", spS, "out/proj"),
+    ("where", tickS, "out/where"),
+    ("notional", nS, "out/notional"),
+    ("last", spS, "out/last.csv"),
+    ("bysym", sumsS, "out/sums.csv"),
+    ("distinct", nS, "out/distinct.csv"),
+    ("join", psS, "out/join"),
+    ("take5", spS, "out/take5.csv"),
+    ("rtake5", spS, "out/rtake5.csv"),
+    ("iasc", nS, "out/iasc"),
+    ("ascsym", nS, "out/ascsym"),
+    ("rank", nS, "out/rank"),
+    ("semi", tickS, "out/semi"),
+];
+
 /// Runs one query. The marks are the ends of its read and of its run.
 fn query(q: &str, marks: &mut Marks) {
-    match q {
-        "load" => {
-            store(tickS, "tick", &read_csv(tickS, "tick.csv"));
-            store(refS, "ref", &read_csv(refS, "ref.csv"));
-        }
-        "proj" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            store(spS, "out/proj", &answer(q, &proj(&t), marks));
-        }
-        "where" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            store(tickS, "out/where", &answer(q, &wh(&t), marks));
-        }
-        "notional" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            store(nS, "out/notional", &answer(q, &notional(&t), marks));
-        }
-        "last" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            write_csv(spS, "out/last.csv", &answer(q, &lastPx(&t), marks));
-        }
-        "bysym" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            write_csv(sumsS, "out/sums.csv", &answer(q, &bySym(&t), marks));
-        }
-        "distinct" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            write_csv(nS, "out/distinct.csv", &answer(q, &dist(&t), marks));
-        }
-        "join" => {
-            let t = tick();
-            let r = reference();
-            marks.push(("read", Instant::now()));
-            store(psS, "out/join", &answer(q, &joined(&t, &r), marks));
-        }
-        "take5" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            write_csv(spS, "out/take5.csv", &answer(q, &take5(&t), marks));
-        }
-        "rtake5" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            write_csv(spS, "out/rtake5.csv", &answer(q, &rtake5(&t), marks));
-        }
-        "iasc" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            store(nS, "out/iasc", &answer(q, &gradePx(&t), marks));
-        }
-        "ascsym" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            store(nS, "out/ascsym", &answer(q, &ascSym(&t), marks));
-        }
-        "rank" => {
-            let t = tick();
-            marks.push(("read", Instant::now()));
-            store(nS, "out/rank", &answer(q, &rankPx(&t), marks));
-        }
-        "semi" => {
-            let t = tick();
-            let r = reference();
-            marks.push(("read", Instant::now()));
-            store(tickS, "out/semi", &answer(q, &semi(&t, &r), marks));
-        }
-        "check" => {
-            let t = tick();
-            let r = reference();
-            // rel marks no phase here.
-            let mut unused = Vec::new();
-            write_csv(chkS, "out/proj.chk.csv", &answer(q, &cProj(&t), &mut unused));
-            write_csv(chkS, "out/where.chk.csv", &answer(q, &cWhere(&t), &mut unused));
-            write_csv(chkS, "out/notional.chk.csv", &answer(q, &cNotional(&t), &mut unused));
-            write_csv(chkS, "out/join.chk.csv", &answer(q, &cJoin(&t, &r), &mut unused));
-        }
-        _ => fail(format!("TICK_Q={}: no such query; one of load proj where notional last bysym distinct join take5 rtake5 iasc ascsym rank semi check", q)),
+    if q == "load" {
+        store(tickS, "tick", &read_csv(tickS, "tick.csv"));
+        store(refS, "ref", &read_csv(refS, "ref.csv"));
+        return;
     }
+    if q == "check" {
+        let tables = [load(tickS, "tick"), load(refS, "ref")];
+        // rel marks no phase here.
+        let mut unused = Vec::new();
+        for (of, path) in [
+            ("cproj", "out/proj.chk.csv"),
+            ("cwhere", "out/where.chk.csv"),
+            ("cnotional", "out/notional.chk.csv"),
+            ("cjoin", "out/join.chk.csv"),
+        ] {
+            write_csv(chkS, path, &answer(of, &tables, &mut unused));
+        }
+        return;
+    }
+    for (name, columns, path) in ANSWERS {
+        if *name == q {
+            let mut tables = vec![load(tickS, "tick")];
+            if is_join(q) {
+                tables.push(load(refS, "ref"));
+            }
+            marks.push(("read", Instant::now()));
+            let rows = answer(q, &tables, marks);
+            if path.ends_with(".csv") { write_csv(columns, path, &rows) } else { store(columns, path, &rows) }
+            return;
+        }
+    }
+    fail(format!("TICK_Q={}: no such query; one of load proj where notional last bysym distinct join take5 rtake5 iasc ascsym rank semi check", q))
 }
 
 fn setting(name: &str) -> Option<String> {

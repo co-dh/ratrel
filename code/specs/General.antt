@@ -1,0 +1,318 @@
+-- The most general objects of each piece, so that a crate names a large object once and not at every piece: `rattle` keeps every
+-- mention of a type written out in full. AnTT's elaborator solves a blank but never generalises over it, so the rules of
+-- `⟶` stand here again. Nothing here is trusted: Rattle checks each piece at the objects that it gets.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.code.specs.Pieces use Entry, Object, Piece
+from Rattle.rel.specs.Kernel.Value use QAtomicType
+from Rattle.rel.specs.Values use Val, cons, int, nil, pair
+from Rattle.rel.specs.Words use Op
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true
+from std.List use List as Seq, [], ◌∷◌
+
+-- The object as a machine holds it: every atom is one number, and every list one type.
+abbrev pub held-as : Object → Object
+held-as Object.Unit = Object.Unit
+held-as (Object.Atom _) = Object.Atom QAtomicType.i64
+held-as (Object.Pair a b) = Object.Pair (held-as a) (held-as b)
+held-as (Object.Sum a b) = Object.Sum (held-as a) (held-as b)
+held-as (Object.List a) = Object.List (held-as a)
+held-as (Object.Set a) = Object.Set (held-as a)
+held-as (Object.NonEmpty a) = Object.List (held-as a)
+held-as (Object.Vector _ a) = Object.List (held-as a)
+held-as (Object.Multiset a) = Object.List (held-as a)
+held-as (Object.Var n) = Object.Var n
+held-as Object.NoType = Object.NoType
+
+-- The object with each variable replaced.
+abbrev pub put : (ℕ → Object) → Object → Object
+put f Object.Unit = Object.Unit
+put f (Object.Atom t) = Object.Atom t
+put f (Object.Pair a b) = Object.Pair (put f a) (put f b)
+put f (Object.Sum a b) = Object.Sum (put f a) (put f b)
+put f (Object.List a) = Object.List (put f a)
+put f (Object.Set a) = Object.Set (put f a)
+put f (Object.NonEmpty a) = Object.NonEmpty (put f a)
+put f (Object.Vector n a) = Object.Vector n (put f a)
+put f (Object.Multiset a) = Object.Multiset (put f a)
+put f (Object.Var n) = f n
+put _ Object.NoType = Object.NoType
+
+-- What the variables are known to be. No variable that has an object here stands in another one's.
+abbrev pub Known-as : Type 0
+Known-as = Seq (ℕ × Object)
+
+abbrev pub look : Known-as → ℕ → Object
+look [] n = Object.Var n
+look ((m, a) ∷ s) n = cond (eqb m n) a (look s n)
+
+abbrev pub learn : ℕ → Object → Known-as → Known-as
+learn n a s = (n, a) ∷ each s
+  where
+    each : Known-as → Known-as
+    each [] = []
+    each ((m, b) ∷ r) = (m, put (λ k. cond (eqb k n) a (Object.Var k)) b) ∷ each r
+
+-- One object for both. A program is typed, so two objects that clash, or one within itself, never come here.
+abbrev pub meet : (Object → Object → Known-as → Known-as) → Object → Object → Known-as → Known-as
+meet _ (Object.Var m) (Object.Var n) s = cond (eqb m n) s (learn m (Object.Var n) s)
+meet _ (Object.Var m) b s = learn m b s
+meet _ a (Object.Var n) s = learn n a s
+meet same (Object.Pair a b) (Object.Pair c d) s = same b d (same a c s)
+meet same (Object.Sum a b) (Object.Sum c d) s = same b d (same a c s)
+meet same (Object.List a) (Object.List b) s = same a b s
+meet same (Object.Set a) (Object.Set b) s = same a b s
+meet _ _ _ s = s
+
+-- The number bounds the depth of the objects.
+abbrev pub same : ℕ → Object → Object → Known-as → Known-as
+same zero _ _ s = s
+same (suc k) a b s = meet (same k) (put (look s) a) (put (look s) b) s
+
+-- A piece with the objects of its ends, what is known of the variables, and the number of the next one.
+pub record Typed : Type 0 where
+  next : ℕ
+  known : Known-as
+  source : Object
+  target : Object
+  piece : Piece
+
+abbrev pub unite : Object → Object → Typed → Typed
+unite a b t = record t { known = same 1000 a b t.known }
+
+-- `k` variables are new.
+abbrev pub is : ℕ → Object → Object → Piece → Typed → Typed
+is k a b p t = record t { next = t.next + k; source = a; target = b; piece = p }
+
+-- The object of a constant: whatever the value leaves open is a variable, given as `target`.
+abbrev pub loose : Object → Val → Typed → Typed
+loose (Object.Pair a b) (pair v w) t =
+    let l = loose a v t in
+    let r = loose b w l in
+    record r { target = Object.Pair l.target r.target }
+loose (Object.Sum a b) (pair (int (RattleIntegers.Integer.pos zero)) v) t =
+    let l = loose a v t in
+    record l { next = suc l.next; target = Object.Sum l.target (Object.Var l.next) }
+loose (Object.Sum a b) (pair (int (RattleIntegers.Integer.pos (suc _))) v) t =
+    let r = loose b v t in
+    record r { next = suc r.next; target = Object.Sum (Object.Var r.next) r.target }
+loose (Object.List _) nil t = record t { next = suc t.next; target = Object.List (Object.Var t.next) }
+loose (Object.Set _) nil t = record t { next = suc t.next; target = Object.Set (Object.Var t.next) }
+loose (Object.List a) (cons v w) t =
+    let l = loose a v t in
+    let r = loose (Object.List a) w l in
+    unite r.target (Object.List l.target) r
+loose (Object.Set a) (cons v w) t =
+    let l = loose a v t in
+    let r = loose (Object.Set a) w l in
+    unite r.target (Object.Set l.target) r
+loose a _ t = record t { target = a }
+
+-- The variables of an object after those that are listed, each once.
+abbrev pub add : ℕ → Seq ℕ → Seq ℕ
+add n [] = n ∷ []
+add n (m ∷ ms) = cond (eqb m n) (m ∷ ms) (m ∷ add n ms)
+
+abbrev pub vars : Object → Seq ℕ → Seq ℕ
+vars (Object.Var n) ns = add n ns
+vars (Object.Pair a b) ns = vars b (vars a ns)
+vars (Object.Sum a b) ns = vars b (vars a ns)
+vars (Object.List a) ns = vars a ns
+vars (Object.Set a) ns = vars a ns
+vars _ ns = ns
+
+abbrev pub count : Seq ℕ → ℕ
+count [] = 0
+count (_ ∷ ns) = suc (count ns)
+
+-- The variables by their places in the list. One that neither end names can be anything.
+abbrev pub placed : ℕ → Seq ℕ → ℕ → Object
+placed _ [] _ = Object.Unit
+placed k (m ∷ ms) n = cond (eqb m n) (Object.Var k) (placed (suc k) ms n)
+
+-- The piece with its objects replaced. The object of `Conv`, `Asc`, `To` and `Tab` has no variable.
+abbrev pub fill : (ℕ → Object) → Piece → Piece
+fill f (Piece.Of p a) = Piece.Of (fill f p) (put f a)
+fill f (Piece.Lit a v) = Piece.Lit (put f a) v
+fill f (Piece.Call a b o) = Piece.Call (put f a) (put f b) o
+fill f (Piece.Comp r s) = Piece.Comp (fill f r) (fill f s)
+fill f (Piece.Join r s) = Piece.Join (fill f r) (fill f s)
+fill f (Piece.Both r s) = Piece.Both (fill f r) (fill f s)
+fill f (Piece.Meet r s) = Piece.Meet (fill f r) (fill f s)
+fill f (Piece.Diff r s) = Piece.Diff (fill f r) (fill f s)
+fill f (Piece.Foldl r s) = Piece.Foldl (fill f r) (fill f s)
+fill f (Piece.Foldr r s) = Piece.Foldr (fill f r) (fill f s)
+fill f (Piece.Div v r s) = Piece.Div (fill f v) (fill f r) (fill f s)
+fill f (Piece.Lam r) = Piece.Lam (fill f r)
+fill f (Piece.Est r) = Piece.Est (fill f r)
+fill f (Piece.Dom r) = Piece.Dom (fill f r)
+fill f (Piece.Nu r) = Piece.Nu (fill f r)
+fill f (Piece.Loop r) = Piece.Loop (fill f r)
+fill f (Piece.Loopr r) = Piece.Loopr (fill f r)
+fill f (Piece.Conv o r) = Piece.Conv o (fill f r)
+fill f (Piece.Asc o r) = Piece.Asc o (fill f r)
+fill _ p = p
+
+-- What is made of an entry's kind, number, ends and piece.
+abbrev pub parts : {T : Type 0} → ((ℕ → Object → Object → Piece → Entry) → ℕ → Object → Object → Piece → T) → Entry → T
+parts f (Entry.Named n a b p) = f Entry.Named n a b p
+parts f (Entry.Tabled n a b p) = f Entry.Tabled n a b p
+parts f (Entry.Listing n a b p) = f Entry.Listing n a b p
+parts f (Entry.Shared n a b p) = f Entry.Shared n a b p
+
+-- `Ref n` at new variables, where the pieces before it are typed.
+abbrev pub named : Seq Entry → ℕ → Typed → Typed
+named [] n t = is 0 Object.NoType Object.NoType (Piece.Ref n) t
+named (e ∷ es) n t = parts (λ _ m a b p. cond (eqb m n) (at a b p) (named es n t)) e
+  where
+    given : ℕ → ℕ → ℕ → Piece → Piece
+    given zero _ _ p = p
+    given (suc k) i j p = cond (leb j i) p (given k (suc i) j (Piece.Of p (Object.Var (t.next + i))))
+    at : Object → Object → Piece → Typed
+    at a b (Piece.Over i j _) =
+        let new : ℕ → Object = λ k. Object.Var (t.next + k) in
+        is j (put new a) (put new b) (given j i j (Piece.Ref n)) t
+    at a b _ = is 0 a b (Piece.Ref n) t
+
+abbrev pub long : Object
+long = Object.Atom QAtomicType.i64
+
+-- The general type of each constructor, as code/ has it.
+abbrev pub typed : Seq Entry → Piece → Typed → Typed
+typed es (Piece.Ref n) t = named es n t
+typed _ Piece.Id t = let a = Object.Var t.next in is 1 a a Piece.Id t
+typed _ Piece.Outl t = let a = Object.Var t.next in is 2 (Object.Pair a (Object.Var (suc t.next))) a Piece.Outl t
+typed _ Piece.Outr t = let b = Object.Var t.next in is 2 (Object.Pair (Object.Var (suc t.next)) b) b Piece.Outr t
+typed _ Piece.Plus t = is 0 (Object.Pair long long) long Piece.Plus t
+typed _ Piece.Minus t = is 0 (Object.Pair long long) long Piece.Minus t
+typed _ Piece.Geq t = is 0 (Object.Pair long long) (Object.Pair long long) Piece.Geq t
+typed _ Piece.Lt t = is 0 (Object.Pair long long) (Object.Pair long long) Piece.Lt t
+typed _ Piece.Elems t = let a = Object.Var t.next in is 1 (Object.Set a) (Object.List a) Piece.Elems t
+typed _ Piece.Mem t = let a = Object.Var t.next in is 1 (Object.List a) a Piece.Mem t
+typed _ Piece.Last t = let a = Object.Var t.next in is 1 (Object.List a) a Piece.Last t
+typed _ (Piece.At i) t = let a = Object.Var t.next in is 1 (Object.List a) a (Piece.At i) t
+typed _ Piece.Cons t = let a = Object.Var t.next in is 1 (Object.Pair a (Object.List a)) (Object.List a) Piece.Cons t
+typed _ Piece.SplitAt t =
+    let l = Object.List (Object.Var t.next) in is 1 (Object.Pair l long) (Object.Pair l l) Piece.SplitAt t
+typed _ Piece.App t =
+    let a = Object.Var t.next in
+    let b = Object.Var (suc t.next) in
+    is 2 (Object.Pair (Object.Set (Object.Pair a b)) a) b Piece.App t
+typed _ (Piece.Range lo hi) t = is 1 (Object.Var t.next) long (Piece.Range lo hi) t
+typed _ (Piece.Lit o v) t = let l = loose (held-as o) v t in is 1 (Object.Var l.next) l.target (Piece.Lit l.target v) l
+typed _ (Piece.Tab a b v) t = is 0 (held-as a) (held-as b) (Piece.Tab a b v) t
+typed _ (Piece.To o) t = is 0 (held-as o) (held-as o) (Piece.To o) t
+typed _ (Piece.Call _ _ Op.inl) t =
+    let a = Object.Var t.next in
+    let s = Object.Sum a (Object.Var (suc t.next)) in
+    is 2 a s (Piece.Call a s Op.inl) t
+typed _ (Piece.Call _ _ Op.inr) t =
+    let b = Object.Var t.next in
+    let s = Object.Sum (Object.Var (suc t.next)) b in
+    is 2 b s (Piece.Call b s Op.inr) t
+typed _ (Piece.Call _ _ Op.unl) t =
+    let a = Object.Var t.next in
+    let s = Object.Sum a (Object.Var (suc t.next)) in
+    is 2 s a (Piece.Call s a Op.unl) t
+typed _ (Piece.Call _ _ Op.unr) t =
+    let b = Object.Var t.next in
+    let s = Object.Sum (Object.Var (suc t.next)) b in
+    is 2 s b (Piece.Call s b Op.unr) t
+typed _ (Piece.Call _ _ Op.splits) t =
+    let l = Object.List (Object.Var t.next) in is 1 l (Object.Pair l l) (Piece.Call l (Object.Pair l l) Op.splits) t
+typed _ (Piece.Call a b o) t = is 0 (held-as a) (held-as b) (Piece.Call (held-as a) (held-as b) o) t
+typed es (Piece.Comp r s) t =
+    let x = typed es r t in
+    let y = typed es s x in
+    is 0 x.source y.target (Piece.Comp x.piece y.piece) (unite x.target y.source y)
+typed es (Piece.Join r s) t =
+    let x = typed es r t in
+    let y = typed es s x in
+    is 0 x.source x.target (Piece.Join x.piece y.piece) (unite x.target y.target (unite x.source y.source y))
+typed es (Piece.Meet r s) t =
+    let x = typed es r t in
+    let y = typed es s x in
+    is 0 x.source x.target (Piece.Meet x.piece y.piece) (unite x.target y.target (unite x.source y.source y))
+typed es (Piece.Diff r s) t =
+    let x = typed es r t in
+    let y = typed es s x in
+    is 0 x.source x.target (Piece.Diff x.piece y.piece) (unite x.target y.target (unite x.source y.source y))
+typed es (Piece.Both r s) t =
+    let x = typed es r t in
+    let y = typed es s x in
+    is 0 x.source (Object.Pair x.target y.target) (Piece.Both x.piece y.piece) (unite x.source y.source y)
+typed es (Piece.Foldl s e) t =
+    let x = typed es s t in
+    let y = typed es e x in
+    let a = Object.Var y.next in
+    is 1 (Object.List a) x.target (Piece.Foldl x.piece y.piece)
+      (unite y.target x.target (unite y.source (Object.Pair x.target a) (unite x.source Object.Unit y)))
+typed es (Piece.Foldr s e) t =
+    let x = typed es s t in
+    let y = typed es e x in
+    let a = Object.Var y.next in
+    is 1 (Object.List a) x.target (Piece.Foldr x.piece y.piece)
+      (unite y.target x.target (unite y.source (Object.Pair a x.target) (unite x.source Object.Unit y)))
+typed es (Piece.Lam r) t = let x = typed es r t in is 0 x.source (Object.Set x.target) (Piece.Lam x.piece) x
+typed es (Piece.Est q) t =
+    let x = typed es q t in
+    let a = Object.Var x.next in
+    is 1 (Object.Set a) a (Piece.Est x.piece) (unite x.target (Object.Pair a a) (unite x.source (Object.Pair a a) x))
+typed es (Piece.Dom r) t = let x = typed es r t in is 0 x.source x.source (Piece.Dom x.piece) x
+typed es (Piece.Nu q) t =
+    let x = typed es q t in is 0 x.source x.target (Piece.Nu x.piece) (unite x.source (Object.Set x.target) x)
+typed es (Piece.Loop e) t =
+    let x = typed es e t in
+    let a = Object.Var x.next in
+    is 1 (Object.Pair x.target (Object.List a)) x.target (Piece.Loop x.piece) (unite x.source (Object.Pair x.target a) x)
+typed es (Piece.Loopr e) t =
+    let x = typed es e t in
+    let a = Object.Var x.next in
+    is 1 (Object.Pair (Object.List a) x.target) x.target (Piece.Loopr x.piece) (unite x.source (Object.Pair a x.target) x)
+typed es (Piece.Conv o r) t =
+    let x = typed es r t in is 0 x.target (held-as o) (Piece.Conv o x.piece) (unite x.source (held-as o) x)
+typed es (Piece.Asc o r) t =
+    let x = typed es r t in
+    is 0 long (held-as o) (Piece.Asc o x.piece) (unite x.target (held-as o) (unite x.source (held-as o) x))
+typed es (Piece.Div v r s) t =
+    let x = typed es v t in
+    let y = typed es r x in
+    let z = typed es s y in
+    is 0 x.source x.target (Piece.Div x.piece y.piece z.piece)
+      (unite z.target x.target (unite y.target z.source (unite x.source y.source z)))
+-- Only columns have the others, and they need no objects.
+typed _ p t = is 0 Object.NoType Object.NoType p t
+
+-- The piece for every object at the variables of its ends, those of its source first.
+abbrev pub open-ends : (ℕ → Object → Object → Piece → Entry) → ℕ → Typed → Entry
+open-ends entry n t =
+    let a = put (look t.known) t.source in
+    let b = put (look t.known) t.target in
+    let here = vars a [] in
+    let all = vars b here in
+    let to = placed 0 all in
+    let p = fill (λ k. put to (look t.known k)) t.piece in
+    entry n (put to a) (put to b) (cond (eqb (count all) 0) p (Piece.Over (count here) (count all) p))
+
+-- A piece that gives its pairs has its own ends, since what lists them names no source: `Listed` has it as an associated type.
+-- So has the whole program.
+abbrev pub closed : Bool → Entry → Bool
+closed whole (Entry.Named _ _ _ _) = whole
+closed _ _ = true
+
+abbrev pub general : Bool → Seq Entry → Entry → Entry
+general whole es e =
+    parts
+      (λ entry n a b p.
+        let t = typed es p (record { next = 0; known = []; source = Object.Unit; target = Object.Unit; piece = p }) in
+        open-ends entry n (cond (closed whole e) (unite t.target (held-as b) (unite t.source (held-as a) t)) t))
+      e
+
+-- The pieces of a program with their general objects. The first is the whole program, which has its own.
+abbrev pub generals : Seq Entry → Seq Entry
+generals = go true
+  where
+    go : Bool → Seq Entry → Seq Entry
+    go _ [] = []
+    go whole (e ∷ es) = let before = go false es in general whole before e ∷ before

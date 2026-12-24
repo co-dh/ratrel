@@ -10,7 +10,7 @@
 #set document(title: "ratrel 架构")
 #set page(width: 25.2cm, height: 29.7cm, margin: (x: 1.8cm, y: 1.6cm), fill: rgb("#fcfbf8"),
   header: context if counter(page).get().first() > 1 [
-    #set text(8pt, fill: gray.darken(20%)); ratrel 架构 #h(1fr) 2026-12-21 ],
+    #set text(8pt, fill: gray.darken(20%)); ratrel 架构 #h(1fr) 2026-12-23 ],
   footer: context align(center, text(8pt, fill: gray)[#counter(page).display()]))
 #set text(font: ("Libertinus Serif", "Noto Serif CJK SC", "Noto Sans CJK SC"), size: 10pt, fill: ink, lang: "zh", region: "cn")
 #set par(justify: false, leading: 0.75em)
@@ -36,7 +36,7 @@
 
 #align(center)[
   #text(24pt, weight: "bold", font: "Noto Sans CJK SC", fill: c-syn)[ratrel 架构] \
-  #v(2pt) #text(11pt, fill: gray.darken(30%))[用 Rattle 与 AnTT 重写的 Rel：从 allegory 语法，到语义，到有证明的 kernel] \
+  #v(2pt) #text(11pt, fill: gray.darken(30%))[用 Rattle 与 AnTT 重写的 Rel：从 allegory 语法，到语义，到有证明的编译与 kernel] \
   #v(2pt) #text(9pt, fill: gray)[沿用 rel 的 `rel-architecture.zh.typ`。#done 的部分在 `bazel build` 中通过检查；#todo 的部分是设计，还没有代码]
 ]
 #v(6pt)
@@ -52,18 +52,20 @@
     edge((1, 0), (2, 1), "-|>", [`den`], label-side: right),
     edge((3, 0), (2, 1), "-|>", [`In`], label-side: left),
     node((2, 1), [*`Rel Val Val`* \ #text(8pt)[语义：谓词]], ..bx(c-sem, none)),
-    node((4, 0), [*Rattle `eval`* \ #text(8pt)[可执行代码]], ..bx(c-rs, none)),
+    node((4, 0), [*Rattle 类型* \ #text(8pt)[编译出的代码]], ..bx(c-rs, none)),
+    edge((0, 0), (4, 0), "-|>", stroke: c-rs, bend: 24deg, [`tools/compile.sh`], label-side: left),
     edge((3, 0), (4, 0), "<|-|>", stroke: c-rs, [contract], label-side: left),
   ),
-  caption: [三角形交换：`run t x` 给出的列表，成员恰好是 `den t` 与 `x` 相关的值，定理 `exact`。Rattle 代码由 contract 绑定到 `run`。#done],
+  caption: [三角形交换：`run t x` 给出的列表，成员恰好是 `den t` 与 `x` 相关的值，定理 `exact`。`tools/compile.sh` 把程序切成块，每块是一个 Rattle 类型，由 contract 绑定到 `run`。#done],
 )
 
 #tbl(c-syn, (auto, auto, 1fr), ([名字], [全称], [是什么]),
   [`A ⟶ B`], [typed program], [带类型的程序。类型不对的程序写不出来],
-  [`Tm`], [term], [同一个程序去掉类型，是 Rattle 里实际运行的数据],
+  [`Tm`], [term], [同一个程序去掉类型。只在规范与证明里出现，运行时没有它],
   [`Val`], [value], [所有对象共用的值：`one` `int` `pair` `nil` `cons`],
   [`den t`], [denotation], [程序的含义：`Val × Val` 上的谓词，即 rel 的 `Tm.den`],
-  [`run t x`], [evaluator（规范）], [AnTT 里的列表函数；整数和放不进 `i64` 时是 `none`],
+  [`run t x`], [images（规范）], [AnTT 里的列表函数：`x` 的全部像；整数和放不进 `i64` 时是 `none`],
+  [`table t`], [pairs（规范）], [AnTT 里的列表函数：有限关系的全部 (键, 值) 对；列不出来时是 `none`],
 )
 
 = 与 rel 的对照
@@ -73,9 +75,9 @@
   [语义与定律], [`Rel/Core`，用 Mathlib，公理 `propext` `Quot.sound` `Classical.choice`], [`Relations` `Laws` `Folding`，自己写，不加公理],
   [kernel], [Rust，经 `@[extern]` 调用；是否等于 Lean body 只有测试], [Rattle，由 contract 证明等于规范],
   [运行代码不得碰规范], [run-only linter 检查], [语言本身区分 `ghost` 与可执行代码],
-  [执行方式], [整张表一起算，按列存], [两种：`eval` 解释 `Tm`；编译成 `i64` 与 slice 上的循环，§5。#todo：按列],
+  [执行方式], [一个求值器遍历 `Tm`，整张表一起算，按列存], [没有求值器：每个程序编译成 Rattle 类型。两种机器：`code` 在值上，`codecol` 在列上，§5],
   [运算符的优先级], [受 Mathlib 限制], [`≫` `⊔` 同一优先级，从左到右],
-  [溢出], [没有像，运行报错], [相同：`den plus` 没有像，`run` 返回 `Err(Overflow)`],
+  [溢出], [没有像，运行报错], [相同：`den plus` 没有像，编译出的代码返回溢出错误],
 )
 
 #card(c-rs, [换成 Rattle 得到了什么])[
@@ -88,22 +90,22 @@
 
 = 对象 `Obj` 与值 `Val`
 
-`Obj` 仍是归纳类型。`El`、`code`、`has`（以后还有列布局）都对 `Obj` 递归，而 AnTT 的函数不能对 `Type` 分情况：`ℤ` 与 `ℤ × ℤ` 等势，由 univalence 是相等的类型，所以没有函数能给前者 1 列、给后者 2 列。编译本身按程序 `A ⇀ B` 分派，不按 `Obj`。
+`Obj` 仍是归纳类型。`El`、`code`、`has`（以后还有列布局）都对 `Obj` 递归，而 AnTT 的函数不能对 `Type` 分情况：`ℤ` 与 `ℤ × ℤ` 等势，由 univalence 是相等的类型，所以没有函数能给前者 1 列、给后者 2 列。编译按程序的构造子分派，不按 `Obj`。
 
 #tbl(c-syn, (auto, auto, 1fr, auto), ([rel 的构造子], [ratrel], [含义], [状态]),
   [`one`], [`one`], [终对象，一个值], [#done],
-  [`atom t`], [`long` → `atom t`], [原子。现在只有 `i64`；推广后有 `u1` `char` `date` 等], [`long` #done],
+  [`atom t`], [`atom t`], [原子：`i64`（写作 `long`）、`u1`、`char`、`f64`、`sym`、`date` 等], [#done],
   [`prod a b`], [`A ⊗ B`], [积], [#done],
   [`arr b`], [`L A`], [数组，次序与重数是值的一部分], [#done],
   [`set b`], [`P A`], [有限集合，存为严格升序的列表], [#done],
-  [`sum a b`], [`A ⊕ B`], [和。null 是 `one ⊕ A`], [#todo],
-  [`fix F`], [`fix F`], [多项式函子的初始代数：树，§8], [#todo],
-  [`nonEmpty` `vec` `bag`], [暂不加], [列与数组相同，只多一个条件；有程序用到时再加], [—],
+  [`sum a b`], [`A ⊕ B`], [和。null 是 `one ⊕ A`], [#done],
+  [`fix F`], [`fix F`], [多项式函子的初始代数：树，§8], [规范 #done],
+  [`nonEmpty` `vec` `bag`], [`L⁺` `vec n` `Bag`], [数组多一个条件：不空、长 `n`、次序不计], [规范 #done],
 )
 
 == 每个 `Obj` 有原生类型；`Val` 只用来说明含义
 
-`El : Obj → Type` 就是 rel 的 `.El`，是编译后代码用的类型。`code A : El A → Val` 给出它代表的值：
+`El : Obj → Type` 就是 rel 的 `.El`，与编译后代码用的类型对应。`code A : El A → Val` 给出它代表的值：
 
 ```
 El (L long) = List ℤ            -- Rattle 里是 &[i64]
@@ -120,32 +122,37 @@ has (P long)        (cons (int 5) (cons (int 3) nil))  =  false      -- 5 3 不�
 
 - *好处*：值的次序 `order`、相等、去重只写一遍，对每个对象都成立；加 `fix F` 只扩展 `has`，不必为每个 `F` 造类型（这一点还没有试过）。
 - *集合的表示唯一*：严格升序的列表由成员决定（`ascending-unique`），所以两个集合相等就是两个 `Val` 相等。#done
-- *运行时*：编译后的代码不建 `Val`，它只出现在证明里。只有解释器 `eval` 还用指针树 `Value`。
+- *运行时*：编译后的代码不建 `Val`，它只出现在证明里。`rel` 的指针树 `Value` 只用来交接一张表（`rel::Table`）。
 
 == Rattle 一侧的类型
 
 ```
-pub struct Program<A: Object, B: Object> { term: Tm, ..., ghost typed: { Typed A.obj B.obj term } }
-pub struct Element<A: Object>            { value: Value, ..., ghost has: { has A.obj value ≡ true } }
+pub trait Data { ghost view: { Self → Val }; ... }         // i64、(A, B)、List<A>、Set<A>、Sum<A, B> …
 
-pub fn run(&self, x: &Element<A>) -> Result<Vec<Element<B>>, Overflow>
-    ensures ok  { ... specs.Images (specs.den self.now) x.now out }     // 像：不多也不少
-    ensures err { ... specs.Fails (specs.run self.now x.now) }           // 只在规范也溢出时失败
+pub trait Code<A: Data> {                                  // 从 A 出发的一个编译好的程序
+    type To: Data;
+    ghost word: { Self → Tm };                             // 这个类型是哪个程序
+    fn run(&self, x: &A) -> Result<Few<Self::To>, Failed>
+        ensures ok  { ... Gives (run (word self.now) (view x.now)) (map view ys) }   // 像：不多也不少
+        ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (run (word self.now) (view x.now)) }
+}
 ```
 
 - 输入类型不对的 `run` 不能编译。`ghost` 字段只在证明里存在，运行时不占空间。
-- `Tm` 自己没有类型：Rattle 的 `enum` 藏不住 `≫` 中间的对象。类型由不变量 `Typed A B t` 保管：存在 `p : A ⟶ B` 使 `t ≡ erase p`。
+- 失败有两种：`Undefined` 是程序自己没有答案（溢出），这时规范也没有；`Room` 是内存不够，与程序无关。
+- `codecol` 的 trait 是 `Rows`：同一个 `word`，但 `run` 收一整列，§5。
 
 = 语法：带类型的项 `A ⟶ B`
 
-#tbl(c-syn, (auto, 1fr, 1fr), ([组], [已有 #done], [从 rel 搬来 #todo]),
-  [allegory], [`𝟙` `≫` `⊔`], [`°`（converse） `⊓` `⊥` `⊤`],
-  [division、补], [—], [`\` `/` `−`],
-  [积、和], [`π₁` `π₂` `⟨R │ S⟩`（rel 的 `⟨R, S⟩`）], [`inl` `inr` `[R, S]`],
+#tbl(c-syn, (auto, 1fr, 1fr), ([组], [构造子 #done], [由它们定义，或没有]),
+  [allegory], [`𝟙` `≫` `⊔` `⊓` `°`（converse） `dom`], [定义：`⊤` `ran`],
+  [division、补], [`-`；`div V R S` 是 `R° \ S ⊓ V`，`V` 列出候选], [没有不设界的 `\` 与 `/`：程序列不出全部候选],
+  [积、和], [`π₁` `π₂` `⟨R │ S⟩`（rel 的 `⟨R, S⟩`），`inl` `inr`], [定义：`junc`（rel 的 `[R, S]`）],
   [power], [`Λ` `∋` `elems` `est`], [—],
-  [递归], [`⦇S │ E⦈ʳ`：右折叠，步骤读 `(x, acc)`，即 rel 的 `⦇e, S⦈ʳ`], [左折叠 `⦇e, S⦈`、`μ` `ν` `hylo` `α`],
-  [数据、原子], [`lit v` `plus` `geq`], [其余算术与比较；输入表],
-  [绑定], [—], [`var` `arg` `call`],
+  [递归], [`⦇S │ E⦈ʳ`：右折叠，步骤读 `(x, acc)`，即 rel 的 `⦇e, S⦈ʳ`；左折叠 `⦇S │ E⦈`；`loop` `loopʳ` `nu`], [定义：`least`，即轮数有界的 `μ`。没有：`hylo` `α`],
+  [数据、原子], [`lit v` `tab v` `plus` `minus` `geqAt` `ltAt` `range`；其余算术与转换是 `op w`], [定义：`geq` `lt` 等，各取一种原子],
+  [列表、次序], [`cons` `at` `splitAt` `last` `asc`], [定义：`snoc` `reverse` `iasc` 等],
+  [绑定], [`app`：把作为值的关系用在一个输入上], [输入表是 AnTT 函数的参数],
 )
 
 - *三层照旧*：能用其余运算写出的是定义（可带快速实现，由定理绑定），写不出的才是构造子或 native 运算。
@@ -163,16 +170,29 @@ grow    = ⟨ w │ Λ (w ⊔ earlier) ≫ largest ⟩
 linear  = ⦇ zero ≫ ⟨ 𝟙 │ 𝟙 ⟩ │ grow ⦈ʳ ≫ π₂                     -- 最大段和，L long ⟶ long
 ```
 
-== 生成 Rattle 代码
+== 把程序编译成 Rattle #done
 
-`tools/programs.sh` 用 `antt nf` 算出 `erase linear` 的范式，写成 Rattle 函数，同时写出它的 contract 与证明：
+`tools/compile.sh` 用 AnTT 把 `erase linear` 切成块（`code/specs/Pieces.antt`），每块只有几个构造子，写成一个有名字的 Rattle 类型，同时写出它的 contract 与证明。`linear` 切成 6 块（这里省去了对象）：
 
 ```
-pub fn linear() -> Program<object!(List Long), object!(Long)>
-    ensures { result ≡ erase specs.linear }
+W0 = Comp (Lam (Join (Lit 0) Plus)) (Est Geq)              -- oplus
+W1 = Comp (Both Outl (Comp Outr Outl)) W0                  -- w
+W4 = Lam (Join W1 (Comp Outr Outr))                        -- Λ (w ⊔ earlier)
+W5 = Both W1 (Comp W4 (Est Geq))                           -- grow
+W6 = Foldr (Comp (Lit 0) (Both Id Id)) W5                  -- ⦇ zero ≫ ⟨ 𝟙 │ 𝟙 ⟩ │ grow ⦈ʳ
+W7 = Comp W6 Outr                                          -- linear
+
+pub struct W6;
+impl Code<List<i64>> for W6 {
+    type To = (i64, i64);
+    ghost word = { λ _. specs.linear-w6 };                 // 这一块是哪个 Tm
+    fn run(&self, x: &List<i64>) -> Result<Few<(i64, i64)>, Failed> { runs!(...).run(x) }
+}
 ```
 
-生成器*不在信任范围内*：它写错了项或类型，`bazel build` 会拒绝（两种错误都试过）。
+- *每个包一个 crate*：`rel_code` 把 `X/programs` 里点名的程序写进 `X/code`（在值上）或 `codecol/X`（在列上）。
+- *为什么切块*：没有名字的类型嵌套越深，检查它的时间按指数增长。
+- *脚本不在信任范围内*：最后的类型 `linear` 的 contract 写着 `erase programs.linear`，脚本写错了项或类型，`bazel build` 会拒绝。
 
 = 语义与定律
 
@@ -205,20 +225,37 @@ derivation : safe ≫ mss ≡ safe ≫ den (erase linear)
 `safe`：每一段的和都放得进 `i64`。为什么贪心要它，取 $k = ⌊2^63 slash 20⌋$，输入 `[5k, 15k, 15k]`：
 `greedy` 留下 `15k` 后，`15k + 15k` 溢出，最后得 `15k`；`fused` 还留着候选 `0`，得到 `5k + 15k = 20k`（手算）。
 
-#tbl(c-run, (auto, 1fr, 1fr), ([个数], [`scan`（带集合）], [`linear`（只带最大值）]),
-  [100], [1.0 ms], [0.09 ms],
-  [1000], [108 ms], [0.8 ms],
-  [3000], [1019 ms], [2.4–3.1 ms],
-  [30000], [未测], [25 ms],
+#tbl(c-run, (auto, 1fr, 1fr), ([个数], [mss（问题本身）], [scan（带集合）]),
+  [20], [15 µs], [2 µs],
+  [40], [100 µs], [7 µs],
 )
 
-两列都是同一个 Rattle 解释器，`--unproved` 编译，实测。
+两列都由 `tools/compile.sh` 编译，`//mss_demo` 实测（`--unproved` 编译，3 次中最快的一次，机器上同时有别的任务）。`linear` 的时间在 §5。
 
-= 执行：编译、解释与按列
+= 执行：两种机器 #done
 
-== 编译 #done
+没有解释 `Tm` 的代码。同一个脚本为两种机器切块，块的类型不同，规范相同：
 
-可编译的程序写成 `A ⇀ B`：每个输入至多一个输出。`term` 还原成原来的 `A ⟶ B`，`go` 是代码计算的函数。
+#tbl(c-run, (auto, 1fr, 1fr), ([], [code：在值上], [codecol：在列上]),
+  [单位], [一个输入值 → 它的像], [一列输入 → 每行的像；一张表 → 一张表],
+  [数据], [`i64`、二元组、`List` `Set` `Sum`], [`relcol` 的 `Col`：连续的 `i64`，明文或压缩],
+  [代码], [每个构造子一个类型，单态化后就是循环], [每个构造子一个类型；有专用 kernel 的几个构造子合成一个，如 `Sums` `Count` `Reverse`],
+  [输入表], [没有：程序是闭的], [程序的参数，写作 `P/frame`，运行时给出列],
+  [有限关系的对], [闭的关系：每个进程算一次，留在 `static` 里], [由输入表算出的关系：每次运行算一次，留在这次运行的 `Run` 里],
+)
+
+两种机器的 contract 说的都是规范 `run` 与 `table`。按列时，第 `i` 行的像是 `ys` 里从 `ends[i]` 到 `ends[i + 1]` 的一段：
+
+```
+run t (at xs i)  ≡  some (range (at ys) ends[i] (ends[i + 1] − ends[i]))          -- 对每个 i < size xs
+-- 例：t = 𝟙 ⊔ lit 0，xs = 3 5      ends = 0 2 4，ys = 3 0 5 0
+```
+
+`run` 又由定理 `exact` 绑定到 `den`，所以换机器时，§4 的定律与推导都不用改。
+
+== 单值的程序写成 `A ⇀ B` #done
+
+每个输入至多一个输出的程序还可以写成 `A ⇀ B`，编译成机器整数上的循环，不经过像的列表。`term` 还原成原来的 `A ⟶ B`，`go` 是代码计算的函数。
 
 ```
 step = pair w (max w (comp outr outr))        -- term step = ⟨ w │ Λ (w ⊔ earlier) ≫ largest ⟩
@@ -233,36 +270,21 @@ compiled : run (erase (term c)) (code A x) ≡ images B (go c x)      -- 对每�
 
 - 右边 `images B (some y) = some [code B y]`，`images B none = none`：结果就是唯一的像，溢出时两边一起失败。
 - 所以对 `linear` 证明过的性质直接适用于编译后的代码，`segment_sum` 的 contract 没有改。
-- `Λ (r ⊔ s) ≫ est geq` 编译成 `max`，不建集合。有多个像的程序还不能编译，仍用 `eval`。
-- *`linear` 的 `A ⇀ B` 项、Rattle 代码与循环的证明现在是手写的*；由生成器写出是下一步。#todo
+- `Λ (r ⊔ s) ≫ est geq` 写成 `max`，不建集合。
+- `A ⇀ B` 的项手写在 `X/programs/specs/Native.antt`，`tools/programs.sh` 由它写出 Rattle 类型，类型的零件在 `compiled/`。
+- 弹栈（`popped`）与树（`null` `fork`）只有 `⇀` 有，`A ⟶ B` 里没有对应的项。
 
-#tbl(c-run, (auto, 1fr, 1fr), ([个数], [解释], [编译]),
-  [100], [85 µs], [0.078 µs],
-  [1000], [815 µs], [0.76 µs],
-  [30000], [25382 µs], [22.5 µs],
+#tbl(c-run, (auto, 1fr, 1fr), ([个数], [linear，由 code], [linear，写成 A ⇀ B]),
+  [100], [5 µs], [0.070 µs],
+  [1000], [41 µs], [0.77 µs],
+  [30000], [1199 µs], [22.3 µs],
 )
 
-实测，单核，`--unproved` 编译；编译版是 1000 次的平均。
+`//mss_demo` 实测，单核，`--unproved` 编译，机器上同时有别的任务；第二列只跑一次，第三列是 1000 次的平均。
 
-== 解释与按列
+= 列与 kernel
 
-#tbl(c-run, (auto, 1fr, 1fr), ([], [解释 #done], [按列 #todo]),
-  [单位], [一个输入值 → 它的像的列表], [一张表 → 一张表],
-  [数据], [`Value`：每个节点一次分配], [列：连续的 `i64`],
-  [代码], [`eval` 遍历 `Tm`，对每个值解释一次], [`eval` 遍历 `Tm` 一次，每个节点调用 kernel 处理整列],
-  [无限关系（`≤` `succ`）], [给定输入就能算], [rel 的 `lazy` 与 `Known`：由上下文给出边界],
-)
-
-表的规范仍用同一个 `den`。设 `rows T` 是表 `T` 的 (键, 值) 对，按列执行的 contract 是：
-
-```
-(k, y) ∈ rows (gen t T)   ⟺   ∃ x. (k, x) ∈ rows T  ×  den t x y
--- 例：T = {(0, 3), (1, 5)}，t = 𝟙 ⊔ lit 0      gen t T = {(0, 0), (0, 3), (1, 0), (1, 5)}
-```
-
-所以换执行方式时，§4 的定律与推导都不用改。`eval` 留作对照：两者由同一个 `den` 绑定。
-
-= 列与 kernel #todo
+这一节是动手前的设计。现在 `relk` 有压缩的列与它的 kernel，`relk_sort` `relk_agg` 有排序、分组、扫描与折叠，`relcol` 有整列上的运算，contract 都已证明 #done。与设计不同的地方以 `doc/kernels.md` 为准，例如列表的列只存 `ends`，不存 `lo` `hi`。
 
 == 列的布局
 
@@ -318,15 +340,19 @@ compiled : run (erase (term c)) (code A x) ≡ images B (go c x)      -- 对每�
 = 目录与分层
 
 #tbl(c-syn, (auto, auto, 1fr), ([目录], [状态], [内容]),
-  [`rel/specs/`], [#done], [`Values`（`Val`、次序）、`Relations`（运算符）、`Untyped`（`Tm` `den` `run`）、`Typed`（`Obj` `⟶` `erase`）、`Native`（`El` `⇀` `go`）],
-  [`rel/lemmas/`], [#done], [`Meaning`（`exact`）、`Native`（`compiled`）、`Typed`（像留在 `B` 里）、`Laws` `Folding` `Largest`（§4）],
-  [`rel/src/`], [#done], [Rattle：`Tm`、`eval`、`Program`、`Element`、`native`（编译后代码调用的运算）],
-  [`mss/programs/`], [#done], [程序，只写在 AnTT 里；Rattle 源码与证明由生成器写出],
+  [`rel/specs/`], [#done], [`Values`（`Val`、次序）、`Relations`（运算符）、`Untyped`（`Tm` `den` `run` `table`）、`Typed`（`Obj` `⟶` `erase`）、`Native`（`El` `⇀` `go`）],
+  [`rel/specs/Lemmas/`], [#done], [`Meaning`（`exact`）、`Native`（`compiled`）、`Typed`（像留在 `B` 里）、`Laws` `Folding` `Largest`（§4）],
+  [`rel/src/`], [#done], [Rattle：`Value` `Element` `Table`，以及程序调用的词（算术、转换）],
+  [`code/` `codecol/`], [#done], [两种机器：每个构造子的类型与 contract],
+  [`compiled/`], [#done], [`⇀` 的词],
+  [`relk*/` `relcol/`], [#done], [列、压缩、kernel；整列上的运算],
+  [`tools/`], [#done], [`compile.sh` 把程序切块，写成 `code` 或 `codecol` 的类型；`programs.sh` 写 `⇀` 的类型],
+  [`X/programs/`], [#done], [程序，只写在 AnTT 里，连同它们就是 rel 的关系的证明],
+  [`X/code/` `codecol/X/`], [#done], [只有 `BUILD.bazel`：点名要编译的程序，其余由 `compile.sh` 写出],
   [`mss/`], [#done], [最大段和是什么、推导、入口 `segment_sum`],
-  [`column/`], [#todo], [列、foR、kernel；只依赖 `rel/specs/Values`],
 )
 
-*检查*：`bazel build //rel //mss/programs:mss_programs //mss` 通过，就是全部 contract 与定理成立。每做完一块，再故意写错几处，确认 build 会拒绝。
+*检查*：`bazel build //rel //code //mss/programs:mss_programs //mss/code:mss_code //mss` 通过，就是全部 contract 与定理成立。每做完一块，再故意写错几处，确认 build 会拒绝。
 
 = `fix F`：多项式函子的初始代数 #todo
 
@@ -355,14 +381,13 @@ i  tag  A  d        ⦇𝟙, plus⦈ 自最深层向上：
 
 = 次序
 
-#tbl(c-syn, (auto, 1fr, 1fr), ([步], [做什么], [完成的标志]),
-  [0], [生成器写出 `A ⇀ B` 项、Rattle 代码与循环的证明], [`linear` 的手写版被生成版替换，`build` 通过],
-  [1], [扩展 `Obj`：`⊕`、`fix F`、`atom t`，连同 `Val` `has` `eval`], [一个对树折叠的程序，contract 成立],
-  [2], [`column`：foR 的 `encode` `decode` `get`], [`decode (encode xs) ≡ xs`],
-  [3], [`scan` `gather` `scatter` `asc` `seen`，经 `get(i)` 读列], [每个 kernel 的 contract],
-  [4], [按列执行的 `gen`], [§5 的 contract；`mss` 与 `eval` 结果相同，并测速],
-  [5], [其余运算符：`°` `⊓` `−` `\` `/` `μ`], [各自的 `exact` 与 rel 的定律],
-  [6], [kernel 直接在块上计算；文件读写], [与第 3 步结果相同，再与 rel 比速度],
+#tbl(c-syn, (auto, 1fr, 1fr, auto), ([步], [做什么], [完成的标志], [状态]),
+  [0], [脚本把程序切块，写出 Rattle 类型与证明], [`linear` 由脚本写出，`build` 通过], [#done],
+  [1], [扩展 `Obj`：`⊕`、`atom t`，连同 `Val` `has`], [用到它们的程序，contract 成立], [#done],
+  [2], [foR 的 `encode` `decode` `get`], [`decode (encode xs) ≡ xs`], [#done],
+  [3], [`scan` `gather` `scatter` 与排序、分组，经 `get(i)` 读列], [每个 kernel 的 contract], [#done],
+  [4], [按列执行的机器 `codecol`], [§5 的 contract], [#done],
+  [5], [其余运算符：`°` `⊓` `-` `div` `nu`], [各自的 `exact` 与 rel 的定律], [#done],
+  [6], [kernel 直接在块上计算；文件读写], [与经 `get(i)` 的结果相同；与 rel 比速度，见 `doc/performance.md`], [#done],
+  [7], [`fix F` 的机器类型与折叠，§8], [一个对树折叠的 `A ⟶ B` 程序，contract 成立], [#todo],
 )
-
-0 之后先做 1：`Obj` 决定每种值有哪些列，先做列的话，加 `⊕` 与 `fix F` 时布局要重改。

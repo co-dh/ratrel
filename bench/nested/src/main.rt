@@ -1,6 +1,5 @@
-//! Times the readers of a nested list whose ends and items are each plain or in coc blocks.
-//! nested FILE words|widths|nums FORM scan|pick REPS THREADS [CTL ACK]. FORM is two letters, for the ends and for the items: p
-//! or c. The rows: words has the bytes of each word, widths the lengths of the words of each line, nums the numbers of each line.
+//! Times the readers of a nested list whose ends and items are in coc blocks.
+//! nested FILE words|widths|nums scan|pick REPS THREADS [CTL ACK]. The rows: words has the bytes of each word, widths the lengths of the words of each line, nums the numbers of each line.
 //! Prints, tab separated: the arguments, rows, items, the bytes of the ends and of the items, the check, then the ns of each run.
 //! CTL and ACK are the fifos of `perf stat --control`, whose counters then count the runs alone.
 
@@ -8,7 +7,7 @@
 
 mod read;
 
-use read::{run, Task};
+use read::{run, sum, Task};
 use relcol::nums::Stored;
 use relk::blocks::Blocks;
 use relk::sink::{Enc, Sink};
@@ -59,17 +58,9 @@ fn encoded(xs: &Vec<i64>) -> Enc {
     }
 }
 
-fn stored(xs: Vec<i64>, is_coc: bool) -> Stored {
-    if is_coc { Stored::For(Arc::new(encoded(&xs))) } else { Stored::Dense(Arc::new(xs)) }
-}
-
-fn bytes(s: &Stored) -> usize {
-    match s {
-        Stored::Dense(xs) => 8 * xs.len(),
-        // Of each block: base, max, offset, sum and width.
-        Stored::For(c) => c.pack.len() + 33 * c.base.len(),
-        Stored::Pos { .. } => 0,
-    }
+/// Of each block: base, max, offset, sum and width.
+fn bytes(c: &Enc) -> usize {
+    c.pack.len() + 33 * c.base.len()
 }
 
 /// A task on all of its units: every end for a scan.
@@ -120,17 +111,17 @@ fn number(s: &str) -> usize {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: nested FILE words|widths|nums pp|cp|pc|cc scan|pick REPS THREADS [CTL ACK]";
-    if args.len() != 7 && args.len() != 9 {
+    let usage = "usage: nested FILE words|widths|nums scan|pick REPS THREADS [CTL ACK]";
+    if args.len() != 6 && args.len() != 8 {
         fail(String::from(usage));
     }
-    let (path, kind, form, task) = (args[1].as_str(), args[2].as_str(), args[3].as_str(), args[4].as_str());
+    let (path, kind, task) = (args[1].as_str(), args[2].as_str(), args[3].as_str());
     let known = (kind == "words" || kind == "widths" || kind == "nums") && (task == "scan" || task == "pick");
-    if !known || (form != "pp" && form != "cp" && form != "pc" && form != "cc") {
+    if !known {
         fail(String::from(usage));
     }
-    let (reps, threads) = (number(args[5].as_str()), number(args[6].as_str()));
-    let perf = if args.len() == 9 { Some((args[7].as_str(), args[8].as_str())) } else { None };
+    let (reps, threads) = (number(args[4].as_str()), number(args[5].as_str()));
+    let perf = if args.len() == 8 { Some((args[6].as_str(), args[7].as_str())) } else { None };
     let text = match std::fs::read(path) {
         Ok(t) => t,
         Err(e) => say(path, e),
@@ -138,18 +129,15 @@ fn main() {
     let (ends, items) = lists(&text, kind);
     drop(text);
     let (entries, members) = (ends.len(), items.len());
-    let ends = stored(ends, form.starts_with("c"));
-    let items = stored(items, form.ends_with("c"));
+    let (ends, items) = (encoded(&ends), encoded(&items));
+    let held = (bytes(&ends), bytes(&items));
+    let (ends, items) = (Stored::For(Arc::new(ends)), Stored::For(Arc::new(items)));
     // Read before each run, so that a run finds none of its columns in a cache.
-    let mut steps = Vec::with_capacity(OTHER / 1024 + 1);
-    for i in 0..OTHER / 1024 + 1 {
-        steps.push((i * 1024) as i64);
-    }
-    let (steps, other) = (stored(steps, false), stored(vec![1i64; OTHER], false));
+    let other = vec![1i64; OTHER];
     let mut took = String::new();
     let mut check = 0i64;
     for rep in 0..reps {
-        let away = go(Task::Scan, &steps, &other, threads);
+        let away = sum(other.as_slice(), threads);
         let task = if task == "scan" { Task::Scan } else { Task::Pick(rep as u64) };
         count("enable\n", perf);
         let start = Instant::now();
@@ -160,7 +148,7 @@ fn main() {
         took.push_str(format!("\t{}", ns).as_str());
     }
     println!(
-        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}{}",
-        kind, form, task, threads, entries - 1, members, bytes(&ends), bytes(&items), check, took
+        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}{}",
+        kind, task, threads, entries - 1, members, held.0, held.1, check, took
     );
 }

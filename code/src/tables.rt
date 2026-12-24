@@ -1,0 +1,432 @@
+//! Finite relations: the programs whose pairs can be listed, and those that search a list of pairs.
+
+use crate::{join, Both, Code, Comp, Data, Diff, Div, Dom, Few, Join, List, Meet, Set, Sum, Walk};
+use core::cmp::Ordering;
+use core::marker::PhantomData;
+use noroom::{push, room, NoRoom};
+use rel::{fits, Failed, Object, QAtomicType};
+
+ghost { from Rattle.rel.types use Undefined };
+ghost { from Rattle.rel.specs.Untyped use Fails, Gives, each };
+ghost { from Rattle.rel.specs.Lemmas.Sorted use place };
+ghost { from std.List use map };
+ghost { use Rattle.rel.specs.Run.Has as test };
+ghost { use Rattle.rel.specs.Values as values };
+ghost { use Rattle.rel.specs.Untyped as raw };
+
+/// A program whose pairs can be listed. One without this trait has no table, so its converse doesn't compile.
+pub trait Listed: Code<<Self as Listed>::From> {
+    type From: Data;
+
+    fn table(&self) -> Result<Vec<(Self::From, Self::To)>, Failed>
+        ensures ok {
+            (ps : _) → result ≡ Ok ps
+                → Gives (raw.table (Self-Code.word self.now))
+                    (map (specs.paired Self-From-Data.view Self-To-Data.view) ps)
+        }
+        ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (raw.table (Self-Code.word self.now)) };
+}
+
+/// An object whose values the machine holds as one type, for a test of a value that comes from elsewhere.
+pub trait Test: Object + Drop {
+    type Machine: Data;
+
+    fn has(x: &Self::Machine) -> bool
+        ensures { result ≡ test.has Self-Object.obj (Self-Machine-Data.view x.now) };
+}
+
+impl Test for rel::Unit {
+    type Machine = ();
+
+    fn has(_x: &()) -> bool { true }
+}
+
+macro_rules! atoms { ($($name:ident $t:ident;)*) => {$(
+    impl Test for rel::$name {
+        type Machine = i64;
+
+        fn has(x: &i64) -> bool { fits(QAtomicType::$t, *x) }
+    }
+)*} }
+atoms! {
+    U1 U1; U8 U8; I8 I8; I16 I16; I32 I32; Long I64; Char Char; Sym Sym; Date Date; Datetime Datetime;
+    Float F64; Float32 F32;
+}
+
+impl<A: Test, B: Test> Test for rel::Pair<A, B> {
+    type Machine = (A::Machine, B::Machine);
+
+    fn has(x: &(A::Machine, B::Machine)) -> bool { A::has(&x.0) && B::has(&x.1) }
+}
+
+/// Whether the object has every member that is left.
+fn all<O: Test>(members: Walk<'_, O::Machine>) -> bool
+    ensures { result ≡ test.all (test.has O-Object.obj) (values.listed (map O-Machine-Data.view members)) }
+{
+    let mut rest = members;
+    while let Some(x) = rest.next() {
+        if !O::has(x) {
+            return false;
+        }
+    }
+    true
+}
+
+impl<A: Test> Test for rel::List<A> {
+    type Machine = List<A::Machine>;
+
+    fn has(x: &List<A::Machine>) -> bool { all::<A>(x.walk()) }
+}
+
+impl<A: Test> Test for rel::NonEmpty<A> {
+    type Machine = List<A::Machine>;
+
+    fn has(x: &List<A::Machine>) -> bool { all::<A>(x.walk()) && x.walk().next().is_some() }
+}
+
+/// Whether `size` members are left.
+fn long_as<A: Data>(size: u64, members: Walk<'_, A>) -> bool
+    ensures { result ≡ test.long-as size (values.listed (map A-Data.view members)) }
+{
+    let mut left = size;
+    let mut rest = members;
+    while left > 0 {
+        if rest.next().is_none() {
+            return false;
+        }
+        left -= 1;
+    }
+    rest.next().is_none()
+}
+
+impl<const N: u64, A: Test> Test for rel::Vector<N, A> {
+    type Machine = List<A::Machine>;
+
+    fn has(x: &List<A::Machine>) -> bool { all::<A>(x.walk()) && long_as(N, x.walk()) }
+}
+
+/// The members of a machine's set ascend already, so only they are tested.
+impl<A: Test> Test for rel::Set<A> {
+    type Machine = Set<A::Machine>;
+
+    fn has(x: &Set<A::Machine>) -> bool { all::<A>(Walk::Run(x.items())) }
+}
+
+impl<A: Test, B: Test> Test for rel::Sum<A, B> {
+    type Machine = Sum<A::Machine, B::Machine>;
+
+    fn has(x: &Sum<A::Machine, B::Machine>) -> bool {
+        match x {
+            Sum::Inl(a) => A::has(a),
+            Sum::Inr(b) => B::has(b),
+        }
+    }
+}
+
+/// A finite relation, by its pairs.
+#[derive(Drop)]
+#[keyed_by(Data)]
+pub struct Tab<A: Data, B: Data>(pub Set<(A, B)>);
+
+/// The converse, where `O` is the object that `R` starts from.
+#[derive(Drop)]
+pub struct Conv<O: Drop, R: Drop>(pub PhantomData<O>, pub R);
+/// The left ends of `R` that `O` has, numbered in ascending order.
+#[derive(Drop)]
+pub struct Asc<O: Drop, R: Drop>(pub PhantomData<O>, pub R);
+#[derive(Drop)]
+pub struct App;
+
+/// The images of `x` in pairs whose left ends ascend, by search.
+pub(crate) fn look<A: Data, B: Data>(x: &A, items: &[(A, B)]) -> Result<Few<B>, Failed>
+    requires { specs.Lined (map (specs.paired A-Data.view B-Data.view) items.now) }
+    ensures ok {
+        (ys : _) → result ≡ Ok ys
+            → map B-Data.view ys
+            ≡ raw.spread (raw.look (A-Data.view x.now)) (map (specs.paired A-Data.view B-Data.view) items.now)
+    }
+    ensures err { (e : _) → result ≢ Err (Undefined e) }
+{
+    let mut at = items.partition_point(
+        move |p| -> bool
+        ensures { result ≡ test.is_less (place (specs.paired A-Data.view B-Data.view p.now) (A-Data.view x.now)) } {
+            if let Ordering::Less = p.0.compare(x) { true } else { false }
+        },
+    );
+    let mut out = Few::Zero;
+    while at < items.len() {
+        if let Ordering::Equal = items[at].0.compare(x) {
+            out = join(out, Few::One(items[at].1.copy()))?;
+        } else {
+            return Ok(out);
+        }
+        at += 1;
+    }
+    Ok(out)
+}
+
+impl<A: Data, B: Data> Code<A> for Tab<A, B> {
+    type To = B;
+    ghost word = { λ p. raw.tab (values.listed (map (specs.paired A-Data.view B-Data.view) p.field-0)) };
+
+    fn run(&self, x: &A) -> Result<Few<B>, Failed> { (&self.0).run(x) }
+}
+
+impl<A: Data, B: Data> Listed for Tab<A, B> {
+    type From = A;
+
+    fn table(&self) -> Result<Vec<(A, B)>, Failed> { (&self.0).table() }
+}
+
+/// A table that a program takes: each piece that reads it borrows it.
+impl<'a, A: Data, B: Data> Code<A> for &'a Set<(A, B)> {
+    type To = B;
+    ghost word = { λ p. raw.tab (values.listed (map (specs.paired A-Data.view B-Data.view) p.now)) };
+
+    fn run(&self, x: &A) -> Result<Few<B>, Failed> { look(x, self.items()) }
+}
+
+impl<'a, A: Data, B: Data> Listed for &'a Set<(A, B)> {
+    type From = A;
+
+    fn table(&self) -> Result<Vec<(A, B)>, Failed> { Ok(copies(self.items())?) }
+}
+
+pub(crate) fn copies<A: Data>(items: &[A]) -> Result<Vec<A>, NoRoom>
+    ensures { (out : List A) → result ≡ Ok out → out ≡ items.now }
+{
+    let mut out = room("code", "a table's pairs", items.len())?;
+    for p in items {
+        out.push(p.copy());
+    }
+    Ok(out)
+}
+
+/// The pairs of a program as a table, so that a program which runs often lists them once and then searches.
+pub fn settled<R: Listed>(r: &R) -> Result<Tab<R::From, R::To>, Failed>
+    ensures ok {
+        (t : _) → result ≡ Ok t
+            → (ps : List values.Val) × Gives (raw.table (R-Code.word r.now)) ps
+            × (values.listed (map (specs.paired R-From-Data.view R-To-Data.view) t.field-0) ≡ raw.gather ps values.nil)
+    }
+    ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (raw.table (R-Code.word r.now)) }
+{
+    let ps = r.table()?;
+    Ok(Tab(Set::of(ps)?))
+}
+
+impl<O: Test, R: Listed<From = O::Machine>> Code<R::To> for Conv<O, R> {
+    type To = O::Machine;
+    ghost word = { λ p. raw.conv O-Object.obj (R-Code.word p.field-1) };
+
+    fn run(&self, x: &R::To) -> Result<Few<O::Machine>, Failed> {
+        let ps = self.1.table()?;
+        let mut out = Few::Zero;
+        for (a, b) in ps {
+            if let Ordering::Equal = b.compare(x) {
+                if O::has(&a) {
+                    out = join(out, Few::One(a))?;
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+impl<O: Test, R: Listed<From = O::Machine>> Listed for Conv<O, R> {
+    type From = R::To;
+
+    fn table(&self) -> Result<Vec<(R::To, O::Machine)>, Failed> {
+        let ps = self.1.table()?;
+        let mut out = Vec::new();
+        for (a, b) in ps {
+            if O::has(&a) {
+                push("code", "the pairs backwards", &mut out, (b, a))?;
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The left ends that the object has, ascending and each once.
+fn sources<O: Test, B: Data>(ps: Vec<(O::Machine, B)>) -> Result<Set<O::Machine>, NoRoom>
+    ensures {
+        (s : _) → result ≡ Ok s
+            → map O-Machine-Data.view s
+            ≡ values.members (raw.gather (raw.spread (raw.source O-Object.obj)
+                (map (specs.paired O-Machine-Data.view B-Data.view) ps)) values.nil)
+    }
+{
+    let mut all = Vec::new();
+    for (a, _) in ps {
+        if O::has(&a) {
+            push("code", "the left ends", &mut all, a)?;
+        }
+    }
+    Set::of(all)
+}
+
+impl<O: Test, R: Listed<From = O::Machine>> Code<i64> for Asc<O, R> {
+    type To = O::Machine;
+    ghost word = { λ p. raw.asc O-Object.obj (R-Code.word p.field-1) };
+
+    fn run(&self, x: &i64) -> Result<Few<O::Machine>, Failed> {
+        let all = sources::<O, R::To>(self.1.table()?)?;
+        let items = all.items();
+        // The number of a member is its place, so no pair is made.
+        Ok(if 0 <= *x && (*x as usize) < items.len() { Few::One(items[*x as usize].copy()) } else { Few::Zero })
+    }
+}
+
+impl<O: Test, R: Listed<From = O::Machine>> Listed for Asc<O, R> {
+    type From = i64;
+
+    fn table(&self) -> Result<Vec<(i64, O::Machine)>, Failed> {
+        let all = sources::<O, R::To>(self.1.table()?)?;
+        let items = all.items();
+        let mut out = room("code", "the numbered left ends", items.len())?;
+        let mut i: usize = 0;
+        for a in items {
+            if i <= i64::MAX as usize {
+                out.push((i as i64, a.copy()));
+            }
+            i += 1;
+        }
+        Ok(out)
+    }
+}
+
+impl<A: Data, B: Data> Code<(Set<(A, B)>, A)> for App {
+    type To = B;
+    ghost word = { λ _. raw.app };
+
+    fn run(&self, x: &(Set<(A, B)>, A)) -> Result<Few<B>, Failed> { look(&x.1, x.0.items()) }
+}
+
+/// These pairs, and then `a` with each of `cs`.
+fn put<A: Data, C: Data>(out: Vec<(A, C)>, a: A, cs: Few<C>) -> Result<Vec<(A, C)>, NoRoom>
+    ensures { (all : List (A × C)) → result ≡ Ok all → all ≡ out ++ map (λ c. (a, c)) cs }
+{
+    let mut all = out;
+    match cs {
+        Few::Zero => {}
+        Few::One(c) => push("code", "a table's pairs", &mut all, (a, c))?,
+        Few::Many(cs) => {
+            for c in cs {
+                push("code", "a table's pairs", &mut all, (a.copy(), c))?;
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// The pairs that reach from each pair's left end through its right end and `s`.
+pub(crate) fn onward<A: Data, B: Data, S: Code<B>>(s: &S, ps: Vec<(A, B)>) -> Result<Vec<(A, S::To)>, Failed>
+    ensures ok {
+        (out : _) → result ≡ Ok out
+            → Gives (each (raw.onward (raw.run (S-Code.word s.now))) (map (specs.paired A-Data.view B-Data.view) ps))
+                (map (specs.paired A-Data.view S-To-Data.view) out)
+    }
+    ensures err {
+        (e : _) → result ≡ Err (Undefined e)
+            → Fails (each (raw.onward (raw.run (S-Code.word s.now))) (map (specs.paired A-Data.view B-Data.view) ps))
+    }
+{
+    let mut out = Vec::new();
+    for (a, b) in ps {
+        let cs = s.run(&b)?;
+        out = put(out, a, cs)?;
+    }
+    Ok(out)
+}
+
+/// Each pair's left end, beside its right end and what `s` gives from the left one.
+fn beside<A: Data, B: Data, S: Code<A>>(s: &S, ps: Vec<(A, B)>) -> Result<Vec<(A, (B, S::To))>, Failed>
+    ensures ok {
+        (out : _) → result ≡ Ok out
+            → Gives (each (raw.beside (raw.run (S-Code.word s.now))) (map (specs.paired A-Data.view B-Data.view) ps))
+                (map (specs.paired A-Data.view (specs.paired B-Data.view S-To-Data.view)) out)
+    }
+    ensures err {
+        (e : _) → result ≡ Err (Undefined e)
+            → Fails (each (raw.beside (raw.run (S-Code.word s.now))) (map (specs.paired A-Data.view B-Data.view) ps))
+    }
+{
+    let mut out = Vec::new();
+    for (a, b) in ps {
+        let cs = s.run(&a)?;
+        let row = put(Vec::new(), b, cs)?;
+        out = put(out, a, Few::Many(row))?;
+    }
+    Ok(out)
+}
+
+/// Each left end once, beside itself, in ascending order.
+pub(crate) fn twins<A: Data, B: Data>(ps: Vec<(A, B)>) -> Result<Vec<(A, A)>, NoRoom>
+    ensures {
+        (out : _) → result ≡ Ok out
+            → map (specs.paired A-Data.view A-Data.view) out
+            ≡ raw.spread raw.twin (values.members
+                (raw.gather (raw.spread raw.left (map (specs.paired A-Data.view B-Data.view) ps)) values.nil))
+    }
+{
+    let mut lefts = room("code", "the left ends", ps.len())?;
+    for (a, _) in ps {
+        lefts.push(a);
+    }
+    let all = Set::of(lefts)?;
+    let items = all.items();
+    let mut out = room("code", "the twins", items.len())?;
+    for a in items {
+        out.push((a.copy(), a.copy()));
+    }
+    Ok(out)
+}
+
+impl<R: Listed, S: Code<R::To>> Listed for Comp<R, S> {
+    type From = R::From;
+
+    fn table(&self) -> Result<Vec<(R::From, S::To)>, Failed> { onward(&self.1, self.0.table()?) }
+}
+
+impl<R: Listed, S: Listed<From = R::From, To = R::To>> Listed for Join<R, S> {
+    type From = R::From;
+
+    fn table(&self) -> Result<Vec<(R::From, R::To)>, Failed> {
+        let mut out = self.0.table()?;
+        for p in self.1.table()? {
+            push("code", "a table's pairs", &mut out, p)?;
+        }
+        Ok(out)
+    }
+}
+
+impl<R: Listed, S: Code<R::From>> Listed for Both<R, S> {
+    type From = R::From;
+
+    fn table(&self) -> Result<Vec<(R::From, (R::To, S::To))>, Failed> { beside(&self.1, self.0.table()?) }
+}
+
+impl<R: Listed, S: Code<R::From, To = R::To>> Listed for Meet<R, S> {
+    type From = R::From;
+
+    fn table(&self) -> Result<Vec<(R::From, R::To)>, Failed> { onward(self, twins(self.0.table()?)?) }
+}
+
+impl<R: Listed, S: Code<R::From, To = R::To>> Listed for Diff<R, S> {
+    type From = R::From;
+
+    fn table(&self) -> Result<Vec<(R::From, R::To)>, Failed> { onward(self, twins(self.0.table()?)?) }
+}
+
+impl<V: Listed, R: Code<V::From>, S: Code<R::To, To = V::To>> Listed for Div<V, R, S> {
+    type From = V::From;
+
+    fn table(&self) -> Result<Vec<(V::From, V::To)>, Failed> { onward(self, twins(self.0.table()?)?) }
+}
+
+impl<R: Listed> Listed for Dom<R> {
+    type From = R::From;
+
+    fn table(&self) -> Result<Vec<(R::From, R::From)>, Failed> { Ok(twins(self.0.table()?)?) }
+}

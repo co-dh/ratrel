@@ -41,7 +41,7 @@ could meet, and correct one that turns out wrong.
   behind a trait of one method (`relk/src/sink.rt` `Lay`), and the closure's totals name that method alone.
 - A kernel that uses `thread::join` has `total_if { 2 < this-call.lock_limit }`, and so has every caller. Only the
   second closure may recurse, because the first runs with `lock_limit - 1`: write a threaded recursion as a chain, where
-  one closure does one share and the other recurses (`relcol/src/power.rt` `led`).
+  one closure does one share and the other recurses.
 - A pass with two outputs or an answer recurses over `pool::cut` and `thread::join`, because `Fill` has one output.
   State each part relative to its first row and add one append lemma (`relk_agg/src/scatter.rt` `count_from`).
 - Start every crate root with `#![targets("x86_64-linux")]`, or each goal has to hold for a 32-bit `usize` too.
@@ -120,19 +120,19 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - A `where` definition gets its own signature with the objects written out, takes no `abbrev`, `unfolding` or `_` in a
   type, and is elaborated before the side that uses it.
 
-### Programs for the evaluator
+### Programs
 - `run` gives the images of one value and `table` lists the pairs of a finite relation, for `°`, `dom`, `ran`, `asc`
   and `-`.
-- A new constructor of `Tm` needs a clause in `den`, `run`, `exact`, `tabled`, `settle` and `settle-is`, one in `Typed`
-  and `has`, and the same in `rel/src`.
+- A new constructor of `Tm` needs a clause in `den`, `run`, `exact` and `tabled`, one in `Typed` and `has`, and a piece in
+  `code/specs/Pieces.antt` and `code/src`.
 - "`table()` is `None`": `⟨ R │ S ⟩` and `R ≫ S` are listed from their first part, so put the part with finitely many
   left ends first, `⟨ dom c │ c ⟩`. `⊤` can't be listed: test the other side's values.
 - `est lt` is the least member and `est geq` the greatest: `est Q` tests the pair with the member first.
 - rel's word for every number object is an `abbrev` by cases, `sum {N = long} = …`, `sum {N = f64} = …`.
 - Families of rel (`W⟪mem⟫`): a relation that depends on `E` is a program `E ⊗ A ⟶ B` (`◌⨾◌ fib fam starₑ`).
-- A typed program uses only verbs that `tools/programs.sh` imports. A long literal needs `max_macro_depth` and
+- A typed program uses only verbs that `tools/compile.sh` imports. A long literal needs `max_macro_depth` and
   `max_macro_steps` (values in `.bazelrc`).
-- "no rule matches" at a constructor in `program!`: two imported modules bring the name; import it from one.
+- "no rule matches" at a constructor of a compiled program: two imported modules bring the name; import it from one.
 
 ## Proofs
 
@@ -286,7 +286,7 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 - Several Bazel commands at once: `flock -o LOCK bazel build …`, because two servers on one output base break each
   other's builds and without `-o` the server keeps the lock.
 - "exceeds maximum size of --experimental_ui_max_stdouterr_bytes": add that flag with 50000000, and write to a file.
-- `tools/programs.sh` outside Bazel: copy the specs with `rsync -aL` to a folder that no `antt-project.json` stands
+- `tools/compile.sh` outside Bazel: copy the specs with `rsync -aL` to a folder that no `antt-project.json` stands
   above.
 - Bazel builds for AVX-512 (`tools/processor.bzl`), and a proved program then stops with SIGILL on a machine without
   vbmi2, vnni and vpopcntdq: build there with `--define=processor=x86-64-v3`.
@@ -361,8 +361,6 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 
 - Before you call 3% a regression, compare the code of the hot function and its address mod 64 in both builds
   (`objdump -d`): `sd` was 3% slower where `unpack_add` began at 32 instead of 0, with equal instructions.
-- `bench/engines/src/main.rt` is also built against the old engine, with `bench/engines/old/form.rt`, and `//...` does
-  not build that: change both, and run `bench/engines/table.sh build`.
 
 ## Working beside other lanes
 - Develop in a private copy and publish once it builds. Before you publish a shared file, compare it with the version
@@ -371,7 +369,7 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 - Merge `proofs/Lib.antt` and `Invariants.antt` by taking main's file and adding only your branch's new `use` names and
   definitions, because a line merge conflicts on every list. For other files, `git merge-file mine base theirs`.
 - Lemmas live in `rel/specs/Lemmas`, one folder for `antt` and Bazel: a second folder beside it was missed by
-  `tools/programs.sh`.
+  `tools/compile.sh`.
 - One text for several boards is a file module `mod Name (c d : ℕ) (table : …) where`; a client re-exports it with
   arguments only in its header, so its tables stand in a child module.
 - A second checkout needs its own Bazel output base, where a script names it after a directory both share, or it stops

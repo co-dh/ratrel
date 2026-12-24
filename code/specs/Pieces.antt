@@ -1,0 +1,270 @@
+-- A typed program cut into pieces of a few constructors, as `tools/compile.sh` prints them. Each piece becomes one Rattle
+-- type with a name, because the check of a crate grows exponentially with the depth of an unnamed one.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
+from Rattle.rel.specs.Kernel.Value use QAtomicType
+from Rattle.rel.specs.Typed use Obj, atom, has, ◌⊕◌, ◌⊗◌, ◌⟶◌
+use Rattle.rel.specs.Typed as typed
+from Rattle.rel.specs.Untyped use Tm
+from Rattle.rel.specs.Values use Val, int, nil
+from Rattle.rel.specs.Words use Op, Word, code
+from RattleIntegers.Integer use pos, ℤ
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true
+from std.List use List as Seq, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- An object as Rattle's macros read it: the constructors have the names of its types.
+pub data Object : Type 0 where
+  Unit : Object
+  Atom : QAtomicType → Object
+  Pair : Object → Object → Object
+  Sum : Object → Object → Object
+  List : Object → Object
+  Set : Object → Object
+  NonEmpty : Object → Object
+  Vector : ℕ → Object → Object
+  Multiset : Object → Object
+  -- Any object, by its number among those of a piece.
+  Var : ℕ → Object
+  -- An object that no machine type holds: the macros have no rule for it, so the crate does not build.
+  NoType : Object
+
+abbrev pub object : Obj → Object
+object Obj.one = Unit
+object (atom t) = Atom t
+object (A ⊗ B) = Pair (object A) (object B)
+object (A ⊕ B) = Sum (object A) (object B)
+object (Obj.L A) = List (object A)
+object (Obj.P A) = Set (object A)
+object (Obj.L⁺ A) = NonEmpty (object A)
+object (Obj.vec n A) = Vector n (object A)
+object (Obj.Bag A) = Multiset (object A)
+object (Obj.fix _) = NoType
+
+-- The constructors of `⟶` with the objects that Rattle can't infer. `Ref n` is the piece of that number.
+pub data Piece : Type 0 where
+  Ref : ℕ → Piece
+  -- A piece for every object at the variables below the second number, of which its source names those below the first; and one
+  -- that is named, at an object for the next variable that its source doesn't name.
+  Over : ℕ → ℕ → Piece → Piece
+  Of : Piece → Object → Piece
+  Id Outl Outr Plus Minus Geq Lt Elems Mem Cons SplitAt Last App : Piece
+  Lit : Object → Val → Piece
+  Comp Join Both Meet Diff Foldl Foldr : Piece → Piece → Piece
+  Lam Est Dom Nu Loop Loopr : Piece → Piece
+  Tab : Object → Object → Val → Piece
+  -- Backwards, and numbered: a machine value is tested for the object.
+  Conv Asc : Object → Piece → Piece
+  At : ℕ → Piece
+  Range : ℤ → ℤ → Piece
+  Div : Piece → Piece → Piece → Piece
+  -- Tests a value for the object.
+  To : Object → Piece
+  -- A function on values, with the objects of its ends.
+  Call : Object → Object → Op → Piece
+  -- Terms that a machine runs in one pass. Where it can't, it runs the program as written, which is the last part of `Totals`,
+  -- `Sums` and `Forked`.
+  Count Added Reverse Ones : Piece
+  Map Grouped Adds : Piece → Piece
+  Null : Bool → Piece → Piece
+  Tally : Object → Piece → Piece → Piece → Piece
+  Totals Sums : Piece → Piece → Piece
+  Forked : Piece → Piece → Piece → Piece
+
+-- The way from a term to a part of it.
+pub data Side : Type 0 where
+  left right : Side
+
+-- How a machine wants a term cut: `part l []` is the term cut as it is written, `part l p` its part at `p`, whose pairs
+-- must be listed where `l` says so.
+pub data Shape : Type 0 where
+  just : Piece → Shape
+  -- A term whose pairs the machine keeps where the program has it more than once, so it is a piece of its own.
+  own : Shape → Shape
+  part : Bool → Seq Side → Shape
+  of1 : (Piece → Piece) → Shape → Shape
+  of2 : (Piece → Piece → Piece) → Shape → Shape → Shape
+  of3 : (Piece → Piece → Piece → Piece) → Shape → Shape → Shape → Shape
+
+-- What a machine knows of a term whose pairs are asked for or not.
+abbrev pub Known : Type 0
+Known = Bool → Tm → Option Shape
+
+-- A machine with a kernel for each constructor only.
+abbrev pub plain : Known
+plain _ _ = none
+
+-- A piece with its number and the objects of its ends. That of `Tabled` stands where a converse lists its pairs, and that of
+-- `Listing` runs by a list of its own pairs, which the machine keeps. That of `Shared` may run so.
+pub data Entry : Type 0 where
+  Named : ℕ → Object → Object → Piece → Entry
+  Tabled : ℕ → Object → Object → Piece → Entry
+  Listing : ℕ → Object → Object → Piece → Entry
+  Shared : ℕ → Object → Object → Piece → Entry
+
+-- What is cut so far, newest first, with the number of the next; the piece at hand, and how many constructors it has.
+pub record Cut : Type 0 where
+  known : Known
+  tables : Seq Val
+  next : ℕ
+  done : Seq Entry
+  piece : Piece
+  size : ℕ
+
+abbrev pub enter : (ℕ → Object → Object → Piece → Entry) → (A B : Obj) → Cut → Cut
+enter entry A B c = record c {
+  next = suc c.next;
+  done = entry c.next (object A) (object B) c.piece ∷ c.done;
+  piece = Ref c.next;
+  size = 1;
+}
+
+abbrev pub name-it : Bool → (A B : Obj) → Cut → Cut
+name-it l = enter (cond l Tabled Named)
+
+-- Names a piece that has grown to six constructors.
+abbrev pub close : Bool → (A B : Obj) → Cut → Cut
+close l A B c = cond (leb 6 c.size) (name-it l A B c) c
+
+abbrev pub leaf : Cut → Piece → Cut
+leaf c p = record c { piece = p; size = 1 }
+
+-- A constant that is built is a piece of its own, because its contract is an equation that the proof must rewrite with.
+abbrev pub constant : Bool → (A B : Obj) → Cut → Cut
+constant _ _ Obj.one c = c
+constant _ _ (atom _) c = c
+constant l A B c = name-it l A B c
+
+abbrev pub over : Bool → (A B : Obj) → (Piece → Piece) → Cut → Cut
+over l A B f r = close l A B (record r { piece = f r.piece; size = suc r.size })
+
+-- `s` was cut after `r`.
+abbrev pub both : Bool → (A B : Obj) → (Piece → Piece → Piece) → Cut → Cut → Cut
+both l A B f r s = close l A B (record s { piece = f r.piece s.piece; size = suc (r.size + s.size) })
+
+-- A program's table number `k` while the program is cut: a value that no table has, so that two terms can be compared.
+abbrev pub mark : ℕ → Val
+mark k = int (pos k)
+
+abbrev pub nth : Seq Val → ℕ → Val
+nth [] _ = nil
+nth (v ∷ _) zero = v
+nth (_ ∷ vs) (suc k) = nth vs k
+
+abbrev pub held : Cut → Val → Val
+held c (int (pos k)) = nth c.tables k
+held _ v = v
+
+-- The term cut to a shape, where `at` cuts the part at a way.
+abbrev pub shaped : (at : Bool → Seq Side → Cut → Cut) → Shape → Cut → Cut
+shaped at (just p) c = leaf c p
+shaped at (own s) c = shaped at s c
+shaped at (part l p) c = at l p c
+shaped at (of1 f a) c = let d = shaped at a c in record d { piece = f d.piece; size = suc d.size }
+shaped at (of2 f a b) c =
+    let d = shaped at a c in
+    let e = shaped at b d in
+    record e { piece = f d.piece e.piece; size = suc (d.size + e.size) }
+shaped at (of3 f a b g) c =
+    let d = shaped at a c in
+    let e = shaped at b d in
+    let h = shaped at g e in
+    record h { piece = f d.piece e.piece h.piece; size = suc (d.size + (e.size + h.size)) }
+
+-- To the term itself, its first part or its second.
+abbrev pub towards : (Cut → Cut) → (first second : Bool → Seq Side → Cut → Cut) → Bool → Seq Side → Cut → Cut
+towards whole _ _ _ [] c = whole c
+towards _ first _ l (left ∷ p) c = first l p c
+towards _ _ second l (right ∷ p) c = second l p c
+
+-- The term in the machine's shape for it, or else as it is written.
+abbrev pub known-as : Option Shape → (A B : Obj) → Bool → (Cut → Cut) → (first second : Bool → Seq Side → Cut → Cut) → Cut → Cut
+known-as none _ _ _ whole _ _ c = whole c
+known-as (some (own s)) A B _ whole first second c = enter Shared A B (shaped (towards whole first second) s c)
+known-as (some s) A B l whole first second c = close l A B (shaped (towards whole first second) s c)
+
+-- The part of the term at a way. `l` says whether the pairs of that part must be listed, as `table` of rel's `Untyped` asks it
+-- of the parts.
+abbrev pub cut : {A B : Obj} → Bool → Seq Side → (A ⟶ B) → Cut → Cut
+cut l (left ∷ p) (r typed.≫ s) c = cut l p r c
+cut l (right ∷ p) (r typed.≫ s) c = cut l p s c
+cut l (left ∷ p) typed.⟨ r │ s ⟩ c = cut l p r c
+cut l (right ∷ p) typed.⟨ r │ s ⟩ c = cut l p s c
+cut l (left ∷ p) (r typed.⊔ s) c = cut l p r c
+cut l (right ∷ p) (r typed.⊔ s) c = cut l p s c
+cut l (left ∷ p) typed.⦇ s │ e ⦈ c = cut l p s c
+cut l (right ∷ p) typed.⦇ s │ e ⦈ c = cut l p e c
+cut l (left ∷ p) typed.⦇ s │ e ⦈ʳ c = cut l p s c
+cut l (right ∷ p) typed.⦇ s │ e ⦈ʳ c = cut l p e c
+cut l (left ∷ p) (typed.dom r) c = cut l p r c
+cut l (left ∷ p) (typed.Λ r) c = cut l p r c
+cut l (left ∷ p) (r typed.°) c = cut l p r c
+-- No such part: the macros have no rule for this constant, so the crate does not build.
+cut _ (_ ∷ _) _ c = leaf c (Lit NoType nil)
+cut _ [] typed.𝟙 c = leaf c Id
+cut {A} {B} l [] (typed.lit v _) c = constant l A B (leaf c (Lit (object B) v))
+cut _ [] typed.π₁ c = leaf c Outl
+cut _ [] typed.π₂ c = leaf c Outr
+cut _ [] typed.plus c = leaf c Plus
+cut _ [] (typed.geqAt _ _) c = leaf c Geq
+cut _ [] (typed.ltAt _ _) c = leaf c Lt
+cut _ [] typed.elems c = leaf c Elems
+cut _ [] typed.∋ c = leaf c Mem
+cut {A} {B} l [] (r typed.≫ s) c =
+    known-as (c.known l (typed.erase (r typed.≫ s))) A B l
+      (λ c. let d = cut l [] r c in both l A B Comp d (cut false [] s d)) (λ l p. cut l p r) (λ l p. cut l p s) c
+cut {A} {B} l [] (r typed.⊔ s) c = let d = cut l [] r c in both l A B Join d (cut l [] s d)
+cut {A} {B} l [] typed.⟨ r │ s ⟩ c =
+    known-as (c.known l (typed.erase typed.⟨ r │ s ⟩)) A B l
+      (λ c. let d = cut l [] r c in both l A B Both d (cut false [] s d)) (λ l p. cut l p r) (λ l p. cut l p s) c
+cut {A} {B} l [] (typed.Λ r) c = over l A B Lam (cut false [] r c)
+cut {A} {B} l [] (typed.est q) c = over l A B Est (cut false [] q c)
+cut {A} {B} l [] typed.⦇ s │ e ⦈ʳ c =
+    known-as (c.known l (typed.erase typed.⦇ s │ e ⦈ʳ)) A B l
+      (λ c. let d = cut false [] s c in both l A B Foldr d (cut false [] e d)) (λ l p. cut l p s) (λ l p. cut l p e) c
+cut _ [] (typed.tab {A} {B} v _) c = enter Listing A B (leaf c (Tab (object A) (object B) (held c v)))
+cut {A} {B} _ [] (r typed.°) c = let d = cut true [] r c in enter Listing A B (record d { piece = Conv (object B) d.piece })
+cut {A} {B} l [] (typed.dom r) c = over l A B Dom (cut l [] r c)
+cut _ [] typed.minus c = leaf c Minus
+cut _ [] typed.cons c = leaf c Cons
+cut {A} {B} l [] typed.⦇ s │ e ⦈ c =
+    known-as (c.known l (typed.erase typed.⦇ s │ e ⦈)) A B l
+      (λ c. let d = cut false [] s c in both l A B Foldl d (cut false [] e d)) (λ l p. cut l p s) (λ l p. cut l p e) c
+cut _ [] (typed.at i) c = leaf c (At i)
+cut _ [] typed.splitAt c = leaf c SplitAt
+cut _ [] typed.last c = leaf c Last
+cut {A} {B} _ [] (typed.asc r) c = let d = cut true [] r c in enter Listing A B (record d { piece = Asc (object B) d.piece })
+cut {A} {B} l [] (r typed.⊓ s) c = let d = cut l [] r c in both l A B Meet d (cut false [] s d)
+cut {A} {B} l [] (r typed.- s) c = let d = cut l [] r c in both l A B Diff d (cut false [] s d)
+cut _ [] (typed.range lo hi _ _) c = leaf c (Range lo hi)
+cut {A} {B} l [] (typed.div v r s) c =
+    let d = cut l [] v c in
+    let e = cut false [] r d in
+    let f = cut false [] s e in
+    close l A B (record f { piece = Div d.piece e.piece f.piece; size = suc (d.size + (e.size + f.size)) })
+cut {A} {B} l [] (typed.nu q) c = over l A B Nu (cut false [] q c)
+cut _ [] typed.app c = leaf c App
+cut _ [] (typed.op (Word.to B)) c = leaf c (To (object B))
+cut {A} {B} _ [] (typed.op w) c = leaf c (Call (object A) (object B) (code w))
+cut {A} {B} l [] (typed.loop r) c = over l A B Loop (cut false [] r c)
+cut {A} {B} l [] (typed.loopʳ r) c = over l A B Loopr (cut false [] r c)
+
+-- The pieces of a program, the whole one first. `l` says whether its pairs are asked for, not only its images, and `tables` are
+-- the values of the tables that it takes.
+abbrev pub pieces : {A B : Obj} → (known : Known) (l : Bool) (tables : Seq Val) → (A ⟶ B) → Seq Entry
+pieces {A} {B} known l tables t =
+    (name-it l A B (cut l [] t (record { known = known; tables = tables; next = 0; done = []; piece = Id; size = 0 }))).done
+
+-- What a program with a table as its parameter gives, by the table's value. The program is cut with the mark in its place.
+abbrev pub On-table : {A B : Obj} {T : Type 0} → ℕ → ((A ⟶ B) → T) → Type 0 → Type 0
+On-table {A} {B} k _ S = Val → has (Obj.P (A ⊗ B)) (mark k) ≡ true → S
+
+-- The objects of the table that a program takes as number `k`.
+abbrev pub ends : {A B : Obj} {T : Type 0} → ℕ → ((A ⟶ B) → T) → Entry
+ends {A} {B} k _ = Named k (object A) (object B) Id
+
+-- Stands for a parameter where only the objects of a program matter.
+abbrev pub blank : {A B : Obj} → (A ⟶ B)
+blank = typed.tab nil refl

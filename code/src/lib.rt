@@ -1,0 +1,382 @@
+//! What compiled programs are made of: one type for each constructor of `⟶`, so that a program is a value whose type is
+//! its shape, and specialising that type makes the loops. A run-time table is a field of the value.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use core::cmp::Ordering;
+use noroom::{push, NoRoom};
+use rel::{Failed, Overflow};
+
+ghost { from Rattle.rel.types use Undefined };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { from Rattle.rel.specs.Untyped use Fails, Gives, Tm, each };
+ghost { from std.Option use some };
+ghost { from std.List use [], map, ◌∷◌ };
+ghost { use Rattle.rel.specs.Values as values };
+ghost { use Rattle.rel.specs.Untyped as raw };
+
+mod folds;
+mod kept;
+mod lists;
+mod ops;
+mod pieces;
+mod tables;
+mod values;
+use lists::holds;
+pub use folds::{Both, Diff, Div, Foldl, Foldr, Loop, Loopr, Meet, Nu};
+pub use kept::{ask, ask_held, list, list_held, Finite, Held, Kept, Keyed, Searched};
+pub use lists::{At, Cons, Elems, Est, Geq, Inl, Inr, Lam, Last, Lit, Lt, Mem, Minus, Range, SplitAt, Splits, Unl, Unr};
+pub use ops::{Cast, Mix, Power, Real, To, Unary, Verb, Ymd};
+pub use tables::{settled, App, Asc, Conv, Listed, Tab, Test};
+pub use values::{List, Set, Sum, Walk};
+
+/// A machine value that stands for a value of an object.
+pub trait Data: Drop {
+    /// Only there because `keyed_by` asks for an associated type.
+    type Kind;
+    ghost view: { Self → Val };
+
+    fn copy(&self) -> Self
+        ensures { result ≡ self.now };
+
+    /// The order in which the members of a set stand.
+    fn compare(&self, other: &Self) -> Ordering
+        ensures { result ≡ values.order (view self.now) (view other.now) };
+}
+
+impl Data for () {
+    type Kind = ();
+    ghost view = { λ _. values.one };
+
+    fn copy(&self) -> () { () }
+
+    fn compare(&self, _other: &()) -> Ordering { Ordering::Equal }
+}
+
+/// Every atom is held as the number that stands for it, a float as its rank.
+impl Data for i64 {
+    type Kind = ();
+    ghost view = { λ n. values.int n };
+
+    fn copy(&self) -> i64 { *self }
+
+    fn compare(&self, other: &i64) -> Ordering { self.cmp(other) }
+}
+
+impl<A: Data, B: Data> Data for (A, B) {
+    type Kind = ();
+    ghost view = { λ p. values.pair (A-Data.view p.0) (B-Data.view p.1) };
+
+    fn copy(&self) -> (A, B) { (self.0.copy(), self.1.copy()) }
+
+    fn compare(&self, other: &(A, B)) -> Ordering {
+        match self.0.compare(&other.0) {
+            Ordering::Equal => self.1.compare(&other.1),
+            differ => differ,
+        }
+    }
+}
+
+/// The results of a program. None and one take no memory from the heap.
+#[derive(Drop)]
+pub enum Few<T: Drop> {
+    Zero,
+    One(T),
+    Many(Vec<T>),
+}
+
+impl<T: Drop> core::marker::Model for Few<T> {
+    ghost Value = { List T };
+    ghost Zero = { [] };
+    ghost One = { λ x. [ x ] };
+    ghost Many = { λ xs. xs };
+}
+
+impl<T: Drop> Few<T> {
+    /// The results, in the order in which they were found.
+    pub fn all(self) -> Result<Vec<T>, NoRoom>
+        ensures { (xs : List T) → result ≡ Ok xs → xs ≡ self }
+    {
+        match self {
+            Few::Zero => Ok(Vec::new()),
+            Few::One(x) => {
+                let mut out = Vec::new();
+                push("code", "the results", &mut out, x)?;
+                Ok(out)
+            }
+            Few::Many(xs) => Ok(xs),
+        }
+    }
+}
+
+impl<T: Data> Few<T> {
+    /// The results as a set, so ascending and each once.
+    pub fn set(self) -> Result<Set<T>, NoRoom>
+        ensures {
+            (s : List T) → result ≡ Ok s
+                → values.listed (map T-Data.view s) ≡ raw.gather (map T-Data.view self) values.nil
+        }
+    {
+        Set::of(self.all()?)
+    }
+}
+
+pub fn join<T: Drop>(l: Few<T>, r: Few<T>) -> Result<Few<T>, Failed>
+    ensures ok { (out : List T) → result ≡ Ok out → out ≡ l ++ r }
+    ensures err { (e : _) → result ≢ Err (Undefined e) }
+{
+    let mut out = match l {
+        Few::Zero => return Ok(r),
+        Few::One(x) => {
+            if let Few::Zero = r {
+                return Ok(Few::One(x));
+            }
+            let mut out = Vec::new();
+            push("code", "the results", &mut out, x)?;
+            out
+        }
+        Few::Many(xs) => xs,
+    };
+    match r {
+        Few::Zero => {}
+        Few::One(y) => push("code", "the results", &mut out, y)?,
+        Few::Many(ys) => {
+            for y in ys {
+                push("code", "the results", &mut out, y)?;
+            }
+        }
+    }
+    Ok(Few::Many(out))
+}
+
+/// A compiled program from `A`.
+pub trait Code<A: Data>: Drop {
+    type To: Data;
+    ghost word: { Self → Tm };
+
+    fn run(&self, x: &A) -> Result<Few<Self::To>, Failed>
+        ensures ok { (ys : _) → result ≡ Ok ys → Gives (raw.run (word self.now) (A-Data.view x.now)) (map Self-To-Data.view ys) }
+        ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (raw.run (word self.now) (A-Data.view x.now)) };
+
+    /// Whether `y` is an image of `x`. Undefined wherever `run` is.
+    fn has(&self, x: &A, y: &Self::To) -> Result<bool, Failed>
+        ensures ok {
+            (b : _) → result ≡ Ok b
+                → Gives (specs.asked (raw.run (word self.now) (A-Data.view x.now)) (Self-To-Data.view y.now)) b
+        }
+        ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (raw.run (word self.now) (A-Data.view x.now)) }
+    {
+        let ys = self.run(x)?;
+        Ok(holds(&ys, y))
+    }
+
+    /// Whether `x` has an image. Undefined wherever `run` is.
+    fn any(&self, x: &A) -> Result<bool, Failed>
+        ensures ok {
+            (b : _) → result ≡ Ok b
+                → Gives (specs.found (raw.run (word self.now) (A-Data.view x.now))) b
+        }
+        ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (raw.run (word self.now) (A-Data.view x.now)) }
+    {
+        Ok(filled(&self.run(x)?))
+    }
+
+    /// The first and the last number, where every value has the numbers between them as its images. `None` says nothing.
+    fn interval(&self) -> Option<(i64, i64)>
+        ensures {
+            (p : _) → result ≡ some p
+                → (x : Val) → Gives (raw.run (word self.now) x) (specs.between p.0 p.1)
+        }
+    { None }
+
+    /// About how many numbers a run lists for its ranges. Only the choice between a run and questions reads it.
+    fn numbers(&self) -> i128 { 0 }
+}
+
+#[derive(Drop)]
+pub struct Id;
+#[derive(Drop)]
+pub struct Outl;
+#[derive(Drop)]
+pub struct Outr;
+#[derive(Drop)]
+pub struct Plus;
+#[derive(Drop)]
+pub struct Comp<R: Drop, S: Drop>(pub R, pub S);
+#[derive(Drop)]
+pub struct Join<R: Drop, S: Drop>(pub R, pub S);
+#[derive(Drop)]
+pub struct Dom<R: Drop>(pub R);
+
+impl<A: Data> Code<A> for Id {
+    type To = A;
+    ghost word = { λ _. raw.id };
+
+    fn run(&self, x: &A) -> Result<Few<A>, Failed> { Ok(Few::One(x.copy())) }
+
+    fn has(&self, x: &A, y: &A) -> Result<bool, Failed> { Ok(same(x, y)) }
+
+    fn any(&self, _x: &A) -> Result<bool, Failed> { Ok(true) }
+}
+
+pub(crate) fn most(a: i128, b: i128) -> i128 { if a < b { b } else { a } }
+
+/// How far the last number of an interval is from the first one.
+pub(crate) fn width(p: (i64, i64)) -> i128 { (p.1 as i128) - (p.0 as i128) }
+
+pub(crate) fn filled<T: Data>(ys: &Few<T>) -> bool
+    ensures { result ≡ specs.filled (map T-Data.view ys.now) }
+{
+    match ys {
+        Few::Zero => false,
+        Few::One(_) => true,
+        Few::Many(ys) => !ys.is_empty(),
+    }
+}
+
+fn same<A: Data>(x: &A, y: &A) -> bool
+    ensures { result ≡ raw.contains [ A-Data.view x.now ] (A-Data.view y.now) }
+{ if let Ordering::Equal = x.compare(y) { true } else { false } }
+
+impl<A: Data, B: Data> Code<(A, B)> for Outl {
+    type To = A;
+    ghost word = { λ _. raw.outl };
+
+    fn run(&self, x: &(A, B)) -> Result<Few<A>, Failed> { Ok(Few::One(x.0.copy())) }
+}
+
+impl<A: Data, B: Data> Code<(A, B)> for Outr {
+    type To = B;
+    ghost word = { λ _. raw.outr };
+
+    fn run(&self, x: &(A, B)) -> Result<Few<B>, Failed> { Ok(Few::One(x.1.copy())) }
+}
+
+impl Code<(i64, i64)> for Plus {
+    type To = i64;
+    ghost word = { λ _. raw.plus };
+
+    fn run(&self, x: &(i64, i64)) -> Result<Few<i64>, Failed> {
+        match x.0.checked_add(x.1) {
+            Some(sum) => Ok(Few::One(sum)),
+            None => Err(Failed::Undefined(Overflow { left: x.0, right: x.1 })),
+        }
+    }
+}
+
+impl<A: Data, R: Code<A>, S: Code<A, To = R::To>> Code<A> for Join<R, S> {
+    type To = R::To;
+    ghost word = { λ p. raw.join (R-Code.word p.field-0) (S-Code.word p.field-1) };
+
+    fn run(&self, x: &A) -> Result<Few<R::To>, Failed> {
+        let l = self.0.run(x)?;
+        let r = self.1.run(x)?;
+        join(l, r)
+    }
+
+    fn has(&self, x: &A, y: &R::To) -> Result<bool, Failed> {
+        let l = self.0.has(x, y)?;
+        let r = self.1.has(x, y)?;
+        Ok(l || r)
+    }
+
+    fn any(&self, x: &A) -> Result<bool, Failed> {
+        let l = self.0.any(x)?;
+        let r = self.1.any(x)?;
+        Ok(l || r)
+    }
+
+    fn numbers(&self) -> i128 { most(self.0.numbers(), self.1.numbers()) }
+}
+
+impl<A: Data, R: Code<A>> Code<A> for Dom<R> {
+    type To = A;
+    ghost word = { λ p. raw.dom (R-Code.word p.field-0) };
+
+    fn run(&self, x: &A) -> Result<Few<A>, Failed> {
+        if self.0.any(x)? { Ok(Few::One(x.copy())) } else { Ok(Few::Zero) }
+    }
+
+    fn has(&self, x: &A, y: &A) -> Result<bool, Failed> {
+        let some = self.0.any(x)?;
+        Ok(some && same(x, y))
+    }
+
+    fn any(&self, x: &A) -> Result<bool, Failed> { self.0.any(x) }
+}
+
+/// The results of `s` on each of `xs`.
+fn over<B: Data, S: Code<B>>(s: &S, xs: &[B]) -> Result<Few<S::To>, Failed>
+    ensures ok { (ys : _) → result ≡ Ok ys → Gives (each (raw.run (S-Code.word s.now)) (map B-Data.view xs.now)) (map S-To-Data.view ys) }
+    ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (each (raw.run (S-Code.word s.now)) (map B-Data.view xs.now)) }
+{
+    let mut out = Few::Zero;
+    for x in xs {
+        out = join(out, s.run(x)?)?;
+    }
+    Ok(out)
+}
+
+/// Whether `s` gives `z` from one of `xs`. All of them are asked, as each may be Undefined.
+fn over_has<B: Data, S: Code<B>>(s: &S, xs: &[B], z: &S::To) -> Result<bool, Failed>
+    ensures ok {
+        (b : _) → result ≡ Ok b
+            → Gives (specs.asked (each (raw.run (S-Code.word s.now)) (map B-Data.view xs.now)) (S-To-Data.view z.now)) b
+    }
+    ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (each (raw.run (S-Code.word s.now)) (map B-Data.view xs.now)) }
+{
+    let mut out = false;
+    for x in xs {
+        let here = s.has(x, z)?;
+        out = out || here;
+    }
+    Ok(out)
+}
+
+/// Whether `s` gives anything from one of `xs`.
+fn over_any<B: Data, S: Code<B>>(s: &S, xs: &[B]) -> Result<bool, Failed>
+    ensures ok {
+        (b : _) → result ≡ Ok b
+            → Gives (specs.found (each (raw.run (S-Code.word s.now)) (map B-Data.view xs.now))) b
+    }
+    ensures err { (e : _) → result ≡ Err (Undefined e) → Fails (each (raw.run (S-Code.word s.now)) (map B-Data.view xs.now)) }
+{
+    let mut out = false;
+    for x in xs {
+        let here = s.any(x)?;
+        out = out || here;
+    }
+    Ok(out)
+}
+
+impl<A: Data, R: Code<A>, S: Code<R::To>> Code<A> for Comp<R, S> {
+    type To = S::To;
+    ghost word = { λ p. raw.comp (R-Code.word p.field-0) (S-Code.word p.field-1) };
+
+    fn run(&self, x: &A) -> Result<Few<S::To>, Failed> {
+        match self.0.run(x)? {
+            Few::Zero => Ok(Few::Zero),
+            Few::One(y) => self.1.run(&y),
+            Few::Many(ys) => over(&self.1, &ys),
+        }
+    }
+
+    fn has(&self, x: &A, z: &S::To) -> Result<bool, Failed> {
+        match self.0.run(x)? {
+            Few::Zero => Ok(false),
+            Few::One(y) => self.1.has(&y, z),
+            Few::Many(ys) => over_has(&self.1, &ys, z),
+        }
+    }
+
+    fn any(&self, x: &A) -> Result<bool, Failed> {
+        match self.0.run(x)? {
+            Few::Zero => Ok(false),
+            Few::One(y) => self.1.any(&y),
+            Few::Many(ys) => over_any(&self.1, &ys),
+        }
+    }
+
+    fn numbers(&self) -> i128 { self.1.numbers() }
+}

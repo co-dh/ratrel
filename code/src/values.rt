@@ -1,0 +1,376 @@
+//! Lists, sets and sums as the machine holds them.
+
+use crate::Data;
+use core::cmp::Ordering;
+use core::marker::Model;
+use core::mem;
+use noroom::{room, NoRoom};
+use std::sync::Arc;
+
+ghost { use Rattle.rel.specs.Values as values };
+ghost { from Rattle.rel.specs.Run.Core use tagged };
+ghost { from Rattle.rel.specs.Untyped use gather };
+ghost { from native.List use drop, length };
+ghost { from std.List use [], map, ◌∷◌ };
+ghost { from std.Logic use inl, inr, ◌⊎◌ };
+
+/// A list whose rests are shared, so that a copy and a new first member cost the same at any length.
+pub enum List<A: Drop> {
+    Nil,
+    Cons(Arc<(A, List<A>)>),
+    /// The members from a place on, side by side.
+    Run(Arc<Vec<A>>, usize),
+}
+
+impl<A: Drop> Model for List<A> {
+    ghost Value = { List A };
+    ghost Nil = { [] };
+    ghost Cons = { λ cell. cell.0 ∷ cell.1 };
+    ghost Run = { λ items from. drop from items };
+}
+
+impl<A: Drop> Drop for List<A> {
+    /// Frees the members in a loop: a call for each would need a stack as long as the list.
+    fn drop(&mut self) {
+        // A list without a chain has nothing to take apart.
+        if !matches!(self, List::Cons(_)) {
+            return;
+        }
+        let mut rest = cut(self);
+        while let List::Cons(_) = &rest {
+            let next = cut(&mut rest);
+            rest = next;
+        }
+    }
+}
+
+/// Takes the rest off a list, or nothing where it is no chain or has another owner, who then frees it.
+fn cut<A: Drop>(list: &mut List<A>) -> List<A>
+    ensures less { length result ≤ length list.old - 1 }
+    ensures shell { length list.new ≤ length list.old }
+{
+    if let List::Cons(cell) = list {
+        if let Some(cell) = Arc::get_mut(cell) {
+            if let List::Cons(_) = &cell.1 {
+                return mem::replace(&mut cell.1, List::Nil);
+            }
+        }
+    }
+    List::Nil
+}
+
+impl<A: Data> List<A> {
+    pub fn nil() -> List<A>
+        ensures { result ≡ [] }
+    {
+        List::Nil
+    }
+
+    pub fn cons(first: A, rest: List<A>) -> List<A>
+        ensures { result ≡ first ∷ rest }
+    {
+        List::Cons(Arc::new((first, rest)))
+    }
+
+    /// The list of these members, in their order.
+    pub fn of(items: Vec<A>) -> List<A>
+        ensures { result ≡ items }
+    {
+        List::Run(Arc::new(items), 0)
+    }
+
+    pub fn walk(&self) -> Walk<'_, A>
+        ensures { result ≡ self.now }
+    {
+        match self {
+            List::Run(items, from) => {
+                let items: &[A] = &**items;
+                if *from < items.len() { Walk::Run(&items[*from..]) } else { Walk::Run(&[]) }
+            }
+            _ => Walk::Cell(self),
+        }
+    }
+
+    /// The first member and the rest. The rest is shared, not copied.
+    pub fn split(&self) -> Option<(A, List<A>)>
+        ensures {
+            elim result [
+                | Some p ↦ self.now ≡ p.0 ∷ p.1
+                | None ↦ self.now ≡ []
+            ]
+        }
+    {
+        match self {
+            List::Nil => {}
+            List::Cons(cell) => return Some((cell.0.copy(), cell.1.copy())),
+            List::Run(items, from) => {
+                let i = *from;
+                if i < items.len() {
+                    return Some((items[i].copy(), List::Run(items.clone(), i + 1)));
+                }
+            }
+        }
+        None
+    }
+
+    /// The members, in order.
+    pub fn members(&self) -> Result<Vec<A>, NoRoom>
+        ensures { (all : List A) → result ≡ Ok all → all ≡ self.now }
+    {
+        let mut out = Vec::new();
+        let mut rest = self.walk();
+        while let Some(x) = rest.next() {
+            noroom::push("code", "a list's members", &mut out, x.copy())?;
+        }
+        Ok(out)
+    }
+}
+
+impl<A: Data> Data for List<A> {
+    type Kind = ();
+    ghost view = { λ xs. values.listed (map A-Data.view xs) };
+
+    fn copy(&self) -> List<A> {
+        match self {
+            List::Nil => List::Nil,
+            List::Cons(cell) => List::Cons(cell.clone()),
+            List::Run(items, from) => List::Run(items.clone(), *from),
+        }
+    }
+
+    fn compare(&self, other: &List<A>) -> Ordering { along(self, other) }
+}
+
+/// What is left of a walk along a list.
+#[derive(Drop)]
+pub enum Walk<'a, A: Drop> {
+    Cell(&'a List<A>),
+    Run(&'a [A]),
+}
+
+impl<'a, A: Drop> Model for Walk<'a, A> {
+    ghost Value = { List A };
+    ghost Cell = { λ list. list.now };
+    ghost Run = { λ items. items.now };
+}
+
+impl<'a, A: Data> Walk<'a, A> {
+    /// The next member, None at the end.
+    pub fn next(&mut self) -> Option<&'a A>
+        ensures {
+            elim result [
+                | Some x ↦ self.old ≡ x.now ∷ self.new
+                | None ↦ self.old ≡ []
+            ]
+        }
+    {
+        let items: &'a [A] = match self {
+            Walk::Cell(list) => {
+                let list: &'a List<A> = *list;
+                match list {
+                    List::Cons(cell) => {
+                        let cell: &'a (A, List<A>) = &**cell;
+                        *self = cell.1.walk();
+                        return Some(&cell.0);
+                    }
+                    List::Nil => return None,
+                    List::Run(items, from) => {
+                        let items: &'a [A] = &**items;
+                        if *from < items.len() { &items[*from..] } else { return None }
+                    }
+                }
+            }
+            Walk::Run(items) => *items,
+        };
+        if items.is_empty() {
+            return None;
+        }
+        *self = Walk::Run(&items[1..]);
+        Some(&items[0])
+    }
+}
+
+/// Whether two lists have the same cells. A false says nothing.
+fn shared<A: Data>(v: &List<A>, w: &List<A>) -> bool
+    ensures { result ≡ true → v.now ≡ w.now }
+{
+    match (v, w) {
+        (List::Cons(c), List::Cons(d)) => Arc::ptr_eq(c, d),
+        (List::Run(c, i), List::Run(d, j)) => *i == *j && Arc::ptr_eq(c, d),
+        _ => false,
+    }
+}
+
+/// The order of two lists, which reads no rest that they share.
+fn along<A: Data>(v: &List<A>, w: &List<A>) -> Ordering
+    ensures { result ≡ values.order (values.listed (map A-Data.view v.now)) (values.listed (map A-Data.view w.now)) }
+{
+    let mut a = v;
+    let mut b = w;
+    loop {
+        if shared(a, b) {
+            return Ordering::Equal;
+        }
+        match (a, b) {
+            (List::Cons(c), List::Cons(d)) => match c.0.compare(&d.0) {
+                Ordering::Equal => {
+                    a = &c.1;
+                    b = &d.1;
+                }
+                differ => return differ,
+            },
+            _ => return compare(a.walk(), b.walk()),
+        }
+    }
+}
+
+// Inlined, as both callers know which walk they start with.
+#[inline(always)]
+fn compare<A: Data>(v: Walk<'_, A>, w: Walk<'_, A>) -> Ordering
+    ensures { result ≡ values.order (values.listed (map A-Data.view v)) (values.listed (map A-Data.view w)) }
+{
+    let mut a = v;
+    let mut b = w;
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) => match x.compare(y) {
+                Ordering::Equal => {}
+                differ => return differ,
+            },
+            (Some(_), None) => return Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (None, None) => return Ordering::Equal,
+        }
+    }
+}
+
+/// A finite set: its members, ascending and each once.
+#[derive(Drop)]
+#[keyed_by(Data)]
+pub struct Set<A: Data> {
+    items: Arc<Vec<A>>,
+    ghost ascends: { values.Ascending (map A-Data.view items) },
+}
+
+impl<A: Data> Model for Set<A> {
+    ghost Value = { List A };
+    ghost any = { [] };
+    ghost Set = { λ items. items };
+}
+
+/// Whether each value comes before the next one.
+fn ascend<A: Data>(items: &[A]) -> bool
+    ensures { result ≡ true → values.Ascending (map A-Data.view items.now) }
+{
+    let mut i = items.len();
+    while i > 1 {
+        i -= 1;
+        if let Ordering::Less = items[i - 1].compare(&items[i]) {
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// The values, ascending and each once.
+pub(crate) fn sorted<A: Data>(items: Vec<A>) -> Result<Vec<A>, NoRoom>
+    ensures {
+        (all : List A) → result ≡ Ok all
+            → map A-Data.view all ≡ values.members (gather (map A-Data.view items) values.nil)
+    }
+{
+    let mut all = items;
+    if ascend(&all) {
+        return Ok(all);
+    }
+    // the stable sort takes a buffer that it can't refuse, and equal values look the same
+    all.sort_unstable_by(A::compare);
+    let mut out: Vec<A> = room("code", "a set's members", all.len())?;
+    for x in all {
+        let again = if let Some(last) = out.last() {
+            if let Ordering::Less = last.compare(&x) { false } else { true }
+        } else {
+            false
+        };
+        if !again {
+            out.push(x);
+        }
+    }
+    Ok(out)
+}
+
+impl<A: Data> Set<A> {
+    /// The set of these values.
+    pub fn of(items: Vec<A>) -> Result<Set<A>, NoRoom>
+        ensures {
+            (s : List A) → result ≡ Ok s
+                → values.listed (map A-Data.view s) ≡ gather (map A-Data.view items) values.nil
+        }
+    {
+        Ok(Set { items: Arc::new(sorted(items)?) })
+    }
+
+    /// The members, ascending and each once, so that a search can bisect them.
+    pub fn items(&self) -> &[A]
+        ensures { result.now ≡ self.now }
+        ensures ascends { values.Ascending (map A-Data.view result.now) }
+    {
+        &self.items
+    }
+
+    /// The list of the members, which is the same value.
+    pub fn list(&self) -> List<A>
+        ensures { result ≡ self.now }
+    {
+        List::Run(self.items.clone(), 0)
+    }
+}
+
+impl<A: Data> Data for Set<A> {
+    type Kind = ();
+    ghost view = { λ xs. values.listed (map A-Data.view xs) };
+
+    fn copy(&self) -> Set<A> { Set { items: self.items.clone() } }
+
+    fn compare(&self, other: &Set<A>) -> Ordering {
+        if Arc::ptr_eq(&self.items, &other.items) {
+            return Ordering::Equal;
+        }
+        compare(Walk::Run(&self.items), Walk::Run(&other.items))
+    }
+}
+
+/// A value of one object or of another.
+#[derive(Drop)]
+pub enum Sum<A: Drop, B: Drop> {
+    Inl(A),
+    Inr(B),
+}
+
+impl<A: Drop, B: Drop> Model for Sum<A, B> {
+    ghost Value = { A ⊎ B };
+    ghost Inl = { inl };
+    ghost Inr = { inr };
+}
+
+impl<A: Data, B: Data> Data for Sum<A, B> {
+    type Kind = ();
+    ghost view = { tagged A-Data.view B-Data.view };
+
+    fn copy(&self) -> Sum<A, B> {
+        match self {
+            Sum::Inl(a) => Sum::Inl(a.copy()),
+            Sum::Inr(b) => Sum::Inr(b.copy()),
+        }
+    }
+
+    fn compare(&self, other: &Sum<A, B>) -> Ordering {
+        match (self, other) {
+            (Sum::Inl(a), Sum::Inl(b)) => a.compare(b),
+            (Sum::Inl(_), Sum::Inr(_)) => Ordering::Less,
+            (Sum::Inr(_), Sum::Inl(_)) => Ordering::Greater,
+            (Sum::Inr(a), Sum::Inr(b)) => a.compare(b),
+        }
+    }
+}

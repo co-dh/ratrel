@@ -1,0 +1,441 @@
+#!/usr/bin/env bash
+# Takes ANTT RT WORDS PROOFS SPECS CRATE MACHINE PROGRAM,.. LISTED,.. LIBRARY=SOURCES.., and compiles each program of SPECS' specs:
+# `pieces` cuts its term, each piece becomes a Rattle type in RT, and WORDS says which term the piece is. Both read the same
+# text, RT by the macros of MACHINE and WORDS by code's `Terms`. MACHINE is `code`, which runs on a value, or `codecol`, which
+# runs on columns: it gives the program's table, or the images of a column of values where the program's pairs can't be listed.
+# PROGRAM/frame is a program with one parameter, a table, and each further /frame is one more. On `code` that is a type which
+# holds its tables as sets, and the function of its name makes a value of it. One of LISTED gives its table too.
+# A program's code stands in a module of its own, which imports only the libraries, so that no program's name is in its scope.
+# Nothing here is trusted: each function's contract names the program, so a wrong one is refused when CRATE is proved.
+set -euo pipefail
+antt=$PWD/$1 rt=$PWD/$2 words=$PWD/$3 proofs=$PWD/$4 specs=$5 crate=$6 machine=$7
+IFS=, read -ra programs <<< "$8"
+IFS=, read -ra tabled <<< "$9"
+shift 9
+case $machine in
+# A static's proof computes the word that it keeps. The proofs of columns open a word at a time.
+code) known=plain opacity=abbrev general='generals (' ;;
+# Columns have one type.
+codecol) known=known opacity=unfoldable general='(' ;;
+*) echo "$machine: compiled programs run on code or codecol" >&2; exit 1 ;;
+esac
+work=$(mktemp -d "$PWD/work.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+# Whether a program takes a table.
+framed=
+[[ ${programs[*]} != */frame* ]] || framed=1
+
+names=" ${programs[*]%%/*} "
+for name in "${tabled[@]}"; do
+    [[ $names == *" $name "* ]] || { echo "$specs.$name: listed, but not among the programs of $crate" >&2; exit 1; }
+    [[ $machine == code ]] || { echo "$specs.$name: on $machine a program gives its table wherever it has one" >&2; exit 1; }
+done
+# What the module of a program is called beside it: no program's name with this end is another one's.
+tail=_pieces
+clash() {
+    local it
+    for it in $names; do [[ $names != *" $it$tail "* ]] || return 0; done
+    return 1
+}
+while clash; do tail+=_; done
+
+# Splits a word of the program list into the program's name and the names of its tables: frame, frame2, frame3 …
+parameters() { # PROGRAM/frame/frame…
+    name=${1%%/*} frames=()
+    local rest=${1#"$name"}
+    while [[ $rest == /frame* ]]; do
+        frames+=("frame$((${#frames[@]} + 1))")
+        rest=${rest#/frame}
+    done
+    [[ -z $rest ]] || { echo "$1: a program is NAME, NAME/frame, NAME/frame/frame …" >&2; exit 1; }
+    ((${#frames[@]} == 0)) || frames[0]=frame
+}
+
+# The libraries come with dependencies first, and each mounts those before it.
+mounts=
+project() { # NAME SOURCES OWN_MOUNT
+    mkdir -p "$work/$1"
+    printf '{"name": "%s", "src": "%s", "mounts": {%s%s}, "native-extensions": ["nat", "char", "string"]}\n' \
+        "${1//[^a-zA-Z_]/}" "$2" "$mounts" "$3" > "$work/$1/antt-project.json"
+}
+for word; do
+    name=${word%%=*}
+    project "$name" "$PWD/${word#*=}" "\"$name\": \".\""
+    mounts+="\"$name\": \"$work/$name\", "
+done
+mkdir "$work/listed" "$work/cache"
+mounts=${mounts%, }
+project listing "$work/listed" ""
+
+# antt nf prints a name that is imported here without its module, as the macros and `Terms` read it.
+imports='from RattleIntegers.Integer use negsuc, pos
+from Rattle.rel.specs.Kernel.Value use u1, u8, i16, i32, i64, f32, f64, char, i8, sym, date, datetime
+from Rattle.rel.specs.Values use cons, int, nil, one, pair
+from Rattle.rel.specs.Words use Op
+from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos, fexp, ffloor, flog, fneg, fround, fsin, fsqrt, ftan, greater, idiv, imod, lesser, mul, sub
+from RattleIeee.Float use binary32, binary64
+from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
+# The pieces that only columns have.
+columns='Added, Adds, Count, Forked, Grouped, Map, Null, Ones, Reverse, Shared, Sums, Tally, Totals'
+constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
+{
+    printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, %s, %s\n' "$imports" "$constructors" "$columns"
+    case $machine in
+    code) printf 'from Rattle.code.specs.General use generals\n' ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, lists\n' "$machine" ;;
+    esac
+    printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nuse Rattle.rel.specs.Typed as typed\nuse Rattle.%s.specs as specs\n' "$specs"
+    for word in "${programs[@]}"; do
+        parameters "$word"
+        applied=specs.$name type= closing= binders= tables= values=
+        for i in "${!frames[@]}"; do
+            it=${frames[i]}
+            printf '\nabbrev pub ends-%s-%s : Entry\nends-%s-%s = ends %s (%s)\n' "$name" "$i" "$name" "$i" "$i" "$applied"
+            type+="On-table $i ($applied) (" closing+=")" binders+=" $it ok-$it" tables+=" (typed.tab (mark $i) ok-$it)" applied+=" blank"
+            values+="${values:+, }$it"
+        done
+        whole=false
+        [[ " ${tabled[*]} " != *" $name "* ]] || whole=true
+        [[ $machine == code ]] || whole="(lists (typed.erase (specs.$name$tables)))"
+        printf '\nabbrev pub listed-%s : %sSeq Entry%s\nlisted-%s = %s%spieces %s %s [%s] (specs.%s%s))\n' \
+            "$name" "$type" "$closing" "$name" "${binders:+λ$binders. }" "$general" "$known" "$whole" "${values:+ $values }" "$name" "$tables"
+    done
+} > "$work/listed/Lib.antt"
+
+# What `antt nf` prints for a name of that file.
+printed() { # NAME
+    "$antt" nf --process-memory 8GiB --whole "$work/listed/Lib.antt" "$1" 2> "$work/nf.log" || { cat "$work/nf.log" >&2; exit 1; }
+}
+
+export ANTT_CACHE_DIR=$work/cache
+cd "$work/listing"
+said=$("$antt" check --process-memory 8GiB "$work/listed/Lib.antt" 2>&1) || { echo "$said" >&2; exit 1; }
+
+printf '%s\nfrom Rattle.code.specs.Terms use Listing, Named, Tabled, %s\nfrom Rattle.rel.specs.Untyped use Tm\n' "$imports" "$constructors" > "$words"
+case $machine in
+code) [[ -z $framed ]] || printf 'from Rattle.code.specs.Views use Machine, view\nfrom Rattle.rel.specs.Values use Val\n' ;;
+codecol) printf 'from Rattle.%s.specs.Terms use %s\nfrom Rattle.rel.specs.Values use Val\nfrom std.Bool use false, true\n' "$machine" "$columns" ;;
+esac >> "$words"
+{
+    printf '//! Written by tools/compile.sh from the specs of %s.\n\n' "$specs"
+    printf '#![targets("x86_64-linux")]\n#![total]\n'
+    [[ $machine == code ]] || printf '#![never_panics]\n'
+} > "$rt"
+
+# What a program's module imports.
+imported() {
+    case $machine in
+    code)
+        printf 'use code::*;\nuse core::marker::PhantomData;\nuse core::sync::SetOnce;\nuse rel::Failed;\n\nghost { from Rattle.rel.specs.Typed use erase };\nghost { from std.Path use refl };\n'
+        ((${#frames[@]} == 0)) || cat << 'END'
+use core::sync::KeyedOnce;
+
+ghost { use Rattle.rel.specs.Typed as typed };
+END
+    ;;
+    codecol) cat << 'END'
+use codecol::*;
+use core::sync::KeyedOnce;
+use relcol::col::Col;
+use relcol::failed::Failed;
+use relcol::hull::Hull;
+use relcol::runs::Runs;
+use relcol::tab::Tab;
+
+ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from std.List use List };
+ghost { from Rattle.rel.specs.Values use Val };
+ghost { use Rattle.relcol.specs as cols };
+ghost { use Rattle.rel.specs.Values as values };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { use Rattle.rel.specs.Typed as typed };
+END
+    ;;
+    esac
+    printf 'ghost { use Rattle.%s.specs as programs };\n' "$specs"
+}
+
+{
+    printf 'from RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\n\nfrom Rattle.core.specs.Lemmas.Auto use auto\n'
+    [[ $machine == code ]] || printf 'use Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as words\n' "$crate" "$crate"
+    printf '\npub ruleset default_tactic = (auto)\n'
+} > "$proofs"
+
+# A piece as a type of the machine. A closed one keeps its pairs for the whole process, and one that depends on the tables
+# borrows the run.
+piece_code() { # N ENTRY
+    local run="runs!($2).run(x)" table="runs!($2).table()" life= holds= word="λ _. specs.$name-w$1" with= all= free= fields= n
+    if [[ -n ${open[$1]:-} ]]; then
+        life="'a" fields="pub &'a Run" word="λ p. specs.$name-w$1${held//@/p.field-0.now.on}" with=$bound
+        if [[ -n ${kept[$1]:-} ]]; then
+            printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
+                "$1" "$1" "$name" "$1" "${held//@/k}"
+            run="ask_held(&held.k$1, &runs!($2), x)" table="list_held(&held.k$1, &runs!($2))"
+        fi
+    elif [[ $2 == Listing* ]]; then
+        printf '\n    static KEPT_%s: SetOnce<Kept<W%s>> = SetOnce::new();\n    impl Finite for W%s {\n        type From = from!(%s);\n        type To = to!(%s);\n        ghost term = { specs.%s-w%s };\n        ghost searches = { λ _. refl };\n\n        fn pairs() -> Result<Vec<(from!(%s), to!(%s))>, Failed> { %s }\n    }' \
+            "$1" "$1" "$1" "$2" "$2" "$name" "$1" "$2" "$2" "$table"
+        run="ask(&KEPT_$1, x)" table="list(&KEPT_$1)"
+    fi
+    # A type that the source doesn't name is a parameter of the piece itself.
+    all=$life free=$life holds=$life
+    if [[ $2 =~ \(Over\ ([0-9]+)\ ([0-9]+)\  ]]; then
+        for ((n = 0; n < BASH_REMATCH[2]; n++)); do
+            all+="${all:+, }X$n: Data"
+            ((n < BASH_REMATCH[1])) || free+="${free:+, }X$n: Data" holds+="${holds:+, }X$n" fields+="${fields:+, }pub PhantomData<X$n>"
+        done
+    fi
+    life=${life:+<$life>} all=${all:+<$all>} free=${free:+<$free>} holds=${holds:+<$holds>} fields=${fields:+($fields)}
+    printf '\n    #[derive(Drop)]\n    pub struct W%s%s%s;\n    impl%s Code<from!(%s)> for W%s%s {\n        type To = to!(%s);\n        ghost word = { %s };\n\n        fn run(&self, x: &from!(%s)) -> Result<Few<to!(%s)>, Failed> {%s %s }\n    }\n' \
+        "$1" "$free" "$fields" "$all" "$2" "$1" "$holds" "$2" "$word" "$2" "$2" "$with" "$run"
+    # The error of a listed program that has no table quotes this line.
+    [[ " ${tabled[*]} " != *" $name "* ]] || with+=" /* the table of $name */"
+    [[ $2 == Named* ]] || printf '    impl%s Listed for W%s%s {\n        type From = from!(%s);\n\n        fn table(&self) -> Result<Vec<(from!(%s), to!(%s))>, Failed> {%s %s }\n    }\n' \
+        "$life" "$1" "$life" "$2" "$2" "$2" "$with" "$table"
+}
+
+# A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
+piece_codecol() { # N ENTRY
+    local rows="rows!($2)" run= table= reads= hull= edge=
+    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)"
+    if [[ -n ${kept[$1]:-} ]]; then
+        printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
+            "$1" "$1" "$name" "$1" "${held//@/k}"
+        case $2 in
+        Listing*)
+            run="${once[$1]:-look}(&held.k$1, &$rows, xs, by)" table="${once[$1]:+rank_}list(&held.k$1, &$rows, by)"
+            reads="reads(&held.k$1, &$rows, by)" hull="hull(&held.k$1, &$rows, h, by)" edge="edge(&held.k$1, &$rows, by)"
+            ;;
+        Shared*)
+            run="share(&held.k$1, &Whole($rows), xs, by)" table="list(&held.k$1, &Whole($rows), by)"
+            reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.k$1, &Whole($rows), h, by)"
+            edge="share_edge(&held.k$1, &Whole($rows), by)"
+            ;;
+        *) table="list(&held.k$1, &Whole($rows), by)" ;;
+        esac
+    fi
+    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$bound" "$reads" "$bound" "$hull"
+    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.lefts(by) }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "$bound" "$table" "$bound" "$rows" "$bound" "$edge"
+}
+
+# The tables of one run, and a cell for the pairs of each piece that keeps them.
+run_type() {
+    local cells= keys= n
+    for n in "${!kept[@]}"; do
+        cells+="        pub k$n: KeyedOnce<On, ${kept[n]}>,"$'\n' keys+="${keys:+ × }(k$n ≡ on)"
+    done
+    [[ -z $keys ]] || keys="        ghost keys: { $keys },"$'\n'
+    printf '\n    #[derive(Drop)]\n    pub struct On(%s);\n    #[derive(Drop)]\n    pub struct Run {\n        pub on: On,\n%s%s    }\n' \
+        "$fields" "$cells" "$keys"
+}
+
+# A piece's proof opens the word of that piece alone. With all of them open, a tactic would search in the whole program below it.
+opened() { # GOAL PROOF [WORDS]
+    printf '\npub %s {𝓁} : needs.%s-goal {𝓁}\n\nunfolding%s\n%s known = %s\n' "$1" "$1" "${3:- words.$name-w$n}" "$1" "$2"
+}
+
+# The call's fact is the goal by computation alone. Where the piece makes an object or a constant, that call's equation is left to a
+# tactic.
+opened_codecol() { # N ENTRY
+    local at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge
+    # The cell's word is this piece's, of the tables that the run holds.
+    if [[ -n ${kept[$1]:-} ]]; then
+        table=${once[$1]:+rank_}list
+        opened "$listed-table-$table-requires" grind_qf
+        case $2 in
+        Listing*) run=${once[$1]:-look} hull=hull edge=edge ;;
+        Shared*) run=share hull=share_hull edge=share_edge ;;
+        esac
+        if [[ $run != run ]]; then
+            opened "$at-run-$run-requires-clause-same" grind_qf
+            [[ $run != share ]] || opened "$at-run-share-requires-clause-tabled" tt "$words_are"
+            [[ $run == share ]] || opened "$at-reads-reads-requires" grind_qf
+            opened "$at-hull-$hull-requires-clause-same" grind_qf
+            opened "$at-hull-$hull-requires-clause-tabled" tt "$words_are"
+            opened "$listed-edge-$edge-requires" grind_qf
+        fi
+    fi
+    # That its parts are those of the program as it is written, which lies in the pieces before it.
+    if [[ $2 =~ \((Forked|Sums|Totals)\  ]]; then
+        opened "$at-run-returns" grind_qf
+        opened "$at-hull-returns" grind_qf
+        for it in run reads hull; do opened "$at-$it-rows!of-requires" grind_qf "$words_are"; done
+        [[ $2 != Named* ]] || return 0
+        for it in table lefts edge; do
+            opened "$listed-$it-returns" grind_qf
+            opened "$listed-$it-rows!of-requires" grind_qf "$words_are"
+        done
+        return 0
+    fi
+    opened "$at-run-returns" "λ at is. let said = known.$run.ensures.value at is in first_of (assumption, grind_qf)"
+    opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
+    [[ $2 != Named* ]] || return 0
+    opened "$listed-table-returns" "λ c is. let said = known.$table.ensures.value c is in first_of (assumption, grind_qf)"
+    opened "$listed-lefts-returns" "λ x is. let said = known.lefts.ensures.value x is in first_of (assumption, grind_qf)"
+    opened "$listed-edge-returns" "λ at is. let said = known.$edge.ensures.value at is in first_of (assumption, grind_qf)"
+}
+
+new_cells() {
+    local n
+    for n in "${!kept[@]}"; do printf 'k%s: KeyedOnce::new(&on), ' "$n"; done
+}
+
+# The program itself: its word is the term that the specs give. With tables that is what the function promises which takes them.
+program_code() { # N ENTRY
+    local piece=W$1 fields=';' word="λ _. erase programs.$name"
+    if ((${#frames[@]})); then
+        [[ -z ${open[$1]:-} ]] || piece+="(&self.held)"
+        fields=$' {\n        held: Run,\n    }' word="λ p. specs.$name-w$1${open[$1]:+${held//@/p.held.on}}"
+    fi
+    printf '\n    #[derive(Drop)]\n    pub struct Program%s\n    impl Code<from!(%s)> for Program {\n        type To = to!(%s);\n        ghost word = { %s };\n\n        fn run(&self, x: &from!(%s)) -> Result<Few<to!(%s)>, Failed> { %s.run(x) }\n    }\n' \
+        "$fields" "$2" "$2" "$word" "$2" "$2" "$piece"
+    [[ " ${tabled[*]} " != *" $name "* ]] || printf '    impl Listed for Program {\n        type From = from!(%s);\n\n        fn table(&self) -> Result<Vec<(from!(%s), to!(%s))>, Failed> { %s.table() }\n    }\n' \
+        "$2" "$2" "$2" "$piece"
+    ((${#frames[@]} == 0)) || printf '    /// `%s` of these tables.\n    pub fn program(%s) -> Program\n        ensures { %sspecs.%s-w%s%s ≡ erase %s }\n    {\n        let on = On(%s);\n        Program { held: Run { %son } }\n    }\n' \
+        "$name" "${taken%, }" "${within# → } → " "$name" "$1" "${open[$1]:+${held//@/result.held.on}}" "$typed" "$again" "$(new_cells)"
+    printf '}\n#[allow(non_camel_case_types)]\npub use %s::Program as %s;\n' "$name$tail" "$name"
+    ((${#frames[@]} == 0)) || printf '#[allow(non_snake_case)]\npub use %s::program as %s;\n' "$name$tail" "$name"
+}
+
+program_codecol() { # N ENTRY
+    local rows="W$1(&held)" asked=run given_out=out
+    local made="let on = On($again); let held = Run { $(new_cells)on };"
+    if [[ $2 == Tabled* ]]; then
+        printf '\n    /// The table of `%s`.\n    pub fn program(%sby: &By) -> Result<Tab, Failed>\n        ensures { (out : Val) → result ≡ Ok out%s → raw.Gives (raw.table (typed.erase %s)) (values.members out) }\n        total_if { 2 < this-call.lock_limit }\n    { %s run(&%s, by) }\n' \
+        "$name" "$taken" "$within" "$typed" "$made" "$rows"
+    else
+        asked=batch given_out=at
+        printf '\n    /// The images of every row under `%s`, whose pairs have no end.\n    pub fn program(%sxs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n        requires { cols.Fine xs.now }\n        ensures { (at : List ℕ × cols.Col) → result ≡ Ok at%s → cols.Answers (raw.run (typed.erase %s)) xs.now at.0 at.1 }\n        total_if { 2 < this-call.lock_limit }\n    { %s batch(&%s, xs, by) }\n' \
+            "$name" "$taken" "$within" "$typed" "$made" "$rows"
+    fi
+    printf '}\n#[allow(non_snake_case)]\npub use %s::program as %s;\n' "$name$tail" "$name"
+    # The pieces' word is the program's term by computation alone. A tactic would search in both.
+    printf '\npub %s-program-returns {𝓁} : needs.%s-program-returns-goal {𝓁}\n\nunfolding%s\n%s-program-returns known = λ %s is%s. %sknown.%s.ensures.value %s is\n' \
+        "$name$tail" "$name$tail" "$words_are" "$name$tail" "$given_out" "${frames[*]/#/ ok-}" "${copies:+rw ($copies) at }" "$asked" "$given_out" >> "$proofs"
+}
+
+for word in "${programs[@]}"; do
+    parameters "$word"
+    # The tables as parameters of a word, of a type and of the program's function.
+    given= fields= held= bound=" let held = self.0;" taken= within= typed="programs.$name" again= sort= copies=
+    for i in "${!frames[@]}"; do
+        it=${frames[i]}
+        # `held` has @ where a word names the tables.
+        case $machine in
+        codecol) of=Tab value="@.field-$i" now=$it.now copy="rel::Table::again($it)" ;;
+        code)
+            entry=$(printed "ends-$name-$i") entry=${entry#*Named } entry="Named ${entry%% ∷*}"
+            of="Set<(from!($entry), to!($entry))>" objects=${entry#Named $i } objects=${objects% Id}
+            value="(specs.$name-$it @.field-$i)" now="(specs.$name-$it $it.now)" copy="$it.copy()"
+            printf '\nabbrev pub %s-%s : Machine (Set (Pair %s)) → Val\n%s-%s = view (Set (Pair %s))\n' "$name" "$it" "$objects" "$name" "$it" "$objects" >> "$words"
+            ;;
+        esac
+        given+=" $it" fields+="pub $of, " held+=" $value" bound+=" let $it = &held.on.$i;" taken+="$it: &$of, "
+        within+=" → (ok-$it : _)" typed+=" (typed.tab $now ok-$it)" again+="$copy, " sort+="Val → "
+        copies+="${copies:+, }known.again"
+        ((i == 0)) || copies+=-$((i + 1))
+        copies+=.ensures.value
+    done
+    ((${#frames[@]} == 0)) || typed="($typed)"
+    listed=$(printed "listed-$name")
+    # One entry on each line, the whole program first.
+    listed=${listed//Named /$'\n'Named }
+    listed=${listed//Tabled /$'\n'Tabled }
+    listed=${listed//Listing /$'\n'Listing }
+    listed=${listed//Shared /$'\n'Shared }
+    mapfile -t entries <<< "$listed"
+    unset 'entries[0]'
+    entries=("${entries[@]}")
+    ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
+    for i in "${!entries[@]}"; do
+        entry=${entries[i]%% ∷*}
+        n=${entry#* } n=${n%% *}
+        ((n == ${#entries[@]} - 1 - i)) || { echo "$specs.$name: piece $n stands in the wrong place" >&2; exit 1; }
+        entries[i]=$entry
+    done
+    # A piece names those before it. One that is cut twice is written once.
+    declare -A same=()
+    words_are=
+    number=() text=() uses=() sought=() kept=() once=() paired=()
+    for ((i = ${#entries[@]} - 1, n = 0; i >= 0; i--, n++)); do
+        entry=${entries[i]}
+        while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${number[BASH_REMATCH[1]]}}; done
+        # What is asked for its pairs and for its images is one piece, of the kind that has both.
+        kind=${entry%% *} body=${entry#* $n } it=
+        it=${same[$body]:=$n} number[n]=$it
+        case $kind:${text[it]:-} in *: | Shared:* | Tabled:Named*) text[it]="$kind $it $body" ;; esac
+    done
+    unset same
+    root=${number[n - 1]}
+    # A `Forked` names its general form last, and both are one relation. Whoever runs that form asks the `Forked`, whose table costs
+    # one pass.
+    for n in "${!text[@]}"; do
+        [[ ${text[n]} =~ ^([^@]*)\(Forked\ .*\(@([0-9]+)\)\)$ ]] || continue
+        before=${BASH_REMATCH[1]} it=${BASH_REMATCH[2]}
+        before=${before//[^()]/}
+        while [[ $before == *'()'* ]]; do before=${before//'()'/}; done
+        [[ -z $before && ${text[it]} == Shared* ]] || continue
+        for m in "${!text[@]}"; do
+            ((m > n)) && [[ ${text[m]} == *"(@$it)"* ]] || continue
+            text[m]=${text[m]//"(@$it)"/"(@$n)"} text[n]="Shared ${text[n]#* }"
+        done
+    done
+    # A piece is open where a table reaches it. On columns every piece takes the run.
+    open=()
+    for n in "${!text[@]}"; do
+        entry=${text[n]}
+        [[ $machine == code && ! $entry =~ \ frame[0-9]*\) ]] || open[n]=1
+        while [[ $entry =~ @([0-9]+) ]]; do
+            entry=${entry/"${BASH_REMATCH[0]}"/}
+            [[ -z ${open[BASH_REMATCH[1]]:-} ]] || open[n]=1
+        done
+    done
+    # How often a run asks each piece, from the whole program down. One that keeps its pairs asks its own parts once.
+    uses[root]=1 sought[root]=1
+    for ((n = root; n >= 0; n--)); do
+        entry=${text[n]:-} times=${uses[n]:-0} often=${sought[n]:-0}
+        # A sort or converse, or what is made of one, is kept too where one use may ask it twice. To make another table for that costs
+        # more than the images.
+        [[ $entry != @(Listing|Shared)* || $entry == *'(Tab '* ]] || times=$often
+        # The rows of an order are sorted only where a run asks for them, so what reads its sources alone goes by a cell.
+        if ((times == 1)) && [[ $entry == Listing*'(Asc '* ]]; then once[n]=rank times=2; fi
+        if ((times > 1)) && [[ $entry != Named* && $entry != *'(Tab '* ]]; then kept[n]="Kept<K$n>" times=1 often=1; fi
+        [[ -z ${kept[n]:-} && $entry != @(Tabled|Listing)* ]] || paired[n]=1
+        # A fold asks its step again for every round, and the table of the groups asks for the pairs and then for their images.
+        [[ ! $entry =~ \((Foldl|Foldr|Loop|Loopr|Nu)\  ]] || ((times *= 2, often *= 2))
+        [[ -z ${paired[n]:-} || $entry != *'(Grouped '* ]] || ((often *= 2))
+        # Where a piece is asked for its pairs, its first part is too, and the images of the others.
+        [[ -z ${paired[n]:-} || ! $entry =~ @([0-9]+) ]] || paired[BASH_REMATCH[1]]=1
+        while [[ $entry =~ @([0-9]+) ]]; do
+            entry=${entry/"${BASH_REMATCH[0]}"/} it=${BASH_REMATCH[1]}
+            uses[it]=$((${uses[it]:-0} + times)) sought[it]=$((${sought[it]:-0} + often))
+        done
+    done
+    # A run on values asks a piece for each value that it meets, so an open one that lists its pairs keeps them.
+    if [[ $machine == code ]]; then
+        kept=()
+        for n in "${!open[@]}"; do
+            entry=${text[n]//@/K}
+            [[ $entry != Listing* || $entry == *'(Tab '* ]] || kept[n]="Held<from!($entry), to!($entry), K$n>"
+        done
+    fi
+    {
+        printf '\n#[allow(non_snake_case)]\npub mod %s {\n' "$name$tail"
+        imported | sed 's/^./    &/'
+    } >> "$rt"
+    ((${#open[@]} + ${#frames[@]} == 0)) || run_type >> "$rt"
+    for n in "${!text[@]}"; do
+        # `@3` is piece 3. Where that is open, its word takes the program's tables, and its value the run.
+        word=${text[n]} entry=${text[n]}
+        for it in "${!open[@]}"; do word=${word//"(@$it)"/"(@$it$given)"} entry=${entry//"(@$it)"/"(Ref W$it held)"}; done
+        printf '\n%s pub %s-w%s : %sTm\n%s-w%s%s = %s\n' "$opacity" "$name" "$n" "${open[n]:+$sort}" "$name" "$n" "${open[n]:+$given}" "${word//@/$name-w}" >> "$words"
+        entry=${entry//@/W} entry=${entry//Var /Var X}
+        "piece_$machine" "$n" "$entry" >> "$rt"
+        words_are+=" words.$name-w$n"
+        [[ $machine == code ]] || "opened_$machine" "$n" "$entry" >> "$proofs"
+    done
+    "program_$machine" "$root" "$entry" >> "$rt"
+done

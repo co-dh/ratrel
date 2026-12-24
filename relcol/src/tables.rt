@@ -1,6 +1,7 @@
 //! The tables of relations as columns: from a value, and from the table of a part.
+use crate::calc::made;
 use crate::cast::values;
-use crate::failed::{full, missing, Failed};
+use crate::failed::{full, missing, spare, Failed};
 use crate::col::{all, copy, gather, size, take, Col};
 use crate::keys::keys;
 use crate::nodes::some_of;
@@ -25,6 +26,39 @@ ghost { from native.List use length };
 ghost { from std.Bool use true };
 ghost { from std.List use List, ◌++◌ };
 ghost { from std.Option use Option, some };
+
+/// Whether the most blocks of 64 or more, evenly apart, start and end with the same number. No answer claims anything.
+fn runs(xs: &[i64]) -> bool {
+    let stride = xs.len() / 65536 * 1024;
+    let (mut lo, mut same, mut seen) = (0, 0usize, 0usize);
+    while stride > 0 && lo + stride <= xs.len() {
+        if xs[lo] == xs[lo + 1023] {
+            same += 1;
+        }
+        seen += 1;
+        lo += stride;
+    }
+    same > seen / 2
+}
+
+/// The table with its left ends encoded where they lie in long runs: each reader then has a block of one number from the block's
+/// metadata, and only the encoder reads the rows.
+pub fn folded(c: Col, threads: u32) -> Result<Col, NoRoom>
+    ensures { (out : specs.Col) → result ≡ Ok out → out ≡ c }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Col::Pair(a, b) = &c {
+        if let Col::Long(ks) = &**a {
+            if matches!(ks, Nums::Stored(Stored::Dense(xs)) if runs(xs)) {
+                ks.fits();
+                if let Some(ks) = spare(made(ks, ks.len(), true, threads))? {
+                    return Ok(Col::Pair(Box::new(Col::Long(Nums::Stored(ks))), Box::new(copy(b))));
+                }
+            }
+        }
+    }
+    Ok(c)
+}
 
 /// The column whose one row is this value.
 pub fn single(v: &Value) -> Result<Col, Failed>
@@ -320,22 +354,6 @@ pub fn beside(a: &Col, b: &Col, ends: &Runs, ys: Col, threads: u32) -> Result<Co
     Ok(Col::Pair(Box::new(left), Box::new(Col::Pair(Box::new(right), Box::new(ys)))))
 }
 
-/// The same column with its numbers and ends in memory, so that `row` takes the same time at each row. Only for an answer that
-/// becomes a `Value`, which takes more room than the column.
-pub fn settled(c: &Col) -> Result<Col, NoRoom>
-    ensures { (out : specs.Col) → result ≡ Ok out → out ≡ c.now }
-{
-    match c {
-        Col::Long(xs) => Ok(Col::Long(Nums::Stored(Stored::Dense(xs.whole(1)?)))),
-        Col::Pair(a, b) => Ok(Col::Pair(Box::new(settled(a)?), Box::new(settled(b)?))),
-        Col::List(ends, c) => Ok(Col::List(Runs::Ends(ends.whole()?), Box::new(settled(c)?))),
-        Col::Mixed(side, ix, a, b) => {
-            Ok(Col::Mixed(side.clone(), ix.clone(), Box::new(settled(a)?), Box::new(settled(b)?)))
-        }
-        _ => Ok(copy(c)),
-    }
-}
-
 /// The value of a row.
 pub fn row(c: &Col, i: usize) -> Value
     requires { specs.Fine c.now × (i < specs.size c.now) }
@@ -361,6 +379,22 @@ pub fn row(c: &Col, i: usize) -> Value
             }
             row(a, ix[i])
         }
+    }
+}
+
+/// The same column with its numbers and ends in memory, so that `row` takes the same time at each row. Only for an answer that
+/// becomes a `Value`, which takes more room than the column.
+pub fn settled(c: &Col) -> Result<Col, NoRoom>
+    ensures { (out : specs.Col) → result ≡ Ok out → out ≡ c.now }
+{
+    match c {
+        Col::Long(xs) => Ok(Col::Long(Nums::Stored(Stored::Dense(xs.whole(1)?)))),
+        Col::Pair(a, b) => Ok(Col::Pair(Box::new(settled(a)?), Box::new(settled(b)?))),
+        Col::List(ends, c) => Ok(Col::List(Runs::Ends(ends.whole()?), Box::new(settled(c)?))),
+        Col::Mixed(side, ix, a, b) => {
+            Ok(Col::Mixed(side.clone(), ix.clone(), Box::new(settled(a)?), Box::new(settled(b)?)))
+        }
+        _ => Ok(copy(c)),
     }
 }
 

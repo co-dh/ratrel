@@ -1,17 +1,10 @@
-//! What the images of a column's rows lie within, as the numbers of its blocks tell it: rows are read only where a column is short,
-//! or is an order's key without such numbers. That each row has an image is all that the sources of a relation ask, so its right ends
-//! need not be made.
-use crate::failed::{full, missing, spare, Failed};
-use crate::col::{copy, size, Col};
-use crate::evaluate::{batch, table, tabled};
+//! Two bounds that a column's rows lie within, as the numbers of its blocks tell them: rows are read only where a column is short, or
+//! is an order's key without such numbers.
+use crate::col::Col;
 use crate::grade::bounds;
-use crate::leaves::{find, noted, Known};
-use crate::nodes;
 use crate::nums::{Nums, Stored};
 use crate::picks::ends;
-use crate::tables::onward;
 use core::marker::Model;
-use crate::tab::Tm;
 use relk::pod::NoRoom;
 use relk::BLK;
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
@@ -20,7 +13,7 @@ ghost { from Rattle.rel.specs.Values use Val };
 ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
 ghost { from native.List use length };
 ghost { from std.Bool use Bool, cond };
-ghost { from std.Option use Option, some };
+ghost { from std.Option use Option };
 
 #[derive(Drop)]
 #[total]
@@ -36,20 +29,6 @@ impl Model for Hull {
     ghost One = { specs.hull-one };
     ghost Long = { specs.hull-long };
     ghost Pair = { specs.hull-pair };
-}
-
-/// What is known of some rows: that all are the one row of a column, or that they lie within a hull.
-#[derive(Drop)]
-#[total]
-pub enum Told {
-    Row(Col),
-    In(Hull),
-}
-
-impl Model for Told {
-    ghost Value = { specs.Told };
-    ghost Row = { specs.told-row };
-    ghost In = { specs.told-in };
 }
 
 /// Two numbers that the rows lie between.
@@ -103,7 +82,7 @@ pub fn of(c: &Col) -> Result<Option<Hull>, NoRoom>
     })
 }
 
-fn same(h: &Hull) -> Hull
+pub fn same(h: &Hull) -> Hull
     ensures { result ≡ h.now }
 {
     match h {
@@ -113,261 +92,35 @@ fn same(h: &Hull) -> Hull
     }
 }
 
-fn whole(g: Told) -> Result<Option<Hull>, NoRoom>
-    requires { specs.Sound g }
-    ensures { (h : specs.Extent) → result ≡ Ok (Some h) → (v : Val) → specs.Tells g v → specs.Within h v }
-{
-    match g {
-        Told::Row(c) => of(&c),
-        Told::In(h) => Ok(Some(h)),
-    }
-}
-
 /// The sum or the difference of two numbers.
-fn summed(plus: bool, h: &Hull) -> Option<Told>
-    ensures sound { (g : specs.Told) → result ≡ Some g → specs.Sound g }
-    ensures value {
-        (g : specs.Told) → result ≡ Some g → specs.Single (raw.run (cond plus raw.plus raw.minus)) (specs.told-in h.now) g
-    }
+pub fn summed(plus: bool, h: &Hull) -> Option<Hull>
+    ensures { (g : specs.Extent) → result ≡ Some g → specs.Single (raw.run (cond plus raw.plus raw.minus)) (specs.told-in h.now) (specs.told-in g) }
 {
     if let Hull::Pair(a, b) = h {
         if let (Hull::Long(p, q), Hull::Long(r, s)) = (&**a, &**b) {
             if plus {
-                return Some(Told::In(Hull::Long(p.checked_add(*r)?, q.checked_add(*s)?)));
+                return Some(Hull::Long(p.checked_add(*r)?, q.checked_add(*s)?));
             }
-            return Some(Told::In(Hull::Long(p.checked_sub(*s)?, q.checked_sub(*r)?)));
+            return Some(Hull::Long(p.checked_sub(*s)?, q.checked_sub(*r)?));
         }
     }
     None
 }
 
-/// Whether `told` has a case for every part of the program, and then whether its images are all one row. That row is computed, so
-/// this is asked first: where a later part has no case the work would be done again. No answer claims anything.
-fn cased(t: &Tm, known: &Known) -> Option<bool>
-    requires { specs.AllFine known.now.made }
-{
-    if let Some(is_row) = cased_parts(t, known) {
-        return Some(is_row);
+/// What the right ends lie within that a table gives to numbers in `h`, where it numbers its rows and has every such number.
+pub fn numbered(c: &Col, h: &Hull) -> Result<Option<Hull>, NoRoom>
+    requires { specs.Fine c.now }
+    ensures {
+        (g : specs.Extent) → result ≡ Ok (Some g) → (t : raw.Tm) → specs.Tabled t → specs.Tables (raw.table t) c.now
+          → specs.Single (raw.run t) (specs.told-in h.now) (specs.told-in g)
     }
-    if tabled(t) && (noted(known, t).is_some() || find(known, t).is_some()) { Some(false) } else { None }
-}
-
-/// `cased` from the parts of the program.
-fn cased_parts(t: &Tm, known: &Known) -> Option<bool>
-    requires { specs.AllFine known.now.made }
 {
-    match t {
-        Tm::Id | Tm::Outl | Tm::Outr | Tm::Plus | Tm::Minus => Some(false),
-        Tm::Lit(_) => Some(true),
-        Tm::Comp(r, s) => if cased(r, known)? { Some(true) } else { cased(s, known) },
-        Tm::Pair(r, s) => {
-            cased(r, known)?;
-            cased(s, known)?;
-            Some(false)
-        }
-        Tm::Dom(r) => {
-            cased(r, known)?;
-            Some(false)
-        }
-        _ => None,
-    }
-}
-
-/// What the images are, where each such value has exactly one.
-pub fn images(t: &Tm, xs: Told, known: &Known) -> Result<Option<Told>, NoRoom>
-    requires { specs.Sound xs × specs.AllFine known.now.made }
-    ensures sound { (g : specs.Told) → result ≡ Ok (Some g) → specs.Sound g }
-    ensures value { (g : specs.Told) → result ≡ Ok (Some g) → specs.Converted known.now.made → specs.Single (raw.run t.now) xs g }
-    total_if { 2 < this-call.lock_limit }
-{
-    if cased(t, known).is_none() {
-        return Ok(None);
-    }
-    told(t, xs, known)
-}
-
-fn told(t: &Tm, xs: Told, known: &Known) -> Result<Option<Told>, NoRoom>
-    requires { specs.Sound xs × specs.AllFine known.now.made }
-    ensures sound { (g : specs.Told) → result ≡ Ok (Some g) → specs.Sound g }
-    ensures value { (g : specs.Told) → result ≡ Ok (Some g) → specs.Converted known.now.made → specs.Single (raw.run t.now) xs g }
-    total_if { 2 < this-call.lock_limit }
-{
-    let h = match xs {
-        Told::Row(c) => {
-            let Some((_ends, ys)) = spare(batch(t, &c, known))? else {
-                return Ok(None);
-            };
-            if size(&ys) == 1 {
-                return Ok(Some(Told::Row(ys)));
-            }
-            return Ok(None);
-        }
-        Told::In(h) => h,
-    };
-    if let Some(g) = told_parts(t, &h, known)? {
-        return Ok(Some(g));
-    }
-    if tabled(t) {
-        if let Some(o) = noted(known, t) {
-            if let Hull::Long(lo, hi) = &h {
-                if 0 <= *lo && *hi < o.n as i64 {
-                    return Ok(Some(Told::In(o.hull())));
-                }
-            }
-        }
-        if let Some(Col::Pair(k, c)) = find(known, t) {
-            if let (Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n })), Hull::Long(lo, hi)) = (&**k, &h) {
-                if *n < 4611686018427387904 && 0 <= *lo && *hi < *n as i64 {
-                    let Some(h) = of(c)? else {
-                        return Ok(None);
-                    };
-                    return Ok(Some(Told::In(h)));
-                }
+    if let Col::Pair(k, c) = c {
+        if let (Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n })), Hull::Long(lo, hi)) = (&**k, h) {
+            if *n < 4611686018427387904 && 0 <= *lo && *hi < *n as i64 {
+                return of(c);
             }
         }
     }
     Ok(None)
-}
-
-/// `told` from the parts of the program.
-fn told_parts(t: &Tm, h: &Hull, known: &Known) -> Result<Option<Told>, NoRoom>
-    requires { specs.AllFine known.now.made }
-    ensures sound { (g : specs.Told) → result ≡ Ok (Some g) → specs.Sound g }
-    ensures value { (g : specs.Told) → result ≡ Ok (Some g) → specs.Converted known.now.made → specs.Single (raw.run t.now) (specs.told-in h.now) g }
-    total_if { 2 < this-call.lock_limit }
-{
-    match t {
-        Tm::Id => return Ok(Some(Told::In(same(h)))),
-        Tm::Lit(v) => {
-            let Some(c) = spare(nodes::constant(v, 1, 1))? else {
-                return Ok(None);
-            };
-            return Ok(Some(Told::Row(c)));
-        }
-        Tm::Outl => {
-            if let Hull::Pair(a, _) = h {
-                return Ok(Some(Told::In(same(a))));
-            }
-        }
-        Tm::Outr => {
-            if let Hull::Pair(_, b) = h {
-                return Ok(Some(Told::In(same(b))));
-            }
-        }
-        Tm::Plus => return Ok(summed(true, h)),
-        Tm::Minus => return Ok(summed(false, h)),
-        Tm::Comp(r, s) => {
-            let Some(m) = told(r, Told::In(same(h)), known)? else {
-                return Ok(None);
-            };
-            return told(s, m, known);
-        }
-        Tm::Pair(r, s) => {
-            let Some(a) = told(r, Told::In(same(h)), known)? else {
-                return Ok(None);
-            };
-            let Some(b) = told(s, Told::In(same(h)), known)? else {
-                return Ok(None);
-            };
-            let Some(a) = whole(a)? else {
-                return Ok(None);
-            };
-            let Some(b) = whole(b)? else {
-                return Ok(None);
-            };
-            return Ok(Some(Told::In(Hull::Pair(Box::new(a), Box::new(b)))));
-        }
-        Tm::Dom(r) => {
-            if told(r, Told::In(same(h)), known)?.is_none() {
-                return Ok(None);
-            }
-            return Ok(Some(Told::In(same(h))));
-        }
-        _ => {}
-    }
-    Ok(None)
-}
-
-/// What `edge` answers from a whole table.
-fn held(c: Col) -> Result<(Col, Option<Told>, Option<Col>, usize), Failed>
-    requires { specs.Fine c }
-    ensures fine { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → specs.Fine e.0 }
-    ensures whole {
-        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → (c : specs.Col) → e.2 ≡ some c → specs.Fine (specs.pair e.0 c)
-    }
-    ensures sound { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
-    ensures value {
-        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → (t : raw.Tm) → specs.Tables (raw.table t) c
-          → specs.Edges (raw.table t) e.0 e.1 × specs.Behind t e.3 e.0 e.2
-    }
-{
-    if let Col::Pair(a, b) = c {
-        let h = match of(&b)? {
-            Some(h) => Some(Told::In(h)),
-            None => None,
-        };
-        return Ok((*a, h, Some(*b), 0));
-    }
-    Err(missing("dom", &c))
-}
-
-/// The relation's table, from the table `a`, `b` of the relation `k` compositions before it, which is made here where `b` is not given.
-fn made(t: &Tm, a: Col, b: Option<Col>, k: usize, known: &Known) -> Result<Col, Failed>
-    requires { ((c : specs.Col) → b ≡ some c → specs.Fine (specs.pair a c)) × specs.AllFine known.now.made }
-    ensures fine { (c : specs.Col) → result ≡ Ok c → specs.Fine c }
-    ensures value { (c : specs.Col) → result ≡ Ok c → specs.Converted known.now.made → specs.Behind t.now k a b → specs.Tables (raw.table t.now) c }
-    total_if { 2 < this-call.lock_limit }
-{
-    if k == 0 {
-        return match b {
-            Some(b) => Ok(Col::Pair(Box::new(a), Box::new(b))),
-            None => table(t, known),
-        };
-    }
-    if let Tm::Comp(r, s) = t {
-        let c = made(r, a, b, k - 1, known)?;
-        if let Col::Pair(a, b) = c {
-            let (ends, ys) = batch(s, &b, known)?;
-            return Ok(onward(&a, &ends, ys, known.threads)?);
-        }
-        return Err(missing("composition", &c));
-    }
-    table(t, known)
-}
-
-/// The left ends of the relation's table and what the right ones lie within, then the right ends of the relation so many compositions
-/// before it: the later ones are made only where they are read, and what was evaluated for a hull is never evaluated again. An order
-/// gives none: its rows are sorted only where they are read.
-pub fn edge(t: &Tm, known: &Known) -> Result<(Col, Option<Told>, Option<Col>, usize), Failed>
-    requires { specs.AllFine known.now.made }
-    ensures fine { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → specs.Fine e.0 }
-    ensures whole {
-        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → (c : specs.Col) → e.2 ≡ some c → specs.Fine (specs.pair e.0 c)
-    }
-    ensures sound { (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → (g : specs.Told) → e.1 ≡ some g → specs.Sound g }
-    ensures value {
-        (e : specs.Col × Option specs.Told × Option specs.Col × ℕ) → result ≡ Ok e → specs.Converted known.now.made
-          → specs.Edges (raw.table t.now) e.0 e.1 × specs.Behind t.now e.3 e.0 e.2
-    }
-    total_if { 2 < this-call.lock_limit }
-{
-    if let Some(o) = noted(known, t) {
-        return Ok((Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n: o.n })), Some(Told::In(o.hull())), None, 0));
-    }
-    if let Tm::Comp(r, s) = t {
-        // A table that is made already is read. Right ends that a later part has to read are made at once, not left out and made again.
-        if find(known, t).is_none() && cased(s, known).is_some() {
-            let (a, h, b, k) = edge(r, known)?;
-            let Some(k) = k.checked_add(1) else {
-                return Err(full("edge", "the parts of the table", k));
-            };
-            if let Some(h) = h {
-                if let Some(g) = images(s, h, known)? {
-                    return Ok((a, Some(g), b, k));
-                }
-            }
-            return held(made(t, a, b, k, known)?);
-        }
-    }
-    held(table(t, known)?)
 }

@@ -1,30 +1,17 @@
 //! Runs one query on the column engine, from the files of its tables to the files of its answer.
-//! engine_run DATA OUT plain|coc QUERY REPS THREADS [CTL ACK] prints, per run, tab separated: QUERY rep read_us check_us run_us
+//! engine_run DATA OUT QUERY REPS THREADS [CTL ACK] prints, per run, tab separated: QUERY rep read_us check_us run_us
 //! write_us rows hash held peak. held is the bytes of the columns that the query was given, and peak the most that its run needed
 //! beside what the program held before. CTL and ACK are the fifos of `perf stat --control`, whose counters then count the runs alone.
-//! DATA/tick and DATA/ref have rel's column files, and DATA/plain the same columns as little-endian i64. `form` is what differs
-//! between two engines: table.sh builds this file on an older commit with old/form.rt in its place.
-//! The programs hold a table of one row, and the engine gets the real one as columns in its place.
+//! DATA/tick and DATA/ref have rel's column files, whose compressed columns the query is given as they are.
 
 #![dialect(Rust)]
 
 mod form;
 
-use framegroup_programs::{ag, cd, co, di, fo, gr, lo, mo, sb, sd, tk, vc};
-use rel::{Element, Long, Object, Pair, Program, Set, Shared, Value};
 use relcol::col::Col;
 use std::fs::File;
-use std::io::{Read, Write};
-use std::sync::Arc;
+use std::io::Read;
 use std::time::Instant;
-use tick_programs::{
-    ascSym, bySym, cJoin, cNotional, cProj, cWhere, dist, gradePx, joined, lastPx, notional, proj, rankPx, rtake5, semi,
-    take5, wh,
-};
-
-type Tick = Shared<Set<Pair<Long, Pair<Pair<Pair<Long, Long>, Long>, Long>>>>;
-pub type Ref = Shared<Set<Pair<Long, Pair<Long, Long>>>>;
-
 pub fn fail(why: String) -> ! {
     eprintln!("{}", why);
     std::process::exit(1)
@@ -32,52 +19,6 @@ pub fn fail(why: String) -> ! {
 
 pub fn say(path: &str, e: std::io::Error) -> ! {
     fail(format!("{}: {}", path, e))
-}
-
-/// A file of little-endian words, read into the memory that the column then owns.
-pub fn words(path: &str) -> Vec<i64> {
-    let mut f = match File::open(path) {
-        Ok(f) => f,
-        Err(e) => say(path, e),
-    };
-    let size = match f.metadata() {
-        Ok(m) => m.len() as usize,
-        Err(e) => say(path, e),
-    };
-    if size % 8 != 0 {
-        fail(format!("{}: {} bytes are not a column of i64", path, size));
-    }
-    let mut out = Vec::with_capacity(size / 8);
-    let mut part = vec![0u8; 1 << 20];
-    let mut left = size;
-    while left > 0 {
-        let n = left.min(part.len());
-        if let Err(e) = f.read_exact(&mut part[..n]) {
-            say(path, e);
-        }
-        for w in part[..n].chunks_exact(8) {
-            out.push(i64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
-        }
-        left -= n;
-    }
-    out
-}
-
-pub fn put_words(path: &str, xs: &[i64]) {
-    let mut f = match File::create(path) {
-        Ok(f) => f,
-        Err(e) => say(path, e),
-    };
-    let mut part = Vec::with_capacity(1 << 20);
-    for xs in xs.chunks(1 << 17) {
-        part.clear();
-        for x in xs {
-            part.extend_from_slice(&x.to_le_bytes());
-        }
-        if let Err(e) = f.write_all(&part) {
-            say(path, e);
-        }
-    }
 }
 
 /// The hash of columns, which every engine's answer is compared by. The row numbers come first, as a relation's keys.
@@ -91,17 +32,14 @@ pub fn hash(columns: &Vec<Vec<i64>>) -> u64 {
     h
 }
 
-/// A table's files, and the pointer that stands for it in the programs. Its first column is the row number, which no file holds.
+/// A table's files. Its first column is the row number, which no file holds.
 pub struct Source {
-    pub at: Arc<Value>,
     pub files: Vec<&'static str>,
-    pub rows: usize,
 }
 
 pub struct Run<'a> {
     data: &'a str,
     out: &'a str,
-    is_coc: bool,
     reps: usize,
     threads: u32,
     perf: Option<(&'a str, &'a str)>,
@@ -145,15 +83,15 @@ fn status(name: &str) -> usize {
     fail(format!("{} has no {}", path, name))
 }
 
-pub fn timed<A: Object + Drop, B: Object + Drop>(name: &str, p: &Program<A, B>, sources: &Vec<Source>, run: &Run) {
+pub fn timed(name: &str, p: &form::Query, sources: &Vec<Source>, run: &Run) {
     for rep in 0..run.reps {
         let start = Instant::now();
         let mut check = 0;
-        let held = form::tables(p.term(), sources, run.data, run.is_coc, run.threads, &mut check);
+        let held = form::tables(sources, run.data, run.threads, &mut check);
         let read = start.elapsed().as_micros() - check;
         let mut bytes = 0;
-        for (_, c) in &held {
-            bytes += form::room(c);
+        for t in &held {
+            bytes += form::room(t);
         }
         // 5 sets the peak back to what is resident now.
         if let Err(e) = std::fs::write("/proc/self/clear_refs", "5".as_bytes()) {
@@ -163,7 +101,7 @@ pub fn timed<A: Object + Drop, B: Object + Drop>(name: &str, p: &Program<A, B>, 
         count("enable\n", run);
         let start = Instant::now();
         // A column that is made only when it is read counts as run, not as write.
-        let answer = match form::table(p.term(), &held, run.threads).and_then(|c| form::made(c, run.threads)) {
+        let answer = match form::table(p, &held, run.threads).and_then(|c| form::made(c, run.threads)) {
             Ok(c) => c,
             Err(why) => fail(format!("{}: {}", name, why)),
         };
@@ -174,7 +112,7 @@ pub fn timed<A: Object + Drop, B: Object + Drop>(name: &str, p: &Program<A, B>, 
         // Like rel's files, these leave out the keys, which are the row numbers.
         let mut files = 0;
         match &answer {
-            Col::Pair(_, rows) => form::put(rows, run.out, run.is_coc, &mut files),
+            Col::Pair(_, rows) => form::put(rows, run.out, &mut files),
             _ => fail(format!("{}: the answer is no relation", name)),
         }
         let wrote = start.elapsed().as_micros();
@@ -190,82 +128,38 @@ fn main() {
     if form::other(&args) {
         return;
     }
-    if (args.len() != 7 && args.len() != 9) || (args[3] != "plain" && args[3] != "coc") {
-        fail(String::from("usage: engine_run DATA OUT plain|coc QUERY REPS THREADS [CTL ACK]"));
+    if args.len() != 6 && args.len() != 8 {
+        fail(String::from("usage: engine_run DATA OUT QUERY REPS THREADS [CTL ACK]"));
     }
     let data = args[1].as_str();
-    let reps: usize = match args[5].parse() {
+    let reps: usize = match args[4].parse() {
         Ok(n) => n,
-        Err(_) => fail(format!("{} is no number of runs", args[5])),
+        Err(_) => fail(format!("{} is no number of runs", args[4])),
     };
-    let threads: u32 = match args[6].parse() {
+    let threads: u32 = match args[5].parse() {
         Ok(n) => n,
-        Err(_) => fail(format!("{} is no number of threads", args[6])),
+        Err(_) => fail(format!("{} is no number of threads", args[5])),
     };
-    let perf = if args.len() == 9 { Some((args[7].as_str(), args[8].as_str())) } else { None };
-    let run = Run { data, out: args[2].as_str(), is_coc: args[3] == "coc", reps, threads, perf };
-    let q = args[4].as_str();
-    let l = |n: i64| Element::long(n);
-    let tick = Element::pair(l(0), Element::pair(Element::pair(Element::pair(l(0), l(0)), l(0)), l(0)));
-    let t: Tick = form::one(tick).share();
-    let r: Ref = form::one(Element::pair(l(0), Element::pair(l(0), l(0)))).share();
-    let rows = |name: &str| {
-        let path = format!("{}/plain/{}", data, name);
-        match std::fs::metadata(path.as_str()) {
-            Ok(m) => m.len() as usize / 8,
-            Err(e) => say(path.as_str(), e),
-        }
-    };
+    let perf = if args.len() == 8 { Some((args[6].as_str(), args[7].as_str())) } else { None };
+    let run = Run { data, out: args[2].as_str(), reps, threads, perf };
+    let q = args[3].as_str();
     let mut s = Vec::new();
     match q {
         // `ag` by a key that doesn't ascend: by size, with few groups, and by price, with more.
-        "agz" => s.push(Source { at: r.value().clone(), files: vec!["tick/size", "tick/price"], rows: rows("tick/size") }),
-        "agp" => s.push(Source { at: r.value().clone(), files: vec!["tick/price", "tick/size"], rows: rows("tick/price") }),
+        "agz" => s.push(Source { files: vec!["tick/size", "tick/price"] }),
+        "agp" => s.push(Source { files: vec!["tick/price", "tick/size"] }),
         "fo" | "gr" | "di" | "ag" | "vc" | "cd" | "lo" | "co" | "sb" | "sd" | "tk" | "mo" | "cs" | "logs" | "inverses" | "waves" => {
-            s.push(Source { at: r.value().clone(), files: vec!["tick/sym", "tick/price"], rows: rows("tick/sym") });
+            s.push(Source { files: vec!["tick/sym", "tick/price"] });
         }
         _ => {
             let files = vec!["tick/time", "tick/sym", "tick/price", "tick/size"];
-            s.push(Source { at: t.value().clone(), files, rows: rows("tick/sym") });
+            s.push(Source { files });
             if q == "join" || q == "semi" || q == "cjoin" {
-                s.push(Source { at: r.value().clone(), files: vec!["ref/sym", "ref/sector"], rows: rows("ref/sym") });
+                s.push(Source { files: vec!["ref/sym", "ref/sector"] });
             }
         }
     }
-    match q {
-        "proj" => timed(q, &proj(&t), &s, &run),
-        "where" => timed(q, &wh(&t), &s, &run),
-        "notional" => timed(q, &notional(&t), &s, &run),
-        "last" => timed(q, &lastPx(&t), &s, &run),
-        "bysym" => timed(q, &bySym(&t), &s, &run),
-        "distinct" => timed(q, &dist(&t), &s, &run),
-        "join" => timed(q, &joined(&t, &r), &s, &run),
-        "take5" => timed(q, &take5(&t), &s, &run),
-        "rtake5" => timed(q, &rtake5(&t), &s, &run),
-        "iasc" => timed(q, &gradePx(&t), &s, &run),
-        "ascsym" => timed(q, &ascSym(&t), &s, &run),
-        "rank" => timed(q, &rankPx(&t), &s, &run),
-        "semi" => timed(q, &semi(&t, &r), &s, &run),
-        "cproj" => timed(q, &cProj(&t), &s, &run),
-        "cwhere" => timed(q, &cWhere(&t), &s, &run),
-        "cnotional" => timed(q, &cNotional(&t), &s, &run),
-        "cjoin" => timed(q, &cJoin(&t, &r), &s, &run),
-        "fo" => timed(q, &fo(&r), &s, &run),
-        "gr" => timed(q, &gr(&r), &s, &run),
-        "di" => timed(q, &di(&r), &s, &run),
-        "ag" | "agz" | "agp" => timed(q, &ag(&r), &s, &run),
-        "vc" => timed(q, &vc(&r), &s, &run),
-        "cd" => timed(q, &cd(&r), &s, &run),
-        "lo" => timed(q, &lo(&r), &s, &run),
-        "co" => timed(q, &co(&r), &s, &run),
-        "sb" => timed(q, &sb(&r), &s, &run),
-        "sd" => timed(q, &sd(&r), &s, &run),
-        "tk" => timed(q, &tk(&r), &s, &run),
-        "mo" => timed(q, &mo(&r), &s, &run),
-        _ => {
-            if !form::later(q, &r, &s, &run) {
-                fail(format!("{}: no such query", q));
-            }
-        }
+    if !form::run(q, &s, &run) {
+        fail(format!("{}: no such query", q));
     }
 }
