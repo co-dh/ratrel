@@ -431,7 +431,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - Ask the spec which rows can count before you make a filter fast. `quantile` weighs rank i by `1 - |h - i|` and keeps the
   weights above 0: these are only ranks `floor h` and the next, so it asks for two ranks and builds no weights. The law is
   proved for floats, where each step rounds (`FrameStatCalc/Near.antt`); a C loop over 2 * 10^8 cases tested it first.
-- `dom q` and then `q` on the same ranks ran the selection twice. `Order` keeps the rows of the last ranks that it found.
+- `dom q` and then `q` on the same ranks ran the selection twice. `Order` keeps the rows of the ranks that it found, and
+  that alone gained nothing: `kept::rank` made a new order for each ask. A breakpoint on the selection showed both calls,
+  and the stack of each named the piece that made the order. `stat.median` went from 80 to 10 ms, as fast as `stat.g50`.
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
