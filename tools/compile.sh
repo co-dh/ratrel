@@ -78,7 +78,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, Adds, Asof, Common, Count, Firsts, Forked, Grouped, Map, Null, Ones, Reverse, Sums, Tally, Totals, Twin'
+columns='Added, Adds, Asof, Columns, Common, Count, Firsts, Forked, Grouped, Map, Null, Ones, Reverse, Sums, Tally, Totals, Twin'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
@@ -243,11 +243,18 @@ opened() { # GOAL PROOF [WORDS]
 
 # What a fused kernel asks of its parts: that they are those of the program, and of `Common` also that a table answers for its first.
 opened_parts() { # AT ENTRY
-    if [[ $2 =~ \(Own\ \(Common\  ]]; then
-        opened "$1-rows!of-requires-clause-same" grind_qf "$words_are"
-        opened "$1-rows!of-requires-clause-tabled" tt "$words_are"
-    else
-        opened "$1-rows!of-requires" grind_qf "$words_are"
+    local rest=$2 of=of made=1
+    # `Columns` asks only for a table. Those of an entry are made before the kernel that holds them, and a second call has a number.
+    while [[ $rest == *'(Own Columns)'* ]]; do
+        rest=${rest/'(Own Columns)'/} made=$((made + 1))
+        opened "$1-rows!$of-requires" tt "$words_are"
+        of=of-$made
+    done
+    if [[ $rest =~ \(Own\ \(Common\  ]]; then
+        opened "$1-rows!$of-requires-clause-same" grind_qf "$words_are"
+        opened "$1-rows!$of-requires-clause-tabled" tt "$words_are"
+    elif [[ $rest =~ \(Own\ \(?(Firsts|Forked|Sums|Totals)[\ \)] ]]; then
+        opened "$1-rows!$of-requires" grind_qf "$words_are"
     fi
 }
 
@@ -274,7 +281,7 @@ opened_codecol() { # N ENTRY
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
-    if [[ $2 =~ \(Own\ \(?(Common|Firsts|Forked|Sums|Totals)[\ \)] ]]; then
+    if [[ $2 =~ \(Own\ \(?(Columns|Common|Firsts|Forked|Sums|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
         for it in hull any core; do opened "$at-$it-returns" grind_qf; done
         for it in run reads hull any core; do opened_parts "$at-$it" "$2"; done
@@ -303,7 +310,7 @@ opened_codecol() { # N ENTRY
 # longer from some level of nesting on, so a piece nests at most `deep` levels; the proofs give up on one with too many constructors, so
 # it has at most `most`.
 inline() {
-    local named=() n it entry body depth at most=20 deep=5 fused='\((Asof|Common|Firsts|Forked|Sums|Totals) '
+    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Common|Firsts|Forked|Sums|Totals) |Own Columns\))'
     for n in "${!text[@]}"; do
         entry=${text[n]}
         while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
