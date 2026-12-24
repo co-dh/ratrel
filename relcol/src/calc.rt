@@ -1,9 +1,9 @@
 //! A function of one or two columns of numbers, made a block at a time, and the two ways to keep the rows of a `Producer`.
 use relk::pod::{self, NoRoom, Scr};
 use crate::failed::{full, Failed};
-use crate::grade::{bounds, widened};
+use crate::grade::widened;
 use crate::nums::{lined, Due, Nums, Stored};
-use crate::picks::constant;
+use crate::picks::{constant, ends};
 use crate::whole::{by_block, by_one};
 use crate::reals::{by_rows, real_block, unary_block, widen_block, Casting, Mixing, Powers};
 use relk::arith512::{blk_onto, Arith};
@@ -20,7 +20,7 @@ use std::thread;
 use core::simd::cmp::SimdPartialEq;
 use core::simd::{i64x4, mask64x4};
 use core::slice::{chunk_at_mut, copy_chunk_at};
-ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.core.specs.Numbers.Int use signed };
 ghost { use Rattle.rel.specs.Kernel.Op as verbs };
 ghost { use Rattle.core.specs.Numbers.Simd as simd };
@@ -34,6 +34,9 @@ ghost { from std.Bool use cond, true };
 ghost { from std.List use List, ◌++◌ };
 ghost { from std.Logic use ◌⊎◌, ◌≢◌ };
 ghost { from std.Option use some };
+
+/// The rank of the float infinity.
+const INFINITY: i64 = 0x7ff0000000000000;
 
 /// The function's answer, if there is one and an `i64` holds it.
 pub fn word(k: &Op, m: i64, n: i64) -> Option<i64>
@@ -556,40 +559,91 @@ fn moved(k: &Op, a: &Nums, b: &Nums) -> Option<(i64, bool, Stored)>
     }
 }
 
-/// Whether every row is the rank of a finite float.
-fn finite(xs: &Stored) -> bool
-    ensures {
-        result ≡ true → (i : ℕ) → i < length xs.now
-          → (neg_ℤ (pos 9218868437227405312) <ℤ specs.num xs.now i) × (specs.num xs.now i <ℤ pos 9218868437227405312)
-    }
+/// Whether block `b`'s metadata shows that each of its rows is the rank of a finite float.
+fn told(xs: &Stored, b: usize) -> bool
+    requires { b * 1024 < length xs.now }
+    ensures { result ≡ true → specs.Finite xs.now (b * 1024) (b * 1024 + 1024) }
 {
-    let (lo, hi) = bounds(xs);
-    if lo > -0x7ff0000000000000 && hi < 0x7ff0000000000000 {
-        return true;
+    match ends(xs, b, (xs.len() - b * BLK).min(BLK)) {
+        Some((lo, hi)) => lo > -INFINITY && hi < INFINITY,
+        None => false,
     }
-    // The width of a block with floats of both signs bounds nothing, so its rows are read: far less work than a cast of each.
-    let xs = xs.blocks();
-    let mut room = Scr::<i64>::new();
-    let buf = room.uninit(xs.g.blk());
-    let mut b = 0;
-    while b < xs.g.nblk() {
-        let (lo, hi) = widened(xs.view(b, buf), 0, 0);
-        if lo <= -0x7ff0000000000000 || hi >= 0x7ff0000000000000 {
-            return false;
+}
+
+/// Whether every row of blocks `lo` to `hi` is the rank of a finite float. Only a block whose metadata doesn't tell is read: the
+/// width of one with floats of both signs bounds nothing.
+fn calm(xs: &Stored, lo: usize, hi: usize) -> bool
+    requires { (lo ≤ hi) × (hi * 1024 < length xs.now + 1024) }
+    ensures { result ≡ true → specs.Finite xs.now (lo * 1024) (hi * 1024) }
+{
+    let mut buf = [0; BLK];
+    let mut b = lo;
+    while b < hi {
+        if !told(xs, b) {
+            let nb = (xs.len() - b * BLK).min(BLK);
+            let (least, most) = widened(xs.blocks().range(b * BLK, nb, &mut buf), 0, 0);
+            if least <= -INFINITY || most >= INFINITY {
+                return false;
+            }
         }
         b += 1;
     }
     true
 }
 
-/// The column itself, where the function casts floats to their own type and no row is infinite, as the form or the blocks' numbers say.
-fn itself(k: &Op, a: &Nums) -> Option<Nums>
+/// `calm` of the slices from `k` on, each on a thread of its own.
+fn calm_from(xs: &Stored, units: usize, parts: u32, k: u32) -> bool
+    requires { (k < parts) × (units * 1024 < length xs.now + 1024) }
+    ensures { result ≡ true → specs.Finite xs.now (pool.sliceStart units parts k * 1024) (units * 1024) }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (lo, hi) = cut(units, parts, k);
+    if hi == units {
+        return calm(xs, lo, hi);
+    }
+    let (a, b) = thread::join(
+        move ||
+            requires { (lo ≤ hi) × (hi * 1024 < length xs.now + 1024) }
+            ensures { result ≡ true → specs.Finite xs.now (lo * 1024) (hi * 1024) }
+        { calm(xs, lo, hi) },
+        move ||
+            requires { (k + 1 < parts) × (units * 1024 < length xs.now + 1024) }
+            ensures { result ≡ true → specs.Finite xs.now (pool.sliceStart units parts (k + 1) * 1024) (units * 1024) }
+            total_if { 2 < this-call.lock_limit }
+        { calm_from(xs, units, parts, k + 1) },
+    );
+    a && b
+}
+
+/// Whether every row is the rank of a finite float. No thread is started before a block has to be read.
+fn finite(xs: &Stored, threads: u32) -> bool
+    ensures { result ≡ true → specs.Finite xs.now 0 (length xs.now) }
+    total_if { 2 < this-call.lock_limit }
+{
+    let units = xs.len().div_ceil(BLK);
+    let mut b = 0;
+    while b < units && told(xs, b) {
+        b += 1;
+    }
+    if b == units {
+        return true;
+    }
+    if worth(threads, units - b, COST_ARITH, 8 * BLK) {
+        return calm_from(xs, units, threads, 0);
+    }
+    calm(xs, b, units)
+}
+
+/// The column itself, where the function casts floats to their own type and no row is infinite: by the form, by the blocks'
+/// metadata, or by the rows of a block that these don't settle.
+fn itself(k: &Op, a: &Nums, threads: u32) -> Option<Nums>
     ensures { (x b : List ℤ) → result ≡ Some x → specs.Worked k.now a.now b x }
+    total_if { 2 < this-call.lock_limit }
 {
     let Op::Cast(QAtomicType::F64, QAtomicType::F64) = k else { return None };
     match a {
         Nums::Stored(xs) => {
-            if finite(xs) { Some(a.share()) } else { None }
+            if finite(xs, threads) { Some(a.share()) } else { None }
         }
         // A float that an integer became is finite.
         Nums::Due(s) => {
@@ -659,7 +713,7 @@ pub fn calc(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Result<Nums, Failed>
             Err(why) => return Err(Failed::Memory(why)),
         }
     }
-    if let Some(x) = itself(k, a) {
+    if let Some(x) = itself(k, a, threads) {
         return Ok(x);
     }
     // Only these can be made later, and what is made later reads stored columns.
