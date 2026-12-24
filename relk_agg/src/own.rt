@@ -2,9 +2,8 @@
 //! replace, and the reading of the parts.
 //!
 //! The file: bytes 0..8 `qleancol`; byte 8 the format version; byte 9 the q type code of the elements; byte 10 the
-//! constructor kind (6 foR, 5 a side of `1`, its count and no part); byte 11 the part
-//! count; bytes 12..16 zero; bytes
-//! 16..24 the u64 element count; then 16 bytes a part (u64 offset, u64 length), each part after zeros up to an offset that
+//! constructor kind (6 foR, 7 foR of a cut table, whose elements are slots, 5 a side of `1`, its count and no part); byte 11
+//! the part count; bytes 12..16 zero; bytes 16..24 the u64 element count; then 16 bytes a part (u64 offset, u64 length), each part after zeros up to an offset that
 //! is a multiple of 64 and leaves `OWN_ROOM` zero bytes before it; then `OWN_ROOM` zero bytes. The parts are the foR's
 //! metadata, its pack and the step of each block, 8 bytes. The metadata: base, maxv, off and bsum of 8 bytes a block, sumnul,
 //! sumn and lg, a width byte a block, the step of block 0.
@@ -54,13 +53,21 @@ static ZEROS: [u8; 96] = [0; 96];
 
 /// The part count of `kind`, None when `kind` is no kind: the one test the writer and the reader make of it.
 pub fn nparts(kind: u8) -> Option<usize>
-    ensures few { (np : _) → result ≡ Some np → (np ≤ 3) × (kind ≡ 6 → np ≡ 3) }
+    ensures few { (np : _) → result ≡ Some np → (np ≤ 3) × (¬ (kind ≡ 5) → np ≡ 3) }
 {
     match kind {
         5 => Some(0),
-        6 => Some(3),
+        6 | 7 => Some(3),
         _ => None,
     }
+}
+
+/// The kind of a column's file. The elements of a cut table's file are slots, some of which are no row, so its files have a kind
+/// of their own, which a reader that takes each element for a row refuses.
+fn column_kind(cut: bool) -> u8
+    ensures { result ≡ specs.columnKind cut }
+{
+    if cut { 7 } else { 6 }
 }
 
 /// Why a column write or read failed: each variant names what is wrong and where.
@@ -75,7 +82,7 @@ pub enum Fail {
     Magic,
     /// Byte 8: a format version this reader does not read.
     Version { found: u8 },
-    /// Byte 10: no constructor kind with this part count (`5:0` or `6:3`), in a file.
+    /// Byte 10: no constructor kind with this part count (`5:0`, `6:3` or `7:3`), in a file.
     Kinds { kind: u8, np: usize },
     /// The same of what a writer was given.
     Given { kind: u8, np: usize },
@@ -100,7 +107,8 @@ pub enum Fail {
     /// Byte 9: a code of no atom type.
     Atom { code: u8 },
     Code { want: u8, found: u8 },
-    Kind { found: u8 },
+    /// Byte 10: a sound file of another kind than the one read.
+    Kind { want: u8, found: u8 },
     /// Not the writer's layout: a block grid or a pack length other than that of `n` elements.
     Layout { n: u64, meta: usize, pack: usize },
     /// A part of the blocks' steps that is not 8 bytes a block.
@@ -186,10 +194,10 @@ impl fmt::Display for Fail {
                 OWN_VERSION, *found, OWN_VERSION
             ),
             Fail::Kinds { kind, np } => {
-                write!(f, "byte 10: a constructor kind and part count 5:0 or 6:3, found kind {} with {} parts; write the file anew from the data it was made from", *kind, *np)
+                write!(f, "byte 10: a constructor kind and part count 5:0, 6:3 or 7:3, found kind {} with {} parts; write the file anew from the data it was made from", *kind, *np)
             }
             Fail::Given { kind, np } => {
-                write!(f, "a column of kind and part count 5:0 or 6:3, given kind {} with {} parts", *kind, *np)
+                write!(f, "a column of kind and part count 5:0, 6:3 or 7:3, given kind {} with {} parts", *kind, *np)
             }
             Fail::PartTable { end, size } => {
                 write!(f, "byte {}: a part table ending at byte {}, the file is {} bytes", OWN_HEAD, *end, *size)
@@ -224,7 +232,9 @@ impl fmt::Display for Fail {
             }
             Fail::Atom { code } => write!(f, "byte 9: an atom type code, found {}", *code),
             Fail::Code { want, found } => write!(f, "byte 9: atom type code {}, found {}", *want, *found),
-            Fail::Kind { found } => write!(f, "byte 10: a column of kind 6, found kind {}", *found),
+            Fail::Kind { want, found } => {
+                write!(f, "byte 10: a column of kind {}, found kind {} (6 a table's column, 7 a cut table's, 5 a side of 1)", *want, *found)
+            }
             Fail::Layout { n, meta, pack } => write!(
                 f, "a Frame of Reference column of {} elements in the writer's layout (`Coc.foRStd`), found {} metadata bytes and a {}-byte pack",
                 *n, *meta, *pack
@@ -341,7 +351,7 @@ pub struct OwnHead {
 pub fn head(m: &[u8]) -> Result<OwnHead, Fail>
     ensures parts {
         (h : types.own-OwnHead) → result ≡ Ok h
-          → (h.np ≤ 3) × (h.kind ≡ 6 → h.np ≡ 3) × (length h.off ≡ 3) × (length h.len ≡ 3)
+          → (h.np ≤ 3) × (¬ (h.kind ≡ 5) → h.np ≡ 3) × (length h.off ≡ 3) × (length h.len ≡ 3)
               × ((k : ℕ) → k < h.np → specs.Held (length m.now) (get_or h.off k 0) (get_or h.len k 0))
     }
     ensures back {
@@ -559,10 +569,10 @@ impl<'a> Part<'a> {
     }
 }
 
-/// What the atom type `t` adds to `check_coc`, in own.rs's order: a type with a width, its code, kind 6, the writer's layout,
+/// What the atom type `t` adds to `check_coc`, in own.rs's order: a type with a width, its code, `kind`, the writer's layout,
 /// every value of a `u1` column below 2, a null row below `n` in each flagged block, no flagged block where `nul` is false,
 /// and the trailer's `sumn` and `sumnul`. `bsum`, `maxv` and the residuals stay writer-trusted: opening unpacks no block.
-pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: Part, pk: Piece<u8>, steps: Part) -> Result<Mapped, Fail>
+pub fn fit(t: u8, nul: bool, kind: u8, h: &OwnHead, meta: Part, pk: Piece<u8>, steps: Part) -> Result<Mapped, Fail>
     requires sound { specs.Sound meta.bytes.now }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v → (c : relk.Col)
@@ -583,8 +593,8 @@ pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: Part, pk: Piece<u8>, steps: Part
     if h.code != code {
         return Err(Fail::Code { want: code, found: h.code });
     }
-    if h.kind != 6 {
-        return Err(Fail::Kind { found: h.kind });
+    if h.kind != kind {
+        return Err(Fail::Kind { want: kind, found: h.kind });
     }
     let v = map_with(h, meta, pk, steps)?;
     match v.coc() {
@@ -784,11 +794,11 @@ pub fn write(target: &str, code: u8, kind: u8, count: u64, parts: &[&[u8]]) -> R
 }
 
 /// The file of the column `e` of the atom type `t`, as the segments that lie in it one after another; `meta`, `steps` and
-/// `head` hold what of them is made here. `mapped` reads it back.
+/// `head` hold what of them is made here. `cut` says that the elements are the slots of a cut table. `mapped` reads it back.
 pub fn image<'a>(
-    t: u8, e: &'a Enc, meta: &'a mut Vec<u8>, steps: &'a mut Vec<u8>, head: &'a mut Vec<u8>,
+    t: u8, e: &'a Enc, cut: bool, meta: &'a mut Vec<u8>, steps: &'a mut Vec<u8>, head: &'a mut Vec<u8>,
 ) -> Result<Vec<&'a [u8]>, Fail>
-    ensures made { (v : List _) → result ≡ Ok v → (code : ℕ) × specs.OwnFile (specs.ownJoined (map (λ s. s.now) v)) code (relk.ofEnc e.now) }
+    ensures made { (v : List _) → result ≡ Ok v → (code : ℕ) × specs.OwnFile (specs.ownJoined (map (λ s. s.now) v)) code cut (relk.ofEnc e.now) }
 {
     if e.u {
         return Err(Fail::Unsigned);
@@ -805,15 +815,22 @@ pub fn image<'a>(
     *meta = metadata(&c, e.n, width)?;
     *steps = step_bytes(c.meta.step)?;
     let parts: [&'a [u8]; 3] = [meta.as_slice(), e.pack.as_slice(), steps.as_slice()];
-    segments(code, 6, e.n as u64, &parts, head)
+    segments(code, column_kind(cut), e.n as u64, &parts, head)
 }
 
 /// Own.lean's `ownWrite`: the column `e` of the atom type `t` as the file at `path`, which `map_at` reads.
 #[partial]
 #[unconfined]
 pub fn own_write(path: &str, t: u8, e: &Enc) -> Result<(), Fail> {
+    write_column(path, t, e, false)
+}
+
+/// `own_write`, of the slots of a cut table where `cut` says so.
+#[partial]
+#[unconfined]
+pub fn write_column(path: &str, t: u8, e: &Enc, cut: bool) -> Result<(), Fail> {
     let (mut meta, mut steps, mut head) = (Vec::new(), Vec::new(), Vec::new());
-    replace(path, image(t, e, &mut meta, &mut steps, &mut head)?.as_slice())
+    replace(path, image(t, e, cut, &mut meta, &mut steps, &mut head)?.as_slice())
 }
 
 /// Own.lean's `ownWriteOne`: a side of `1` of `n` rows, which `head_at` reads.
@@ -835,21 +852,23 @@ pub fn open(path: &str) -> Result<Arc<MappedFile>, Fail> {
     Ok(Arc::new(MappedFile::open(&File::open(path)?)?))
 }
 
-/// The column file `all` at the atom type `t`, checked: `head`, `check_coc`, then `fit`. What `image` wrote is read as it was.
-pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool) -> Result<Mapped, Fail>
+/// The column file `all` at the atom type `t`, checked: `head`, `check_coc`, then `fit`. What `image` wrote is read as it was,
+/// and refused where `cut` is not what it was written with.
+pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool, cut: bool) -> Result<Mapped, Fail>
     ensures back {
-        (v : types.own-Mapped) → result ≡ Ok v → (code : ℕ) → (c : relk.Col) → specs.OwnFile (cast.bytes (mapping.words_in all.now.mapping)) code c
+        (v : types.own-Mapped) → result ≡ Ok v → (code : ℕ) → (c : relk.Col) → specs.OwnFile (cast.bytes (mapping.words_in all.now.mapping)) code cut c
           → specs.OwnRead v c c.n c.pack
     }
     ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → relk.nulAt (specs.ownCol v) b ≡ false }
 {
     let m = Part::whole(all)?;
     let h = head(m.bytes)?;
-    if h.kind != 6 {
+    let kind = column_kind(cut);
+    if h.kind != kind {
         // a side of `1` has no part to check; `fit` names its code first, then its kind
         return Err(match qtype_code(t) {
             Some(code) if qtype_width(t).is_some() => {
-                if h.code != code { Fail::Code { want: code, found: h.code } } else { Fail::Kind { found: h.kind } }
+                if h.code != code { Fail::Code { want: code, found: h.code } } else { Fail::Kind { want: kind, found: h.kind } }
             }
             Some(code) => Fail::Type { code },
             None => Fail::Type { code: 0 },
@@ -859,14 +878,14 @@ pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool) -> Result<Mapped, Fail>
     let pk = m.cut(h.off[1], h.len[1]);
     let steps = m.cut(h.off[2], h.len[2]);
     check_coc(h.n, meta.bytes, pk.bytes)?;
-    fit(t, nul, &h, meta, pk.piece(), steps)
+    fit(t, nul, kind, &h, meta, pk.piece(), steps)
 }
 
 /// The column file at `path` at the atom type `t`.
 #[partial]
 #[unconfined]
 pub fn map_at(path: &str, t: u8, nul: bool) -> Result<Mapped, Fail> {
-    mapped(&open(path)?, t, nul)
+    mapped(&open(path)?, t, nul, false)
 }
 
 /// The parts of a checked file, where they are.
