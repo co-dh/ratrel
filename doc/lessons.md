@@ -459,6 +459,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - Take a variance or a correlation from sums of the residuals: with rows `u + s r` and `v + t q` counted from each side's
   least number, `Σxy = n u v + u t Σq + v s Σr + s t Σrq`. Casting each row to a float and adding took 36 ms for 10^7
   prices, the residuals 2.4, and the result rounds once. Refuse by the metadata before reading a block.
+- Divide integers as floats where both have at most 53 bits: one division of floats rounds as the exact quotient does
+  (`quotient-said`). The z-score of 10^7 prices took 278 ms with a wide division for each row, and 48 in lanes.
+- `widen` has no image where a float would round, and a row without one is left out of the answer without an error. Where
+  rounding is meant, write `ratio` over 1.
 - A scale saves room, not time: `price` takes 9.6 MB with it and 17.7 without, and a scan 718 and 713 ns. So a computed
   column keeps the scale 1, and whatever writes a file searches (`calc::packed`). The writers once took computed columns
   as they were, and rows 100 apart took 17 bits and not 10: check the scales in the file, because the answers are right.
