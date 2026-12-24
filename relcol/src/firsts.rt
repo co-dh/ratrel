@@ -1,10 +1,12 @@
 //! The first row of each key in one pass: by one bit for each word that a key can have, or by a slot for the last word of each hash,
 //! which lets some later rows through. Only these rows are then put in order.
 use crate::col::{gather, picked, size, Col};
-use crate::failed::Failed;
+use crate::failed::{missing, Failed};
+use crate::fresh::fresh;
 use crate::look::groups;
 use crate::nums::{Nums, Stored};
-use crate::picks::Picks;
+use crate::picks::{self, Picks};
+use crate::tables::{has, swapped};
 use crate::grade::{graded, strict};
 use crate::keys::keys;
 use crate::sets::taken;
@@ -13,13 +15,15 @@ use crate::words::{codes, lay, Lay};
 use relk_sort::join::home;
 use relk::pod::{self, NoRoom};
 use std::sync::Arc;
+use rel::Obj;
 use relk::BLK;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
 ghost { from std.List use List };
 ghost { from Rattle.rel.specs.Run.Core use Obj };
-ghost { from Rattle.rel.specs.Untyped use Tm, table };
+ghost { from Rattle.rel.specs.Untyped use Tm, follow, spread, table };
+ghost { from std.Option use some };
 ghost { use Rattle.rel.specs.Untyped as raw };
 
 /// Marks the bits that the words name, and lists the rows, from `lo` on, that are the first to name one.
@@ -231,7 +235,8 @@ fn heads_of(c: &Col, few: bool, threads: u32) -> Result<Option<(Col, Vec<usize>)
 /// Of a converse's table, whose keys are `k`, each key with the first of its rows `p`. None where one pass can't tell.
 pub fn headed(k: &Col, p: &Col, threads: u32) -> Result<Option<Col>, Failed>
     requires { specs.Fine (specs.pair k.now p.now) }
-    ensures {
+    ensures fine { (c : specs.Col) → result ≡ Ok (Some c) → specs.Fine c }
+    ensures value {
         (c : specs.Col) → result ≡ Ok (Some c) → (t : Tm) (A : Obj) (back : Tm) → specs.Gathers t (raw.conv A back)
           → specs.Tables (table (raw.conv A back)) (specs.pair k.now p.now) → specs.Tables (table (raw.comp t (raw.at 0))) c
     }
@@ -248,4 +253,54 @@ pub fn headed(k: &Col, p: &Col, threads: u32) -> Result<Option<Col>, Failed>
     };
     let r = gather(p, &out, threads)?;
     Ok(Some(Col::Pair(Box::new(g), Box::new(r))))
+}
+
+/// The rows that `headed` finds, in the order of the table: a caller that needs no keys is spared their sort. None where the keys
+/// don't stand together, or `b` lacks one.
+pub fn first_rows(b: &Obj, k: &Col, p: &Col, threads: u32) -> Result<Option<Col>, Failed>
+    requires { specs.Fine (specs.pair k.now p.now) }
+    ensures {
+        (x : specs.Col) → result ≡ Ok (Some x) → specs.Fine x × ((t : Tm) (A : Obj) (back : Tm) → specs.Gathers t (raw.conv A back)
+          → specs.Tables (table (raw.conv A back)) (specs.pair k.now p.now)
+          → specs.Sources (follow (table (raw.comp t (raw.at 0))) λ ps. some (spread (raw.swap b.now) ps)) x)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Col::Long(xs) = p else {
+        return Ok(None);
+    };
+    let (Nums::Stored(ps) | Nums::At { xs: ps, .. }) = xs else {
+        return Ok(None);
+    };
+    if !strict(ps, false) || !has(b, k, threads)? {
+        return Ok(None);
+    }
+    let Some(r) = fresh(k, threads)? else {
+        return Ok(None);
+    };
+    let x = picks::taken(xs, &Picks::all(r.n), &Arc::new(r), threads)?;
+    Ok(Some(Col::Long(x)))
+}
+
+/// Each key's first member without its key, by `first_rows` or from what `headed` finds.
+pub fn first_ends(b: &Obj, k: &Col, p: &Col, threads: u32) -> Result<Option<Col>, Failed>
+    requires { specs.Fine (specs.pair k.now p.now) }
+    ensures {
+        (x : specs.Col) → result ≡ Ok (Some x) → (t : Tm) (A : Obj) (back : Tm) → specs.Gathers t (raw.conv A back)
+          → specs.Tables (table (raw.conv A back)) (specs.pair k.now p.now)
+          → specs.Fine x × specs.Sources (follow (table (raw.comp t (raw.at 0))) λ ps. some (spread (raw.swap b.now) ps)) x
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Some(x) = first_rows(b, k, p, threads)? {
+        return Ok(Some(x));
+    }
+    let Some(c) = headed(k, p, threads)? else {
+        return Ok(None);
+    };
+    let c = swapped(b, c, threads)?;
+    if let Col::Pair(x, _g) = c {
+        return Ok(Some(*x));
+    }
+    Err(missing("converse", &c))
 }
