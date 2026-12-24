@@ -10,3 +10,7 @@ Every rule is `imperative — because <reason>`.
 - **An uncompressed column needs a reason to stay: a measurement on real data, written beside it, that shows COC slower
   there** — because each column format adds a case to every reader and to every proof about one. Scratch arrays inside a
   kernel, such as the cells of a tally, are not columns.
+- **Trust a column file's per-block metadata (base, max, sum, width, scale); never decompress blocks on opening to check
+  it** — because a check that reads every block undoes `mmap`, whose point is that opening reads only what the query needs.
+  The contract states the assumption: the file is an image that our writer made. Offsets and lengths are still checked
+  against the file's size, which reads no block.
