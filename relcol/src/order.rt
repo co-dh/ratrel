@@ -285,12 +285,40 @@ fn middle(l: &Lay, n: usize, a: usize, z: usize) -> Result<Option<(Vec<u64>, usi
     Ok(Some((few, below)))
 }
 
+/// The rows of the ranks that `middle` finds, and the first of these ranks.
+fn enclosed(l: &Lay, n: usize, a: usize, z: usize, threads: u32) -> Result<Option<(Col, usize)>, Failed>
+    requires fine { specs.Fine (specs.laid l.now) }
+    requires well { specs.Well l.now }
+    requires size { (n ≡ specs.size (specs.laid l.now)) × (8192 ≤ n) × (n < 4611686018427387904) }
+    requires bits { specs.bits l.now < 64 }
+    requires apart { specs.Apart (specs.at (specs.laid l.now)) n }
+    requires ranks { (a ≤ z) × (z < n) }
+    ensures {
+        (out : specs.Col × ℕ) → result ≡ Ok (Some out) → (out.1 ≤ a) × (z < out.1 + specs.size out.0) × specs.Ranks-from l.now out.0 out.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some((words, from)) = middle(l, n, a, z)? else {
+        return Ok(None);
+    };
+    Ok(Some((read(l, 0, &words, threads)?, from)))
+}
+
 /// The set of a layout's rows. The layout is held with it, so that a reader can see that it is of its own rows.
 #[derive(Drop)]
 struct Made {
     l: ArcSlice<Lay>,
     c: Col,
     ghost is: { specs.Set-of (specs.laid (specs.only l)) c },
+}
+
+/// The rows of the ranks from `from` on, as `middle` found them for one reader. The next one asks for some of the same.
+#[derive(Drop)]
+struct Near {
+    l: ArcSlice<Lay>,
+    c: Col,
+    from: usize,
+    ghost is: { specs.Ranks-from (specs.only l) c from },
 }
 
 /// The rows `ix` of `x`, which were read.
@@ -312,6 +340,7 @@ pub struct Order {
     l: ArcSlice<Lay>,
     bits: u32,
     cell: SetOnce<Made>,
+    near: SetOnce<Near>,
     ghost one: { length l ≡ 1 },
     ghost fine: { specs.Fine (specs.laid (specs.only l)) },
     ghost well: { specs.Well (specs.only l) },
@@ -523,7 +552,7 @@ impl Order {
         if bits >= 64 || n >= 4611686018427387904 {
             return Ok(None);
         }
-        Ok(Some(Order { n, l: ArcSlice::from([l]), bits, cell: SetOnce::new() }))
+        Ok(Some(Order { n, l: ArcSlice::from([l]), bits, cell: SetOnce::new(), near: SetOnce::new() }))
     }
 
     /// The whole set, sorted once.
@@ -540,6 +569,28 @@ impl Order {
         // Where another thread was first, its set is this one.
         let _ = self.cell.set(Made { l: self.l.clone(), c: copy(&c) });
         Ok(c)
+    }
+
+    /// The rows of the ranks from some rank up to `hi` or further, and that rank, which is `lo` or less. None as in `middle`.
+    fn span(&self, lo: usize, hi: usize, threads: u32) -> Result<Option<(Col, usize)>, Failed>
+        requires { (lo ≤ hi) × (hi < self.now.n) × (8192 ≤ self.now.n) }
+        ensures {
+            (out : specs.Col × ℕ) → result ≡ Ok (Some out) → (out.1 ≤ lo) × (hi < out.1 + specs.size out.0)
+              × specs.Ranks-from (specs.only self.now.l) out.0 out.1
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if let Some(near) = self.near.get() {
+            if ArcSlice::ptr_eq(&near.l, &self.l) && near.from <= lo && hi - near.from < size(&near.c) {
+                return Ok(Some((copy(&near.c), near.from)));
+            }
+        }
+        let Some((c, from)) = enclosed(&self.l[0], self.n, lo, hi, threads)? else {
+            return Ok(None);
+        };
+        // Where another thread was first, its rows stay: they only save a reader work.
+        let _ = self.near.set(Near { l: self.l.clone(), c: copy(&c), from });
+        Ok(Some((c, from)))
     }
 
     /// The rows of these ranks.
@@ -564,9 +615,8 @@ impl Order {
                 return Ok(take(&c, Places::Each(from_end(&ix, self.n)?), threads)?);
             }
             if hi - lo < most && self.n >= SAMPLE * 64 {
-                if let Some((words, below)) = middle(l, self.n, lo, hi)? {
-                    let c = read(l, 0, &words, threads)?;
-                    return Ok(take(&c, Places::Each(from(&ix, below)?), threads)?);
+                if let Some((c, first)) = self.span(lo, hi, threads)? {
+                    return Ok(take(&c, Places::Each(from(&ix, first)?), threads)?);
                 }
             }
         }
