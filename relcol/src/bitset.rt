@@ -1,13 +1,18 @@
 //! The distinct words of a layout's rows by one bit for each word that there can be, where those are few against the rows.
 use crate::failed::Failed;
+use crate::nums::Nums;
+use crate::picks::Picks;
 use crate::words::{codes, lies, Lay};
-use relk::pod;
+use relk::enc::Producer;
+use relk::pod::{self, NoRoom};
 use relk::BLK;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { from native.Bits use test_bit };
+ghost { from native.Bool use ltb };
 ghost { from native.List use get_or, length };
-ghost { from std.Bool use true };
+ghost { from std.Bool use true, ◌&&◌ };
 ghost { from std.List use List };
-ghost { from std.Option use none, some };
+ghost { from std.Option use some };
 
 /// Sets the bits `from` up to `to`.
 fn fill(marks: &mut [u64], from: usize, to: usize)
@@ -43,12 +48,15 @@ fn mark(ws: &[u64], marks: &mut [u64])
         fill(marks, ws[0] as usize, ws[0] as usize + n);
         return;
     }
+    // Of words in no order most bits are set already: a test costs less than a store that the next word of the same place waits for.
+    // Of words that never fall some repeat the one before, and a processor can't foretell which.
+    let up = lies(ws, !0).1;
     let mut j = 0;
     while j < n {
         let k = ws[j] as usize;
-        // Most bits are set already: a test costs less than a store that the next word of the same place waits for.
-        if marks[k / 64] >> (k % 64) & 1 == 0 {
-            marks[k / 64] |= 1 << (k % 64);
+        let w = marks[k / 64];
+        if up || w >> (k % 64) & 1 == 0 {
+            marks[k / 64] = w | 1 << (k % 64);
         }
         j += 1;
     }
@@ -106,13 +114,13 @@ pub fn beside(marks: &[u64]) -> Option<(usize, usize)>
     if past(marks, b, false) < marks.len() * 64 { None } else { Some((a, b - a)) }
 }
 
-/// The marks of the words of the rows. None inside where the rows' own words ascend.
-pub fn light(l: &Lay, bits: u32, n: usize) -> Result<Option<Vec<u64>>, Failed>
+/// The marks of the words of the rows, and whether the rows' own words ascend.
+pub fn light(l: &Lay, bits: u32, n: usize) -> Result<(bool, Vec<u64>), Failed>
     requires well { specs.Well l.now }
     requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
     requires size { n ≡ specs.size (specs.laid l.now) }
-    ensures rise { result ≡ Ok none → (k : ℕ) → suc k < n → specs.code l.now k < specs.code l.now (suc k) }
-    ensures set { (w : List ℕ) → result ≡ Ok (some w) → specs.Lit (specs.code l.now) n w × (64 * length w < 2 ^ 64) }
+    ensures rise { (out : _) → result ≡ Ok out → out.0 ≡ true → (k : ℕ) → suc k < n → specs.code l.now k < specs.code l.now (suc k) }
+    ensures set { (out : _) → result ≡ Ok out → specs.Lit (specs.code l.now) n out.1 × (64 * length out.1 < 2 ^ 64) }
 {
     let mut marks = pod::words("relcol", "the marks of a set", (1usize << bits).div_ceil(64))?;
     let (mut climbs, mut last) = (true, 0);
@@ -129,5 +137,54 @@ pub fn light(l: &Lay, bits: u32, n: usize) -> Result<Option<Vec<u64>>, Failed>
         mark(ws, &mut marks);
         lo += nb;
     }
-    Ok(if climbs { None } else { Some(marks) })
+    Ok((climbs, marks))
+}
+
+/// Whether the bit of `x` is set, where that of `least` is the first. The difference may wrap, but no two numbers have the same.
+#[inline(always)]
+fn lit(x: i64, least: i64, marks: &[u64]) -> bool
+    ensures { result ≡ specs.bit marks.now (specs.beyond least x) }
+{
+    let k = x.cast_unsigned().wrapping_sub(least.cast_unsigned()) as usize;
+    k / 64 < marks.len() && marks[k / 64] >> (k % 64) & 1 == 1
+}
+
+/// `lit` of up to 64 numbers, a bit for each.
+#[inline(always)]
+fn lits(xs: &[i64], least: i64, marks: &[u64]) -> u64
+    requires { length xs.now ≤ 64 }
+    ensures { (i : ℕ) → i < 64 → test_bit result i ≡ (ltb i (length xs.now) && specs.bit marks.now (specs.beyond least (specs.num xs.now i))) }
+{
+    let mut w = 0u64;
+    for i in 0..xs.len() {
+        w |= (lit(xs[i], least, marks) as u64) << i;
+    }
+    w
+}
+
+/// The rows whose bit is set, where that of `least` is the first. None where a row can't be read.
+pub fn met(xs: &Nums, least: i64, marks: &[u64]) -> Result<Option<Picks>, NoRoom>
+    ensures {
+        (out : _) → result ≡ Ok (some out) → (out.n ≡ length xs.now)
+          × ((i : ℕ) → i < length xs.now → specs.pick out i ≡ specs.bit marks.now (specs.beyond least (specs.num xs.now i)))
+    }
+{
+    let n = xs.len();
+    let mut words = pod::room("relcol", "the bits of the rows", n.div_ceil(64))?;
+    let mut room = [0i64; BLK];
+    let mut b = 0;
+    while b < n.div_ceil(BLK) {
+        let lo = b * BLK;
+        let nb = (n - lo).min(BLK);
+        let Some(x) = xs.block(b, lo, nb, room.as_mut_slice()) else {
+            return Ok(None);
+        };
+        let mut j = 0;
+        while j < nb.div_ceil(64) {
+            words.push(lits(&x[j * 64..(j * 64 + 64).min(nb)], least, marks));
+            j += 1;
+        }
+        b += 1;
+    }
+    Ok(Some(Picks::of(n, words)?))
 }
