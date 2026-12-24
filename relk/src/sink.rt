@@ -20,21 +20,23 @@ ghost { use Rattle.relk.specs.Enc as enc };
 ghost { from Rattle.core.specs.Numbers.Int use unsigned };
 ghost { from Prim.Native.Nat use ℕ };
 ghost { from Rattle.noroom.types use NoRoom };
-ghost { from native.List use length, take };
+ghost { from native.List use get_elem?, length, take };
+ghost { from std.Option use some };
+ghost { from RattleIntegers.Integer use ℤ };
 ghost { from std.List use List, map, ◌++◌ };
 
-/// A stored column that owns its parts.
+/// A stored column, whose parts other columns may share.
 #[derive(Drop)]
 pub struct Enc {
-    pub base: Vec<i64>,
-    pub maxv: Vec<i64>,
-    pub off: Vec<u64>,
-    pub bsum: Vec<i64>,
-    pub width: Vec<u8>,
-    pub step: Vec<u64>,
+    pub base: Piece<i64>,
+    pub maxv: Piece<i64>,
+    pub off: Piece<u64>,
+    pub bsum: Piece<i64>,
+    pub width: Piece<u8>,
+    pub step: Piece<u64>,
     pub n: usize,
     /// shared, so that `c * x + d` keeps the residuals
-    pub pack: Piece,
+    pub pack: Piece<u8>,
     /// The order that base and maxv are the ends in: unsigned, or else signed.
     pub u: bool,
     /// Whether base, maxv and bsum are proved to be the blocks' ends and sums, as where our encoder read the rows. A file only
@@ -46,9 +48,23 @@ pub struct Enc {
     ghost summed: { exact_sums ≡ true → (b : ℕ) → b < length base → enc.Summed (specs.col base maxv off bsum width step 10 n (length base) (length base) pack) b },
     /// What a writer moves a block's metadata by, its rows unread.
     ghost ends: { exact_sums ≡ true → (b : ℕ) → b < length base → specs.Ends u (specs.col base maxv off bsum width step 10 n (length base) (length base) pack) b },
+    /// What the type of base says of its numbers, which a piece doesn't tell.
+    ghost words: { (b : ℕ) (v : ℤ) → get_elem? base b ≡ some v → specs.Signed64 v },
 }
 
 impl Enc {
+    /// The column of `n` rows with metadata that a writer made.
+    pub fn of(m: Metas, n: usize, pack: Piece<u8>, u: bool, exact_sums: bool) -> Enc
+        requires { specs.Stands (specs.encOf m n pack u exact_sums) }
+        ensures { result ≡ specs.encOf m n pack u exact_sums }
+    {
+        let Metas { base, maxv, off, bsum, width, step } = m;
+        Enc {
+            base: Piece::whole(base), maxv: Piece::whole(maxv), off: Piece::whole(off), bsum: Piece::whole(bsum),
+            width: Piece::whole(width), step: Piece::whole(step), n, pack, u, exact_sums,
+        }
+    }
+
     /// The column as every reader takes it.
     pub fn coc<'a>(&'a self) -> Coc<'a>
         ensures { specs.of result ≡ specs.ofEnc self.now }
@@ -296,7 +312,8 @@ impl Sink {
             foresee(&mut pack, floors || k > 0, b1 - b0);
         }
         let n = self.n.min(b1 * BLK) - self.n.min(b0 * BLK);
-        Ok(Some(Enc { base, maxv, off, bsum, width, step, n, pack: Piece::whole(pack), u: self.ord.u, exact_sums: p.proves() }))
+        let m = Metas { base, maxv, off, bsum, width, step };
+        Ok(Some(Enc::of(m, n, Piece::whole(pack), self.ord.u, p.proves())))
     }
 
     /// Every block at the width of its bounds, each thread's in its own slice of the one pack, so that no residual is written
@@ -343,8 +360,7 @@ impl Sink {
             Ok(None) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let Metas { base, maxv, off, bsum, width, step } = m;
-        Ok(Some(Enc { base, maxv, off, bsum, width, step, n: self.n, pack: Piece::whole(pack), u: self.ord.u, exact_sums: p.proves() }))
+        Ok(Some(Enc::of(m, self.n, Piece::whole(pack), self.ord.u, p.proves())))
     }
 
     /// `some` of all the blocks, each thread writing a part of them, and the parts then joined.
@@ -402,18 +418,19 @@ impl Sink {
                 Err(e) => return Err(*e),
             };
             let at = pack.len();
-            base.extend_from_copies(&e.base);
-            maxv.extend_from_copies(&e.maxv);
-            bsum.extend_from_copies(&e.bsum);
-            width.extend_from_copies(&e.width);
-            step.extend_from_copies(&e.step);
+            base.extend_from_copies(e.base.as_slice());
+            maxv.extend_from_copies(e.maxv.as_slice());
+            bsum.extend_from_copies(e.bsum.as_slice());
+            width.extend_from_copies(e.width.as_slice());
+            step.extend_from_copies(e.step.as_slice());
             pack.extend_from_copies(e.pack.as_slice());
-            shifted(&mut off, &e.off, at as u64);
+            shifted(&mut off, e.off.as_slice(), at as u64);
             if fixed + pack.len() as u128 >= below {
                 return Ok(None);
             }
         }
-        Ok(Some(Enc { base, maxv, off, bsum, width, step, n: self.n, pack: Piece::whole(pack), u: self.ord.u, exact_sums: p.proves() }))
+        let m = Metas { base, maxv, off, bsum, width, step };
+        Ok(Some(Enc::of(m, self.n, Piece::whole(pack), self.ord.u, p.proves())))
     }
 
     /// `write_nul` with no size test and no null: the answer of a kernel whose form is decided.
@@ -521,37 +538,43 @@ impl<'a, T: Elt, P: Producer<T>> Fill<Result<Option<Enc>, SinkErr>> for Parts<'a
 
 /// The metadata of some blocks whose residuals another holds.
 #[derive(Drop)]
-struct Metas {
-    base: Vec<i64>,
-    maxv: Vec<i64>,
-    off: Vec<u64>,
-    bsum: Vec<i64>,
-    width: Vec<u8>,
-    step: Vec<u64>,
+pub struct Metas {
+    pub base: Vec<i64>,
+    pub maxv: Vec<i64>,
+    pub off: Vec<u64>,
+    pub bsum: Vec<i64>,
+    pub width: Vec<u8>,
+    pub step: Vec<u64>,
 }
 
 impl Metas {
-    /// `more` after these blocks, whose residuals take `at` bytes.
-    fn grow(&mut self, more: &Metas, at: usize) -> Result<(), SinkErr>
-        requires { (k : ℕ) → k < length more.now.off → at + specs.nth 0 more.now.off k < 2 ^ 64 }
-        ensures value { result ≡ Ok tt → specs.Extended self.old more.now at self.new }
+    /// The blocks of this metadata after these ones, whose residuals take `at` bytes.
+    fn grow(
+        &mut self, base: &[i64], maxv: &[i64], off: &[u64], bsum: &[i64], width: &[u8], step: &[u64], at: usize,
+    ) -> Result<(), SinkErr>
+        requires { (k : ℕ) → k < length off.now → at + specs.nth 0 off.now k < 2 ^ 64 }
+        ensures value {
+            result ≡ Ok tt
+              → specs.Extended self.old
+                  (record { base = base.now; maxv = maxv.now; off = off.now; bsum = bsum.now; width = width.now; step = step.now; }) at self.new
+        }
         ensures refused { (e : _) → result ≡ Err e → (r : NoRoom) × (e ≡ types.Room r) }
     {
-        if self.base.try_reserve(more.base.len()).is_err()
-            || self.maxv.try_reserve(more.maxv.len()).is_err()
-            || self.off.try_reserve(more.off.len()).is_err()
-            || self.bsum.try_reserve(more.bsum.len()).is_err()
-            || self.width.try_reserve(more.width.len()).is_err()
-            || self.step.try_reserve(more.step.len()).is_err()
+        if self.base.try_reserve(base.len()).is_err()
+            || self.maxv.try_reserve(maxv.len()).is_err()
+            || self.off.try_reserve(off.len()).is_err()
+            || self.bsum.try_reserve(bsum.len()).is_err()
+            || self.width.try_reserve(width.len()).is_err()
+            || self.step.try_reserve(step.len()).is_err()
         {
-            return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the metadata", n: more.base.len() }));
+            return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the metadata", n: base.len() }));
         }
-        self.base.extend_from_copies(&more.base);
-        self.maxv.extend_from_copies(&more.maxv);
-        shifted(&mut self.off, &more.off, at as u64);
-        self.bsum.extend_from_copies(&more.bsum);
-        self.width.extend_from_copies(&more.width);
-        self.step.extend_from_copies(&more.step);
+        self.base.extend_from_copies(base);
+        self.maxv.extend_from_copies(maxv);
+        shifted(&mut self.off, off, at as u64);
+        self.bsum.extend_from_copies(bsum);
+        self.width.extend_from_copies(width);
+        self.step.extend_from_copies(step);
         Ok(())
     }
 }
@@ -670,7 +693,7 @@ fn lay_from<F: Lay>(
         Ok(None) => return Ok(None),
         Err(e) => return Err(e),
     };
-    if let Err(e) = a.grow(&c, mid) {
+    if let Err(e) = a.grow(&c.base, &c.maxv, &c.off, &c.bsum, &c.width, &c.step, mid) {
         return Err(e);
     }
     Ok(Some(a))
@@ -714,15 +737,17 @@ impl<'a, T: Elt, P: Producer<T>> Lay for Slices<'a, T, P> {
                 Ok(None) => unreachable!(),
                 Err(e) => return Err(e),
             };
-            let Enc { base, maxv, off, bsum, width, step, pack, .. } = c;
-            if pack.len() > out.len() - at {
+            if c.pack.len() > out.len() - at {
                 return Ok(None);
             }
-            put(out, at, pack.as_slice());
-            if let Err(e) = m.grow(&Metas { base, maxv, off, bsum, width, step }, at) {
+            put(out, at, c.pack.as_slice());
+            let grown = m.grow(
+                c.base.as_slice(), c.maxv.as_slice(), c.off.as_slice(), c.bsum.as_slice(), c.width.as_slice(), c.step.as_slice(), at,
+            );
+            if let Err(e) = grown {
                 return Err(e);
             }
-            at += pack.len();
+            at += c.pack.len();
             b = e;
         }
         if at == out.len() { Ok(Some(m)) } else { Ok(None) }
