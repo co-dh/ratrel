@@ -10,6 +10,7 @@ use relk::enc::Producer;
 use relk::pool::{cut, worth, COST_ARITH};
 use relk::sink::{Sink, SinkErr};
 use relk::BLK;
+use relk_agg::linear::linear;
 use rel::{said, Op, QAtomicType, Verb};
 use std::sync::Arc;
 use std::thread;
@@ -425,6 +426,30 @@ fn moved(k: &Op, a: &Nums, b: &Nums) -> Option<(i64, bool, Stored)>
     }
 }
 
+/// The verb's answers as `c * x + d` of the column `x`, where one side is one number. None where `d` is no `i64`.
+fn line<'a>(k: &Op, a: &'a Nums, b: &'a Nums) -> Option<(i64, i64, &'a Nums)>
+    requires { length b.now ≡ length a.now }
+    ensures { (c d : ℤ) (x : _) → result ≡ Some (c, d, x) → specs.Line k.now a.now b.now c d x.now }
+{
+    match k {
+        Op::Verb(Verb::Add) => {
+            let (d, x) = if let Some(d) = b.constant() { (d, a) } else { (a.constant()?, b) };
+            Some((1, d, x))
+        }
+        Op::Verb(Verb::Sub) => {
+            if let Some(d) = b.constant() {
+                return Some((1, d.checked_neg()?, a));
+            }
+            Some((-1, a.constant()?, b))
+        }
+        Op::Verb(Verb::Mul) => {
+            let (c, x) = if let Some(c) = b.constant() { (c, a) } else { (a.constant()?, b) };
+            Some((c, 0, x))
+        }
+        _ => None,
+    }
+}
+
 /// The function on each row. Where the blocks' numbers show that every row has an answer, the answers are made when they are read.
 /// An overflow says that a row has no answer that an `i64` holds.
 pub fn calc(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Result<Nums, Failed>
@@ -446,6 +471,14 @@ pub fn calc(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Result<Nums, Failed>
             // A shift of a shift is one, so no reader makes the first.
             let c = repeated(from, x.len(), threads)?.stored(threads)?;
             return if down { worked(&Op::Verb(Verb::Sub), c, x, threads) } else { worked(&Op::Verb(Verb::Add), x, c, threads) };
+        }
+    }
+    // The blocks keep their residuals: only the base, the step and the sum of each are made.
+    if let Some((c, d, Nums::Stored(Stored::For(x)))) = line(k, a, b) {
+        match linear(x, c, d) {
+            Ok(Some(y)) => return Ok(Nums::Stored(Stored::For(Arc::new(y)))),
+            Ok(None) => {}
+            Err(why) => return Err(Failed::Memory(why)),
         }
     }
     worked(k, a.stored(threads)?, b.stored(threads)?, threads)
