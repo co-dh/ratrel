@@ -1,12 +1,16 @@
 //! The kernels that have code for AVX-512. Each body is the reference: it runs where the build doesn't name the processor
 //! (tools/processor.bzl) or isn't proved.
 
+use crate::pod::Elt;
+use crate::res::res_get;
 use crate::simd::res_pack_less;
-use crate::unpack::res_unpack_add;
+use crate::unpack::{res_unpack_add, res_unpack_each};
 
 ghost { from Prim.Native.Nat use ℕ };
 ghost { from Rattle.core.specs.Numbers.Int use signed };
-ghost { from Rattle.relk.specs.Simd512 use packing, unpacking };
+ghost { from Rattle.relk.specs.Simd512 use packing, unpacking, unpacking_scaled };
+ghost { from native.List use drop };
+ghost { from std.List use map };
 
 /// `base` plus each residual of the block `p`, one for each row of `out`.
 pub asm fn unpack_add(p: &[u8], w: u8, base: u64, out: &mut [i64])
@@ -28,6 +32,53 @@ pub asm fn unpack_add_u64(p: &[u8], w: u8, base: u64, out: &mut [u64])
     for "x86-64-v4+vbmi2+vnni+vpopcntdq" { unpacking }
 {
     res_unpack_add(p, w, out.len(), base, out);
+}
+
+/// The reference of `unpack_scaled`.
+fn scaled<T: Elt>(p: &[u8], w: u8, base: u64, step: u64, out: &mut [T])
+    requires width { w < 64 }
+    requires rows { length out.old ≤ 1024 }
+    requires inside { length out.old * w + 64 ≤ 8 * length p.now }
+    ensures {
+        out.new ≡ map T-Elt.elt (specs.span (λ j. specs.foRBits base step (specs.resAt p.now 0 w j)) 0 (length out.old))
+    }
+{
+    let nb = out.len();
+    if res_unpack_each(p, w, nb, base, step, out) {
+        return;
+    }
+    let mut i = 0;
+    while i < nb {
+        out[i] = T::wrap(base.wrapping_add(step.wrapping_mul(res_get(p, w, i))));
+        i += 1;
+    }
+}
+
+/// `base` plus `step` times each residual of the block `p`, wrapping. A residual of more than 57 bits may end in a ninth byte,
+/// which `unpack_add` doesn't read.
+pub asm fn unpack_scaled(p: &[u8], w: u8, base: u64, step: u64, out: &mut [i64])
+    requires width { (0 < w) × (w < 64) }
+    requires rows { length out.old ≤ 1024 }
+    requires inside { length out.old * w + 64 ≤ 8 * length p.now }
+    ensures {
+        out.new ≡ map (λ v. signed 64 (v % 2 ^ 64)) (specs.span (λ j. specs.foRBits base step (specs.resAt p.now 0 w j)) 0 (length out.old))
+    }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" { unpacking_scaled }
+{
+    scaled(p, w, base, step, out);
+}
+
+/// `unpack_scaled` into words.
+pub asm fn unpack_scaled_u64(p: &[u8], w: u8, base: u64, step: u64, out: &mut [u64])
+    requires width { (0 < w) × (w < 64) }
+    requires rows { length out.old ≤ 1024 }
+    requires inside { length out.old * w + 64 ≤ 8 * length p.now }
+    ensures {
+        out.new ≡ map (λ v. v % 2 ^ 64) (specs.span (λ j. specs.foRBits base step (specs.resAt p.now 0 w j)) 0 (length out.old))
+    }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" { unpacking_scaled }
+{
+    scaled(p, w, base, step, out);
 }
 
 /// The low `w` bits of each word less `base`, side by side. It writes past them and puts back what was there.
