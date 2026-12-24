@@ -17,6 +17,7 @@ ghost { use Rattle.relk.specs as relk };
 ghost { from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌ };
 ghost { from RattleIntegers.Integer use ℤ };
 ghost { from native.List use get_or, length };
+ghost { from std.Bool use true };
 ghost { from std.List use List };
 ghost { from std.Option use Option, none, some };
 
@@ -78,6 +79,8 @@ struct Scan<'a> {
     /// The view of `xs`, taken once.
     q: Coc<'a>,
     homes: &'a [Home],
+    /// Whether the caller takes the stored sums for right. No row is read then to check one.
+    trusts: bool,
     ghost seen: { relk.of q ≡ relk.ofEnc xs.now },
     ghost housed: { specs.Housed homes.now },
     ghost blocks: { xs.now.n ≡ length homes.now * 1024 },
@@ -162,7 +165,7 @@ impl Scan<'_> {
     fn summary(&self, b: usize) -> Option<Option<i64>>
         requires { b < length self.now.homes.now }
         ensures {
-            (y : Option ℤ) → result ≡ Some y → specs.Followed self.now.homes.now b
+            (y : Option ℤ) → result ≡ Some y → specs.Followed self.now.homes.now b → (self.now.trusts ≡ true → specs.Honest (relk.ofEnc self.now.xs.now) self.now.homes.now)
               → y ≡ specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) none 1024
         }
     {
@@ -172,8 +175,26 @@ impl Scan<'_> {
         }
         match self.op {
             Keep::Last => Some(self.latest(b)),
-            Keep::Sum => self.turned(b, BLK, None, [0i64; BLK].as_mut_slice()),
+            Keep::Sum => match self.stored(b) {
+                Some(s) => Some(Some(s)),
+                None => self.turned(b, BLK, None, [0i64; BLK].as_mut_slice()),
+            },
         }
+    }
+
+    /// The stored sum of block `b`, where it may be taken and no sum of the block's rows can leave an `i64`.
+    fn stored(&self, b: usize) -> Option<i64>
+        requires { b < length self.now.homes.now }
+        ensures {
+            (s : ℤ) → result ≡ Some s → specs.Followed self.now.homes.now b → (self.now.trusts ≡ true → specs.Honest (relk.ofEnc self.now.xs.now) self.now.homes.now)
+              → some s ≡ specs.along types.Sum (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) none 1024
+        }
+    {
+        if !(self.xs.exact_sums || self.trusts) {
+            return None;
+        }
+        let (lo, hi) = (self.q.meta.base[b], self.q.meta.top(b)?);
+        if lo < -SMALL || hi > SMALL { None } else { Some(self.q.meta.bsum[b]) }
     }
 
     /// The state that each block starts from. None where one is no `i64`.
@@ -181,11 +202,12 @@ impl Scan<'_> {
         requires length { length sums.now ≡ length self.now.homes.now }
         requires sums {
             (b : ℕ) (y : Option ℤ) → b < length sums.now → get_or sums.now b None ≡ Some y → specs.Followed self.now.homes.now b
-              → y ≡ specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) none 1024
+              → (self.now.trusts ≡ true → specs.Honest (relk.ofEnc self.now.xs.now) self.now.homes.now) → y ≡ specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) none 1024
         }
         ensures {
             (cs : List (Option ℤ)) → result ≡ Ok (Some cs)
-              → specs.Carried self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now cs (length self.now.homes.now)
+              → (length cs ≡ length self.now.homes.now)
+                × ((self.now.trusts ≡ true → specs.Honest (relk.ofEnc self.now.xs.now) self.now.homes.now) → specs.Carried self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now cs (length self.now.homes.now))
         }
     {
         let mut cs = room("segments", "the state before each block", self.homes.len())?;
@@ -220,10 +242,10 @@ impl Scan<'_> {
 
     /// The bitmap that marks each block with a null at its first slot, for the writer.
     fn flagged(&self, cs: &[Option<i64>]) -> Result<Vec<u8>, NoRoom>
-        requires { specs.Carried self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now cs.now (length self.now.homes.now) }
+        requires { length cs.now ≡ length self.now.homes.now }
         ensures {
             (bits : List ℕ) → result ≡ Ok bits
-              → specs.Flagged self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now bits (length self.now.homes.now)
+              → specs.Flagged self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now cs.now bits (length self.now.homes.now)
         }
     {
         let mut bits = zeroed::<u8>("segments", "the blocks with a null", self.homes.len() * 128)?;
@@ -262,7 +284,7 @@ impl Fill<Option<Option<i64>>> for Scan<'_> {
     ghost ready = { λ _. ⊤ };
     ghost done = {
         λ s b e. (y : Option ℤ) → e ≡ Some y → specs.Followed s.homes.now b
-          → y ≡ specs.along s.op (specs.cell (relk.ofEnc s.xs.now)) (b * 1024) none 1024
+          → (s.trusts ≡ true → specs.Honest (relk.ofEnc s.xs.now) s.homes.now) → y ≡ specs.along s.op (specs.cell (relk.ofEnc s.xs.now)) (b * 1024) none 1024
     };
 
     fn fill(&self, lo: usize, hi: usize, out: &mut [Option<Option<i64>>]) {
@@ -278,15 +300,15 @@ impl Fill<Option<Option<i64>>> for Scan<'_> {
 struct Answer<'a> {
     of: Scan<'a>,
     carry: &'a [Option<i64>],
-    ghost carried: { specs.Carried of.op (specs.cell (relk.ofEnc of.xs.now)) of.homes.now carry.now (length of.homes.now) },
+    ghost long: { length carry.now ≡ length of.homes.now },
 }
 
 impl Producer<i64> for Answer<'_> {
     const FILED: bool = true;
-    ghost rows = { λ s. specs.answers s.of.op (specs.cell (relk.ofEnc s.of.xs.now)) s.of.homes.now };
+    ghost rows = { λ s. specs.answers s.of.op (specs.cell (relk.ofEnc s.of.xs.now)) s.of.homes.now s.carry.now };
     ghost refused = { λ _. ⊤ };
     ghost held = {
-        λ s b. (p : ℕ) → b * 1024 ≤ p → p < b * 1024 + 1024 → specs.Plain (specs.answer s.of.op (specs.cell (relk.ofEnc s.of.xs.now)) s.of.homes.now p)
+        λ s b. (p : ℕ) → b * 1024 ≤ p → p < b * 1024 + 1024 → specs.Plain (specs.answer s.of.op (specs.cell (relk.ofEnc s.of.xs.now)) s.of.homes.now s.carry.now p)
     };
 
     fn block<'s>(&'s self, b: usize, _lo: usize, _nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
@@ -302,9 +324,14 @@ impl Producer<i64> for Answer<'_> {
 }
 
 /// The scan of `xs` inside each segment, for segments of `ns` rows that take whole blocks. None where the blocks of `xs` are
-/// not those of the segments, or where a sum is no `i64` or is the least one.
-pub fn scanned(xs: &Enc, op: Keep, ns: &[usize], threads: u32) -> Result<Option<Enc>, SinkErr>
-    ensures { (ys : _) → result ≡ Ok (Some ys) → (ys.n ≡ xs.now.n) × specs.Scanned op (relk.ofEnc xs.now) (relk.ofEnc ys) 0 ns.now }
+/// not those of the segments, or where a sum is no `i64` or is the least one. `trusts` takes the stored sums of `xs` as our
+/// writer made them, which the metadata of a file is.
+pub fn scanned(xs: &Enc, op: Keep, ns: &[usize], trusts: bool, threads: u32) -> Result<Option<Enc>, SinkErr>
+    ensures {
+        (ys : _) → result ≡ Ok (Some ys)
+          → (ys.n ≡ xs.now.n)
+            × ((trusts ≡ true → specs.Honest (relk.ofEnc xs.now) (specs.homes 0 ns.now)) → specs.Scanned op (relk.ofEnc xs.now) (relk.ofEnc ys) 0 ns.now)
+    }
     total_if { 2 < this-call.lock_limit }
 {
     let blocks = xs.base.len();
@@ -314,7 +341,7 @@ pub fn scanned(xs: &Enc, op: Keep, ns: &[usize], threads: u32) -> Result<Option<
     let Some(homes) = homes(ns, blocks)? else {
         return Ok(None);
     };
-    let of = Scan { op, xs, q: xs.coc(), homes: &homes };
+    let of = Scan { op, xs, q: xs.coc(), homes: &homes, trusts };
     let mut sums = vec_of("segments", "the blocks' summaries", blocks, Some(None))?;
     run_map(threads, &mut sums, blocks, 1, COST_ARITH, 32 * BLK, &of);
     let Some(carry) = of.carried(&sums)? else {
