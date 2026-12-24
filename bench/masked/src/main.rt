@@ -1,0 +1,98 @@
+//! One sum for each of a few keys: masked_bench REPS FILE, where FILE is a column of longs. The keys are its numbers modulo N, for
+//! some N. For each N it prints, tab separated, the least microseconds of REPS runs of a loop over the rows and of a masked sum for
+//! each key, with the decoding of the numbers in both. The two answers are compared.
+
+#![dialect(Rust)]
+
+use masked::sum_picked;
+use relk::blocks::Blocks;
+use relk::sink::{Enc, Sink};
+use relk::BLK;
+use relk_agg::own::QT_I64;
+use relk_agg::table::read_enc;
+use std::time::Instant;
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+/// A marked cell for each key and an add for each row, as relcol's tally.rt has them.
+fn by_row(e: &Enc, keys: &Enc, n: usize) -> Vec<i64> {
+    let (c, k) = (e.coc(), keys.coc());
+    if keys.n != e.n {
+        fail(format!("{} keys and {} numbers", keys.n, e.n));
+    }
+    let (mut at, mut on) = (vec![0i64; n], vec![false; n]);
+    let (mut buf, mut ks) = ([0i64; BLK], [0i64; BLK]);
+    for b in 0..e.n / BLK {
+        c.decode_blk(b, BLK, &mut buf);
+        k.decode_blk(b, BLK, &mut ks);
+        for (k, v) in ks.iter().zip(buf.iter()) {
+            let x = k.cast_unsigned() as usize;
+            if x >= n {
+                fail(format!("no key {}", x));
+            }
+            at[x] = at[x].wrapping_add(*v);
+            on[x] = true;
+        }
+    }
+    at
+}
+
+/// The words of `bits` for key x start at x * the number of the rows' words.
+fn by_key(e: &Enc, bits: &[u64], n: usize) -> Vec<i64> {
+    let c = e.coc();
+    let mut at = vec![0i64; n];
+    let mut buf = [0i64; BLK];
+    let words = bits.len() / n;
+    for b in 0..e.n / BLK {
+        c.decode_blk(b, BLK, &mut buf);
+        for x in 0..n {
+            let from = x * words + b * 16;
+            at[x] = at[x].wrapping_add(sum_picked(&buf, &bits[from..from + 16]).cast_signed());
+        }
+    }
+    at
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let reps: usize = args[1].parse().unwrap();
+    let e = match read_enc(QT_I64, false, false, args[2].as_str()) {
+        Ok(e) => e,
+        Err(why) => fail(format!("{}: {}", args[2], why)),
+    };
+    let mut nums = vec![0i64; e.n];
+    relk::enc::decode(&e.coc(), nums.as_mut_slice());
+    let words = e.n / BLK * 16;
+    for n in [2usize, 3, 4, 6, 8, 12, 16] {
+        let mut keys = vec![0i64; e.n];
+        let mut bits = vec![0u64; words * n];
+        for i in 0..words * 64 {
+            let x = nums[i].rem_euclid(n as i64) as usize;
+            keys[i] = x as i64;
+            bits[x * words + i / 64] |= 1 << (i % 64);
+        }
+        let keys = match Sink::new(keys.len()) {
+            Ok(to) => match to.answer(&Blocks::<i64>::dense(keys.as_slice())) {
+                Ok(keys) => keys,
+                Err(why) => fail(format!("the keys: {}", why)),
+            },
+            Err(why) => fail(format!("the keys: {}", why)),
+        };
+        let (mut rows, mut masks) = (u128::MAX, u128::MAX);
+        for _ in 0..reps {
+            let t = Instant::now();
+            let a = by_row(&e, &keys, n);
+            rows = rows.min(t.elapsed().as_micros());
+            let t = Instant::now();
+            let b = by_key(&e, &bits, n);
+            masks = masks.min(t.elapsed().as_micros());
+            if a != b {
+                fail(format!("{} keys: {:?} by row, {:?} by key", n, a, b));
+            }
+        }
+        println!("{}\t{}\t{}", n, rows, masks);
+    }
+}
