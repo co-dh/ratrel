@@ -4,11 +4,13 @@ use crate::nums::Nums;
 use core::simd::f64x16;
 use rel::{across, added, fits, floats_of, rank, QAtomicType};
 use relk::enc::Producer;
+use relk::pod::{self, NoRoom};
+use relk::pool::{run_map, Fill, COST_ARITH};
 use relk::BLK;
 
-ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, min };
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, min };
 ghost { use Rattle.rel.specs.Kernel.Total as sums };
-ghost { from native.List use length };
+ghost { from native.List use get_or, length };
 
 /// A column read a block at a time, whatever its form, with one block of it in memory.
 #[derive(Drop)]
@@ -105,12 +107,85 @@ fn piece(rows: &mut Rows, at: usize, nb: usize) -> f64
     chunk(&t[..nb])
 }
 
+/// The list whose places have `j` among them, or the last list before it.
+fn holder(ends: &[usize], j: usize) -> usize
+    requires { (m : ℕ) × specs.Cuts ends.now m × (1 < length ends.now) }
+    ensures { specs.Holds ends.now result j }
+{
+    let mut a = 0;
+    let mut z = ends.len() - 1;
+    while z - a > 1 {
+        let c = a + (z - a) / 2;
+        if c + ends[c] / BLK <= j {
+            a = c;
+        } else {
+            z = c;
+        }
+    }
+    a
+}
+
+/// The holder of `j`, where `i` is the one of the place before it.
+#[inline(always)]
+fn next(ends: &[usize], i: usize, j: usize) -> usize
+    requires cuts { (m : ℕ) × specs.Cuts ends.now m }
+    requires held { (suc i < length ends.now) × (specs.place ends.now i ≤ j) × (suc (suc i) < length ends.now → j ≤ specs.place ends.now (suc i)) }
+    ensures { specs.Holds ends.now result j }
+{
+    if i + 2 < ends.len() && i + 1 + ends[i + 1] / BLK <= j { i + 1 } else { i }
+}
+
+/// The sums of the chunks of all lists. A list has a place more than the blocks that its rows pass, so a thread's part has as many
+/// chunks as another's, whatever the lengths of the lists.
+#[derive(Drop)]
+struct Chunks<'a> {
+    ends: &'a [usize],
+    xs: &'a Nums,
+}
+
+impl Fill<f64> for Chunks<'_> {
+    ghost len = { λ s. length s.ends.now - 1 + length s.xs.now / 1024 };
+    ghost units = { λ s. length s.ends.now - 1 + length s.xs.now / 1024 };
+    ghost start = { λ _ j. j };
+    ghost ready = { λ s. specs.Cuts s.ends.now (length s.xs.now) × (1 < length s.ends.now) };
+    ghost done = { λ s j x. (i c : ℕ) → suc i < length s.ends.now → specs.place s.ends.now i + c ≡ j → specs.One-chunk s.xs.now (get_or s.ends.now i 0) (get_or s.ends.now (suc i) 0) c x };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [f64]) {
+        let mut x = Rows::of(self.xs);
+        let mut i = holder(self.ends, lo);
+        let mut j = lo;
+        while j < hi {
+            i = next(self.ends, i, j);
+            let c = j - (i + self.ends[i] / BLK);
+            let rows = self.ends[i + 1] - self.ends[i];
+            if c < rows.div_ceil(BLK) {
+                out[j - lo] = piece(&mut x, self.ends[i] + c * BLK, (rows - c * BLK).min(BLK));
+            }
+            j += 1;
+        }
+    }
+}
+
+/// The sum of each chunk of each list, on several threads.
+pub fn chunks(ends: &[usize], xs: &Nums, threads: u32) -> Result<Vec<f64>, NoRoom>
+    requires { specs.Cuts ends.now (length xs.now) × (1 < length ends.now) }
+    ensures { (ps : _) → result ≡ Ok ps → specs.Chunked ends.now xs.now ps }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = ends.len() - 1 + xs.len() / BLK;
+    let mut ps = pod::zeros("total", "the sums of the chunks", n)?;
+    run_map(threads, &mut ps, n, 1, COST_ARITH, 8 * BLK, &Chunks { ends, xs });
+    Ok(ps)
+}
+
 /// What stands for a sum that is no number: a number that no float has for its rank.
 pub const NO_SUM: i64 = i64::MIN;
 
-/// The rank of the sum of the floats from row `lo` to `hi`.
-pub fn summed(rows: &mut Rows, lo: usize, hi: usize) -> i64
+/// The rank of the sum of the floats from row `lo` to `hi`. The sums of their chunks stand in `parts`, where it is given, from the
+/// place beside it on.
+pub fn summed(rows: &mut Rows, lo: usize, hi: usize, parts: Option<(&[f64], usize)>) -> i64
     requires { (lo ≤ hi) × (hi ≤ length rows.old.xs.now) }
+    requires parts { (p : _) → parts ≡ Some p → specs.Chunks-from rows.old.xs.now lo hi p.0.now p.1 }
     ensures sum { result ≡ specs.sum-or (sums.total (specs.range (specs.num rows.old.xs.now) lo (hi - lo))) }
     ensures same { rows.new.xs ≡ rows.old.xs }
 {
@@ -118,7 +193,11 @@ pub fn summed(rows: &mut Rows, lo: usize, hi: usize) -> i64
     let mut at = lo;
     while at < hi {
         let nb = (hi - at).min(BLK);
-        sum = added(sum, piece(rows, at, nb));
+        let x = match parts {
+            Some((ps, k)) => ps[k + (at - lo) / BLK],
+            None => piece(rows, at, nb),
+        };
+        sum = added(sum, x);
         at += nb;
     }
     match rank(sum) {
