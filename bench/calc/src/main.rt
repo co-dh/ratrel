@@ -5,9 +5,18 @@
 
 use rel::{Op, Verb};
 use relcol::calc::{kept, Calc};
-use relcol::nums::Stored;
+use relcol::col::Col;
+use relcol::folds::sums;
+use relcol::nums::{Nums, Stored};
+use relcol::prefix;
+use relcol::runs::{steps, Runs};
 use relk::blocks::Blocks;
+use relk::coc::Coc;
+use relk::narrow::{narrowed, Room};
 use std::time::Instant;
+ghost { from Rattle.relcol.specs.Column use Cuts };
+ghost { from std.Bool use true };
+ghost { from std.Path use ◌≡◌ };
 
 fn fail(why: String) -> ! {
     eprintln!("{}", why);
@@ -70,6 +79,145 @@ fn time(k: &Op, a: Blocks<'_, i64>, b: Blocks<'_, i64>) -> (f64, i64) {
     (best as f64 / (n / 1024) as f64, sum)
 }
 
+/// Where piece `k` of `m` lies in a block.
+#[unconfined]
+fn piece(k: usize, m: usize) -> (usize, usize) {
+    assert!(k < m && m <= 1024);
+    (k * 1024 / m, (k + 1) * 1024 / m)
+}
+
+/// The sum of each of `m` equal pieces of block `b`, by its rows.
+#[unconfined]
+fn by_rows(c: &Coc, a: &Blocks<'_, i64>, b: usize, m: usize, buf: &mut [i64; 1024], _: &mut Room) -> i64 {
+    assert!(b < a.g.nblk() && a.g.blk() <= 1024 && b < c.meta.mblk);
+    let x = a.view(b, buf);
+    let mut all = 0i64;
+    for k in 0..m {
+        let mut s = 0i64;
+        let (lo, hi) = piece(k, m);
+        assert!(lo <= hi && hi <= x.len());
+        for v in &x[lo..hi] {
+            s = s.wrapping_add(*v);
+        }
+        all = all.wrapping_mul(31).wrapping_add(s);
+    }
+    all
+}
+
+/// `by_rows` by the residuals in their narrowest lane.
+#[unconfined]
+fn by_lanes(c: &Coc, _: &Blocks<'_, i64>, b: usize, m: usize, _: &mut [i64; 1024], room: &mut Room) -> i64 {
+    assert!(b < c.meta.mblk);
+    let l = match narrowed(c, b, 1024, room) {
+        Some(l) => l,
+        None => fail(format!("block {} has no narrow lane, its width is {}", b, c.meta.w(b))),
+    };
+    assert!(b < c.meta.base.len() && b < c.meta.step.len());
+    let (base, step) = (c.meta.base[b], c.meta.step[b] as i64);
+    let mut all = 0i64;
+    for k in 0..m {
+        let (lo, hi) = piece(k, m);
+        assert!(lo <= hi && hi <= l.len());
+        let s = base.wrapping_mul((hi - lo) as i64).wrapping_add(step.wrapping_mul(l.sum(lo, hi) as i64));
+        all = all.wrapping_mul(31).wrapping_add(s);
+    }
+    all
+}
+
+/// The least time of a block over 2000 passes, and the sum of the answers, over the blocks that have a narrow lane.
+#[unconfined]
+fn runs(s: &Stored, m: usize, f: fn(&Coc, &Blocks<'_, i64>, usize, usize, &mut [i64; 1024], &mut Room) -> i64) -> (f64, i64, usize) {
+    let c = match s {
+        Stored::For(c) => c.coc(),
+        _ => fail(String::from("the column isn't packed")),
+    };
+    let a = s.blocks();
+    let mut room = Room::new();
+    let mut buf = [0i64; 1024];
+    let mut fit = Vec::new();
+    for b in 0..c.meta.mblk {
+        if b + 1 < a.g.n / 1024 && narrowed(&c, b, 1024, &mut room).is_some() {
+            fit.push(b);
+        }
+    }
+    let mut best = u128::MAX;
+    let mut sum = 0i64;
+    for _ in 0..2000 {
+        let t = Instant::now();
+        for b in fit.iter() {
+            sum = sum.wrapping_add(f(&c, &a, *b, m, &mut buf, &mut room));
+        }
+        best = best.min(t.elapsed().as_nanos());
+    }
+    (best as f64 / fit.len() as f64, sum, fit.len())
+}
+
+/// Whether these are the ends of runs of `n` rows.
+fn cuts(ends: &[usize], n: usize) -> bool
+    ensures { result ≡ true → Cuts ends.now n }
+{
+    if ends.len() == 0 || ends[0] != 0 || ends[ends.len() - 1] != n {
+        return false;
+    }
+    let mut i = 1;
+    while i < ends.len() {
+        if ends[i] < ends[i - 1] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The least time of a block of the sums of the runs of `m` rows, over 300 passes, and the last sum.
+#[unconfined]
+fn sums_of(s: &Stored, m: usize) -> (f64, i64) {
+    let n = s.len();
+    let mut ends = vec![0];
+    let mut at = 0;
+    while at < n {
+        at = n.min(at + m);
+        ends.push(at);
+    }
+    assert!(cuts(ends.as_slice(), n) && ends.len() < 1 << 40);
+    let c = Col::List(Runs::of(ends), Box::new(Col::Long(Nums::Stored(s.share()))));
+    let mut best = u128::MAX;
+    let mut last = 0i64;
+    for _ in 0..300 {
+        let t = Instant::now();
+        let r = sums(&c, &[], 1);
+        best = best.min(t.elapsed().as_nanos());
+        last = match r {
+            Ok((_, Col::Long(zs))) if zs.len() > 0 => zs.get(zs.len() - 1),
+            _ => fail(String::from("no sums")),
+        };
+    }
+    (best as f64 * 1024.0 / n as f64, last)
+}
+
+/// The least time of a block of the running sums of the whole column, one key as `cumSum` has it, over 300 passes, and the last sum.
+#[unconfined]
+fn running(s: &Stored, zeros: &Stored) -> (f64, i64) {
+    let n = s.len();
+    assert!(n < 1 << 40 && zeros.len() == n);
+    let k = Col::Long(Nums::Stored(zeros.share()));
+    let places = Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n }));
+    let g = Col::Pair(Box::new(Col::Long(Nums::Stored(zeros.share()))), Box::new(places));
+    let v = Col::Long(Nums::Stored(s.share()));
+    let mut best = u128::MAX;
+    let mut last = 0i64;
+    for _ in 0..300 {
+        let t = Instant::now();
+        let r = prefix::sums(&steps(n), &g, &k, &g, &steps(n), &v, 1);
+        best = best.min(t.elapsed().as_nanos());
+        last = match r {
+            Ok(Some((_, Col::Long(zs)))) if zs.len() == n => zs.get(n - 1),
+            _ => fail(String::from("no running sums")),
+        };
+    }
+    (best as f64 * 1024.0 / n as f64, last)
+}
+
 #[unconfined]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -94,6 +242,26 @@ fn main() {
         ("price + 100", Verb::Add, price.clone(), many(100)),
         ("time div -7", Verb::Idiv, time_.clone(), many(-7)),
     ];
+    for (name, xs) in [("price", &price), ("size", &size), ("time", &time_)] {
+        let s = packed(xs.as_slice());
+        for m in [1, 2, 20, 200] {
+            let ((rows, x, _), (lanes, y, fit)) = (runs(&s, m, by_rows), runs(&s, m, by_lanes));
+            let same = if x == y { "same" } else { "DIFFERENT" };
+            println!("{:<6} in {:>3} runs   rows {:>7.1}   lanes {:>7.1}   {} blocks   {}", name, m, rows, lanes, fit, same);
+        }
+    }
+    for (name, xs) in [("price", &price), ("size", &size), ("time", &time_)] {
+        let s = packed(xs.as_slice());
+        for m in [5, 20, 50, 100, 700, 5000] {
+            let (ns, last) = sums_of(&s, m);
+            println!("sums of {:<6} runs of {:>5} rows {:>7.1}   {}", name, m, ns, last);
+        }
+    }
+    let zeros = packed(many(0).as_slice());
+    for (name, xs) in [("price", &price), ("size", &size), ("time", &time_)] {
+        let (ns, last) = running(&packed(xs.as_slice()), &zeros);
+        println!("running sums of {:<6} {:>7.1}   {}", name, ns, last);
+    }
     for (name, verb, xs, ys) in cases.iter() {
         let (a, b) = (packed(xs.as_slice()), packed(ys.as_slice()));
         let k = Op::Verb(*verb);

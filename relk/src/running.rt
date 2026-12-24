@@ -1,0 +1,62 @@
+//! The running sums of a packed block's rows, in one pass over it.
+
+use crate::BLK;
+use crate::coc::Coc;
+use crate::simd::prefix_add;
+use crate::simd512::scaled;
+
+ghost { from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.core.specs.Numbers.Int use signed };
+ghost { from Rattle.relk.specs.Running use summing_up, sums_from };
+ghost { from native.List use drop, length };
+ghost { from std.Bool use false };
+ghost { from std.List use map, ◌++◌ };
+
+/// `carry` plus the rows of the block `p` up to each one, wrapping.
+pub asm fn sums(p: &[u8], w: u8, base: u64, step: u64, carry: u64, out: &mut [i64])
+    requires width { (0 < w) × (w ≤ 57) }
+    requires rows { length out.old ≤ 1024 }
+    requires turns { length out.old % 8 ≡ 0 }
+    requires long { 128 ≤ length p.now }
+    requires inside { length out.old * w + 64 ≤ 8 * length p.now }
+    ensures { out.new ≡ sums_from carry (specs.span (λ j. specs.foRBits base step (specs.resAt p.now 0 w j)) 0 (length out.old)) }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" { summing_up }
+{
+    let mut room = [0u64; BLK];
+    let words = room.split_at_mut(out.len()).0;
+    scaled(p, w, base, step, words);
+    prefix_add(false, false, words, carry);
+    signed_into(words, out);
+}
+
+fn signed_into(words: &[u64], out: &mut [i64])
+    requires { length words.now ≡ length out.old }
+    ensures { out.new ≡ map (signed 64) words.now }
+{
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = words[i].cast_signed();
+        i += 1;
+    }
+}
+
+impl Coc<'_> {
+    /// `carry` plus the rows of block `b` up to each one, wrapping: as many as `out` has.
+    pub fn sums_blk(&self, b: usize, carry: u64, out: &mut [i64])
+        requires block { b < self.now.meta.mblk }
+        requires rows { length out.old ≤ 2 ^ self.now.meta.lg }
+        requires few { length out.old ≤ 1024 }
+        ensures { out.new ≡ sums_from carry (specs.span (specs.wordAt (specs.of self.now) b) 0 (length out.old)) }
+    {
+        let (w, n) = (self.meta.w(b), out.len());
+        let p = self.pack.split_at(self.meta.off[b] as usize).1;
+        if w > 0 && w <= 57 && n % 8 == 0 && p.len() >= 128 && n * w as usize / 8 + 9 <= p.len() {
+            return sums(p, w, self.meta.base[b].cast_unsigned(), self.meta.step[b], carry, out);
+        }
+        let mut room = [0u64; BLK];
+        let words = room.split_at_mut(n).0;
+        self.decode_blk(b, n, words);
+        prefix_add(false, false, words, carry);
+        signed_into(words, out);
+    }
+}
