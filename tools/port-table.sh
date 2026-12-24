@@ -3,7 +3,7 @@
 # doc/laws-of-tm.md, and for doc/programs-of-rel.md, which asks for several modules at once.
 #   tools/port-table.sh PROJECT 'REL_MODULE...' ANSWERS > TABLE
 #   tools/port-table.sh ~/x/rel-specs Rel.Core doc/core-of-rel.tsv > doc/core-of-rel.md
-# PROJECT is a folder whose antt-project.json has rel/specs as its sources.
+# PROJECT is a folder whose antt-project.json has the specs of rel, rel_typed or rel_laws as its sources.
 # rel's side is every declaration that its index has below a REL_MODULE, and every #guard there. Our side is what antt
 # admits in PROJECT, and the fields of the records in the modules of the same path. Equal last names match: first in the
 # record or module that rel's name has before it, then in the module of the same path, then in one below it, then among

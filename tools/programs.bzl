@@ -53,6 +53,7 @@ def rel_programs(name, natives = []):
             "@rattle//library/core:core_files": "core",
             "//pilot:pilot_files": "pilot",
             "//rel:rel_files": "rel",
+            "//rel_typed:rel_typed_files": "rel_typed",
             name + "_files": name,
         },
         natives = natives,
@@ -62,7 +63,7 @@ def rel_programs(name, natives = []):
         root = name + ".source",
         srcs = [name + ".source"],
         # Only compiled programs need the crate of their words.
-        deps = ["//pilot", "//rel", "@rattle//library/std"] + (["//compiled"] if natives else []),
+        deps = ["//pilot", "//rel", "//rel_laws", "//rel_typed", "@rattle//library/std"] + (["//compiled"] if natives else []),
     )
 
 def _compiled_impl(ctx):
@@ -155,6 +156,7 @@ def _crate(name, specs, programs, listed, machine, part):
             "@rattle//library/core:core_files": "core",
             "//pilot:pilot_files": "pilot",
             "//rel:rel_files": "rel",
+            "//rel_typed:rel_typed_files": "rel_typed",
             "//code:code_files": "code",
             specs + "_files": crate,
         } | ({"//relcol:relcol_files": "relcol", "//codecol:codecol_files": "codecol"} if machine == "codecol" else {}),

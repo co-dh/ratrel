@@ -206,20 +206,20 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - An object that signatures use is an `abbrev`. A law with no `{A}` in its type stands outside `mod _ {A : Obj}`.
 - Fold `simple R` or `Decided R` into a record (`Once`) when a lemma has to infer `R` from it.
 
-### Laws over any allegory (`rel/specs/Core/Allegory`)
+### Laws over any allegory (`rel_laws/specs/Core/Allegory`)
 - A structure is a record over the hom family, passed to the file that proves its laws as a parameter, not an instance
   argument, because AnTT can't read it back from `≤`. `DistributiveAllegory 𝒜`, `DivisionAllegory 𝒜`, `PowerObjects 𝒜`
   and `PowerAllegory 𝒜` are records over one `𝒜`.
 
 ```
-from Rattle.rel.specs.Core.Allegory.Structures use Allegory
+from Rattle.rel_laws.specs.Core.Allegory.Structures use Allegory
 mod Allegory {ℓ κ μ} {O : Type ℓ} {◌⟶◌ : O → O → Type κ} (𝒜 : Allegory {ℓ, κ, μ} ◌⟶◌) where
 
 infixr 30 ◌⟶◌
 open 𝒜.category use …          -- ≫ 𝟙 assoc id_comp comp_id
 open 𝒜.ordered use …           -- ≤ le_refl le_trans le_antisymm comp_mono
 open 𝒜 use …                   -- ⊓ ° and their axioms
-from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of_eq, ◌=⟨◌⟩◌, ◌■, ◌≤⟨◌⟩◌
+from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of_eq, ◌=⟨◌⟩◌, ◌■, ◌≤⟨◌⟩◌
 ```
 
 - Bazel refuses a named module with a body inside another file ("this module needs a file of its own"), which
@@ -368,7 +368,7 @@ from Rattle.rel.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, le_of
 - Keep one copy of each shared declaration: look first, claim it, publish as soon as it checks, definitions before laws.
 - Merge `proofs/Lib.antt` and `Invariants.antt` by taking main's file and adding only your branch's new `use` names and
   definitions, because a line merge conflicts on every list. For other files, `git merge-file mine base theirs`.
-- Lemmas live in `rel/specs/Lemmas`, one folder for `antt` and Bazel: a second folder beside it was missed by
+- Lemmas live in `specs/Lemmas` of rel and rel_laws, one folder for `antt` and Bazel: a second folder beside it was missed by
   `tools/compile.sh`.
 - One text for several boards is a file module `mod Name (c d : ℕ) (table : …) where`; a client re-exports it with
   arguments only in its header, so its tables stand in a child module.
