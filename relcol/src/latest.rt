@@ -1,0 +1,119 @@
+//! The as-of join: for each left row the last right row of its key whose time is not after its own, where the right side is the table
+//! of a file, cut by the key and sorted by the time inside each key.
+use crate::failed::Failed;
+use crate::image::Image;
+use crate::nums::{Nums, Stored};
+use crate::picks::Picks;
+use crate::segments::{segments, Segment};
+use relk::coc::Coc;
+use relk::pod::{self, NoRoom};
+use relk::sink::Enc;
+use relk::BLK;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌ };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { use Rattle.asof.specs as asof };
+ghost { use Rattle.relk.specs as relk };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use true };
+ghost { from std.List use List };
+ghost { from std.Option use Option, none, some };
+ghost { from std.Path use ◌≡◌ };
+
+/// Up to so many left rows a search each is faster than a pass over both sides. Measured with 5,000,000 rows a side: 100,000 searches
+/// take 15 ms, and the pass 19.
+const FEW: usize = 100_000;
+
+/// Whether `t` is the sorted column of a cut table among `files`, whose keys are `k` in the slots that `p` picks.
+fn sorted(files: &[Image], t: &Arc<Enc>, k: &Arc<Enc>, p: &Picks) -> bool
+    ensures {
+        result ≡ true → specs.Trusted files.now
+          → specs.Climbs-within (specs.unpacked t.now) (some (k.now, p.now))
+    }
+{
+    let mut i = 0;
+    while i < files.len() {
+        if let Some((h, q)) = &files[i].within {
+            if Arc::ptr_eq(&files[i].enc, t) && Arc::ptr_eq(h, k) && q.same(p) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether the metadata says of every block that no row lies below its base. No row is read.
+fn based(q: &Coc) -> bool
+    ensures { result ≡ true → specs.Based (relk.of q.now) }
+{
+    let mut b = 0;
+    while b < q.meta.base.len() {
+        if q.meta.top(b).is_none() {
+            return false;
+        }
+        b += 1;
+    }
+    true
+}
+
+/// The segment that has the key `k`, or how many there are where none has.
+fn seek(ss: &[Segment], k: i64) -> usize
+    requires { specs.Keys-rise ss.now }
+    ensures { specs.Seeked ss.now k result }
+{
+    let (mut lo, mut hi) = (0, ss.len());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if ss[mid].key < k {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if lo < ss.len() && ss[lo].key == k { lo } else { ss.len() }
+}
+
+/// The first block and the number of rows of each segment.
+fn parts(ss: &[Segment]) -> Result<(Vec<usize>, Vec<usize>), NoRoom>
+    ensures { (at : List ℕ × List ℕ) → result ≡ Ok at → specs.Blocks-rows ss.now at.0 at.1 }
+{
+    let mut firsts = pod::room("latest", "the first blocks of the keys", ss.len())?;
+    let mut rows = pod::room("latest", "the rows of the keys", ss.len())?;
+    let mut s = 0;
+    while s < ss.len() {
+        firsts.push(ss[s].b0);
+        rows.push(ss[s].n);
+        s += 1;
+    }
+    Ok((firsts, rows))
+}
+
+/// The matches of the left rows so far.
+struct Found {
+    lefts: Vec<usize>,
+    rights: Vec<usize>,
+}
+
+impl Found {
+    /// Left row `i` has the right row `at`, one of `m`. False where it is none of them.
+    #[inline(always)]
+    fn put(&mut self, i: usize, at: Option<usize>, m: usize) -> bool
+        requires { (specs.Below i self.old.lefts) × specs.Below m self.old.rights }
+        ensures inside { result ≡ true → (specs.Below (suc i) self.new.lefts) × specs.Below m self.new.rights }
+        ensures same { result ≡ true → length self.old.rights ≡ length self.old.lefts → length self.new.rights ≡ length self.new.lefts }
+        ensures row {
+            result ≡ true → (ks ts hs us : List ℤ) → specs.Latest-upto ks ts hs us i self.old.lefts self.old.rights
+              → specs.Last-of (specs.may ks ts hs us i) (length hs) at → specs.Latest-upto ks ts hs us (suc i) self.new.lefts self.new.rights
+        }
+    {
+        if let Some(r) = at {
+            if r >= m {
+                return false;
+            }
+            self.lefts.push(i);
+            self.rights.push(r);
+        }
+        true
+    }
+}
