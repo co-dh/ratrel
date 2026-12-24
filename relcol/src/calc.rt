@@ -1,6 +1,7 @@
 //! A function of one or two columns of numbers, made a block at a time, and the two ways to keep the rows of a `Producer`.
-use relk::pod::{self, NoRoom};
+use relk::pod::{self, NoRoom, Scr};
 use crate::failed::{full, Failed};
+use crate::grade::{bounds, widened};
 use crate::nums::{lined, Due, Nums, Stored};
 use crate::picks::constant;
 use crate::whole::{by_block, by_one};
@@ -27,7 +28,7 @@ ghost { use Rattle.rel.specs.Words as words };
 ghost { use Rattle.relk.specs as relk };
 ghost { use Rattle.relk.specs.Pool as pool };
 ghost { from Rattle.rel.specs.Values use fits };
-ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
+ghost { from RattleIntegers.Integer use neg_ℤ, pos, ℤ, ◌<ℤ◌, ◌≤ℤ◌ };
 ghost { from native.List use length, replicate };
 ghost { from std.Bool use cond, true };
 ghost { from std.List use List, ◌++◌ };
@@ -109,6 +110,28 @@ fn narrow(k: &Op, x: &[i64], y: &[i64], out: &mut [i64]) -> bool
         Op::Mix => by_rows(Mixing, x, y, out),
         _ => false,
     }
+}
+
+/// The function on each row of a block. None where a row has no answer.
+fn rowed(k: &Op, x: &[i64], y: &[i64], out: &mut [i64]) -> Option<()>
+    requires x { length x.now ≡ length out.old }
+    requires y { length y.now ≡ length out.old }
+    requires few { length out.old ≤ 1024 }
+    ensures same { length out.new ≡ length out.old }
+    ensures some {
+        result ≢ None → (j : ℕ) → j < length out.old
+          → (words.said k.now (specs.num x.now j) (specs.num y.now j) ≡ some (specs.num out.new j)) × (fits (specs.num out.new j) ≡ true)
+    }
+    ensures none { result ≡ None → ((j : ℕ) → j < length out.old → specs.Works k.now x.now y.now j) → ⊥ }
+{
+    if !narrow(k, x, y, out) {
+        let mut i = 0;
+        while i < out.len() {
+            out[i] = word(k, x[i], y[i])?;
+            i += 1;
+        }
+    }
+    Some(())
 }
 
 /// The quotient, or the remainder under `rem`, of block `b`, whose rows lie between the two of `p`, by a divisor between the two
@@ -209,14 +232,31 @@ impl<'a> Calc<'a> {
         let mut r = [0i64; BLK];
         let x = self.a.block(b, lo, nb, l.as_mut_slice())?;
         let y = self.b.block(b, lo, nb, r.as_mut_slice())?;
-        if !narrow(self.k, x, y, &mut buf[..nb]) {
-            let mut i = 0;
-            while i < nb {
-                buf[i] = word(self.k, x[i], y[i])?;
-                i += 1;
-            }
-        }
-        Some(())
+        rowed(self.k, x, y, &mut buf[..nb])
+    }
+}
+
+/// `Calc` of two columns in any form: one whose rows are made when they are read is read here, not stored first.
+#[derive(Clone, Copy)]
+struct Over<'a> {
+    k: &'a Op,
+    a: &'a Nums,
+    b: &'a Nums,
+    ghost same: { length b.now ≡ length a.now },
+}
+
+impl<'a> Producer<i64> for Over<'a> {
+    ghost rows = { λ s. specs.worked s.k.now s.a.now s.b.now (length s.a.now) };
+    ghost refused = { λ s. ((i : ℕ) → i < length s.a.now → specs.Works s.k.now s.a.now s.b.now i) → ⊥ };
+    ghost held = { λ s b. (i : ℕ) → i < length s.a.now → i / 1024 ≡ b → specs.Works s.k.now s.a.now s.b.now i };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut l = [0i64; BLK];
+        let mut r = [0i64; BLK];
+        let x = self.a.block(b, lo, nb, l.as_mut_slice())?;
+        let y = self.b.block(b, lo, nb, r.as_mut_slice())?;
+        rowed(self.k, x, y, &mut buf[..nb])?;
+        Some(&buf[..nb])
     }
 }
 
@@ -488,6 +528,54 @@ fn moved(k: &Op, a: &Nums, b: &Nums) -> Option<(i64, bool, Stored)>
     }
 }
 
+/// Whether every row is the rank of a finite float.
+fn finite(xs: &Stored) -> bool
+    ensures {
+        result ≡ true → (i : ℕ) → i < length xs.now
+          → (neg_ℤ (pos 9218868437227405312) <ℤ specs.num xs.now i) × (specs.num xs.now i <ℤ pos 9218868437227405312)
+    }
+{
+    let (lo, hi) = bounds(xs);
+    if lo > -0x7ff0000000000000 && hi < 0x7ff0000000000000 {
+        return true;
+    }
+    // The width of a block with floats of both signs bounds nothing, so its rows are read: far less work than a cast of each.
+    let xs = xs.blocks();
+    let mut room = Scr::<i64>::new();
+    let buf = room.uninit(xs.g.blk());
+    let mut b = 0;
+    while b < xs.g.nblk() {
+        let (lo, hi) = widened(xs.view(b, buf), 0, 0);
+        if lo <= -0x7ff0000000000000 || hi >= 0x7ff0000000000000 {
+            return false;
+        }
+        b += 1;
+    }
+    true
+}
+
+/// The column itself, where the function casts floats to their own type and no row is infinite, as the form or the blocks' numbers say.
+fn itself(k: &Op, a: &Nums) -> Option<Nums>
+    ensures { (x b : List ℤ) → result ≡ Some x → specs.Worked k.now a.now b x }
+{
+    let Op::Cast(QAtomicType::F64, QAtomicType::F64) = k else { return None };
+    match a {
+        Nums::Stored(xs) => {
+            if finite(xs) { Some(a.share()) } else { None }
+        }
+        // A float that an integer became is finite.
+        Nums::Due(s) => {
+            let s: &Due = s;
+            if let Op::Cast(QAtomicType::I64, QAtomicType::F64) = s.k {
+                s.a.fits();
+                return Some(a.share());
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// The verb's answers as `c * x + d` of the column `x`, where one side is one number. None where `d` is no `i64`.
 fn line<'a>(k: &Op, a: &'a Nums, b: &'a Nums) -> Option<(i64, i64, &'a Nums)>
     requires { length b.now ≡ length a.now }
@@ -543,7 +631,14 @@ pub fn calc(k: &Op, a: &Nums, b: &Nums, threads: u32) -> Result<Nums, Failed>
             Err(why) => return Err(Failed::Memory(why)),
         }
     }
-    worked(k, a.stored(threads)?, b.stored(threads)?, threads)
+    if let Some(x) = itself(k, a) {
+        return Ok(x);
+    }
+    // Only these can be made later, and what is made later reads stored columns.
+    if let Op::Verb(_) | Op::Cast(QAtomicType::I64, QAtomicType::F64) = k {
+        return worked(k, a.stored(threads)?, b.stored(threads)?, threads);
+    }
+    Ok(Nums::Stored(made(&Over { k, a, b }, a.len(), threads)?))
 }
 
 /// `calc` of two columns that are stored.
@@ -558,6 +653,14 @@ fn worked(k: &Op, a: Stored, b: Stored, threads: u32) -> Result<Nums, Failed>
         if let (Some(x), Some(y)) = (reach(&s.a), reach(&s.b)) {
             if sure(*v, x, y) {
                 return Ok(Nums::Due(Arc::new(Due { k: Op::Verb(*v), a: a.share(), b: b.share() })));
+            }
+        }
+    }
+    if let Op::Cast(QAtomicType::I64, QAtomicType::F64) = k {
+        if let Some((lo, hi)) = reach(&s.a) {
+            // Every integer of 53 bits is a float.
+            if lo > -(1 << 53) && hi < 1 << 53 {
+                return Ok(Nums::Due(Arc::new(Due { k: Op::Cast(QAtomicType::I64, QAtomicType::F64), a: a.share(), b: b.share() })));
             }
         }
     }
