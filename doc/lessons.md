@@ -433,6 +433,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   last place for a row near the mean (10^7 prices by symbol), and `(n x - Σx) / (n deviation)` loses no digit there.
 - Distinct keys from few in many rows: a sieve of 65536 slots, each with the last word of its hash, drops nearly all
   repeats in one pass, and a sort of the rest is short. `di` on sym, price went from 20.7 to 8.4 ms at 10^7 rows.
+- Distinct pairs of a rising key and any column need no sort: a pair can only occur again in the run of its key, so compare
+  each row with the 16 before it and check on the way that the key never falls. `tpch_q21` went from 15.7 to 6.7 billion
+  instructions, `tpch_q18` from 2.1 to 0.9. The callers wanted the ends of the converse (which orders), and a table made
+  for them sorts by the other column: give such a question its own method (`Listed::rights`) through every wrapper.
 - SIGTRAP on a long list is also a function on lists that calls itself for each member: walk a list or a set by `Rest`,
   or take its `members`. A match on `Value::Cons` alone compiles and misses every `Value::Set`.
 - A fold with several results (`⟨f │ g⟩`) or a key of several numbers that has no cells of its own falls back to a list for
