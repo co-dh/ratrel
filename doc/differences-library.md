@@ -22,7 +22,7 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | Prog.lamEstLex                                                   | c, P, Q, R decided                         |
 | Prog.lamEstConj                                                  | g, P, Q, Q' decided                        |
 | Prog.greedySnocContext, greedyConsContext                        | Decided C (rel's P), Decided (Λ H ≫ est R) |
-| Prelude.iasc_count, Prog.gradeAscCol                             | Decided (dom c)                            |
+| Prelude.iasc_count                                               | Decided (dom c)                            |
 | Paragraph.paraDom                                                | Decided (dom ok)                           |
 | Lang.orderedDef_iff, orderedCata (AopA6_6b_SortConcrete)         | Decided Q                                  |
 | Lang.forest_ind, forest_unfold                                   | flat A, K deterministic, K and S listed    |
@@ -90,7 +90,6 @@ The files are the same, byte for byte.
 | names                              | ours                                    |
 |------------------------------------|-----------------------------------------|
 | Relator.powerOf and its laws       | mapP; powerMembership and lamLax        |
-| Prog.gradeAsc                      | iasc_count, at positions only           |
 | Prog and Prelude helpers of Domino | the steps inside its proof, at elements |
 
 ## Defects
