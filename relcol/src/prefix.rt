@@ -2,19 +2,20 @@
 //! stands it takes the square of the rows.
 use relk::pod::{self, NoRoom};
 use crate::failed::Failed;
-use crate::folds::Numbered;
+use crate::folds::{front, Numbered};
 use crate::calc::{made, offered};
 use crate::col::{append, size, take, Col};
 use crate::keys::keys;
 use crate::matching::matching;
 use crate::nums::{Nums, Stored};
+use crate::picks::{self, Picks};
 use crate::runs::{is_steps, Runs};
 use rel::Obj;
 use relk::enc::Producer;
 use relk::narrow::Room;
 use relk::pool::{run_map, Fill, COST_ARITH};
 use relk::BLK;
-ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from Rattle.rel.specs.Run.Core use Obj };
 ghost { from Rattle.rel.specs.Values use Val, fits };
@@ -67,15 +68,17 @@ pub struct Edge {
     pub sum: i128,
 }
 
-/// The rows of a table: `ks` has their keys, and behind them the key that each row looks for; then their places and numbers.
+/// The rows of a table: their keys, places and numbers. Row `i` looks for the key at `off + i`: behind the keys, or among them.
 #[derive(Clone, Copy)]
 struct Ranked<'a> {
     ks: &'a Stored,
     ps: &'a Stored,
     vs: &'a Stored,
     m: usize,
+    off: usize,
     units: usize,
-    ghost rows: { (length ps.now ≡ m) × (length vs.now ≡ m) × (length ks.now ≡ m + m) },
+    ghost rows: { (length ps.now ≡ m) × (length vs.now ≡ m) × (off + m ≤ length ks.now) },
+    ghost few: { (m < 2 ^ 63) × (off + m < 2 ^ 64) },
     ghost blocks: { (m ≤ units * 1024) × (units * 1024 < m + 1024) },
 }
 
@@ -86,13 +89,12 @@ impl Ranked<'_> {
         requires { b < self.now.units }
         ensures {
             (e : _) → result ≡ Some e
-              → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.m (b * 1024) (min (b * 1024 + 1024) self.now.m) e
+              → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.off (b * 1024) (min (b * 1024 + 1024) self.now.m) e
         }
     {
         let lo = b * BLK;
-        let looked = self.ks.len() - self.m;
-        let at = looked + lo;
-        let last = looked + (self.m.min(lo + BLK) - 1);
+        let at = self.off + lo;
+        let last = self.off + (self.m.min(lo + BLK) - 1);
         let k = self.ks.level(b)?;
         if self.ks.level(at / BLK)? != k || self.ks.level(last / BLK)? != k {
             return None;
@@ -115,7 +117,7 @@ impl Ranked<'_> {
         requires { b < self.now.units }
         ensures {
             result.ok ≡ true
-              → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.m (b * 1024) (min (b * 1024 + 1024) self.now.m) result
+              → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.off (b * 1024) (min (b * 1024 + 1024) self.now.m) result
         }
     {
         if let Some(e) = self.whole(b) {
@@ -126,7 +128,7 @@ impl Ranked<'_> {
         let nb = (self.m - lo).min(BLK);
         let (mut r0, mut r1, mut r2, mut r3) = ([0i64; BLK], [0i64; BLK], [0i64; BLK], [0i64; BLK]);
         let k = read(self.ks, lo, nb, r0.as_mut_slice());
-        let l = read(self.ks, self.ks.len() - self.m + lo, nb, r1.as_mut_slice());
+        let l = read(self.ks, self.off + lo, nb, r1.as_mut_slice());
         let p = read(self.ps, lo, nb, r2.as_mut_slice());
         let v = read(self.vs, lo, nb, r3.as_mut_slice());
         let mut joins = false;
@@ -164,11 +166,11 @@ impl Ranked<'_> {
         requires {
             (length es.now ≡ self.now.units)
               × ((b : ℕ) (e : _) → get_elem? es.now b ≡ some e → e.ok ≡ true
-                → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.m (b * 1024) (min (b * 1024 + 1024) self.now.m) e)
+                → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.off (b * 1024) (min (b * 1024 + 1024) self.now.m) e)
         }
         ensures {
             (cs : List ℤ) → result ≡ Ok (Some cs)
-              → ((i : ℕ) → i < self.now.m → specs.Climbing self.now.ks.now self.now.ps.now self.now.m i)
+              → ((i : ℕ) → i < self.now.m → specs.Climbing self.now.ks.now self.now.ps.now self.now.off i)
                 × specs.Carried self.now.ks.now self.now.vs.now self.now.units cs
         }
     {
@@ -199,7 +201,7 @@ impl Fill<Edge> for Ranked<'_> {
     ghost start = { λ _ j. j };
     ghost ready = { λ _. ⊤ };
     ghost done = {
-        λ s b e. e.ok ≡ true → specs.Edged s.ks.now s.ps.now s.vs.now s.m (b * 1024) (min (b * 1024 + 1024) s.m) e
+        λ s b e. e.ok ≡ true → specs.Edged s.ks.now s.ps.now s.vs.now s.off (b * 1024) (min (b * 1024 + 1024) s.m) e
     };
 
     fn fill(&self, lo: usize, hi: usize, out: &mut [Edge]) {
@@ -252,6 +254,24 @@ impl Producer<i64> for Running<'_> {
     }
 }
 
+/// The sum up to each row, from the first row of its key. None where the rows don't ascend by key and place, a key isn't the one
+/// that its row looks for, or an `i64` doesn't hold a sum.
+fn along(of: Ranked<'_>, threads: u32) -> Result<Option<Stored>, Failed>
+    ensures {
+        (zs : List ℤ) → result ≡ Ok (Some zs)
+          → ((i : ℕ) → i < of.m → specs.Climbing of.ks.now of.ps.now of.off i) × (length zs ≡ of.m)
+            × ((i : ℕ) → i < of.m → (specs.num zs i ≡ specs.total of.ks.now of.vs.now i) × (fits (specs.total of.ks.now of.vs.now i) ≡ true))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut es = pod::vec_of("prefix", "the edges of the blocks", of.units, Edge { ok: false, joins: false, fresh: false, sum: 0 })?;
+    run_map(threads, &mut es, of.units, 1, COST_ARITH, 32 * BLK, &of);
+    let Some(carry) = of.carried(&es)? else {
+        return Ok(None);
+    };
+    offered(&Running { of, carry: &carry }, of.m, threads)
+}
+
 /// The sum of `vs` up to each row, from the first row of its key. None where the rows don't ascend by key and place, or a
 /// key isn't the one that its row looks for, which `ks` has behind the keys.
 fn summed(ks: &Nums, ps: &Nums, vs: &Nums, threads: u32) -> Result<Option<Stored>, Failed>
@@ -263,14 +283,71 @@ fn summed(ks: &Nums, ps: &Nums, vs: &Nums, threads: u32) -> Result<Option<Stored
         return Ok(None);
     }
     let (ks, ps, vs) = (ks.stored(threads)?, ps.stored(threads)?, vs.stored(threads)?);
-    let units = m.div_ceil(BLK);
-    let of = Ranked { ks: &ks, ps: &ps, vs: &vs, m, units };
-    let mut es = pod::vec_of("prefix", "the edges of the blocks", units, Edge { ok: false, joins: false, fresh: false, sum: 0 })?;
-    run_map(threads, &mut es, units, 1, COST_ARITH, 32 * BLK, &of);
-    let Some(carry) = of.carried(&es)? else {
+    along(Ranked { ks: &ks, ps: &ps, vs: &vs, m, off: m, units: m.div_ceil(BLK) }, threads)
+}
+
+/// Whether no slot is left out between two rows of one key.
+fn close(ks: &Stored, p: &Picks) -> bool
+    requires { length ks.now ≡ p.now.n }
+    ensures { result ≡ true → specs.Close ks.now (specs.pick p.now) p.now.n }
+{
+    let mut full = true;
+    let mut b = 0;
+    while b < p.n.div_ceil(BLK) {
+        let lo = b * BLK;
+        let nb = (p.n - lo).min(BLK);
+        let Some(k) = front(p, b, nb) else { return false };
+        if !full && k > 0 && ks.get(lo - 1) == ks.get(lo) {
+            return false;
+        }
+        full = k == nb;
+        b += 1;
+    }
+    true
+}
+
+/// The same for a table cut at its keys, whose columns are picks of slots: the sums are made over the slots, so no column is
+/// written anew, and the answer is the same picks of them. None where the columns have another form.
+fn cut(k: &Col, g: &Col, ps: &Nums, vs: &Nums, threads: u32) -> Result<Option<Nums>, Failed>
+    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Ran k.now g.now ps.now vs.now zs }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (Col::Long(a), Col::Long(b), Nums::Stored(line), Nums::At { xs: vs, p: q }) = (k, g, ps, vs) else {
         return Ok(None);
     };
-    offered(&Running { of, carry: &carry }, m, threads)
+    let Nums::At { xs: ks, p } = a else {
+        return Ok(None);
+    };
+    let at: &Picks = p;
+    let Some(m) = line.climbing() else {
+        return Ok(None);
+    };
+    if m != at.count || !a.is(b) || !picks::alike(p, q) || !close(ks, at) {
+        return Ok(None);
+    }
+    let slots = Stored::Pos { from: 0, down: false, n: at.n };
+    let Some(_n) = slots.climbing() else {
+        return Ok(None);
+    };
+    let Some(zs) = along(Ranked { ks, ps: &slots, vs, m: at.n, off: 0, units: at.n.div_ceil(BLK) }, threads)? else {
+        return Ok(None);
+    };
+    Ok(Some(Nums::At { xs: zs, p: p.clone() }))
+}
+
+/// The running sums of a table with keys `k` that looks for the keys `g`.
+fn ran(k: &Col, g: &Col, ps: &Nums, vs: &Nums, threads: u32) -> Result<Option<Nums>, Failed>
+    requires { specs.Fine k.now × specs.Fine g.now × (specs.size g.now ≡ specs.size k.now) × (specs.size k.now < 4611686018427387904) }
+    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Ran k.now g.now ps.now vs.now zs }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Some(zs) = cut(k, g, ps, vs, threads)? {
+        return Ok(Some(zs));
+    }
+    let Some(zs) = summed(&keys(&append(k, g, threads)?, threads)?, ps, vs, threads)? else {
+        return Ok(None);
+    };
+    Ok(Some(Nums::Stored(zs)))
 }
 
 /// Whether the rows with a run on the left are those with one place on the right, and the others have none.
@@ -315,13 +392,13 @@ pub fn sums(inner: &Runs, xs: &Col, k: &Col, g: &Col, one: &Runs, v: &Col, threa
     if let (Col::Pair(gk, places), Col::Long(vs)) = (g, v) {
         if let Col::Long(ps) = &**places {
             if is_steps(one) {
-                let Some(zs) = summed(&keys(&append(k, gk, threads)?, threads)?, ps, vs, threads)? else {
+                let Some(zs) = ran(k, gk, ps, vs, threads)? else {
                     return Ok(None);
                 };
                 let (ends, ix) = matching(g, xs, threads)?;
                 // One end for each row of `xs`, as `inner` has them.
                 if alike(inner, &ends)? {
-                    return Ok(Some((ends, take(&Col::Long(Nums::Stored(zs)), ix, threads)?)));
+                    return Ok(Some((ends, take(&Col::Long(zs), ix, threads)?)));
                 }
             }
         }
