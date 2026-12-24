@@ -1,0 +1,484 @@
+-- Which rows of a quantile have a weight: `1 - |h - i| > 0` holds on floats only for `i = floor h` and the next rank.
+--
+-- Each step rounds, and rounding is monotone and keeps 0, 1 and -1. So where `|h - i| ≥ 1`, the weight is at most 0.
+
+use Prim.Native.Nat as N
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
+from Rattle.rel.specs.Kernel.Op use Whole, floor, fval, rank
+from Rattle.rel.specs.Lemmas.Casts use parts, shown, sign-in
+from Rattle.rel.specs.Lemmas.Lists use some-same
+use Rattle.rel.specs.Kernel.Op as words
+from RattleFloats.Ieee use
+    Float, binary64, down, fin, inf, le, lt, nan, round, sub, to_bits, toward_negative, up, with_sign
+use RattleFloats.Ieee as F
+from RattleFloats.Proofs.ErrorFree use Good, Held-val
+from RattleFloats.Proofs.Exact use
+    //_pos, //_same, Multiple, Multiple-add, Multiple-neg, Multiple_finer, val_steps, zero_or_step
+from RattleFloats.Proofs.Whole use floor_whole, int
+from RattleFloats.Proofs.FloatOps use Gives, Made, add_made, le_iff, neg_val, round_gives, sub_made, val-zero
+from RattleFloats.Proofs.Patterns use Good_in_range
+from RattleFloats.Proofs.RoundRat use fl-nat
+from RattleFloats.Proofs.Rounding use fl-neg, fl_mono, step-suc, step_mono
+from RattleFloats.Solve.Rat use atom, follows, lin, multiple, ◌&◌
+from RattleFloats.Support.Numbers use T, pow_pos
+from RattleFloats.Value use HasVal, IsFinite, fl, largest, signed, step, val
+from RattleIeee.Float use is_nan, low as low-of, prec
+from RattleIeee.Round use size
+from RattleIeee.Bits use hid, of_bits, top
+from RattleIntegers.Integer use negative, negsuc, pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from RattleSep.Proofs.Ieee.Bits use of_bits-to_bits
+from RattleSep.Proofs.Ieee.Class use fits
+from RattleSep.Proofs.Ieee.Fits use cond-fits, down_pos, neg-fits, sub-fits, to_whole-fits
+from RattleSep.Proofs.Ieee.Nan use is_nan-round
+from RattleSep.Proofs.Ieee.Signs use with_sign-round
+from reals.Rational.Rat use abs, nat, neg, ℚ, 𝟘, 𝟙, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌//◌
+from reals.Rational.RatLaws use
+    //-mul, //_nonneg, nat-add, nat-mul, nat_mono, nat_reflects, total, ℚ_algebra, ≤_dec, ≤_trans
+from reals.Rational.RatFacts use zero-lt-one
+use native.Nat as Nat
+from reals.Solver.Order use abs-neg, abs_of_nonneg, neg-≤-abs
+from std.Bool use Bool, cond, false, true, true≢false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, subst₂, sym, ◌∙◌, ◌≡◌
+
+-- `z` is the float of the rank of `y`: `y` itself, or 0 for a 0 of either sign.
+abbrev Read : Float → Float → Type 0
+Read y z = (y ≡ z) ⊎ (HasVal y 𝟘 × HasVal z 𝟘)
+
+read : (y : Float) (r : ℤ) → T (fits binary64 y) → rank y ≡ some r → Read y (fval r)
+read (nan _ _ _) r held is = absurd (cc only is)
+read (inf false) r held is = inl (ap fval (some-same is))
+read (inf true) r held is = inl (ap fval (some-same is))
+read (fin false m e) r held is =
+    inl (sym (of_bits-to_bits binary64 (fin false m e) held) ∙ ap fval (some-same is))
+read (fin true m e) r held is = go (to_bits binary64 (fin false m e)) refl
+  where
+    go : (k : ℕ) → to_bits binary64 (fin false m e) ≡ k → Read (fin true m e) (fval r)
+    go zero z =
+        let plain : fin false m e ≡ of_bits binary64 0 =
+          sym (of_bits-to_bits binary64 (fin false m e) (neg-fits binary64 (fin true m e) held))
+          ∙ ap (of_bits binary64) z in
+        let none : val (fin false m e) ≡ 𝟘 = ap val plain ∙ val-zero false (pos 0) in
+        inr ((tt, (neg_val (fin false m e) tt).1 ∙ lin none (reify atom) unfold follows in tt),
+          subst (λ r. HasVal (fval r) 𝟘) (sym (ap negative z) ∙ some-same is) (tt, val-zero false (pos 0)))
+    go (suc k) z =
+        let up : to_bits binary64 (fin true m e) ≡ top binary64 N.+ suc k = omega only z in
+        inl (sym (of_bits-to_bits binary64 (fin true m e) held) ∙ ap (of_bits binary64) up
+          ∙ ap fval (ap negative (sym z) ∙ some-same is))
+
+fl-zero : fl binary64 𝟘 ≡ 𝟘
+fl-zero = fl-nat binary64 0 omega
+
+fl-one : fl binary64 𝟙 ≡ 𝟙
+fl-one = fl-nat binary64 1 omega
+
+-- What a rounded number is: too large for a float only on its own side of 0.
+data Rounded (q : ℚ) (z : Float) : Type 0 where
+  near : IsFinite z → val z ≡ fl binary64 q → Rounded q z
+  above : z ≡ inf false → 𝟘 < q → Rounded q z
+  under : z ≡ inf true → q < 𝟘 → Rounded q z
+
+rounded : (y z : Float) (q : ℚ) → Made binary64 y q → Read y z → Rounded q z
+rounded y z q (s, a, c, positive, is, value) (inr (y-is, z-is)) =
+    let gives = subst (λ v. Gives binary64 y v) (sym value)
+      (subst (λ v. Gives binary64 v (signed s (a // c))) (sym is) (round_gives binary64 s a c positive)) in
+    near z-is.0 (z-is.1 ∙ sym y-is.1 ∙ (gives (inr y-is.0)).1)
+rounded y z q (s, a, c, positive, is, value) (inl same) = go z refl (sym same ∙ is) s refl
+  where
+    gives : Gives binary64 z q
+    gives = subst₂ (Gives binary64) (sym is ∙ same) (sym value) (round_gives binary64 s a c positive)
+
+    size : 𝟘 ≤ a // c
+    size = //_nonneg a c
+
+    top-pos : 𝟘 ≤ largest binary64
+    top-pos = //_nonneg _ 1
+
+    -- No finite float is read as infinite, and 0 rounds to a finite one.
+    zero-near : 𝟘 ≤ q → q ≤ 𝟘 → IsFinite z
+    zero-near low high = (gives (inl (lin (low & top-pos) (reify atom) unfold follows in tt,
+      lin (high & top-pos) (reify atom) unfold follows in tt))).0
+
+    other : {t u : Bool} → inf u ≡ round binary64 t a c → ¬ (t ≡ u) → ⊥
+    other {t} {u} is differs = differs (cc only (ap (with_sign t) is, with_sign-round t binary64 t a c, is))
+
+    go : (w : Float) → z ≡ w → w ≡ round binary64 s a c → (t : Bool) → s ≡ t → Rounded q z
+    go (nan _ _ _) z-is is t which =
+        absurd (true≢false (ap is_nan is ∙ is_nan-round binary64 s a c))
+    go (fin _ _ _) z-is is t which =
+        let finite : IsFinite z = subst IsFinite (sym z-is) tt in near finite (gives (inr finite)).1
+    go (inf false) z-is is false which = above z-is λ high.
+        subst IsFinite z-is (zero-near (subst (λ x. 𝟘 ≤ x) (sym (value ∙ ap (λ t. signed t (a // c)) which)) size) high)
+    go (inf true) z-is is true which = under z-is λ low.
+        let down : q ≡ neg (a // c) = value ∙ ap (λ t. signed t (a // c)) which in
+        subst IsFinite z-is (zero-near low (lin (size & down) (reify atom) unfold follows in tt))
+    go (inf false) z-is is true which = absurd (other (is ∙ ap (λ t. round binary64 t a c) which) true≢false)
+    go (inf true) z-is is false which =
+        absurd (other (is ∙ ap (λ t. round binary64 t a c) which) λ e. true≢false (sym e))
+
+-- ---- Rounding against 1 and -1
+
+-- At least 1, and at most -1.
+abbrev Big : Float → Type 0
+Big z = (z ≡ inf false) ⊎ (IsFinite z × 𝟙 ≤ val z)
+
+abbrev Low : Float → Type 0
+Low z = (z ≡ inf true) ⊎ (IsFinite z × val z ≤ neg 𝟙)
+
+big : (z : Float) (q : ℚ) → Made binary64 z q → 𝟙 ≤ q → Big z
+big z q made order = elim (rounded z z q made (inl refl)) [
+  | near finite is ↦ inr (finite,
+      lin (fl_mono binary64 𝟙 q order & fl-one & is) (reify atom) unfold follows in tt)
+  | above is _ ↦ inl is
+  | under _ less ↦ absurd (less (lin order (reify atom) unfold follows in tt))
+]
+
+low : (z : Float) (q : ℚ) → Made binary64 z q → q ≤ neg 𝟙 → Low z
+low z q made order =
+    let less : fl binary64 q ≤ neg 𝟙 =
+      lin (fl_mono binary64 q (neg 𝟙) order & fl-neg binary64 𝟙 & fl-one) (reify atom)
+        unfold follows in tt in
+    elim (rounded z z q made (inl refl)) [
+      | near finite is ↦ inr (finite, lin (less & is) (reify atom) unfold follows in tt)
+      | above _ more ↦ absurd (more (lin order (reify atom) unfold follows in tt))
+      | under is _ ↦ inl is
+    ]
+
+read-big : (y z : Float) → Read y z → Big y → Big z
+read-big y z (inl same) h = subst Big same h
+read-big y z (inr ((_, none), _)) (inr (_, order)) =
+    absurd (zero-lt-one (lin (none & order) (reify atom) unfold follows in tt))
+read-big y z (inr (finite, _)) (inl is) = absurd (subst IsFinite is finite.0)
+
+read-low : (y z : Float) → Read y z → Low y → Low z
+read-low y z (inl same) h = subst Low same h
+read-low y z (inr ((_, none), _)) (inr (_, order)) =
+    absurd (zero-lt-one (lin (none & order) (reify atom) unfold follows in tt))
+read-low y z (inr (finite, _)) (inl is) = absurd (subst IsFinite is finite.0)
+
+mirror : (d : Float) → Low d → Big (sub binary64 (fval (pos 0)) d)
+mirror d (inl is) = inl (ap (sub binary64 (fval (pos 0))) is)
+mirror d (inr (finite, order)) =
+    big _ _ (sub_made binary64 (fval (pos 0)) d tt finite)
+      (lin (order & val-zero false (pos 0)) (reify atom) unfold follows in tt)
+
+-- The greater of two numbers is big where one of them is.
+pick : (d n : Float) → is_nan d ≡ false → Big d ⊎ Big n → Big (cond (le d n) n d)
+pick d n number h = go (le d n) refl
+  where
+    over : (d n : Float) → Big d → T (le d n) → Big n
+    over d (nan _ _ _) (inl is) t = absurd (subst (λ d. T (le d (nan _ _ _))) is t)
+    over d (inf false) (inl is) t = inl refl
+    over d (inf true) (inl is) t = absurd (subst (λ d. T (le d (inf true))) is t)
+    over d (fin s m e) (inl is) t = absurd (subst (λ d. T (le d (fin s m e))) is t)
+    over (fin _ _ _) (nan _ _ _) (inr _) t = absurd t
+    over (fin _ _ _) (inf false) (inr _) t = inl refl
+    over (fin _ _ _) (inf true) (inr _) t = absurd t
+    over (fin s m e) (fin s' m' e') (inr (_, order)) t =
+        inr (tt, ≤_trans _ _ _ order ((le_iff (fin s m e) (fin s' m' e') tt tt).0 t))
+    over (nan _ _ _) _ (inr (never, _)) t = absurd never
+    over (inf _) _ (inr (never, _)) t = absurd never
+
+    beside : (d n : Float) → is_nan d ≡ false → Big n → ¬ T (le d n) → Big d
+    beside (nan _ _ _) n number h t = absurd (true≢false number)
+    beside (inf false) n number h t = inl refl
+    beside (inf true) (nan _ _ _) number (inl is) t = absurd (true≢false (ap is_nan is))
+    beside (inf true) (nan _ _ _) number (inr (never, _)) t = absurd never
+    beside (inf true) (inf false) number h t = absurd (t tt)
+    beside (inf true) (inf true) number h t = absurd (t tt)
+    beside (inf true) (fin _ _ _) number h t = absurd (t tt)
+    beside (fin s m e) n number (inl is) t = absurd (t (subst (λ n. T (le (fin s m e) n)) (sym is) tt))
+    beside (fin s m e) (fin s' m' e') number (inr (_, order)) t =
+        inr (tt, ≤_trans _ _ _ order (total _ _ λ h. t ((le_iff (fin s m e) (fin s' m' e') tt tt).1 h)))
+    beside (fin s m e) (nan _ _ _) number (inr (never, _)) t = absurd never
+    beside (fin s m e) (inf _) number (inr (never, _)) t = absurd never
+
+    go : (t : Bool) → le d n ≡ t → Big (cond t n d)
+    go true e = elim h [ inl b ↦ over d n b (subst T (sym e) tt) | inr b ↦ b ]
+    go false e = elim h [ inl b ↦ b | inr b ↦ beside d n number b λ t. subst T e t ]
+
+-- One minus a big number is not above 0.
+light : (u m : Float) → HasVal u 𝟙 → Big m
+    → (sub binary64 u m ≡ inf true) ⊎ (IsFinite (sub binary64 u m) × val (sub binary64 u m) ≤ 𝟘)
+light (fin _ _ _) m one (inl is) = inl (ap (sub binary64 (fin _ _ _)) is)
+light (nan _ _ _) m (never, _) _ = absurd never
+light (inf _) m (never, _) _ = absurd never
+light u m (finite, one) (inr (m-finite, order)) =
+    let made = sub_made binary64 u m finite m-finite in
+    let below : val u - val m ≤ 𝟘 = lin (one & order) (reify atom) unfold follows in tt in
+    elim (rounded _ _ _ made (inl refl)) [
+      | near fine is ↦ inr (fine,
+          lin (fl_mono binary64 _ 𝟘 below & fl-zero & is) (reify atom) unfold follows in tt)
+      | above _ more ↦ absurd (more below)
+      | under is _ ↦ inl is
+    ]
+
+-- ---- Whole numbers
+
+int-suc : (k : ℤ) → int (k +ℤ pos 1) ≡ int k + 𝟙
+int-suc (pos n) = nat-add n 1
+int-suc (negsuc zero) = lin tt (reify atom) unfold follows in tt
+int-suc (negsuc (suc n)) =
+    let next : nat (suc (suc n)) ≡ nat (suc n) + 𝟙 = ap nat omega ∙ nat-add (suc n) 1 in
+    let back : negsuc (suc n) +ℤ pos 1 ≡ negsuc n = grind integers in
+    ap int back ∙ lin next (reify atom) unfold follows in tt
+
+int-mono : (a b : ℤ) → a ≤ℤ b → int a ≤ int b
+int-mono (pos a) (pos b) h = nat_mono a b (grind integers)
+int-mono (pos a) (negsuc b) h = absurd (grind integers)
+int-mono (negsuc a) (pos b) h =
+    lin (//_nonneg (suc a) 1 & //_nonneg b 1) (reify atom) unfold follows in tt
+int-mono (negsuc a) (negsuc b) h =
+    lin (nat_mono (suc b) (suc a) (grind integers)) (reify atom) unfold follows in tt
+
+int-signed : (s : Bool) (n : ℕ) → int (words.signed s n) ≡ signed s (nat n)
+int-signed false n = refl
+int-signed true zero = lin tt (reify atom) unfold follows in tt
+int-signed true (suc n) = refl
+
+whole-val : (v : Float) (n : ℤ) → Whole v n → HasVal v (int n)
+unfolding val
+whole-val (fin s m e) n w =
+    let (k, full, is) = parts s (m N.* up e) (down e) n (down_pos e) w in
+    (tt, ap (signed s) (//_same (m N.* up e) (down e) k 1 (down_pos e) omega (omega only full))
+      ∙ sym (ap int is ∙ int-signed s k))
+whole-val (nan _ _ _) n w = absurd w
+whole-val (inf _) n w = absurd w
+
+val-whole : (v : Float) (n : ℤ) → HasVal v (int n) → Whole v n
+unfolding val
+val-whole (nan _ _ _) n (never, _) = absurd never
+val-whole (inf _) n (never, _) = absurd never
+val-whole (fin s m e) n (_, is) = go s n is
+  where
+    q : ℚ
+    q = (m N.* up e) // down e
+
+    nonneg : 𝟘 ≤ q
+    nonneg = //_nonneg _ _
+
+    full : (k : ℕ) → q ≡ nat k → m N.* up e ≡ k N.* down e
+    full k same =
+        let scaled : nat (m N.* up e) ≡ nat (k N.* down e) =
+          sym (//-mul (m N.* up e) (down e) (down_pos e)) ∙ ap (λ q. q * nat (down e)) same
+          ∙ sym (nat-mul k (down e)) in
+        let to = nat_reflects (m N.* up e) (k N.* down e) (lin scaled (reify atom) unfold follows in tt) in
+        let from = nat_reflects (k N.* down e) (m N.* up e) (lin scaled (reify atom) unfold follows in tt) in
+        omega only (to, from)
+
+    go : (s : Bool) (n : ℤ) → signed s q ≡ int n → Whole (fin s m e) n
+    go false (pos k) is = sign-in false (m N.* up e) (down e) k (full k is)
+    go false (negsuc k) is =
+        let none = nat_reflects (suc k) 0 (lin (is & nonneg) (reify atom) unfold follows in tt) in
+        absurd (omega only none)
+    go true (pos zero) is =
+        sign-in true (m N.* up e) (down e) 0 (full 0 (lin is (reify atom) unfold follows in tt))
+    go true (pos (suc k)) is =
+        let none = nat_reflects (suc k) 0 (lin (is & nonneg) (reify atom) unfold follows in tt) in
+        absurd (omega only none)
+    go true (negsuc k) is =
+        sign-in true (m N.* up e) (down e) (suc k) (full (suc k) (lin is (reify atom) unfold follows in tt))
+
+one-step : step binary64 1074 ≡ 𝟙
+one-step = //_same _ _ _ _ (pow_pos 1074) omega omega
+
+-- From `2 ^ 52` on every float is a whole number.
+large-whole : (x : Float) → Good x → ¬ (abs (val x) ≤ nat (2 ^ 52)) → Multiple binary64 1074 (val x)
+large-whole x good large =
+    let (j, whole, short) = val_steps binary64 x good.1 good.0 in
+    Multiple_finer binary64 1074 j (val x)
+      (omega only λ (less : j N.≤ 1073).
+        large (total _ _ λ far. short (lin
+          (far & step_mono binary64 j 1073 less & step-suc binary64 1073 & one-step) (reify atom)
+            unfold follows in tt)))
+      whole
+
+int-multiple : (n : ℤ) → Multiple binary64 1074 (int n)
+int-multiple (pos k) =
+    (k, 0, lin (multiple (nat k) one-step) (reify atom) unfold follows in tt)
+int-multiple (negsuc k) =
+    (0, suc k, lin (multiple (nat (suc k)) one-step) (reify atom) unfold follows in tt)
+
+floor-own : (x : Float) (n : ℤ) → Good x → Whole x n → Whole (floor x) n
+floor-own x n good w = val-whole (floor x) n (value x n good w)
+  where
+    kept : (r : Float) (s : Bool) (a k : ℕ) (x : Float) (n : ℤ) → Good x → Whole x n
+        → r ≡ round binary64 s a 1 → a ≡ k → n ≡ words.signed s k → HasVal r (int n)
+    kept r s a k x n good w r-is a-is n-is =
+        let same : signed s (nat a) ≡ val x =
+          ap (λ a. signed s (nat a)) a-is ∙ sym (int-signed s k) ∙ sym (ap int n-is)
+          ∙ sym (whole-val x n w).1 in
+        let gives : Gives binary64 r (val x) =
+          subst₂ (Gives binary64) (sym r-is) same (round_gives binary64 s a 1 omega) in
+        let (fine, is) = gives (inl (Good_in_range x good)) in
+        (fine, is ∙ Held-val x good ∙ (whole-val x n w).1)
+
+    value : (x : Float) (n : ℤ) → Good x → Whole x n → HasVal (floor x) (int n)
+    value (nan _ _ _) n good w = absurd w
+    value (inf _) n good w = absurd w
+    value (fin false m e) n good w =
+        let (k, full, is) = parts false (m N.* up e) (down e) n (down_pos e) w in
+        kept _ false _ k _ n good w refl (Nat.div-eq_of_eq-mul_left (down_pos e) full) is
+    value (fin true m e) n good w =
+        let positive = down_pos e in
+        let (k, full, is) = parts true (m N.* up e) (down e) n positive w in
+        let up-to : m N.* up e N.+ down e N.- 1 ≡ k N.* down e N.+ (down e N.- 1) = omega only (full, positive) in
+        kept _ true _ k _ n good w refl
+          (ap (λ t. t N./ down e) up-to ∙ Nat.mul-add-div_right positive k (down e N.- 1)
+            ∙ ap (λ t. k N.+ t) (Nat.div-eq_of_lt (omega only positive)) ∙ omega) is
+
+-- The rank `y` is `k`, or the next, and then `k` is not far below 0.
+abbrev pub Beside : ℤ → ℤ → Type 0
+Beside k y = (y ≡ k) ⊎ ((y ≡ k +ℤ pos 1) × ¬ (k +ℤ pos 1 ≤ℤ negsuc (2 ^ 52)))
+
+floor-near : (x : Float) (y : ℤ) → Good x → val x < int y + 𝟙 → int y < val x + 𝟙
+    → (k : ℤ) × Whole (floor x) k × Beside k y
+floor-near x y good left right = elim (≤_dec (abs (val x)) (nat (2 ^ 52))) [
+  | inl small ↦
+      let (s, n, whole, (least, most)) = floor_whole x good small in
+      let k = words.signed s n in
+      let k-is = int-signed s n in
+      let not-less : ¬ (y +ℤ pos 1 ≤ℤ k) =
+        λ h. left (lin (int-mono _ _ h & int-suc y & least & k-is) (reify atom) unfold follows in tt) in
+      let not-more : ¬ (k +ℤ pos 1 +ℤ pos 1 ≤ℤ y) =
+        λ h. right (lin (int-mono _ _ h & int-suc (k +ℤ pos 1) & int-suc k & most & k-is) (reify atom)
+          unfold follows in tt) in
+      let not-low : ¬ (k +ℤ pos 1 ≤ℤ negsuc (2 ^ 52)) =
+        λ h. zero-lt-one (lin (int-mono _ _ h & int-suc k & most & k-is & small
+          & neg-≤-abs ℚ_algebra (val x)) (reify atom) unfold follows in tt) in
+      (k, val-whole (floor x) k (whole.0.0, whole.1 ∙ sym k-is), beside k y not-less not-more not-low)
+  | inr large ↦
+      let apart : Multiple binary64 1074 (val x - int y) =
+        subst (Multiple binary64 1074) (lin tt (reify atom) unfold follows in tt)
+          (Multiple-add binary64 1074 _ _ (large-whole x good large)
+            (Multiple-neg binary64 1074 _ (int-multiple y))) in
+      elim (zero_or_step binary64 1074 _ apart) [
+        | inl none ↦
+            (y, floor-own x y good
+                (val-whole x y (good.0, lin none (reify atom) unfold follows in tt)),
+              inl refl)
+        | inr far ↦ absurd (elim (≤_dec 𝟘 (val x - int y)) [
+            | inl more ↦ left (lin (far & one-step & abs_of_nonneg ℚ_algebra _ more) (reify atom)
+                unfold follows in tt)
+            | inr less ↦
+                let turned : 𝟘 ≤ neg (val x - int y) =
+                  lin (total _ _ less) (reify atom) unfold follows in tt in
+                right (lin (far & one-step & abs-neg ℚ_algebra (val x - int y)
+                  & abs_of_nonneg ℚ_algebra _ turned) (reify atom) unfold follows in tt)
+          ])
+      ]
+]
+  where
+    either : (k y : ℤ) → ¬ (y +ℤ pos 1 ≤ℤ k) → ¬ (k +ℤ pos 1 +ℤ pos 1 ≤ℤ y) → (y ≡ k) ⊎ (y ≡ k +ℤ pos 1)
+    either k y less more = grind integers
+
+    beside : (k y : ℤ) → ¬ (y +ℤ pos 1 ≤ℤ k) → ¬ (k +ℤ pos 1 +ℤ pos 1 ≤ℤ y)
+        → ¬ (k +ℤ pos 1 ≤ℤ negsuc (2 ^ 52)) → Beside k y
+    beside k y less more low = elim (either k y less more) [ inl e ↦ inl e | inr e ↦ inr (e, low) ]
+
+-- ---- The weight
+
+below-zero : (k : ℕ) → negative k ≤ℤ pos 0
+below-zero zero = grind integers
+below-zero (suc k) = grind integers
+
+-- `to_bits` of the number of least units.
+abbrev pattern : ℕ → ℕ
+pattern n = let k = size n N.- prec binary64 in 0 N.+ k N.* hid binary64 N.+ n N./ 2 ^ k
+
+pattern-zero : pattern 0 ≡ 0
+pattern-zero = refl
+
+-- A number that is not above 0 has no rank above 0.
+no-weight : (v : Float) (c : ℤ)
+    → (v ≡ inf true) ⊎ (IsFinite v × val v ≤ 𝟘) → rank v ≡ some c → c ≤ℤ pos 0
+unfolding val
+no-weight v c (inl is) r =
+    let known = some-same (sym (ap rank is) ∙ r) in
+    subst (λ c. c ≤ℤ pos 0) known (below-zero (to_bits binary64 (inf false)))
+no-weight (nan _ _ _) c (inr _) r = absurd (cc only r)
+no-weight (inf _) c (inr (never, _)) r = absurd never
+no-weight (fin true m e) c (inr _) r = subst (λ c. c ≤ℤ pos 0) (some-same r) (below-zero _)
+no-weight (fin false m e) c (inr (_, order)) r = elim (Nat.eq-zero-or-pos (m N.* up e)) [
+  | inl none ↦
+      let nothing : 0 N.* 2 ^ low-of binary64 ≡ 0 = Nat.zero-mul (2 ^ low-of binary64) in
+      let units : m N.* up e N.* 2 ^ low-of binary64 N./ down e ≡ 0 =
+        ap (λ t. t N.* 2 ^ low-of binary64 N./ down e) none
+        ∙ ap (λ t. t N./ down e) nothing ∙ Nat.zero-div (down e) in
+      let bits : to_bits binary64 (fin false m e) ≡ 0 =
+        ap pattern units ∙ pattern-zero in
+      subst (λ c. c ≤ℤ pos 0) (sym (ap pos bits) ∙ some-same r) (below-zero 0)
+  | inr more ↦ absurd (//_pos _ _ more (down_pos e) order)
+]
+
+numbered : (z : Float) → Big z ⊎ Low z → is_nan z ≡ false
+numbered (nan _ _ _) (inl (inl is)) = ap is_nan is
+numbered (nan _ _ _) (inl (inr (never, _))) = absurd never
+numbered (nan _ _ _) (inr (inl is)) = ap is_nan is
+numbered (nan _ _ _) (inr (inr (never, _))) = absurd never
+numbered (inf _) _ = refl
+numbered (fin _ _ _) _ = refl
+
+-- A position that is not a number away from `y` is less than 1 away.
+apart : (x i : Float) (y d : ℤ) → HasVal i (int y) → rank (sub binary64 x i) ≡ some d
+    → ¬ (Big (sub binary64 x i) ⊎ Low (sub binary64 x i))
+    → IsFinite x × (val x < int y + 𝟙) × (int y < val x + 𝟙)
+apart x (nan _ _ _) y d (never, _) r close = absurd never
+apart x (inf _) y d (never, _) r close = absurd never
+apart (nan _ _ _) (fin _ _ _) y d i-is r close = absurd (cc only r)
+apart (inf false) (fin _ _ _) y d i-is r close = absurd (close (inl (inl refl)))
+apart (inf true) (fin _ _ _) y d i-is r close = absurd (close (inr (inl refl)))
+apart (fin s m e) (fin t n f) y d (_, is) r close =
+    let made = sub_made binary64 (fin s m e) (fin t n f) tt tt in
+    (tt, λ far. close (inl (big _ _ made (lin (far & is) (reify atom) unfold follows in tt))),
+      λ far. close (inr (low _ _ made (lin (far & is) (reify atom) unfold follows in tt))))
+
+-- The rank of a whole float is a float of the same number.
+whole-ranked : (v : Float) (k : ℤ) → T (fits binary64 v) → Whole v k
+    → (b : ℤ) × (rank v ≡ some b) × Whole (fval b) k
+whole-ranked (nan _ _ _) k held w = absurd w
+whole-ranked (inf _) k held w = absurd w
+whole-ranked (fin s m e) k held w =
+    (_, refl, elim (read (fin s m e) _ held refl) [
+      | inl same ↦ subst (λ v. Whole v k) same w
+      | inr (one, two) ↦ val-whole _ k (two.0, two.1 ∙ sym one.1 ∙ (whole-val (fin s m e) k w).1)
+    ])
+
+-- A row `y` with a weight above 0 at the position `h`: the steps are those of `1 - greater (h - y) (0 - (h - y))`.
+pub weighed-near : (h i u d n m c y : ℤ)
+    → Whole (fval i) y
+    → Whole (fval u) (pos 1)
+    → rank (sub binary64 (fval h) (fval i)) ≡ some d
+    → rank (sub binary64 (fval (pos 0)) (fval d)) ≡ some n
+    → rank (cond (le (fval d) (fval n)) (fval n) (fval d)) ≡ some m
+    → rank (sub binary64 (fval u) (fval m)) ≡ some c
+    → ¬ (c ≤ℤ pos 0)
+    → (b k : ℤ)
+      × (rank (floor (fval h)) ≡ some b) × Whole (fval b) k × Beside k y
+weighed-near h i u d n m c y i-is u-is d-is n-is m-is c-is positive =
+    let (finite, left, right) = apart (fval h) (fval i) y d (whole-val _ y i-is) d-is far in
+    let good : Good (fval h) = (finite, held h) in
+    let (k, whole, which) = floor-near (fval h) y good left right in
+    let (b, b-is, b-whole) = whole-ranked _ k (to_whole-fits toward_negative binary64 (fval h)) whole in
+    (b, k, b-is, b-whole, which)
+  where
+    held : (a : ℤ) → T (fits binary64 (fval a))
+    held a = shown binary64 a refl
+
+    from-big : Big (fval d) ⊎ Big (fval n) → is_nan (fval d) ≡ false → ⊥
+    from-big h number =
+        let most = read-big _ _ (read _ m (cond-fits binary64 _ _ _ (held n) (held d)) m-is) (pick _ _ number h) in
+        positive (no-weight _ c (light (fval u) (fval m) (whole-val _ _ u-is) most) c-is)
+
+    far : ¬ (Big (sub binary64 (fval h) (fval i)) ⊎ Low (sub binary64 (fval h) (fval i)))
+    far away =
+        let reads = read _ d (sub-fits binary64 (fval h) (fval i)) d-is in
+        elim away [
+          | inl b ↦ let b = read-big _ _ reads b in from-big (inl b) (numbered _ (inl b))
+          | inr l ↦
+              let l = read-low _ _ reads l in
+              let b = read-big _ _ (read _ n (sub-fits binary64 (fval (pos 0)) (fval d)) n-is)
+                (mirror _ l) in from-big (inr b) (numbered _ (inr l))
+        ]
