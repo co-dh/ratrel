@@ -1,13 +1,14 @@
 //! The as-of join on compressed columns: for each left row `(s, t)` the last right row of the key `s` with a time `≤ t`.
 //!
-//! The right side is cut by the key and sorted by the time inside each key, as a table by symbol is. This file has the way for few
-//! left rows: a search each, by the blocks' bases and then in one block. It reads about ten bases and one block a row.
+//! The right side is cut by the key and sorted by the time inside each key, as a table by symbol is. There are two ways. `search` is
+//! for few left rows: a search each, by the blocks' bases and then in one block. It reads about ten bases and one block a row.
+//! `merge` is for a left side that is cut and sorted too: one pass over both sides of a key.
 
 #![targets("x86_64-linux")]
 #![total]
 
 use relk::coc::Coc;
-use relk::pod::{room, NoRoom};
+use relk::pod::{room, zeros, NoRoom};
 use relk::window::res_vcmp;
 use relk::BLK;
 
@@ -133,6 +134,104 @@ pub fn search(q: &Coc, firsts: &[usize], rows: &[usize], left: &[(usize, i64)]) 
         let (s, t) = left[i];
         out.push(if s < rows.len() { find(q, firsts[s], rows[s], t) } else { None });
         i += 1;
+    }
+    Ok(Some(out))
+}
+
+/// The numbers of the rows from block `first` on.
+fn numbers(q: &Coc, first: usize, out: &mut [i64])
+    requires grid { q.now.meta.lg ≡ 10 }
+    requires inside { first * 1024 + length out.old ≤ q.now.meta.n }
+    ensures length { length out.new ≡ length out.old }
+    ensures each {
+        (j : ℕ) → j < length out.old → get_or out.new j (pos 0) ≡ specs.time (relk.of q.now) first (length out.old) j
+    }
+{
+    let n = out.len();
+    let mut b = 0;
+    while b < n.div_ceil(BLK) {
+        let lo = b * BLK;
+        let nb = (n - lo).min(BLK);
+        q.decode_blk(first + b, nb, &mut out[lo..lo + nb]);
+        b += 1;
+    }
+}
+
+/// For each of the times `ts` how many of `zs` are `≤` it, where both ascend. A step passes a row of one side, without a branch on
+/// which: the times of two sides interleave at random, so a branch would be mispredicted every few rows.
+fn merged(zs: &[i64], ts: &[i64], out: &mut [usize])
+    requires { length out.old ≡ length ts.now }
+    ensures length { length out.new ≡ length ts.now }
+    ensures each {
+        specs.Ascends (specs.at zs.now) (length zs.now) → specs.Ascends (specs.at ts.now) (length ts.now)
+          → (i : ℕ) → i < length ts.now → specs.Before (specs.at zs.now) (length zs.now) (specs.at ts.now i) (get_or out.new i 0)
+    }
+{
+    let (mut i, mut j) = (0, 0);
+    while i < ts.len() && j < zs.len() {
+        let le = zs[j] <= ts[i];
+        out[i] = j;
+        j += le as usize;
+        i += !le as usize;
+    }
+    while i < ts.len() {
+        out[i] = zs.len();
+        i += 1;
+    }
+}
+
+/// One key of the merge: `n` right rows from block `first` of `q` on, and `m` left rows from block `b` of `left` on. `zs` and `ts` are
+/// room for their times.
+fn key(q: &Coc, first: usize, left: &Coc, b: usize, zs: &mut [i64], ts: &mut [i64]) -> Result<Vec<usize>, NoRoom>
+    requires grid { (q.now.meta.lg ≡ 10) × (left.now.meta.lg ≡ 10) }
+    requires right { first * 1024 + length zs.old ≤ q.now.meta.n }
+    requires rows { b * 1024 + length ts.old ≤ left.now.meta.n }
+    ensures length { (ks : _) → result ≡ Ok ks → length ks ≡ length ts.old }
+    ensures each {
+        (ks : _) → result ≡ Ok ks → specs.Ascends (specs.time (relk.of q.now) first (length zs.old)) (length zs.old)
+          → specs.Ascends (specs.time (relk.of left.now) b (length ts.old)) (length ts.old) → (j : ℕ) → j < length ts.old
+          → specs.Before (specs.time (relk.of q.now) first (length zs.old)) (length zs.old)
+              (specs.time (relk.of left.now) b (length ts.old) j) (get_or ks j 0)
+    }
+{
+    numbers(q, first, zs);
+    numbers(left, b, ts);
+    let mut ks = zeros::<usize>("asof", "the right rows of a key", ts.len())?;
+    merged(zs, ts, ks.as_mut_slice());
+    Ok(ks)
+}
+
+/// The as-of join of a left side that is cut and sorted as the right side is. `(s, b, m)` in `keys` is a key of the left side: its
+/// number on the right, and its `m` rows from block `b` of the time column `left` on. The answer has for each key and each of its rows
+/// how many right rows of the key have a time `≤` the row's: the last of them is the row's match. None where the rows of a key aren't
+/// rows of its column.
+pub fn merge(q: &Coc, firsts: &[usize], rows: &[usize], left: &Coc, keys: &[(usize, usize, usize)]) -> Result<Option<Vec<Vec<usize>>>, NoRoom>
+    ensures length { (out : _) → result ≡ Ok (Some out) → length out ≡ length keys.now }
+    ensures each {
+        (out : _) → result ≡ Ok (Some out) → (g : ℕ) → g < length keys.now
+          → specs.Matched (relk.of q.now) firsts.now rows.now (relk.of left.now) (get_or keys.now g (0, 0, 0)) (get_or out g [])
+    }
+{
+    if q.meta.lg != 10 || left.meta.lg != 10 || firsts.len() != rows.len() || !fits(q, firsts, rows) {
+        return Ok(None);
+    }
+    let mut out = room("asof", "the right rows of each key", keys.len())?;
+    let (mut zs, mut ts) = (Vec::new(), Vec::new());
+    let mut g = 0;
+    while g < keys.len() {
+        let (s, b, m) = keys[g];
+        if b > left.meta.n / BLK || m > left.meta.n - b * BLK {
+            return Ok(None);
+        }
+        let (first, n) = if s < rows.len() { (firsts[s], rows[s]) } else { (0, 0) };
+        if zs.len() < n {
+            zs = zeros::<i64>("asof", "the right times of a key", n)?;
+        }
+        if ts.len() < m {
+            ts = zeros::<i64>("asof", "the left times of a key", m)?;
+        }
+        out.push(key(q, first, left, b, &mut zs[..n], &mut ts[..m])?);
+        g += 1;
     }
     Ok(Some(out))
 }
