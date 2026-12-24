@@ -421,7 +421,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   each group. `Folds` adds each result into its own cells, and `matching::apart` makes one number of the key: `tpch_q1`
   went from 433 to 160 ms, `fr.summed` from 117 to 14.
 - The rows that a filter leaves come back as `Nums::At`, and each column read through them looks their numbers up in
-  themselves. `look::itself` compares the store and the picks, not the numbers: `tpch_q1` went from 160 to 99 ms.
+  themselves. `matching` compares the stores and the picks, not the numbers: `tpch_q1` went from 160 to 99 ms.
+- A table keyed by (key, row number) and looked up in itself has each row at its own place, since the row numbers alone
+  differ: `matching` asks `order::distinct` for one such column. A running sum by key went from 13.7 to 0.73 billion
+  instructions at 10^7 rows, because three sorts went away.
 - Before you prove a shortcut, break on the slow function with `gdb` and read which columns enter it. A first shortcut for
   two `Nums::Stored` was proved in full and never ran, because the columns were `Nums::At`.
 - One rank out of the middle needs no sort: two words from a sample enclose it, the blocks' ends count or skip whole
