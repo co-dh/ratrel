@@ -8,6 +8,7 @@ could meet, and correct one that turns out wrong.
 - [Proofs](#proofs)
 - [Build and tools](#build-and-tools)
 - [Fast code](#fast-code)
+- [Packed columns](#packed-columns)
 - [Measuring](#measuring)
 - [Working beside other lanes](#working-beside-other-lanes)
 
@@ -140,7 +141,8 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - Probe a known fact with `let z : ℕ = known.X in ?h`, which prints its type. Ask for all you need in one trial.
 - A proof that is left out of `proofs/Lib.antt` prints the same facts with their types, and the goal.
 - Binding a call with `let` renames its record (`fill_of` becomes `fill_of-fill`), a `return` added in a branch renames
-  every goal below it, and a generic goal name moves with them: split the old body into its own function instead.
+  every goal below it, and a generic goal name moves with them: split the old body into its own function instead. A test
+  of the arguments added to `main` of `bench/decode` broke a goal further down; in a function `check` it didn't.
 - Two derefs of one `Box` are two results in `known` (`deref-c`, `deref-c-in-Long`): `subst` along the one the goal
   names.
 - A borrow's final value is linked per match branch (`way.end-value`, `way.end-o`), not at top level. The write back of
@@ -178,8 +180,16 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
   `round_whole` give the value back. `bits-back` and `add-canonical` of `specs/Eval.antt` drop a canonicalize.
 - An `asm fn` has the goal `<module>-<fn>-asm-by_hand` and its named requires come as one record; after `cmp` the state
   differs by its flags, so rebuild the progress record field by field. One asm serves every width if it computes its
-  shuffle indices, shifts and mask from the width at entry (`relk/src/simd512.rt`). The model has no
-  `vpmultishiftqb` and no `vpshrdvq`.
+  shuffle indices, shifts and mask from the width at entry (`relk/src/simd512.rt`), and every lane size or operation if
+  its body takes them as a parameter (`comparing : Size → Body`), because `run` computes with them left open. An
+  argument after the sixth is `within 3 i`, because area 3 is the stack. Rattle has no `vpshrdvq`.
+- A proof that needs an assumption still passes when the assumption grows: state as a theorem what is not needed
+  (Rattle's `only_a_mapping_needs_a_file`), then loosen the clause by hand and see it fail for that reason. A trial
+  with 15 refused declarations showed nothing, because a name was not in scope.
+- A new field of a record that proofs build needs every place that builds one, and a copy, `record { .. }`, doesn't
+  name the field: search for the record's name in all crates.
+- In a contract of a method with `&self`, write `self.now.field`: "record `…RefValue` has no field" means that `self` is
+  the reference.
 - A fixed array loaded to lanes rejoins the list by a `Spelled l j s` helper (`relk_agg/proofs/Scan.antt`).
 
 ### Recursion and unfolding
@@ -269,15 +279,20 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 ## Build and tools
 - `antt check` on the specs is not the verdict: specs passed it while `bazel build //rel` failed on the contracts of
   `rel/src`, and an unproved build says nothing about a proof. Run `bazel build` before you hand in.
-- Check with `--no-cache` at the end, because cached results are taken on trust. After a change to a published spec,
-  build the packages that use it: only Bazel reports a proof that no longer erases.
+- A build trusts the results that AnTT kept (`.bazelrc`). `--config=fresh` proves everything again: only on request,
+  because it does all the work of the caches anew.
+- After a change to a published spec, build the packages that use it: only Bazel reports a proof that no longer erases.
+  In Rattle, build the `_theorem_test` targets of the crates that cite it
+  (`bazel query 'kind("_theorem_test rule", //pkg:*)'`): `bootstrap/proof` admitted all 51879 declarations while 10 of
+  11 theorem tests failed to build.
 - State which theorem ties a typed program to the relation of the same name, or that none does. Passing guards are not
   enough: ties found wrong programs that passed every guard. Compare statements, not names.
 - After a goal list ends with rc 0 sooner than expected, falsify one argument in an `ensures` and check again: the run
   must name the goal. A trial limited to some goals does not report the unproved ones.
 - A dev run lists goals only once every proof file elaborates; before that it shows one syntax error a file.
 - Build a package's `.dev` target once and then run its binary with `--only PREFIX`, which takes seconds without Bazel.
-  Build again after adding or removing a file.
+  Build again after adding or removing a file. It checks only the modules that a chosen goal uses, so rc 0 says nothing
+  of a new lemma file until the proof of such a goal imports it: one with a hole passed.
 - Bazel reads the tree while it builds: draft the next step in a copy of the specs with its own `antt-project.json`, and
   copy it in when the build ends. To check specs alone, a folder with `antt-project.json` whose `src` links to them and
   `antt check --allow-holes src/X.antt` takes seconds.
@@ -291,7 +306,18 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - `tools/compile.sh` outside Bazel: copy the specs with `rsync -aL` to a folder that no `antt-project.json` stands
   above.
 - Bazel builds for AVX-512 (`tools/processor.bzl`), and a proved program then stops with SIGILL on a machine without
-  vbmi2, vnni and vpopcntdq: build there with `--define=processor=x86-64-v3`.
+  vbmi2, vnni and vpopcntdq: build there with `--define=processor=x86-64-v3`. A crate that has or calls an `asm fn` for
+  AVX-512 needs `processor = PROCESSOR`, or the build refuses it.
+- Finish every edit under Rattle's `logic` before you bootstrap, because the compiler holds a hash of it: "this compiler
+  was built with another logic". `./bootstrap.sh OLD_COMPILER` took 895 s on 16 threads; without an old compiler
+  Rattle's README says four to six hours.
+- After a change of Rattle's model, repair with `antt check` in the project and in the mounts of its dependents, with
+  one `ANTT_CACHE_DIR`: 0.3-5 s once it is warm, where Bazel takes minutes. A second checkout needs `build/mounts`,
+  `build/x86-model` and `build/call-table` copied from a fresh one, not mounts of another checkout.
+- Bootstrapping writes `build/mounts/linux` without three modules that the tests of `refinement/linux` read: copy the
+  folder first and put it back.
+- Declare a new system call in `std` (`src/os/mapping.rt`) and use it from there, because Rattle accepts
+  `#[system_call]` only in `core`, `alloc`, `os` and `std`.
 
 ## Fast code
 - Derive what the query must read and in what order before trimming a profile, because a program can be quadratic with
@@ -304,9 +330,14 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   less and 11% more cycles. Where the places are random and many (`Among`, `pick`, list columns) keep `whole()`: reading
   in place there cost 9-25% more cycles.
 - Copy kept rows by runs, not one by one: in a filter of 10^7 rows, 707503 kept rows stood in 6925 runs.
-- AVX-512 comparison (`vcmp16`, `32`, `64`) is not ported, and the portable `res_vcmp` stays: over the 886 straddling
-  blocks of a time column it took 3522 cycles a block against 2752 for the native crate (1 thread), and comparing was
-  15-20% of that query, so a port could gain about 3% of it (derived). Measure a kernel's share before writing its asm.
+- Measure a kernel's share of a program before writing its asm, and count the unpacking that feeds it: comparing alone
+  was 15-20% of a filter by time, and its port was put off for a gain of 3%. A kernel that unpacks and compares in one
+  pass then took a range test of 1024 rows of `price` from 597 to 22 ns.
+- Look for the better algorithm before the wider vector: with an exact multiplier (Granlund and Montgomery), `div` by
+  one number needs no correction, and 1024 rows of `time` went from 963 to 143 ns in lanes of 4. AVX-512 then gave 117.
+- Take a C prototype as a reason to try, not as the result: 1.35x for `price + size` became 1.17x in the proved kernel.
+- Time the whole verb after a kernel, because the rest then dominates: a running sum of a block went from 552 to 142 ns
+  (prototype), all of `prefix::sums` from 3097 to 1646.
 - In `est q`, a member still unbeaten may be dropped only after it has faced every member of its list, the beaten ones
   included, because `q` need not be transitive: a member that is already dropped can be the only one that beats a
   survivor. So rounds are sound only if each faces the next members of the whole list, never of the survivors.
@@ -317,7 +348,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - An argument that a word names n times is written out n times, and a closed table at each use (one made a crate 15 MB
   instead of 0.25 MB): make it the parameter of a `NAME/frame` program. A goal left unproved in `X_term` at 29000 nodes
   passed at 5600.
-- `Simd` compiles to AVX2 and its shuffles of 64-bit lanes are slow: AVX-512 is only in proved `asm fn`s.
+- `Simd` compiles to AVX2 and its shuffles of 64-bit lanes are slow: AVX-512 is only in proved `asm fn`s. A processor
+  without it, and an unproved build, runs the Rattle body, which can be slower than the loop that it replaced: the
+  strict order of `time` took 8.9 ms there and 3.6 before.
 - An `asm fn` can't be generic: share one term, prove it over numbers (`src : ℕ → ℕ`), and give each element type an
   `asm fn` with a few lines of proof. Its reference body must not go through the trait method that calls it. A new
   method of `Elt` adds a case to every `...-allows` and `...-total_if` list.
@@ -330,9 +363,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - With scattered writes, keep each `&mut [T]` whole in a `Vec` and count in a `Vec<usize>` beside it
   (`to[v][c[v]] = x`), because cutting a slice for every row stores four words more.
 - `vec![0; n]` gives new 4 KiB pages: good for threads that fill it once, bad for one thread or many random passes (page
-  table misses). Measure both.
+  table misses). Measure both. Where most cells may stay empty, take `noroom::zeroed` and not `vec_of`, which writes
+  every cell and so touches every page.
 - A `Vec` or `Box` that gets no memory stops the program with SIGTRAP (rc 133) and no message, so a step that multiplies
-  rows asks first with `std::slot::Slots::try_with_capacity`, which touches no page. It sees `ulimit -v`, not the
+  rows asks first with `room` of `relcol/src/col.rt`, which touches no page. It sees `ulimit -v`, not the
   kernel's overcommit.
 - `match room(..) { Ok(_) => ..` keeps the probed vector until the arm ends, so the step needs twice the memory: name it
   and drop it first. A test of a refusal asks for more than 2^47 bytes, because a machine without `ulimit` grants 2^35.
@@ -343,9 +377,53 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - A failure returns its reason, also from a shortcut: "does not apply" is `None`, "found no room" is an error, so a
   shortcut answers `Result<Option<_>, _>`. A fallback that hides the reason made programs run on lists unseen.
 - A new form of a column makes every `match` on the old one decline: search all readers of the old constructor before
-  the merge, and give each a demo row that asserts an answer.
+  the merge, and give each a demo row that asserts an answer. The first rows of keys declined a filtered column of rows;
+  once they looked under the mask, an intersection of 5·10^6 with 5·10^6 rows went from 100.7 to 54.4 ms.
+- The order of the additions is a part of what a sum of floats means: fix it in the spec by place in the list (sixteen
+  lanes, `rel`), so that neither threads nor blocks change the answer, before you write the kernel.
+- Distinct keys from few in many rows: a sieve of 65536 slots, each with the last word of its hash, drops nearly all
+  repeats in one pass, and a sort of the rest is short. `di` on sym, price went from 20.7 to 8.4 ms at 10^7 rows.
 - SIGTRAP on a long list is also a function on lists that calls itself for each member: walk a list or a set by `Rest`,
   or take its `members`. A match on `Value::Cons` alone compiles and misses every `Value::Set`.
+
+## Packed columns
+A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
+table, one thread, proved builds, unless a line says otherwise.
+
+- Answer from the metadata first, then from `r`, and unpack to 64 bits last. A linear function changes only base and
+  scale; the sum of n rows is `n * base + scale * sum of r`.
+- Work in the narrowest lane that holds the width, because the lane decides the time: a range test took 13 ns in lanes
+  of 8 bits and 85 in lanes of 64 (prototype).
+- Decide overflow for the block from base, scale and width, not in each row, because the test costs more than the sum:
+  `time + size`, which had a test a row, went from 672 to 192 ns, `price + size` without one from 290 to 205.
+- Bound a block by its width (`Meta::top`), not by a stored maximum, because a proof can't rest on what a file says.
+  That bound may be nearly twice the greatest row: before you leave a fast path because of it, read the block once.
+- When many rows of a block are wanted one by one, unpack it: reading the starts of runs from `r` broke even at 25 runs
+  a block, and sums of runs gained nothing where over 32 runs end in a block.
+- A scale saves room, not time: `price` takes 9.6 MB with it and 17.7 without, and a scan 718 and 713 ns. So a computed
+  column keeps the scale 1, and whatever writes a file searches (`calc::packed`). The writers once took computed columns
+  as they were, and rows 100 apart took 17 bits and not 10: check the scales in the file, because the answers are right.
+- Find a scale from the block's ends and 16 rows, then prove it by one pass of exact division. That pass in AVX-512 took
+  the encoding of `price` from 1020 to 402 ns.
+- A tally pays also where the keys are sparse: with random keys and up to two cells a row it took 0.3 to 0.6 of the
+  general path's time on 1, 8 and 24 threads, though it ran on one.
+- Don't check a block that you only move: slicing 9765 blocks took 3.24 ms with the check and 0.53 without. The slice
+  then can't claim proved sums, so its sum went from 0.03 to 0.29 ms.
+
+### Column files
+- Keep one form of a file, also where a second is smaller: a kind for columns of one scale saved 8 bytes a block and cost
+  a case in the writer, the reader and each proof.
+- Align a file's parts to 64 bytes when you write them, because a mapped part can't be moved: one that starts at byte
+  584 has every AVX-512 load across two cache lines.
+- Replace a file by writing a new one and renaming it over the old, never by `cp` or a truncation in place, because a
+  mapping sees the change: a read past the new end is SIGBUS, and bytes that a proof takes as constant differ. The
+  contract assumes that nobody does this; no check finds it.
+- Test what can be wrong with a file before you map it, each with its own error, because the call answers only a
+  negative number.
+- Unmap a file in runs below 256 KiB, because Rattle's runtime discards a longer run first and the proved model of Linux
+  takes file pages back only in shorter ones.
+- Try a new reader with `proved = False` on a real file before its proofs, because that takes seconds and shows a wrong
+  design. Take the line out again: such a build checks no contract.
 
 ## Measuring
 - Time an `asm fn` only in a proved `rattle_binary` (`bench/decode`, `bench/engines`), because `unproved.sh`, its demos
@@ -355,12 +433,13 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - Time against the Rust crate built with `-C target-cpu=native`: the generic build is 2 to 4 times slower where blocks
   are packed or unpacked. Set both sides to the same number of threads.
 - Count only the query: `perf stat --delay=-1 --control=fifo:CTL,ACK` as `bench/engines/table.sh` does, because
-  `engine_run` loads, checks, writes and hashes in each repetition.
+  `engine_run` loads, writes and hashes in each repetition.
+- A benchmark refuses a task or a source that it doesn't know: `decode open 5 width 8 1000` ran a scan, and its time
+  passed for that of opening a file.
 - Read cache misses and instructions beside cycles on a loaded machine: unchanged code differed by up to 25% in cycles
   between two runs, so only the sign over several interleaved runs says something.
 - Find who allocates a column with `gdb -batch -ex 'rbreak ^std::slice::impl-ToVec' -ex run -ex 'bt 6'` where `perf -g`
   shows only `0x1`. `perf record -g` may need `-m 32`.
-
 - Before you call 3% a regression, compare the code of the hot function and its address mod 64 in both builds
   (`objdump -d`): `sd` was 3% slower where `unpack_add` began at 32 instead of 0, with equal instructions.
 
@@ -374,5 +453,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   `tools/compile.sh`.
 - One text for several boards is a file module `mod Name (c d : ℕ) (table : …) where`; a client re-exports it with
   arguments only in its header, so its tables stand in a child module.
+- Build each part of a stack of branches alone, because the top hides what a part lacks: of 15 parts one took a lemma
+  from a module that got it later, one named a spec of the next part, one had lost the `processor` line. A literal copy
+  of a table goes into the part that adds the row.
+- When a lower part gets older text back, the merge upward takes it into the parts above without a conflict: compare
+  their trees before and after, and keep theirs.
 - A second checkout needs its own Bazel output base, where a script names it after a directory both share, or it stops
   the first one's build.
