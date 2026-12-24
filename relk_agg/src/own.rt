@@ -10,9 +10,10 @@
 //! block 0. Kind 6 has the step of each block, 8 bytes, as its third part; a column of one step is written as kind 2, which
 //! readers before kind 6 know.
 //!
-//! The crate maps the file; here it is read whole and the parts are copied into typed vectors. So the registry of mapped
+//! The crate maps the file; here it is read whole, the metadata is copied into typed vectors and the pack stays where it was read to. So the registry of mapped
 //! columns, `source` and the copy of an unchanged column have no counterpart.
 
+use noroom::piece::Piece;
 use relk::coc::{Coc, ViewErr, view, NUL_FLAG, WIDTH_MASK};
 use relk::pod::{Elt, vec_of, zeros};
 use relk::pool::{run_map, Fill, COST_ARITH};
@@ -483,7 +484,7 @@ pub struct Mapped {
     pub off: Vec<u64>,
     pub bsum: Vec<i64>,
     pub width: Vec<u8>,
-    pub pack: Vec<u8>,
+    pub pack: Piece,
 }
 
 impl Mapped {
@@ -523,14 +524,14 @@ fn words<T: Elt>(m: &[u8], at: usize, n: usize) -> Result<Vec<T>, Fail>
 /// What the atom type `t` adds to `check`, in own.rs's order: a type with a width, its code, kind 2, the writer's layout,
 /// every value of a `u1` column below 2, a null row below `n` in each flagged block, no flagged block where `nul` is false,
 /// and the trailer's `sumn` and `sumnul`. `bsum` and `maxv` stay writer-trusted. The crate's view lies on the file's bytes;
-/// here it lies on the copy of them, which is the answer.
-pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: &[u8], steps: &[u8]) -> Result<Mapped, Fail>
+/// here it lies on the answer.
+pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: Piece, steps: &[u8]) -> Result<Mapped, Fail>
     requires sound { specs.Sound meta.now }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v → (c : relk.Col)
           → specs.Metadata meta.now c.mblk c.base c.maxv c.off c.bsum c.width h.now.n c.lg (relk.stepAt c 0)
           → specs.Numbers c.mblk c.base c.maxv c.off c.bsum c.width c.lg (relk.stepAt c 0)
-          → specs.StepsIn h.now.kind steps.now c.mblk (relk.stepAt c 0) c.step → specs.OwnRead v c h.now.n pk.now
+          → specs.StepsIn h.now.kind steps.now c.mblk (relk.stepAt c 0) c.step → specs.OwnRead v c h.now.n pk
     }
     ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → relk.nulAt (specs.ownCol v) b ≡ false }
 {
@@ -551,7 +552,7 @@ pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: &[u8], steps: &[u8]) 
     let v = map_with(h, meta, pk, steps)?;
     match v.coc() {
         Ok(c) if c.meta.n == v.n && c.std(v.n) => fit_rows(t, nul, code, &c)?,
-        Ok(_) => return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: pk.len() }),
+        Ok(_) => return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: v.pack.len() }),
         Err(why) => return Err(Fail::View(why)),
     }
     let nblk = v.base.len();
@@ -1003,14 +1004,15 @@ pub fn open(path: &str) -> Result<Vec<u8>, Fail> {
     if m.len() < OWN_HEAD { Err(Fail::Short { size: m.len() }) } else { Ok(m) }
 }
 
-/// The column file `m` at the atom type `t`, checked: `head`, `check`, then `fit`. What `image` wrote is read as it was.
-pub fn mapped(m: &[u8], t: u8, nul: bool) -> Result<Mapped, Fail>
+/// The column file `all` at the atom type `t`, checked: `head`, `check`, then `fit`. What `image` wrote is read as it was.
+pub fn mapped(all: &Arc<Vec<u8>>, t: u8, nul: bool) -> Result<Mapped, Fail>
     ensures back {
-        (v : types.own-Mapped) → result ≡ Ok v → (code : ℕ) → (c : relk.Col) → specs.OwnFile m.now code c
+        (v : types.own-Mapped) → result ≡ Ok v → (code : ℕ) → (c : relk.Col) → specs.OwnFile all.now code c
           → specs.OwnRead v c c.n c.pack
     }
     ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → relk.nulAt (specs.ownCol v) b ≡ false }
 {
+    let m: &[u8] = all.as_slice();
     let h = head(m)?;
     if h.kind != 2 && h.kind != OWN_STEPPED {
         // a side of `1` has no part to check; `fit` names its code first, then its kind
@@ -1023,9 +1025,9 @@ pub fn mapped(m: &[u8], t: u8, nul: bool) -> Result<Mapped, Fail>
         });
     }
     let meta = &m[h.off[0]..h.off[0] + h.len[0]];
-    let pk = &m[h.off[1]..h.off[1] + h.len[1]];
+    let pk = Piece::part(all, h.off[1], h.len[1]);
     let steps = if h.kind == OWN_STEPPED { &m[h.off[2]..h.off[2] + h.len[2]] } else { &m[..0] };
-    check(h.kind, h.n, meta, pk)?;
+    check(h.kind, h.n, meta, pk.as_slice())?;
     fit(t, nul, &h, meta, pk, steps)
 }
 
@@ -1033,11 +1035,11 @@ pub fn mapped(m: &[u8], t: u8, nul: bool) -> Result<Mapped, Fail>
 #[partial]
 #[unconfined]
 pub fn map_at(path: &str, t: u8, nul: bool) -> Result<Mapped, Fail> {
-    mapped(open(path)?.as_slice(), t, nul)
+    mapped(&Arc::new(open(path)?), t, nul)
 }
 
-/// The parts of a checked file copied into the typed vectors.
-pub fn map_with(h: &OwnHead, m: &[u8], pk: &[u8], steps: &[u8]) -> Result<Mapped, Fail>
+/// The parts of a checked file: the metadata copied into the typed vectors, the residuals where they are.
+pub fn map_with(h: &OwnHead, m: &[u8], pk: Piece, steps: &[u8]) -> Result<Mapped, Fail>
     requires sound { specs.Sound m.now }
     ensures blocks { (v : types.own-Mapped) → result ≡ Ok v → length v.base ≡ length m.now / 33 }
     ensures back {
@@ -1046,7 +1048,7 @@ pub fn map_with(h: &OwnHead, m: &[u8], pk: &[u8], steps: &[u8]) -> Result<Mapped
           → specs.Metadata m.now nblk base maxv off bsum width h.now.n lg step
           → specs.Numbers nblk base maxv off bsum width lg step → (ss : List ℕ) → specs.StepsIn h.now.kind steps.now nblk step ss
           → (v.base ≡ base) × (v.maxv ≡ maxv) × (v.off ≡ off) × (v.bsum ≡ bsum) × (v.width ≡ width)
-              × (v.lg ≡ lg) × (v.step ≡ ss) × (v.n ≡ h.now.n) × (v.pack ≡ pk.now)
+              × (v.lg ≡ lg) × (v.step ≡ ss) × (v.n ≡ h.now.n) × (v.pack ≡ pk)
     }
 {
     let nblk = m.len() / 33;
@@ -1068,8 +1070,7 @@ pub fn map_with(h: &OwnHead, m: &[u8], pk: &[u8], steps: &[u8]) -> Result<Mapped
             Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
         }
     };
-    let pack = words::<u8>(pk, 0, pk.len())?;
-    Ok(Mapped { n: h.n as usize, lg, step, base, maxv, off, bsum, width, pack })
+    Ok(Mapped { n: h.n as usize, lg, step, base, maxv, off, bsum, width, pack: pk })
 }
 
 /// `side` of the file at `path`.
@@ -1121,5 +1122,5 @@ pub fn stored(threads: u32, m: Mapped, column: &str) -> Result<Enc, Fail>
         Err(why) => return Err(Fail::View(why)),
     }
     let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
-    Ok(Enc { base, maxv, off, bsum, width, step, n, pack: Arc::new(pack), u: false })
+    Ok(Enc { base, maxv, off, bsum, width, step, n, pack, u: false })
 }
