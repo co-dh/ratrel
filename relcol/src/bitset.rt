@@ -9,17 +9,42 @@ ghost { from std.Bool use true };
 ghost { from std.List use List };
 ghost { from std.Option use none, some };
 
+/// Sets the bits `from` up to `to`.
+fn fill(marks: &mut [u64], from: usize, to: usize)
+    requires { (from ≤ to) × (to ≤ 64 * length marks.old) × (64 * length marks.old < 2 ^ 64) }
+    ensures same { length marks.new ≡ length marks.old }
+    ensures more { specs.Set-from marks.old marks.new from to }
+{
+    let mut k = from;
+    while k < to {
+        if k % 64 == 0 && to - k >= 64 {
+            marks[k / 64] = !0;
+            k += 64;
+        } else {
+            marks[k / 64] |= 1 << (k % 64);
+            k += 1;
+        }
+    }
+}
+
 /// Marks the bits that the words name.
 fn mark(ws: &[u64], marks: &mut [u64])
-    requires { (j : ℕ) → j < length ws.now → get_or ws.now j 0 < 64 * length marks.old }
+    requires inside { (j : ℕ) → j < length ws.now → get_or ws.now j 0 < 64 * length marks.old }
+    requires room { 64 * length marks.old < 2 ^ 64 }
     ensures same { length marks.new ≡ length marks.old }
     ensures more {
         (f : ℕ → ℕ) (lo : ℕ) → ((j : ℕ) → j < length ws.now → get_or ws.now j 0 ≡ f (lo + j)) → specs.Lit f lo marks.old
           → specs.Lit f (lo + length ws.now) marks.new
     }
 {
+    let n = ws.len();
+    // Numbers side by side, as those of rows are, set whole words.
+    if n > 0 && ws[0] <= ws[n - 1] && ws[n - 1] - ws[0] == n as u64 - 1 && lies(ws, !0).0 {
+        fill(marks, ws[0] as usize, ws[0] as usize + n);
+        return;
+    }
     let mut j = 0;
-    while j < ws.len() {
+    while j < n {
         let k = ws[j] as usize;
         // Most bits are set already: a test costs less than a store that the next word of the same place waits for.
         if marks[k / 64] >> (k % 64) & 1 == 0 {
@@ -30,7 +55,7 @@ fn mark(ws: &[u64], marks: &mut [u64])
 }
 
 /// The numbers of the bits that are set, of which there are at most `most`.
-fn listed(marks: &[u64], most: usize) -> Result<Vec<u64>, Failed>
+pub fn listed(marks: &[u64], most: usize) -> Result<Vec<u64>, Failed>
     requires { 64 * length marks.now < 2 ^ 64 }
     ensures { (w : List ℕ) → result ≡ Ok w → w ≡ specs.picks (specs.bit marks.now) 0 (64 * length marks.now) }
 {
@@ -48,16 +73,46 @@ fn listed(marks: &[u64], most: usize) -> Result<Vec<u64>, Failed>
     Ok(out)
 }
 
-/// The distinct words of the rows, ascending. None inside where the rows' own words ascend.
+/// The first bit from `from` on that isn't `on`, or the end.
+fn past(marks: &[u64], from: usize, on: bool) -> usize
+    requires { (from ≤ 64 * length marks.now) × (64 * length marks.now < 2 ^ 64) }
+    ensures { (from ≤ result) × (result ≤ 64 * length marks.now) × ((q : ℕ) → from ≤ q → q < result → specs.bit marks.now q ≡ on) }
+{
+    let whole = if on { !0 } else { 0 };
+    let mut k = from;
+    while k < marks.len() * 64 {
+        let w = marks[k / 64];
+        if k % 64 == 0 && w == whole {
+            k += 64;
+        } else if (w >> (k % 64) & 1 == 1) == on {
+            k += 1;
+        } else {
+            return k;
+        }
+    }
+    k
+}
+
+/// The first bit that is set, and how many are, where they lie side by side.
+pub fn beside(marks: &[u64]) -> Option<(usize, usize)>
+    requires { 64 * length marks.now < 2 ^ 64 }
+    ensures {
+        (a m : ℕ) → result ≡ Some (a, m)
+          → (q : ℕ) → (specs.bit marks.now q ≡ true → (a ≤ q) × (q < a + m)) × (a ≤ q → q < a + m → specs.bit marks.now q ≡ true)
+    }
+{
+    let a = past(marks, 0, false);
+    let b = past(marks, a, true);
+    if past(marks, b, false) < marks.len() * 64 { None } else { Some((a, b - a)) }
+}
+
+/// The marks of the words of the rows. None inside where the rows' own words ascend.
 pub fn light(l: &Lay, bits: u32, n: usize) -> Result<Option<Vec<u64>>, Failed>
     requires well { specs.Well l.now }
     requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
     requires size { n ≡ specs.size (specs.laid l.now) }
     ensures rise { result ≡ Ok none → (k : ℕ) → suc k < n → specs.code l.now k < specs.code l.now (suc k) }
-    ensures set {
-        (w : List ℕ) → result ≡ Ok (some w) → specs.Same-set (specs.code l.now) n (λ i. get_or w i 0) (length w)
-          × ((i j : ℕ) → i < j → j < length w → get_or w i 0 < get_or w j 0)
-    }
+    ensures set { (w : List ℕ) → result ≡ Ok (some w) → specs.Lit (specs.code l.now) n w × (64 * length w < 2 ^ 64) }
 {
     let mut marks = pod::words("relcol", "the marks of a set", (1usize << bits).div_ceil(64))?;
     let (mut climbs, mut last) = (true, 0);
@@ -74,5 +129,5 @@ pub fn light(l: &Lay, bits: u32, n: usize) -> Result<Option<Vec<u64>>, Failed>
         mark(ws, &mut marks);
         lo += nb;
     }
-    if climbs { Ok(None) } else { Ok(Some(listed(&marks, n)?)) }
+    Ok(if climbs { None } else { Some(marks) })
 }
