@@ -2,10 +2,13 @@
 //! replace, and the reading of the parts.
 //!
 //! The file: bytes 0..8 `qleancol`; byte 8 the format version; byte 9 the q type code of the elements; byte 10 the
-//! constructor kind (2 foR, 5 a side of `1`, its count and no part); byte 11 the part count; bytes 12..16 zero; bytes
+//! constructor kind (2 foR, 6 a foR whose blocks' steps differ, 5 a side of `1`, its count and no part); byte 11 the part
+//! count; bytes 12..16 zero; bytes
 //! 16..24 the u64 element count; then 16 bytes a part (u64 offset, u64 length), each part after zeros up to an offset that
 //! is a multiple of 8 and leaves `OWN_ROOM` zero bytes before it; then `OWN_ROOM` zero bytes. The parts are the foR's
-//! metadata and pack: base, maxv, off and bsum of 8 bytes a block, sumnul, sumn and lg, a width byte a block, the step.
+//! metadata and pack: base, maxv, off and bsum of 8 bytes a block, sumnul, sumn and lg, a width byte a block, the step of
+//! block 0. Kind 6 has the step of each block, 8 bytes, as its third part; a column of one step is written as kind 2, which
+//! readers before kind 6 know.
 //!
 //! The crate maps the file; here it is read whole and the parts are copied into typed vectors. So the registry of mapped
 //! columns, `source` and the copy of an unchanged column have no counterpart.
@@ -39,6 +42,8 @@ pub const OWN_ROOM: u64 = 32;
 pub const OWN_HEAD: usize = 24;
 pub const OWN_VERSION: u8 = 10;
 pub const OWN_OLDEST: u8 = 10;
+/// The kind of a column whose blocks' steps differ.
+pub const OWN_STEPPED: u8 = 6;
 /// The constructor index of `u1`, whose values are 0 and 1.
 const QT_U1: u8 = 0;
 /// The constructor index of the type of `long` columns.
@@ -48,11 +53,12 @@ static ZEROS: [u8; 40] = [0; 40];
 
 /// The part count of `kind`, None when `kind` is no kind: the one test the writer and the reader make of it.
 pub fn nparts(kind: u8) -> Option<usize>
-    ensures few { (np : _) → result ≡ Some np → (np ≤ 2) × (kind ≡ 2 → np ≡ 2) }
+    ensures few { (np : _) → result ≡ Some np → (np ≤ 3) × (kind ≡ 2 → np ≡ 2) × (kind ≡ 6 → np ≡ 3) }
 {
     match kind {
         2 => Some(2),
         5 => Some(0),
+        OWN_STEPPED => Some(3),
         _ => None,
     }
 }
@@ -69,7 +75,7 @@ pub enum Fail {
     Magic,
     /// Byte 8: a format version this reader does not read.
     Version { found: u8 },
-    /// Byte 10: no constructor kind with this part count (`2:2` or `5:0`), in a file.
+    /// Byte 10: no constructor kind with this part count (`2:2`, `5:0` or `6:3`), in a file.
     Kinds { kind: u8, np: usize },
     /// The same of what a writer was given.
     Given { kind: u8, np: usize },
@@ -97,8 +103,8 @@ pub enum Fail {
     Kind { found: u8 },
     /// Not the writer's layout: a block grid or a pack length other than that of `n` elements.
     Layout { n: u64, meta: usize, pack: usize },
-    /// Block `block` has another step than the first, and the file has one for the whole column.
-    Steps { block: usize },
+    /// A part of the blocks' steps that is not 8 bytes a block.
+    Steps { nblk: usize, len: usize },
     U1Step { found: u64 },
     U1Block { block: usize, base: i64, width: u8 },
     /// A block flagged as holding a null, with none below `n`.
@@ -178,10 +184,10 @@ impl fmt::Display for Fail {
                 OWN_VERSION, *found, OWN_VERSION
             ),
             Fail::Kinds { kind, np } => {
-                write!(f, "byte 10: a constructor kind and part count 2:2 or 5:0, found kind {} with {} parts", *kind, *np)
+                write!(f, "byte 10: a constructor kind and part count 2:2, 5:0 or 6:3, found kind {} with {} parts", *kind, *np)
             }
             Fail::Given { kind, np } => {
-                write!(f, "a column of kind and part count 2:2 or 5:0, given kind {} with {} parts", *kind, *np)
+                write!(f, "a column of kind and part count 2:2, 5:0 or 6:3, given kind {} with {} parts", *kind, *np)
             }
             Fail::PartTable { end, size } => {
                 write!(f, "byte {}: a part table ending at byte {}, the file is {} bytes", OWN_HEAD, *end, *size)
@@ -216,12 +222,12 @@ impl fmt::Display for Fail {
             }
             Fail::Atom { code } => write!(f, "byte 9: an atom type code, found {}", *code),
             Fail::Code { want, found } => write!(f, "byte 9: atom type code {}, found {}", *want, *found),
-            Fail::Kind { found } => write!(f, "byte 10: a column of kind 2, found kind {}", *found),
+            Fail::Kind { found } => write!(f, "byte 10: a column of kind 2 or 6, found kind {}", *found),
             Fail::Layout { n, meta, pack } => write!(
                 f, "a Frame of Reference column of {} elements in the writer's layout (`Coc.foRStd`), found {} metadata bytes and a {}-byte pack",
                 *n, *meta, *pack
             ),
-            Fail::Steps { block } => write!(f, "a column with one step, found another in block {} than in block 0", *block),
+            Fail::Steps { nblk, len } => write!(f, "part 2: the steps of {} blocks, 8 bytes each, found {} bytes", *nblk, *len),
             Fail::U1Step { found } => write!(f, "part 0: a u1 column of step 1, found step {}", *found),
             Fail::U1Block { block, base, width } => write!(
                 f, "part 0 block {}: a u1 block of values 0 and 1, found base {} and residual width {}",
@@ -334,7 +340,7 @@ pub struct OwnHead {
 pub fn head(m: &[u8]) -> Result<OwnHead, Fail>
     ensures parts {
         (h : types.own-OwnHead) → result ≡ Ok h
-          → (h.np ≤ 2) × (h.kind ≡ 2 → h.np ≡ 2) × (length h.off ≡ 3) × (length h.len ≡ 3)
+          → (h.np ≤ 3) × (h.kind ≡ 2 → h.np ≡ 2) × (h.kind ≡ 6 → h.np ≡ 3) × (length h.off ≡ 3) × (length h.len ≡ 3)
               × ((k : ℕ) → k < h.np → specs.Held (length m.now) (get_or h.off k 0) (get_or h.len k 0))
     }
     ensures back {
@@ -388,9 +394,9 @@ pub fn head(m: &[u8]) -> Result<OwnHead, Fail>
 /// What a kernel trusts about the parts and the file could have wrong. Residuals and the cached `maxv` and `bsum` cannot
 /// make a read leave its part, so they are not checked.
 pub fn check(kind: u8, n: u64, meta: &[u8], pack: &[u8]) -> Result<(), Fail>
-    ensures sound { (u : Unit) → result ≡ Ok u → kind ≡ 2 → specs.Sound meta.now }
+    ensures sound { (u : Unit) → result ≡ Ok u → (kind ≡ 2) ⊎ (kind ≡ 6) → specs.Sound meta.now }
 {
-    if kind == 2 {
+    if kind == 2 || kind == OWN_STEPPED {
         check_coc(n, meta, pack)?;
     }
     Ok(())
@@ -471,7 +477,6 @@ pub fn qtype_of_code(c: u8) -> Option<u8> {
 pub struct Mapped {
     pub n: usize,
     pub lg: u32,
-    /// The file has one step for the whole column; each block takes it.
     pub step: Vec<u64>,
     pub base: Vec<i64>,
     pub maxv: Vec<i64>,
@@ -519,12 +524,13 @@ fn words<T: Elt>(m: &[u8], at: usize, n: usize) -> Result<Vec<T>, Fail>
 /// every value of a `u1` column below 2, a null row below `n` in each flagged block, no flagged block where `nul` is false,
 /// and the trailer's `sumn` and `sumnul`. `bsum` and `maxv` stay writer-trusted. The crate's view lies on the file's bytes;
 /// here it lies on the copy of them, which is the answer.
-pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: &[u8]) -> Result<Mapped, Fail>
+pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: &[u8], steps: &[u8]) -> Result<Mapped, Fail>
     requires sound { specs.Sound meta.now }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v → (c : relk.Col)
           → specs.Metadata meta.now c.mblk c.base c.maxv c.off c.bsum c.width h.now.n c.lg (relk.stepAt c 0)
-          → specs.Numbers c.mblk c.base c.maxv c.off c.bsum c.width c.lg (relk.stepAt c 0) → specs.OneStep c → specs.OwnRead v c h.now.n pk.now
+          → specs.Numbers c.mblk c.base c.maxv c.off c.bsum c.width c.lg (relk.stepAt c 0)
+          → specs.StepsIn h.now.kind steps.now c.mblk (relk.stepAt c 0) c.step → specs.OwnRead v c h.now.n pk.now
     }
     ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → relk.nulAt (specs.ownCol v) b ≡ false }
 {
@@ -539,10 +545,10 @@ pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: &[u8]) -> Result<Mapp
     if h.code != code {
         return Err(Fail::Code { want: code, found: h.code });
     }
-    if h.kind != 2 {
+    if h.kind != 2 && h.kind != OWN_STEPPED {
         return Err(Fail::Kind { found: h.kind });
     }
-    let v = map_with(h, meta, pk)?;
+    let v = map_with(h, meta, pk, steps)?;
     match v.coc() {
         Ok(c) if c.meta.n == v.n && c.std(v.n) => fit_rows(t, nul, code, &c)?,
         Ok(_) => return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: pk.len() }),
@@ -786,6 +792,29 @@ pub fn coc_sumnul(width: usize) -> i64 {
     if width == 1 || width == 8 { i64::MIN } else if width == 2 { -32768 } else { -2147483648 }
 }
 
+/// The step of every block, as kind 6 stores them.
+fn step_bytes(step: &[u64]) -> Result<Vec<u8>, Fail>
+    ensures { (v : List ℕ) → result ≡ Ok v → v ≡ specs.stepBytes step.now }
+{
+    let mut v = Vec::new();
+    for b in 0..step.len() {
+        v.extend_from_slice(&step[b].to_le_bytes());
+    }
+    Ok(v)
+}
+
+/// Every block has the step of the first.
+fn one_step(step: &[u64]) -> bool
+    ensures { result ≡ true → (i : ℕ) → i < length step.now → relk.nth 1 step.now i ≡ relk.nth 1 step.now 0 }
+{
+    for b in 0..step.len() {
+        if step[b] != step[0] {
+            return false;
+        }
+    }
+    true
+}
+
 /// The metadata part of a column of `n` elements of `width` bytes: the crate's columns are stored as it.
 pub fn metadata(c: &Coc, n: usize, width: usize) -> Result<Vec<u8>, Fail>
     ensures written {
@@ -793,7 +822,6 @@ pub fn metadata(c: &Coc, n: usize, width: usize) -> Result<Vec<u8>, Fail>
           → specs.Metadata v c.now.meta.mblk c.now.meta.base.now c.now.meta.maxv.now c.now.meta.off.now c.now.meta.bsum.now
               c.now.meta.width.now n c.now.meta.lg (relk.stepAt (relk.of c.now) 0)
     }
-    ensures level { (v : List ℕ) → result ≡ Ok v → specs.OneStep (relk.of c.now) }
 {
     let nblk = c.meta.mblk;
     if nblk > usize::MAX / 64 {
@@ -805,9 +833,6 @@ pub fn metadata(c: &Coc, n: usize, width: usize) -> Result<Vec<u8>, Fail>
     };
     let step = if nblk == 0 { 1 } else { c.meta.step[0] };
     for b in 0..nblk {
-        if c.meta.step[b] != step {
-            return Err(Fail::Steps { block: b });
-        }
         c.meta.base[b].store(&mut m, 8 * b);
         c.meta.maxv[b].store(&mut m, 8 * nblk + 8 * b);
         c.meta.off[b].store(&mut m, 16 * nblk + 8 * b);
@@ -925,9 +950,11 @@ pub fn write(target: &str, code: u8, kind: u8, count: u64, parts: &[&[u8]]) -> R
     replace(target, segments(code, kind, count, parts, &mut head)?.as_slice())
 }
 
-/// The file of the column `e` of the atom type `t`, as the segments that lie in it one after another; `meta` and `head` hold
-/// what of them is made here. `mapped` reads it back.
-pub fn image<'a>(t: u8, e: &'a Enc, meta: &'a mut Vec<u8>, head: &'a mut Vec<u8>) -> Result<Vec<&'a [u8]>, Fail>
+/// The file of the column `e` of the atom type `t`, as the segments that lie in it one after another; `meta`, `steps` and
+/// `head` hold what of them is made here. `mapped` reads it back.
+pub fn image<'a>(
+    t: u8, e: &'a Enc, meta: &'a mut Vec<u8>, steps: &'a mut Vec<u8>, head: &'a mut Vec<u8>,
+) -> Result<Vec<&'a [u8]>, Fail>
     ensures made { (v : List _) → result ≡ Ok v → (code : ℕ) × specs.OwnFile (specs.ownJoined (map (λ s. s.now) v)) code (relk.ofEnc e.now) }
 {
     if e.u {
@@ -943,16 +970,22 @@ pub fn image<'a>(t: u8, e: &'a Enc, meta: &'a mut Vec<u8>, head: &'a mut Vec<u8>
     };
     let c = e.coc();
     *meta = metadata(&c, e.n, width)?;
-    let parts: [&'a [u8]; 2] = [meta.as_slice(), e.pack.as_slice()];
-    segments(code, 2, e.n as u64, &parts, head)
+    if one_step(c.meta.step) {
+        let parts: [&'a [u8]; 2] = [meta.as_slice(), e.pack.as_slice()];
+        segments(code, 2, e.n as u64, &parts, head)
+    } else {
+        *steps = step_bytes(c.meta.step)?;
+        let parts: [&'a [u8]; 3] = [meta.as_slice(), e.pack.as_slice(), steps.as_slice()];
+        segments(code, OWN_STEPPED, e.n as u64, &parts, head)
+    }
 }
 
 /// Own.lean's `ownWrite`: the column `e` of the atom type `t` as the file at `path`, which `map_at` reads.
 #[partial]
 #[unconfined]
 pub fn own_write(path: &str, t: u8, e: &Enc) -> Result<(), Fail> {
-    let (mut meta, mut head) = (Vec::new(), Vec::new());
-    replace(path, image(t, e, &mut meta, &mut head)?.as_slice())
+    let (mut meta, mut steps, mut head) = (Vec::new(), Vec::new(), Vec::new());
+    replace(path, image(t, e, &mut meta, &mut steps, &mut head)?.as_slice())
 }
 
 /// Own.lean's `ownWriteOne`: a side of `1` of `n` rows, which `head_at` reads.
@@ -979,7 +1012,7 @@ pub fn mapped(m: &[u8], t: u8, nul: bool) -> Result<Mapped, Fail>
     ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → relk.nulAt (specs.ownCol v) b ≡ false }
 {
     let h = head(m)?;
-    if h.kind != 2 {
+    if h.kind != 2 && h.kind != OWN_STEPPED {
         // a side of `1` has no part to check; `fit` names its code first, then its kind
         return Err(match qtype_code(t) {
             Some(code) if qtype_width(t).is_some() => {
@@ -991,8 +1024,9 @@ pub fn mapped(m: &[u8], t: u8, nul: bool) -> Result<Mapped, Fail>
     }
     let meta = &m[h.off[0]..h.off[0] + h.len[0]];
     let pk = &m[h.off[1]..h.off[1] + h.len[1]];
+    let steps = if h.kind == OWN_STEPPED { &m[h.off[2]..h.off[2] + h.len[2]] } else { &m[..0] };
     check(h.kind, h.n, meta, pk)?;
-    fit(t, nul, &h, meta, pk)
+    fit(t, nul, &h, meta, pk, steps)
 }
 
 /// The column file at `path` at the atom type `t`.
@@ -1003,16 +1037,16 @@ pub fn map_at(path: &str, t: u8, nul: bool) -> Result<Mapped, Fail> {
 }
 
 /// The parts of a checked file copied into the typed vectors.
-pub fn map_with(h: &OwnHead, m: &[u8], pk: &[u8]) -> Result<Mapped, Fail>
+pub fn map_with(h: &OwnHead, m: &[u8], pk: &[u8], steps: &[u8]) -> Result<Mapped, Fail>
     requires sound { specs.Sound m.now }
     ensures blocks { (v : types.own-Mapped) → result ≡ Ok v → length v.base ≡ length m.now / 33 }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v
           → (nblk : ℕ) → (base maxv : List ℤ) → (off : List ℕ) → (bsum : List ℤ) → (width : List ℕ) → (lg step : ℕ)
           → specs.Metadata m.now nblk base maxv off bsum width h.now.n lg step
-          → specs.Numbers nblk base maxv off bsum width lg step
+          → specs.Numbers nblk base maxv off bsum width lg step → (ss : List ℕ) → specs.StepsIn h.now.kind steps.now nblk step ss
           → (v.base ≡ base) × (v.maxv ≡ maxv) × (v.off ≡ off) × (v.bsum ≡ bsum) × (v.width ≡ width)
-              × (v.lg ≡ lg) × (v.step ≡ replicate nblk step) × (v.n ≡ h.now.n) × (v.pack ≡ pk.now)
+              × (v.lg ≡ lg) × (v.step ≡ ss) × (v.n ≡ h.now.n) × (v.pack ≡ pk.now)
     }
 {
     let nblk = m.len() / 33;
@@ -1023,9 +1057,16 @@ pub fn map_with(h: &OwnHead, m: &[u8], pk: &[u8]) -> Result<Mapped, Fail>
     let off = words::<u64>(m, 16 * nblk, nblk)?;
     let bsum = words::<i64>(m, 24 * nblk, nblk)?;
     let width = words::<u8>(m, 32 * nblk + 24, nblk)?;
-    let step = match vec_of("own", "a column's steps", nblk, step) {
-        Ok(v) => v,
-        Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
+    let step = if h.kind == OWN_STEPPED {
+        if steps.len() != 8 * nblk {
+            return Err(Fail::Steps { nblk, len: steps.len() });
+        }
+        words::<u64>(steps, 0, nblk)?
+    } else {
+        match vec_of("own", "a column's steps", nblk, step) {
+            Ok(v) => v,
+            Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
+        }
     };
     let pack = words::<u8>(pk, 0, pk.len())?;
     Ok(Mapped { n: h.n as usize, lg, step, base, maxv, off, bsum, width, pack })
