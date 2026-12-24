@@ -128,7 +128,10 @@ impl Scan<'_> {
         if h.rows <= (b - h.first) * BLK + BLK {
             return Some(None);
         }
-        self.turned(b, BLK, None, [0i64; BLK].as_mut_slice())
+        match self.op {
+            Keep::Last => Some(self.latest(b)),
+            Keep::Sum => self.turned(b, BLK, None, [0i64; BLK].as_mut_slice()),
+        }
     }
 
     /// The state that each block starts from. None where one is no `i64`.
@@ -161,26 +164,52 @@ impl Scan<'_> {
         Ok(Some(cs))
     }
 
-    /// The bitmap that marks each block with a null at its first slot, for the writer. None where that slot has no answer.
-    fn flagged(&self, cs: &[Option<i64>]) -> Result<Option<Vec<u8>>, NoRoom>
+    /// The slots of block `b` that the scan takes.
+    fn live(&self, b: usize) -> usize
+        requires { b < length self.now.homes.now }
+        ensures { result ≡ min (specs.reach self.now.op (specs.home self.now.homes.now b).rows - (b - (specs.home self.now.homes.now b).first) * 1024) 1024 }
+    {
+        let h = self.homes[b];
+        match self.op {
+            Keep::Last => BLK,
+            Keep::Sum => (h.rows - (b - h.first) * BLK).min(BLK),
+        }
+    }
+
+    /// The bitmap that marks each block with a null at its first slot, for the writer.
+    fn flagged(&self, cs: &[Option<i64>]) -> Result<Vec<u8>, NoRoom>
         requires { specs.Carried self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now cs.now (length self.now.homes.now) }
         ensures {
-            (bits : List ℕ) → result ≡ Ok (Some bits)
+            (bits : List ℕ) → result ≡ Ok bits
               → specs.Flagged self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now bits (length self.now.homes.now)
         }
     {
         let mut bits = zeroed::<u8>("segments", "the blocks with a null", self.homes.len() * 128)?;
         let mut b = 0;
         while b < self.homes.len() {
-            let Some(first) = self.turned(b, 1, cs[b], [0i64; BLK].as_mut_slice()) else {
-                return Ok(None);
-            };
-            if first.is_none() {
+            if cs[b].is_none() && self.q.meta.nul(b) && self.q.res(b, 0) == 0 {
                 bits[b * 128] = 1;
             }
             b += 1;
         }
-        Ok(Some(bits))
+        Ok(bits)
+    }
+
+    /// The last number of block `b`, read from its end.
+    fn latest(&self, b: usize) -> Option<i64>
+        requires { b < length self.now.homes.now }
+        ensures { result ≡ specs.along types.Last (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) none 1024 }
+    {
+        let nul = self.q.meta.nul(b);
+        let mut j = BLK;
+        while j > 0 {
+            j -= 1;
+            let r = self.q.res(b, j);
+            if !(nul && r == 0) {
+                return Some(self.q.meta.base[b].cast_unsigned().wrapping_add(self.q.meta.step[b].wrapping_mul(r)).cast_signed());
+            }
+        }
+        None
     }
 }
 
@@ -211,6 +240,7 @@ struct Answer<'a> {
 }
 
 impl Producer<i64> for Answer<'_> {
+    const FILED: bool = true;
     ghost rows = { λ s. specs.answers s.of.op (specs.cell (relk.ofEnc s.of.xs.now)) s.of.homes.now };
     ghost refused = { λ _. ⊤ };
     ghost held = {
@@ -218,9 +248,14 @@ impl Producer<i64> for Answer<'_> {
     };
 
     fn block<'s>(&'s self, b: usize, _lo: usize, _nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
-        let h = self.of.homes[b];
-        self.of.turned(b, (h.rows - (b - h.first) * BLK).min(BLK), self.carry[b], buf)?;
+        self.of.turned(b, self.of.live(b), self.carry[b], buf)?;
         Some(buf)
+    }
+
+    /// Forward fill leaves a block without nulls as it is.
+    fn take<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize)> {
+        let (Keep::Last, Some(_)) = (self.of.op, self.of.q.meta.top(b)) else { return None };
+        if self.of.q.meta.base[b] == i64::MIN { None } else { Some((self.of.q, b)) }
     }
 }
 
@@ -243,9 +278,7 @@ pub fn scanned(xs: &Enc, op: Keep, ns: &[usize], threads: u32) -> Result<Option<
     let Some(carry) = of.carried(&sums)? else {
         return Ok(None);
     };
-    let Some(nul) = of.flagged(&carry)? else {
-        return Ok(None);
-    };
+    let nul = of.flagged(&carry)?;
     match Sink::new(xs.n)?.on(threads).unscaled().answer_nul(&Answer { of, carry: &carry }, &nul) {
         Ok(ys) => Ok(Some(ys)),
         Err(SinkErr::Producer) => Ok(None),
