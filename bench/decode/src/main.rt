@@ -3,18 +3,19 @@
 //! `encode` (the rows into a new column; prints also the bytes of the pack, the blocks and those with a step above 1),
 //! `write` (that column to the file DECODE_OUT, not timed), `open` (only with `file`: the mapping of the file, and that with the
 //! column made of it), `scan` (`kscan` of the rows' squares, which metadata can't answer) or `sum` (the rows' sum, first of the
-//! file as it lies, then of the column that our encoder makes of its rows). Prints the least time in ns and a hash of what the
-//! task gave.
+//! file as it lies, then of the column that our encoder makes of its rows) or `cut` (only with `file`: the rows from the second
+//! block on as a column, then that column's sum). Prints the least time in ns and a hash of what the task gave.
 
 use relk::blocks::{Blocks, Src};
 use relk::coc::Coc;
 use relk::enc;
 use relk_agg::own;
 use relk_agg::scan::{kscan, Answer, ScanErr};
-use relcol::col::Col;
+use relcol::col::{take, Col};
 use relcol::failed::Failed;
 use relcol::folds;
 use relcol::nums::{Nums, Stored};
+use relcol::places::Places;
 use relcol::runs::Runs;
 use relk::sink::{Enc, Sink};
 use std::env;
@@ -30,7 +31,7 @@ ghost { use Rattle.relk_agg.specs as files };
 ghost { from RattleIntegers.Integer use pos };
 ghost { from std.List use List, [], ◌∷◌ };
 
-const TASKS: &[&str] = &["column", "blocks", "encode", "write", "open", "scan", "sum"];
+const TASKS: &[&str] = &["column", "blocks", "encode", "write", "open", "scan", "sum", "cut"];
 const SOURCES: &[&str] = &["file", "width"];
 
 #[unconfined]
@@ -74,8 +75,8 @@ fn check(task: &str, source: &str, out: &str) {
     if !SOURCES.contains(&source) {
         fail(format!("no source {source}: the sources are {}", SOURCES.join(", ")));
     }
-    if task == "open" && source != "file" {
-        fail(format!("open needs a file, not {source}: decode open REPS file PATH"));
+    if (task == "open" || task == "cut") && source != "file" {
+        fail(format!("{task} needs a file, not {source}: decode {task} REPS file PATH"));
     }
     if task == "write" && out.is_empty() {
         fail("write needs the path of the new file in DECODE_OUT".to_string());
@@ -200,6 +201,26 @@ fn sum(e: Enc, trusts: bool, reps: usize) -> (u128, i64) {
     (least, all)
 }
 
+/// The rows from the second block on as a column of their own, then that column's sum, each on one thread.
+#[unconfined]
+fn cut(e: Enc, reps: usize) -> (u128, u128, i64) {
+    let n = e.n;
+    if n <= 1024 {
+        fail(format!("cut needs more than the 1024 rows of a block, not {n}"));
+    }
+    let xs = Col::Long(Nums::Stored(Stored::For(Arc::new(e))));
+    let (mut least, mut then, mut all) = (u128::MAX, 0, 0);
+    for _ in 0..reps {
+        let start = Instant::now();
+        let r = take(&xs, Places::Span(1024, n), 1);
+        least = least.min(start.elapsed().as_nanos());
+        let Col::Long(Nums::Stored(Stored::For(part))) = done("cut", r) else { fail("cut: the rows are no stored column".to_string()) };
+        let Ok(part) = Arc::try_unwrap(part) else { fail("cut: the column is shared".to_string()) };
+        (then, all) = sum(part, false, reps);
+    }
+    (least, then, all)
+}
+
 /// The hash is of each block's last row: one that read every row would be most of the time.
 #[unconfined]
 fn blocks(c: &Coc, reps: usize) -> (u128, u64) {
@@ -245,6 +266,11 @@ fn main() {
         if task == "open" {
             let (read, whole) = opening(&path, t, reps);
             println!("{read} {whole}");
+            return;
+        }
+        if task == "cut" {
+            let (least, then, all) = cut(done(&path, own::map_at(&path, t, false).and_then(|m| own::stored(m))), reps);
+            println!("{least} {then} {all}");
             return;
         }
         if task == "sum" {
