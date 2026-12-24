@@ -11,7 +11,7 @@ use rel::Value;
 use relk::blocks::Blocks;
 use relk::coc::Coc;
 use relk::enc::Producer;
-use relk::narrow::{narrowed, Room};
+use relk::narrow::{narrowed, Lanes, Room};
 use relk::pool::{worth, COST_ARITH};
 use relk::sink::Enc;
 use relk::BLK;
@@ -22,6 +22,7 @@ ghost { from Rattle.core.specs.Numbers.Int use unsigned };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.relk.specs as relk };
 ghost { use Rattle.rel.specs.Values as values };
+ghost { from Rattle.relk.specs.Enc use blockOf };
 ghost { from RattleIntegers.Integer use pos, ℤ, ◌≤ℤ◌ };
 ghost { from native.List use get_or, length, set };
 ghost { from std.Bool use Bool, false, true };
@@ -86,6 +87,89 @@ trait Told: Producer<i64> {
     {
         None
     }
+
+    /// The rows of block `b` as residuals in the narrowest lane, where the producer has them so.
+    fn narrow<'s>(&self, b: usize, lo: usize, nb: usize, room: &'s mut Room) -> Option<Rows<'s>>
+        requires at { lo ≡ b * 1024 }
+        requires inside { lo < length (Self-Producer.rows self.now) }
+        requires count { nb ≡ min (length (Self-Producer.rows self.now) - lo) 1024 }
+        ensures { (x : _) → result ≡ Some x → specs.seen x ≡ blockOf (Self-Producer.rows self.now) b }
+    {
+        None
+    }
+}
+
+/// The rows of a block: each a number, or its residual over the block's base.
+#[derive(Clone, Copy)]
+enum Rows<'a> {
+    All(&'a [i64]),
+    Few { lanes: Lanes<'a>, base: i64, step: u64 },
+}
+
+impl Rows<'_> {
+    fn len(&self) -> usize
+        ensures { result ≡ length (specs.seen self.now) }
+    {
+        match self {
+            Rows::All(x) => x.len(),
+            Rows::Few { lanes, .. } => lanes.len(),
+        }
+    }
+
+    /// The wrapping sum of the rows from `lo` to `hi`.
+    fn sum(&self, lo: usize, hi: usize) -> i64
+        requires { (lo ≤ hi) × (hi ≤ length (specs.seen self.now)) }
+        ensures { unsigned 64 result ≡ specs.adds (specs.seen self.now) lo hi % 2 ^ 64 }
+    {
+        match self {
+            Rows::All(x) => added(x, lo, hi),
+            Rows::Few { lanes, base, step } => {
+                let bases = base.cast_unsigned().wrapping_mul((hi - lo) as u64);
+                bases.wrapping_add(step.wrapping_mul(lanes.sum(lo, hi))).cast_signed()
+            }
+        }
+    }
+}
+
+/// So many runs that end in a block are summed as fast by its rows: each has a head and a tail that fill no vector.
+const FEW: usize = 32;
+
+/// Whether at most `FEW` of the runs from `at` on end before `row`.
+fn few(ends: &[usize], at: usize, row: usize) -> bool {
+    ends.len().saturating_sub(at) <= FEW || ends[at + FEW] >= row
+}
+
+/// Block `b`, and two numbers around its rows and 0. Its residuals do where few runs end in it and its bounds are told.
+fn rows_of<'s, P: Told>(p: &'s P, b: usize, lo: usize, nb: usize, told: Option<(Option<i64>, i64, i64)>, few: bool, buf: &'s mut [i64], room: &'s mut Room) -> Option<(Rows<'s>, i64, i64)>
+    requires at { lo ≡ b * 1024 }
+    requires inside { lo < length (P-Producer.rows p.now) }
+    requires count { nb ≡ min (length (P-Producer.rows p.now) - lo) 1024 }
+    requires space { length buf.old ≡ 1024 }
+    requires known { (sum : _) (least most : ℤ) → told ≡ Some (sum, least, most) → specs.Known (P-Producer.rows p.now) b least most }
+    ensures {
+        (x : _) (least most : ℤ) → result ≡ Some (x, least, most)
+          → (specs.seen x ≡ blockOf (P-Producer.rows p.now) b) × specs.Lies (specs.seen x) 0 (length (specs.seen x)) least most
+    }
+    total_if {
+        ((call : _) (g : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call g b lo nb buf)
+          × ((call : _) (g : _) (b lo nb : ℕ) (room : _) → P-Told.narrow-total_if call g b lo nb room)
+    }
+    panics_only_if {
+        ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call g b lo nb buf panic)
+          ⊎ ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (room : _) × P-Told.narrow-allows call g b lo nb room panic)
+    }
+{
+    if let Some((_, least, most)) = told {
+        if few {
+            if let Some(x) = p.narrow(b, lo, nb, room) {
+                return Some((x, least, most));
+            }
+        }
+        return Some((Rows::All(p.block(b, lo, nb, buf)?), least, most));
+    }
+    let x = p.block(b, lo, nb, buf)?;
+    let (least, most) = around(x);
+    Some((Rows::All(x), least, most))
 }
 
 impl Told for Nums {
@@ -106,9 +190,12 @@ fn among(c: &Arc<Enc>, files: &[Arc<Enc>]) -> bool
     false
 }
 
+/// 1024 numbers up to this add up to 2^62 at most, so where a sum starts below that no `i64` overflows on the way.
+pub(crate) const SMALL: i64 = 1 << 52;
+
 /// A stored column with the numbers that an encoded one keeps of its blocks.
 #[derive(Clone, Copy)]
-struct Numbered<'a> {
+pub(crate) struct Numbered<'a> {
     at: Blocks<'a, i64>,
     enc: Option<&'a Enc>,
     /// Whether a sum that isn't proved is taken as it stands.
@@ -118,7 +205,7 @@ struct Numbered<'a> {
 
 impl<'a> Numbered<'a> {
     /// `s`, whose stored sums are taken as they stand where it is one of `files`.
-    fn of(s: &'a Stored, files: &[Arc<Enc>]) -> Self
+    pub(crate) fn of(s: &'a Stored, files: &[Arc<Enc>]) -> Self
         ensures same { specs.elements result.at ≡ s.now }
         ensures given { specs.Trusted files.now → result.trusts ≡ true → (c : _) → result.enc ≡ Some c → specs.Honest c.now }
     {
@@ -130,6 +217,37 @@ impl<'a> Numbered<'a> {
             }
             _ => Numbered { at: s.blocks(), enc: None, trusts: false },
         }
+    }
+
+    /// Where the block's bounds show that its rows are small: its wrapping sum, if `add` asks for it and it is to be had.
+    pub(crate) fn small(&self, b: usize, add: bool) -> Option<Option<i64>>
+        requires { b * 1024 < length (specs.elements self.now.at) }
+        ensures {
+            (sum : _) → result ≡ Some sum
+              → specs.Small (specs.elements self.now.at) b × ((s : ℤ) → sum ≡ Some s → (self.now.trusts ≡ true → (c : _) → self.now.enc ≡ Some c → specs.Honest c.now)
+                    → specs.Adds-up (specs.elements self.now.at) b s)
+        }
+    {
+        let mut room = Room::new();
+        let (sum, least, most) = self.told(b, add, &mut room)?;
+        if least < -SMALL || most > SMALL { None } else { Some(sum) }
+    }
+
+    /// `carry` plus the rows of block `b` up to each one, wrapping, where the column is packed.
+    pub(crate) fn sums(&self, b: usize, carry: i64, out: &mut [i64]) -> bool
+        requires at { b * 1024 < length (specs.elements self.now.at) }
+        requires count { length out.old ≡ min (length (specs.elements self.now.at) - b * 1024) 1024 }
+        ensures same { length out.new ≡ length out.old }
+        ensures sums {
+            result ≡ true → (j : ℕ) → j < length out.old
+              → unsigned 64 (specs.num out.new j) ≡ (unsigned 64 carry + specs.adds (specs.elements self.now.at) (b * 1024) (b * 1024 + suc j)) % 2 ^ 64
+        }
+    {
+        let Some(c) = self.enc else {
+            return false;
+        };
+        c.coc().sums_blk(b, carry.cast_unsigned(), out);
+        true
     }
 }
 
@@ -159,6 +277,12 @@ impl Told for Numbered<'_> {
             added_residuals(&q, b, (c.n - b * BLK).min(BLK), room)
         };
         Some((sum, lesser(c.base[b], 0), greater(hi, 0)))
+    }
+
+    fn narrow<'s>(&self, b: usize, lo: usize, nb: usize, room: &'s mut Room) -> Option<Rows<'s>> {
+        let c = self.enc?;
+        let lanes = narrowed(&c.coc(), b, nb, room)?;
+        Some(Rows::Few { lanes, base: c.base[b], step: c.step[b] })
     }
 }
 
@@ -212,14 +336,6 @@ fn around(xs: &[i64]) -> (i64, i64)
     (least, most)
 }
 
-/// Two numbers around a block's rows and 0: what is told of it, so that its rows are read only where nothing is.
-fn bounds(told: Option<(Option<i64>, i64, i64)>, xs: &[i64]) -> (i64, i64)
-    requires { (sum : _) (least most : ℤ) → told ≡ Some (sum, least, most) → specs.Lies xs.now 0 (length xs.now) least most }
-    ensures { specs.Lies xs.now 0 (length xs.now) result.0 result.1 }
-{
-    if let Some((_, least, most)) = told { (least, most) } else { around(xs) }
-}
-
 /// Sum `k` of a part: the first is `head`, that of the run which is open where the part begins.
 fn put(head: &mut i64, out: &mut [i64], k: usize, s: i64)
     requires { k ≤ length out.old }
@@ -253,19 +369,19 @@ pub(crate) fn before(ends: &[usize], r: usize, m: usize, row: usize) -> usize
 }
 
 /// The rows of a block, `x` from `lo` on: the sums that end in them, and the number and the sum so far of the one that goes on.
-fn pieces(ends: &[usize], x: &[i64], lo: usize, r: usize, head: &mut i64, out: &mut [i64], at: usize, sum: i64) -> (usize, i64)
+fn pieces(ends: &[usize], x: Rows<'_>, lo: usize, r: usize, head: &mut i64, out: &mut [i64], at: usize, sum: i64) -> (usize, i64)
     requires {
-        (xs : List ℤ) × (from : ℕ) × specs.Cuts ends.now (length xs) × (lo + length x.now ≤ length xs) × (r + length out.old < length ends.now)
-          × (lo + length x.now ≤ get_or ends.now (r + length out.old) 0)
-          × ((j : ℕ) → j < length x.now → specs.num x.now j ≡ specs.num xs (lo + j))
+        (xs : List ℤ) × (from : ℕ) × specs.Cuts ends.now (length xs) × (lo + length (specs.seen x) ≤ length xs) × (r + length out.old < length ends.now)
+          × (lo + length (specs.seen x) ≤ get_or ends.now (r + length out.old) 0)
+          × ((j : ℕ) → j < length (specs.seen x) → specs.num (specs.seen x) j ≡ specs.num xs (lo + j))
           × specs.Sweeping (false ≡ true) xs ends.now r from lo at sum (head.old ∷ out.old)
     }
     ensures same { length out.new ≡ length out.old }
     ensures swept {
-        (g : Bool) (xs : List ℤ) (from : ℕ) → specs.Cuts ends.now (length xs) → lo + length x.now ≤ get_or ends.now (r + length out.old) 0
-          → ((j : ℕ) → j < length x.now → specs.num x.now j ≡ specs.num xs (lo + j))
+        (g : Bool) (xs : List ℤ) (from : ℕ) → specs.Cuts ends.now (length xs) → lo + length (specs.seen x) ≤ get_or ends.now (r + length out.old) 0
+          → ((j : ℕ) → j < length (specs.seen x) → specs.num (specs.seen x) j ≡ specs.num xs (lo + j))
           → specs.Sweeping (g ≡ true) xs ends.now r from lo at sum (head.old ∷ out.old)
-          → specs.Sweeping (g ≡ true) xs ends.now r from (lo + length x.now) result.0 result.1 (head.new ∷ out.new)
+          → specs.Sweeping (g ≡ true) xs ends.now r from (lo + length (specs.seen x)) result.0 result.1 (head.new ∷ out.new)
     }
 {
     let mut k = at;
@@ -273,12 +389,12 @@ fn pieces(ends: &[usize], x: &[i64], lo: usize, r: usize, head: &mut i64, out: &
     let mut j = 0;
     while k < out.len() && ends[r + k] < lo + x.len() {
         let to = ends[r + k] - lo;
-        put(head, out, k, s.wrapping_add(added(x, j, to)));
+        put(head, out, k, s.wrapping_add(x.sum(j, to)));
         k += 1;
         s = 0;
         j = to;
     }
-    (k, s.wrapping_add(added(x, j, x.len())))
+    (k, s.wrapping_add(x.sum(j, x.len())))
 }
 
 /// The sums of the runs that begin in the blocks `from` to `to`, each of its own rows there, into `out`. The answer is the sum
@@ -300,10 +416,12 @@ fn swept1<P: Told>(ends: &[usize], p: &P, from: usize, to: usize, r: usize, out:
     total_if {
         ((call : _) (g : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call g b lo nb buf)
           × ((call : _) (g : _) (b : ℕ) (add : _) (room : _) → P-Told.told-total_if call g b add room)
+          × ((call : _) (g : _) (b lo nb : ℕ) (room : _) → P-Told.narrow-total_if call g b lo nb room)
     }
     panics_only_if {
         ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call g b lo nb buf panic)
           ⊎ ((call : _) × (g : _) × (b : _) × (add : _) × (room : _) × P-Told.told-allows call g b add room panic)
+          ⊎ ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (room : _) × P-Told.narrow-allows call g b lo nb room panic)
     }
 {
     let n = ends[ends.len() - 1];
@@ -324,8 +442,7 @@ fn swept1<P: Told>(ends: &[usize], p: &P, from: usize, to: usize, r: usize, out:
             least = lesser(least, low);
             most = greater(most, high);
         } else {
-            let x = p.block(b, lo, nb, buf.as_mut_slice())?;
-            let (low, high) = bounds(told, x);
+            let (x, low, high) = rows_of(p, b, lo, nb, told, few(ends, r + k, lo + nb), buf.as_mut_slice(), &mut room)?;
             least = lesser(least, low);
             most = greater(most, high);
             (k, s) = pieces(ends, x, lo, r, &mut head, out, k, s);
@@ -359,10 +476,12 @@ fn swept<P: Told>(ends: &[usize], p: &P, from: usize, to: usize, r: usize, out: 
     total_if {
         (2 < this-call.lock_limit) × ((call : _) (g : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call g b lo nb buf)
           × ((call : _) (g : _) (b : ℕ) (add : _) (room : _) → P-Told.told-total_if call g b add room)
+          × ((call : _) (g : _) (b lo nb : ℕ) (room : _) → P-Told.narrow-total_if call g b lo nb room)
     }
     panics_only_if {
         ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call g b lo nb buf panic)
           ⊎ ((call : _) × (g : _) × (b : _) × (add : _) × (room : _) × P-Told.told-allows call g b add room panic)
+          ⊎ ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (room : _) × P-Told.narrow-allows call g b lo nb room panic)
     }
 {
     if parts < 2 || to - from < 2 {
@@ -389,10 +508,12 @@ fn swept<P: Told>(ends: &[usize], p: &P, from: usize, to: usize, r: usize, out: 
             total_if {
                 ((call : _) (g : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call g b lo nb buf)
                   × ((call : _) (g : _) (b : ℕ) (add : _) (room : _) → P-Told.told-total_if call g b add room)
+          × ((call : _) (g : _) (b lo nb : ℕ) (room : _) → P-Told.narrow-total_if call g b lo nb room)
             }
             panics_only_if {
                 ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call g b lo nb buf panic)
                   ⊎ ((call : _) × (g : _) × (b : _) × (add : _) × (room : _) × P-Told.told-allows call g b add room panic)
+          ⊎ ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (room : _) × P-Told.narrow-allows call g b lo nb room panic)
             }
         { swept1(ends, p, from, mid, r, front) },
         move ||
@@ -411,10 +532,12 @@ fn swept<P: Told>(ends: &[usize], p: &P, from: usize, to: usize, r: usize, out: 
             total_if {
                 (2 < this-call.lock_limit) × ((call : _) (g : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call g b lo nb buf)
                   × ((call : _) (g : _) (b : ℕ) (add : _) (room : _) → P-Told.told-total_if call g b add room)
+          × ((call : _) (g : _) (b lo nb : ℕ) (room : _) → P-Told.narrow-total_if call g b lo nb room)
             }
             panics_only_if {
                 ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call g b lo nb buf panic)
                   ⊎ ((call : _) × (g : _) × (b : _) × (add : _) × (room : _) × P-Told.told-allows call g b add room panic)
+          ⊎ ((call : _) × (g : _) × (b : _) × (lo : _) × (nb : _) × (room : _) × P-Told.narrow-allows call g b lo nb room panic)
             }
         { swept(ends, p, mid, to, r + q, back, rest) },
     );

@@ -1,0 +1,99 @@
+-- The AVX-512 code that leaves the running sums of a block's rows, and what it computes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.relk.specs.Cols use length-span, span
+from Rattle.relk.specs.Enc use total
+from Rattle.relk.specs.Narrow use finish, last, load, turns
+from Rattle.relk.specs.Prefix use running
+from Rattle.relk.specs.Turns use back, prepare, unpack
+from Rattle.relk.specs.Words use back as word-back
+from RattleAssembly.Body use Body
+from RattleAssembly.Mnemonics use
+    add, at, cmp, imm, jb, jmp, label, machine_code, mov, r8, r9, rax, rcx, rdi, rdx, ret, rsi, rsp, sub, valignq, vmovdqu64, vpaddq,
+    vpbroadcastq, vpermb, vpmullq, vzeroupper, zmm0, zmm1, zmm10, zmm11, zmm6, zmm7, zmm9
+from RattleAssembly.State use size64
+from RattleIntegers.Integer use pos, ℤ
+from native.List use get_or, length
+from native.Nat use mod-lt
+from std.Bool use false
+from std.List use List, map, ◌++◌, ◌∷◌, []
+from std.Path use ap, sym, refl, ◌≡◌, ◌∙◌
+
+-- `p` is at rdi with its length in rsi, `w` in rdx, `base` in rcx, `step` in r8, `carry` in r9, and `out` with its length, a multiple
+-- of 8, on the stack.
+abbrev pub summing_up : Body
+summing_up = machine_code (prepare size64 ++ [
+    -- zmm10 is the sum so far in each lane. zmm9 picks the bytes of lane 7 for each lane, and zmm11 is 0.
+    vpbroadcastq zmm6 rcx,
+    vpbroadcastq zmm7 r8,
+    vpbroadcastq zmm10 r9,
+    mov rax (imm 0x3f3e_3d3c_3b3a_3938),
+    vpbroadcastq zmm9 rax,
+    mov rax (imm 0),
+    vpbroadcastq zmm11 rax,
+    mov rcx (at rsp 8),
+    -- r9 is how many rows are left.
+    mov r9 (at rsp 16),
+
+  label turns,
+    cmp r9 (imm 1),
+    jb finish,
+    cmp rsi (imm 64),
+    jb last,
+
+  label load ] ++ unpack ++ [
+    vpmullq zmm0 zmm0 zmm7,
+    vpaddq zmm0 zmm0 zmm6,
+    -- Each lane gets those before it: the one next to it, then two, then four.
+    valignq zmm1 zmm0 zmm11 7,
+    vpaddq zmm0 zmm0 zmm1,
+    valignq zmm1 zmm0 zmm11 6,
+    vpaddq zmm0 zmm0 zmm1,
+    valignq zmm1 zmm0 zmm11 4,
+    vpaddq zmm0 zmm0 zmm1,
+    vpaddq zmm1 zmm0 zmm10,
+    vmovdqu64 (at rcx 0) zmm1,
+    -- The sum so far waits for one addition of the turn before, not for its whole turn.
+    vpermb zmm0 zmm9 zmm0,
+    vpaddq zmm10 zmm10 zmm0,
+    add rdi rdx,
+    sub rsi rdx,
+    add rcx (imm 64),
+    sub r9 (imm 8),
+    jmp turns,
+
+  label last ] ++ back ++ [
+    jmp load,
+
+  label finish,
+    vzeroupper,
+    ret
+  ])
+
+-- `carry` and the words up to each one.
+abbrev pub sums_from : (carry : ℕ) → List ℕ → List ℤ
+sums_from carry words = map (signed 64) (running false carry words)
+
+pub length-running : (xs : List ℕ) (c : ℕ) → length (running false c xs) ≡ length xs
+length-running [] c = refl
+length-running (x ∷ xs) c = ap suc (length-running xs _)
+
+running-at : (f : ℕ → ℕ) (c lo n k : ℕ) → k < n → get_or (running false c (span f lo n)) k 0 ≡ (c + total (span f lo (suc k))) % 2 ^ 64
+running-at f c lo zero k h = absurd omega
+running-at f c lo (suc n) zero h = omega
+running-at f c lo (suc n) (suc k) h = running-at f ((c + f lo) % 2 ^ 64) (suc lo) n k (omega h) ∙ omega
+
+map-at : (xs : List ℕ) (k : ℕ) → k < length xs → get_or (map (signed 64) xs) k (pos 0) ≡ signed 64 (get_or xs k 0)
+map-at [] k h = absurd omega
+map-at (x ∷ xs) zero h = refl
+map-at (x ∷ xs) (suc k) h = map-at xs k (omega h)
+
+-- Row k of the sums.
+pub sum-at : (f : ℕ → ℕ) (c n k : ℕ) → k < n → get_or (sums_from c (span f 0 n)) k (pos 0) ≡ signed 64 ((c + total (span f 0 (suc k))) % 2 ^ 64)
+sum-at f c n k h =
+    map-at (running false c (span f 0 n)) k (omega (h, length-running (span f 0 n) c, length-span f 0 n)) ∙ ap (signed 64) (running-at f c 0 n k h)
+
+pub sum-word : (f : ℕ → ℕ) (c n k : ℕ) → k < n
+    → unsigned 64 (get_or (sums_from c (span f 0 n)) k (pos 0)) ≡ (c + total (span f 0 (suc k))) % 2 ^ 64
+sum-word f c n k h = ap (unsigned 64) (sum-at f c n k h) ∙ word-back _ (mod-lt _ omega)

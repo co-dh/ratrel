@@ -2,6 +2,7 @@
 //! stands it takes the square of the rows.
 use relk::pod::{self, NoRoom};
 use crate::failed::Failed;
+use crate::folds::Numbered;
 use crate::calc::{made, offered};
 use crate::col::{append, size, take, Col};
 use crate::keys::keys;
@@ -78,7 +79,37 @@ struct Ranked<'a> {
 }
 
 impl Ranked<'_> {
-    /// Block `b`, decoded into buffers that stay in the L1 cache.
+    /// Block `b` from its metadata, where its rows have one key and look for it, their places are a line, and its numbers are small.
+    /// No row is decoded.
+    fn whole(&self, b: usize) -> Option<Edge>
+        requires { b < self.now.units }
+        ensures {
+            (e : _) → result ≡ Some e
+              → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.m (b * 1024) (min (b * 1024 + 1024) self.now.m) e
+        }
+    {
+        let lo = b * BLK;
+        let looked = self.ks.len() - self.m;
+        let at = looked + lo;
+        let last = looked + (self.m.min(lo + BLK) - 1);
+        let k = self.ks.level(b)?;
+        if self.ks.level(at / BLK)? != k || self.ks.level(last / BLK)? != k {
+            return None;
+        }
+        let _line = self.ps.climbing()?;
+        let sum = Numbered::of(self.vs, &[]).small(b, true)??;
+        let mut joins = false;
+        if lo > 0 {
+            let a = self.ks.get(lo - 1);
+            if a > k {
+                return None;
+            }
+            joins = a == k;
+        }
+        Some(Edge { ok: true, joins, fresh: false, sum: sum as i128 })
+    }
+
+    /// Block `b`: by its metadata, or else decoded into buffers that stay in the L1 cache.
     fn edge(&self, b: usize) -> Edge
         requires { b < self.now.units }
         ensures {
@@ -86,6 +117,9 @@ impl Ranked<'_> {
               → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.m (b * 1024) (min (b * 1024 + 1024) self.now.m) result
         }
     {
+        if let Some(e) = self.whole(b) {
+            return e;
+        }
         let bad = Edge { ok: false, joins: false, fresh: false, sum: 0 };
         let lo = b * BLK;
         let nb = (self.m - lo).min(BLK);
@@ -189,10 +223,17 @@ impl Producer<i64> for Running<'_> {
     ghost held = { λ s b. (i : ℕ) → i < s.of.m → b * 1024 ≤ i → i < b * 1024 + 1024 → fits (specs.total s.of.ks.now s.of.vs.now i) ≡ true };
 
     fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let carry = self.carry[b];
+        if carry.unsigned_abs() < 1 << 62 && self.of.ks.level(b).is_some() {
+            let vs = Numbered::of(self.of.vs, &[]);
+            if vs.small(b, false).is_some() && vs.sums(b, carry, &mut buf[..nb]) {
+                return Some(&buf[..nb]);
+            }
+        }
         let (mut r0, mut r1) = ([0i64; BLK], [0i64; BLK]);
         let k = read(self.of.ks, lo, nb, r0.as_mut_slice());
         let v = read(self.of.vs, lo, nb, r1.as_mut_slice());
-        let mut sum = self.carry[b];
+        let mut sum = carry;
         let mut j = 0;
         while j < nb {
             if j > 0 && k[j - 1] != k[j] {
