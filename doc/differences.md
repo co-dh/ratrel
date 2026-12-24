@@ -114,6 +114,19 @@ the same rows into a file and differs from rel's `write` in this:
 - rel's `Enc.pos` is `0 … n-1` only. rel writes no file for it.
 - Ours is a line from any number, up or down: row `i` is `from + i` or `from - i`.
 
+## The sum of a list of floats
+
+Every addition rounds, so another order of the additions gives other last digits.
+
+| what             | rel                                      | ours                                                                         |
+|------------------|------------------------------------------|------------------------------------------------------------------------------|
+| the order        | one after the other, from the first      | 1024 rows at a time in 16 lanes, halves added, then the chunks left to right |
+| where it says so | `Rel.Lang.fsumDen`, a fold in f64 from 0 | `total` in rel/specs/Kernel/Total.antt                                       |
+
+- Row `i` of a chunk goes to lane `i mod 16`. The upper 8 lanes are added to the lower 8, then 4 to 4, 2 to 2 and 1 to 1.
+- The order goes by the places in the list only: neither the number of threads nor the way a column is stored changes a sum.
+- The sums of integers are the same as rel's.
+
 # What the column engine refuses
 
 relcol answers a column or a reason (`relcol/src/failed.rt`). No refusal falls back to the lists of the proofs.
@@ -136,7 +149,7 @@ sides have other shapes, a column of lists, a column of several shapes. The oper
 | lists         | cons, app, reverse, mem, last, at, splitAt, splits, look, length                           |
 | folds         | fold, foldr, sum                                                                           |
 | numbers       | plus, minus, lt, geq, add, sub, mul, divide, lesser, greater, idiv, imod, mix, power, cast |
-| other scalars | "a verb on floats", "a function of a float", "a function of values", ymd                   |
+| other scalars | "a verb on floats", "a function of a float", "a function of values", ymd, total            |
 
 `Missing` by another cause:
 
