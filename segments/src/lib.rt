@@ -20,6 +20,10 @@ ghost { from native.List use get_or, length };
 ghost { from std.List use List };
 ghost { from std.Option use Option, none, some };
 
+/// A block's rows within `SMALL` of 0 add less than 2^62, so that from a carry within `FAR` of 0 no state is over 2^63.
+const SMALL: i64 = 1 << 52;
+const FAR: i64 = 1 << 61;
+
 /// What a scan keeps of the rows so far: the last number (forward fill), or their sum.
 #[derive(Clone, Copy)]
 pub enum Keep {
@@ -97,6 +101,9 @@ impl Scan<'_> {
                 × (get_or out.new j specs.least ≡ specs.shown (specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c (min (suc j) live)))
         }
     {
+        if let Some(s) = self.lanes(b, live, c, out) {
+            return Some(Some(s));
+        }
         let mut res = [0u64; BLK];
         self.q.unpack_blk::<u64>(b, BLK, 0, 1, res.as_mut_slice());
         let (nul, base, step) = (self.q.meta.nul(b), self.q.meta.base[b].cast_unsigned(), self.q.meta.step[b]);
@@ -116,6 +123,41 @@ impl Scan<'_> {
         Some(state)
     }
 
+    /// The same for a sum whose states can't leave an `i64`, which the block's metadata and the carry tell: no state is checked, so
+    /// that lanes add them.
+    fn lanes(&self, b: usize, live: usize, c: Option<i64>, out: &mut [i64]) -> Option<i64>
+        requires block { b < length self.now.homes.now }
+        requires rows { live ≤ 1024 }
+        requires room { length out.old ≡ 1024 }
+        ensures length { length out.new ≡ 1024 }
+        ensures last {
+            (s : ℤ) → result ≡ Some s → some s ≡ specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c live
+        }
+        ensures each {
+            (s : ℤ) → result ≡ Some s → (j : ℕ) → j < 1024
+              → specs.Plain (specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c (min (suc j) live))
+                × (get_or out.new j specs.least ≡ specs.shown (specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c (min (suc j) live)))
+        }
+    {
+        let from = match c {
+            Some(v) => v,
+            None => 0,
+        };
+        let Keep::Sum = self.op else { return None };
+        let (lo, hi) = (self.q.meta.base[b], self.q.meta.top(b)?);
+        if live == 0 || lo < -SMALL || hi > SMALL || from < -FAR || from > FAR {
+            return None;
+        }
+        self.q.sums_blk(b, from.cast_unsigned(), out);
+        let s = out[live - 1];
+        let mut j = live;
+        while j < BLK {
+            out[j] = s;
+            j += 1;
+        }
+        Some(s)
+    }
+
     /// What block `b` is to the blocks of its segment after it, if there are any. None where that is no `i64`.
     fn summary(&self, b: usize) -> Option<Option<i64>>
         requires { b < length self.now.homes.now }
@@ -128,7 +170,10 @@ impl Scan<'_> {
         if h.rows <= (b - h.first) * BLK + BLK {
             return Some(None);
         }
-        self.turned(b, BLK, None, [0i64; BLK].as_mut_slice())
+        match self.op {
+            Keep::Last => Some(self.latest(b)),
+            Keep::Sum => self.turned(b, BLK, None, [0i64; BLK].as_mut_slice()),
+        }
     }
 
     /// The state that each block starts from. None where one is no `i64`.
@@ -161,26 +206,52 @@ impl Scan<'_> {
         Ok(Some(cs))
     }
 
-    /// The bitmap that marks each block with a null at its first slot, for the writer. None where that slot has no answer.
-    fn flagged(&self, cs: &[Option<i64>]) -> Result<Option<Vec<u8>>, NoRoom>
+    /// The slots of block `b` that the scan takes.
+    fn live(&self, b: usize) -> usize
+        requires { b < length self.now.homes.now }
+        ensures { result ≡ min (specs.reach self.now.op (specs.home self.now.homes.now b).rows - (b - (specs.home self.now.homes.now b).first) * 1024) 1024 }
+    {
+        let h = self.homes[b];
+        match self.op {
+            Keep::Last => BLK,
+            Keep::Sum => (h.rows - (b - h.first) * BLK).min(BLK),
+        }
+    }
+
+    /// The bitmap that marks each block with a null at its first slot, for the writer.
+    fn flagged(&self, cs: &[Option<i64>]) -> Result<Vec<u8>, NoRoom>
         requires { specs.Carried self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now cs.now (length self.now.homes.now) }
         ensures {
-            (bits : List ℕ) → result ≡ Ok (Some bits)
+            (bits : List ℕ) → result ≡ Ok bits
               → specs.Flagged self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now bits (length self.now.homes.now)
         }
     {
         let mut bits = zeroed::<u8>("segments", "the blocks with a null", self.homes.len() * 128)?;
         let mut b = 0;
         while b < self.homes.len() {
-            let Some(first) = self.turned(b, 1, cs[b], [0i64; BLK].as_mut_slice()) else {
-                return Ok(None);
-            };
-            if first.is_none() {
+            if cs[b].is_none() && self.q.meta.nul(b) && self.q.res(b, 0) == 0 {
                 bits[b * 128] = 1;
             }
             b += 1;
         }
-        Ok(Some(bits))
+        Ok(bits)
+    }
+
+    /// The last number of block `b`, read from its end.
+    fn latest(&self, b: usize) -> Option<i64>
+        requires { b < length self.now.homes.now }
+        ensures { result ≡ specs.along types.Last (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) none 1024 }
+    {
+        let nul = self.q.meta.nul(b);
+        let mut j = BLK;
+        while j > 0 {
+            j -= 1;
+            let r = self.q.res(b, j);
+            if !(nul && r == 0) {
+                return Some(self.q.meta.base[b].cast_unsigned().wrapping_add(self.q.meta.step[b].wrapping_mul(r)).cast_signed());
+            }
+        }
+        None
     }
 }
 
@@ -211,6 +282,7 @@ struct Answer<'a> {
 }
 
 impl Producer<i64> for Answer<'_> {
+    const FILED: bool = true;
     ghost rows = { λ s. specs.answers s.of.op (specs.cell (relk.ofEnc s.of.xs.now)) s.of.homes.now };
     ghost refused = { λ _. ⊤ };
     ghost held = {
@@ -218,9 +290,14 @@ impl Producer<i64> for Answer<'_> {
     };
 
     fn block<'s>(&'s self, b: usize, _lo: usize, _nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
-        let h = self.of.homes[b];
-        self.of.turned(b, (h.rows - (b - h.first) * BLK).min(BLK), self.carry[b], buf)?;
+        self.of.turned(b, self.of.live(b), self.carry[b], buf)?;
         Some(buf)
+    }
+
+    /// Forward fill leaves a block without nulls as it is.
+    fn take<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize)> {
+        let (Keep::Last, Some(_)) = (self.of.op, self.of.q.meta.top(b)) else { return None };
+        if self.of.q.meta.base[b] == i64::MIN { None } else { Some((self.of.q, b)) }
     }
 }
 
@@ -243,9 +320,7 @@ pub fn scanned(xs: &Enc, op: Keep, ns: &[usize], threads: u32) -> Result<Option<
     let Some(carry) = of.carried(&sums)? else {
         return Ok(None);
     };
-    let Some(nul) = of.flagged(&carry)? else {
-        return Ok(None);
-    };
+    let nul = of.flagged(&carry)?;
     match Sink::new(xs.n)?.on(threads).unscaled().answer_nul(&Answer { of, carry: &carry }, &nul) {
         Ok(ys) => Ok(Some(ys)),
         Err(SinkErr::Producer) => Ok(None),
