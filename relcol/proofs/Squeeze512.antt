@@ -1,0 +1,432 @@
+-- `squeezing` leaves the rows that its contract names, and the reference does too.
+from RattleGenerated.Prelude use ThisTarget
+mod Squeeze512 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.relcol.crate.assembly as assembly
+from Rattle.relcol.crate.needs use
+    squeeze512-squeeze-in_bounds-out-2-goal, squeeze512-squeeze-loop-i-preserved-goal, squeeze512-squeeze-loop-j-preserved-goal,
+    squeeze512-squeeze-loop-v-init-goal, squeeze512-squeeze-loop-v-preserved-goal, squeeze512-squeeze-loop-v-smaller-goal,
+    squeeze512-squeeze-overflow_add-at-goal, squeeze512-squeeze-returns-clause-count-goal, squeeze512-squeeze-returns-clause-rows-goal
+from Rattle.core.specs.Numbers.Int use unsigned
+from Rattle.relcol.crate.proofs.Lemmas use
+    Squeezed, Walk, mapped-same, one-shift, ones-pop, picks-append, picks-most, picks-shift, picks-suc, picks-upto, range-at,
+    range-whole, walk-at, walk-end, walk-next, walk-start
+from Rattle.relcol.specs use bit, counts, given, num, ones as bits_of, picks, picks-same, range, range-length, range-same
+from Rattle.relcol.specs.Squeeze512 use rows, squeezed, squeezing, words
+from Rattle.relk.specs.Lists use or-at
+from Rattle.relk.specs.Vectors use Words, all, each
+from Rattle.relk.specs.Words use word-lt
+from RattleAssembly.Body use IsValid
+from RattleAssembly.Body use signed as signed_kind
+from RattleAssembly.Calls use Computes, Entry, Passed, pointer, registers_at, saved, scalar, word
+from RattleAssembly.Proofs.Lanes use lane-first, lane-lt
+from RattleAssembly.Proofs.Running use Contents, From, begin, job, run, stored, within
+from RattleAssembly.Scalar use ones
+from RattleAssembly.State use Registers, lane, r10, r11, r8, r9, rcx, rdi, rdx, rsi, size64
+from RattleAssembly.Wide use has_bit, selected
+from RattleIntegers.Integer use pos, ℤ
+from Rattle.core.specs.Numbers.Bits use TrailingZeros
+from native.Bits use test_bit, test_bit-div-two-pow, test_bit-mod-two-pow, test_bit_def, two-pow-pos
+from native.Bool use ltb
+from native.List use
+    get_or, get_or-append, get_or-append_right, get_or-set-ne, get_or-set_same, length, length-append, length-map, length-set, set
+from native.Nat use div-div-eq-div-mul, div-eq_of_lt, mod-eq_of_lt, pow-add
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, map-append, map-map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌≡◌, ◌∙◌
+
+-- ---- the lanes that a mask selects
+
+lane-none : (i : ℕ) → lane size64 i 0 ≡ 0
+unfolding lane
+lane-none i = ap (λ n. n % 2 ^ 64) (div-eq_of_lt {n = 0} {m = 2 ^ (64 * i)} (omega (two-pow-pos (64 * i))))
+
+lane-head : (a rest : ℕ) → a < 2 ^ 64 → lane size64 0 (a + 2 ^ 64 * rest) ≡ a
+lane-head a rest small = lane-first size64 0 (a + 2 ^ 64 * rest) omega ∙ omega small
+
+lane-tail : (a rest i : ℕ) → a < 2 ^ 64 → lane size64 (suc i) (a + 2 ^ 64 * rest) ≡ lane size64 i rest
+unfolding lane
+lane-tail a rest i small =
+    let scale : 2 ^ (64 * suc i) ≡ 2 ^ 64 * 2 ^ (64 * i) = ap (λ n. 2 ^ n) {x = 64 * suc i} {y = 64 + 64 * i} omega ∙ pow-add 2 64 (64 * i) in
+    let head : (a + 2 ^ 64 * rest) / 2 ^ 64 ≡ rest = omega small in
+    ap (λ n. n % 2 ^ 64)
+      (ap (λ d. (a + 2 ^ 64 * rest) / d) scale ∙ sym (div-div-eq-div-mul (a + 2 ^ 64 * rest) (2 ^ 64) (2 ^ (64 * i))) ∙ ap (λ n. n / 2 ^ (64 * i)) head)
+
+-- Side by side, they are the picked ones, and then 0.
+selected-at : (count first mask v i : ℕ) → lane size64 i (selected size64 count first mask v) ≡ get_or (map (λ k. lane size64 k v) (picks (has_bit mask) first count)) i 0
+unfolding selected
+selected-at zero first mask v i = lane-none i
+selected-at (suc count) first mask v i = by_bit (selected-at count (suc first) mask v) (has_bit mask first) i
+  where
+    rest : ℕ
+    rest = selected size64 count (suc first) mask v
+    by_bit : ((i : ℕ) → lane size64 i rest ≡ get_or (map (λ k. lane size64 k v) (picks (has_bit mask) (suc first) count)) i 0)
+        → (b : Bool) (i : ℕ) → lane size64 i (cond b (lane size64 first v + 2 ^ 64 * rest) rest)
+        ≡ get_or (map (λ k. lane size64 k v) (given b first (picks (has_bit mask) (suc first) count))) i 0
+    by_bit later false i = later i
+    by_bit later true zero = lane-head (lane size64 first v) rest (lane-lt size64 first v)
+    by_bit later true (suc i) = lane-tail (lane size64 first v) rest i (lane-lt size64 first v) ∙ later i
+
+-- ---- the bits of a byte
+
+half : (n i : ℕ) → has_bit (n / 2) i ≡ has_bit n (suc i)
+half n i = sym (test_bit_def (n / 2) i) ∙ test_bit-div-two-pow 1 n i ∙ ap (test_bit n) {x = 1 + i} {y = suc i} omega ∙ test_bit_def n (suc i)
+
+low-bit : (n : ℕ) → n % 2 ≡ cond (has_bit n 0) 1 0
+low-bit n = grind
+
+given-long : (b : Bool) (x : ℕ) (xs : List ℕ) → length (given b x xs) ≡ cond b 1 0 + length xs
+given-long true x xs = omega
+given-long false x xs = omega
+
+ones-picks : (k n : ℕ) → ones k n ≡ length (picks (has_bit n) 0 k)
+unfolding ones
+ones-picks zero n = refl
+ones-picks (suc k) n =
+    let later : length (picks (has_bit (n / 2)) 0 k) ≡ length (picks (has_bit n) 1 k) =
+      ap length (picks-same (has_bit (n / 2)) (λ i. has_bit n (suc i)) 0 k λ i a b. half n i)
+        ∙ sym (length-map (picks (λ i. has_bit n (suc i)) 0 k) suc) ∙ ap length (picks-suc (has_bit n) 0 k) in
+    omega (low-bit n, ones-picks k (n / 2), later, given-long (has_bit n 0) 0 (picks (has_bit n) 1 k))
+
+byte-ones : (n : ℕ) → ones 64 (n % 256) ≡ length (picks (has_bit n) 0 8)
+byte-ones n =
+    let is : (i : ℕ) → has_bit (n % 256) i ≡ (ltb i 8 && has_bit n i) = λ i.
+      sym (test_bit_def (n % 2 ^ 8) i) ∙ test_bit-mod-two-pow 8 n i ∙ ap (λ b. ltb i 8 && b) (test_bit_def n i) in
+    ones-picks 64 (n % 256)
+    ∙ ap length (picks-upto (has_bit (n % 256)) 8 64 omega (λ i from. (let over : ltb i 8 ≡ false = grind only (from) in is i ∙ ap (λ b. b && has_bit n i) over))
+      ∙ picks-same (has_bit (n % 256)) (has_bit n) 0 8 λ i a b. (let under : ltb i 8 ≡ true = grind only (b) in is i ∙ ap (λ c. c && has_bit n i) under))
+
+-- ---- eight more rows
+
+past-end : (xs : List ℕ) (i : ℕ) → length xs ≤ i → get_or xs i 0 ≡ 0
+past-end [] i h = refl
+past-end (x ∷ xs) zero h = absurd (omega h)
+past-end (x ∷ xs) (suc i) h = past-end xs i (omega h)
+
+mod _ (src : ℕ → ℕ) (f : ℕ → Bool) where
+  -- Place q once i rows are read.
+  abbrev cell : (i q : ℕ) → ℕ
+  cell i q = get_or (map src (picks f 0 i)) q 0
+
+  eight-more : (i : ℕ) → map src (picks f 0 (i + 8)) ≡ map src (picks f 0 i) ++ map (λ k. src (i + k)) (picks (λ k. f (i + k)) 0 8)
+  eight-more i =
+      ap (map src) (picks-append f 0 i 8) ∙ map-append src (picks f 0 i) (picks f (0 + i) 8)
+      ∙ ap (λ l. map src (picks f 0 i) ++ map src l) (ap (λ lo. picks f lo 8) {x = 0 + i} {y = i + 0} omega ∙ sym (picks-shift f i 0 8))
+      ∙ ap (λ l. map src (picks f 0 i) ++ l) (map-map src (λ k. i + k) (picks (λ k. f (i + k)) 0 8))
+
+  cells-next : (i z zeros new : ℕ) (old : ℕ → ℕ) → z ≡ counts f i → ((q : ℕ) → q < i → old q ≡ cell i q)
+      → ((k : ℕ) → k < 8 → lane size64 k zeros ≡ 0)
+      → ((k : ℕ) → lane size64 k new ≡ get_or (map (λ k. src (i + k)) (picks (λ k. f (i + k)) 0 8)) k 0)
+      → (q : ℕ) → q < i + 8 → stored size64 z 8 new (stored size64 i 8 zeros old) q ≡ cell (i + 8) q
+  unfolding stored
+  cells-next i z zeros new old z-is before nought lanes q lt =
+      let (A, B) : List ℕ × List ℕ = (map src (picks f 0 i), map (λ k. src (i + k)) (picks (λ k. f (i + k)) 0 8)) in
+      let long : length A ≡ z = length-map (picks f 0 i) src ∙ sym z-is in
+      let few : length B ≤ 8 = omega (length-map (picks (λ k. f (i + k)) 0 8) (λ k. src (i + k)), picks-most (λ k. f (i + k)) 0 8) in
+      let most : z ≤ i = omega (z-is, picks-most f 0 i) in
+      let is : cell (i + 8) q ≡ get_or (A ++ B) q 0 = ap (λ l. get_or l q 0) (eight-more i) in
+      let cases : (q < z) ⊎ ((z ≤ q × q < z + 8) ⊎ (z + 8 ≤ q)) = omega in
+      elim cases [
+        | inl under ↦
+            (let kept = before q (omega (under, most)) in
+            let left = get_or-append A B 0 q (omega (under, long)) in
+            grind only (under, most, kept, left, is))
+        | inr (inl (from, to)) ↦
+            (let right = get_or-append_right A B 0 q (omega (from, long)) ∙ ap (λ n. get_or B (q - n) 0) long in
+            let here = lanes (q - z) in
+            grind only (from, to, right, here, is))
+        | inr (inr after) ↦
+            (let right = get_or-append_right A B 0 q (omega (after, long)) ∙ past-end B (q - length A) (omega (after, long, few)) in
+            let gone : ¬ (q < i) → lane size64 (q - i) zeros ≡ 0 = λ over. nought (q - i) (omega (lt, over)) in
+            let old-is : q < i → old q ≡ 0 = λ less.
+              before q less ∙ past-end A q (omega (after, long)) in
+            grind only (after, lt, right, gone, old-is, is))
+      ]
+
+-- ---- the code
+
+mod _ (x : List ℤ) (ws : List ℕ) (room : ℕ) (before after : ℕ → ℕ) where
+  abbrev m : ℕ
+  m = length ws
+
+  abbrev src : ℕ → ℕ
+  src i = unsigned 64 (num x i)
+
+  abbrev on : ℕ → Bool
+  on = bit ws
+
+  abbrev call : List Passed
+  call = [ pointer size64 (length x) src none, scalar (word size64 (length x)), pointer size64 m (λ i. get_or ws i 0) none, scalar (word size64 m),
+      pointer size64 room before (some after), scalar (word size64 room) ]
+
+  abbrev Does : (label : ℕ) → Entry → Registers → Contents → Type 0
+  Does label entry = From (job squeezing.code call (some (word size64 (counts on (64 * m)))) entry) label
+
+  -- i rows are read, of j words and the next.
+  record Progress (entry : Entry) (j i : ℕ) (s : Registers) (c : Contents) : Type 0 where
+    saves : saved s ≡ saved (registers_at entry)
+    registers :
+        (s.general rdi ≡ entry.general rdi + 8 * i)
+        × (s.general rdx ≡ entry.general rdx + 8 * j)
+        × (s.general rcx + j ≡ m)
+        × (s.general r8 ≡ entry.general r8 + 8 * i)
+        × (s.general r9 ≡ entry.general r8)
+        × (s.general r10 ≡ counts on i)
+    nought : Words (s.vector 1) λ _. 0
+    has_rows : (q : ℕ) → q < 64 * m → c 0 q ≡ src q
+    has_bits : (q : ℕ) → q < m → c 1 q ≡ get_or ws q 0
+    cells : (q : ℕ) → q < i → c 2 q ≡ cell src on i q
+
+  mod _ (entry : Entry)
+      (long : length x ≡ 64 * m)
+      (enough : room ≡ 64 * m)
+      (bounds : entry.general rdi + 8 * (64 * m) < 2 ^ 64 × entry.general rdx + 8 * m < 2 ^ 64 × entry.general r8 + 8 * (64 * m) < 2 ^ 64)
+      (answered : (q : ℕ) → q < 64 * m → after q ≡ cell src on (64 * m) q) where
+    -- Bit k of what is left of word j.
+    bit-left : (j h w k : ℕ) → w ≡ get_or ws j 0 / 2 ^ (8 * h) → h < 8 → k < 8 → has_bit w k ≡ on (64 * j + 8 * h + k)
+    bit-left j h w k is less small =
+        ap (λ w. has_bit w k) is ∙ sym (test_bit_def (get_or ws j 0 / 2 ^ (8 * h)) k) ∙ test_bit-div-two-pow (8 * h) (get_or ws j 0) k
+        ∙ ap (λ a. test_bit (get_or ws a 0) (8 * h + k)) {x = j} {y = (64 * j + 8 * h + k) / 64} (omega (less, small))
+        ∙ ap (test_bit (get_or ws ((64 * j + 8 * h + k) / 64) 0)) {x = 8 * h + k} {y = (64 * j + 8 * h + k) % 64} (omega (less, small))
+
+    -- Eight rows on: how many are written, and where.
+    eight : (j h i w z zeros loads : ℕ) (old : ℕ → ℕ) → w ≡ get_or ws j 0 / 2 ^ (8 * h) → h < 8 → i ≡ 64 * j + 8 * h → z ≡ counts on i
+        → ((q : ℕ) → q < i → old q ≡ cell src on i q) → Words zeros (λ _. 0) → Words loads (λ k. src (i + k))
+        → (z + ones 64 (w % 256) ≡ counts on (i + 8))
+          × ((q : ℕ) → q < i + 8 → stored size64 z 8 (selected size64 8 0 w loads) (stored size64 i 8 zeros old) q ≡ cell src on (i + 8) q)
+    eight j h i w z zeros loads old is less i-is z-is before nought eight-loaded =
+        let same : picks (has_bit w) 0 8 ≡ picks (λ k. on (i + k)) 0 8 = picks-same (has_bit w) (λ k. on (i + k)) 0 8 λ k a b.
+          bit-left j h w k is less omega ∙ ap (λ i. on (i + k)) (sym i-is) in
+        let more : counts on (i + 8) ≡ counts on i + length (picks (λ k. on (i + k)) 0 8) =
+          ap length (picks-append on 0 i 8) ∙ length-append (picks on 0 i) (picks on (0 + i) 8)
+            ∙ ap (λ n. counts on i + n) (ap (λ lo. length (picks on lo 8)) {x = 0 + i} {y = i + 0} omega
+              ∙ ap length (sym (picks-shift on i 0 8)) ∙ length-map (picks (λ k. on (i + k)) 0 8) (λ k. i + k)) in
+        (omega (byte-ones w, ap length same, more, z-is),
+          cells-next src on i z zeros (selected size64 8 0 w loads) old z-is before nought.at λ k.
+            selected-at 8 0 w loads k ∙ ap (λ l. get_or l k 0) (mapped-same (λ k. lane size64 k loads) (λ k. src (i + k)) (has_bit w) 0 8 (λ k a b. eight-loaded.at k omega)
+              ∙ ap (map (λ k. src (i + k))) same))
+
+    by_rows : (g j h i : ℕ) (s : Registers) (c : Contents)
+        → h + suc g ≡ 8
+        → j < m
+        → i ≡ 64 * j + 8 * h
+        → s.general rsi ≡ suc g
+        → s.general r11 ≡ get_or ws j 0 / 2 ^ (8 * h)
+        → Progress entry j i s c
+        → ((i : ℕ) (s : Registers) (c : Contents) → i ≡ 64 * (j + 1) → Progress entry (j + 1) i s c → Does words entry s c)
+        → Does rows entry s c
+    by_rows zero j h i s c total less i-is left bits-are now next =
+        let z = counts on i in
+        let few : z ≤ i = picks-most on 0 i in
+        let loaded = each {f = λ k. c 0 (i + k)} {g = λ k. src (i + k)} λ k h. ap (λ x. x % 2 ^ 64) (now.has_rows (i + k) omega) ∙ mod-eq_of_lt (word-lt _) in
+        let (count, cells) = eight j h i (s.general r11) z (s.vector 1) _ (c 2) bits-are omega i-is refl now.cells now.nought loaded in
+        let most = picks-most on 0 (i + 8) in
+        run (within 0 i (omega (now.registers, bounds, long)) (within 2 i (omega (now.registers, bounds, enough)) (within 2 z (omega (now.registers, bounds, few, enough)) (
+          (λ more. absurd (grind_qf only (more, left))),
+          (λ done. next (i + 8) _ _ omega (record {
+              saves = now.saves;
+              registers = omega (now.registers, bounds, count, most);
+              nought = now.nought;
+              has_rows = now.has_rows;
+              has_bits = now.has_bits;
+              cells = λ q lt. cells q lt;
+            }))))))
+    by_rows (suc g) j h i s c total less i-is left bits-are now next =
+        let z = counts on i in
+        let few : z ≤ i = picks-most on 0 i in
+        let loaded = each {f = λ k. c 0 (i + k)} {g = λ k. src (i + k)} λ k h. ap (λ x. x % 2 ^ 64) (now.has_rows (i + k) omega) ∙ mod-eq_of_lt (word-lt _) in
+        let (count, cells) = eight j h i (s.general r11) z (s.vector 1) _ (c 2) bits-are omega i-is refl now.cells now.nought loaded in
+        let most = picks-most on 0 (i + 8) in
+        let shifted : s.general r11 / 2 ^ 8 ≡ get_or ws j 0 / 2 ^ (8 * (h + 1)) =
+          ap (λ w. w / 2 ^ 8) bits-are ∙ div-div-eq-div-mul (get_or ws j 0) (2 ^ (8 * h)) (2 ^ 8)
+            ∙ ap (λ d. get_or ws j 0 / d) (sym (pow-add 2 (8 * h) 8) ∙ ap (λ n. 2 ^ n) {x = 8 * h + 8} {y = 8 * (h + 1)} omega) in
+        run (within 0 i (omega (now.registers, bounds, long)) (within 2 i (omega (now.registers, bounds, enough)) (within 2 z (omega (now.registers, bounds, few, enough)) (
+          (λ more. by_rows g j (h + 1) (i + 8) _ _ omega less omega (omega left) shifted (record {
+              saves = now.saves;
+              registers = omega (now.registers, bounds, count, most);
+              nought = now.nought;
+              has_rows = now.has_rows;
+              has_bits = now.has_bits;
+              cells = λ q lt. cells q lt;
+            }) next),
+          (λ done. absurd (grind_qf only (done, left, total)))))))
+
+    by_words : (left j i : ℕ) (s : Registers) (c : Contents) → j + left ≡ m → i ≡ 64 * j → Progress entry j i s c → Does words entry s c
+    by_words zero j i s c total i-is now =
+        let all-read : i ≡ 64 * m = omega (total, i-is) in
+        run ((λ _. run (now.saves, now.registers.5 ∙ ap (counts on) all-read,
+            ((λ q lt. now.cells q (omega (lt, all-read, enough)) ∙ ap (λ i. cell src on i q) all-read ∙ sym (answered q (omega (lt, enough)))), tt))),
+          λ more. absurd (grind_qf only (more, now.registers.2, total)))
+    by_words (suc left) j i s c total i-is now =
+        run ((λ done. absurd (grind_qf only (done, now.registers.2, total))), λ _.
+          within 1 j (omega (now.registers, bounds, total)) (
+            by_rows 7 j 0 i _ _ omega omega omega refl (now.has_bits j omega ∙ omega) (record {
+                saves = now.saves;
+                registers = omega (now.registers);
+                nought = now.nought;
+                has_rows = now.has_rows;
+                has_bits = now.has_bits;
+                cells = now.cells;
+              }) λ i s c i-is now. by_words left (j + 1) i s c omega i-is now))
+
+  runs : length x ≡ 64 * m → room ≡ 64 * m → ((q : ℕ) → q < 64 * m → after q ≡ cell src on (64 * m) q) → Computes squeezing.code call (some (word size64 (counts on (64 * m))))
+  runs long enough answered = begin omega λ entry known. let passes = known.passes in
+      by_words entry long enough (omega (passes, long, enough)) answered m 0 0 _ _ omega omega (record {
+        saves = refl;
+        registers = omega;
+        nought = all 0 (λ _. refl) omega;
+        has_rows = λ q h. refl;
+        has_bits = λ q h. refl;
+        cells = λ q h. absurd omega;
+      })
+
+beyond : (l : List ℤ) (i : ℕ) → length l ≤ i → num l i ≡ pos 0
+beyond [] i h = refl
+beyond (x ∷ l) zero h = absurd (omega h)
+beyond (x ∷ l) (suc i) h = beyond l i (omega h)
+
+-- What holds of 0 and of each row holds of what a list of rows picks.
+picked-all : (P : ℤ → Type 0) (f : ℕ → ℤ) (l : List ℕ) (q : ℕ) → P (pos 0) → ((i : ℕ) → P (f i)) → P (num (map f l) q)
+picked-all P f [] q zero-is each = zero-is
+picked-all P f (i ∷ l) zero zero-is each = each i
+picked-all P f (i ∷ l) (suc q) zero-is each = picked-all P f l q zero-is each
+
+-- `out` as the contract names it.
+abbrev answer : (x : List ℤ) (ws : List ℕ) → List ℤ
+answer x ws = range (num (squeezed x ws)) 0 (64 * length ws)
+
+words-of : (xs : List ℤ) (q : ℕ) → get_or (map (unsigned 64) xs) q 0 ≡ unsigned 64 (num xs q)
+words-of [] q = refl
+words-of (x ∷ xs) zero = refl
+words-of (x ∷ xs) (suc q) = words-of xs q
+
+answer-at : (x : List ℤ) (ws : List ℕ) (q : ℕ) → q < 64 * length ws → unsigned 64 (num (answer x ws) q) ≡ cell (λ i. unsigned 64 (num x i)) (bit ws) (64 * length ws) q
+answer-at x ws q lt =
+    let l = picks (bit ws) 0 (64 * length ws) in
+    ap (unsigned 64) (range-at (num (squeezed x ws)) 0 (64 * length ws) q (pos 0) lt)
+    ∙ ap (λ i. unsigned 64 (num (squeezed x ws) i)) {x = 0 + q} {y = q} omega
+    ∙ sym (words-of (squeezed x ws) q) ∙ ap (λ l. get_or l q 0) (map-map (unsigned 64) (num x) l)
+
+pub squeeze512-squeeze-asm-by_hand : assembly.squeeze512-squeeze {𝓁}
+squeeze512-squeeze-asm-by_hand _ x w out valid requires =
+    let (x, ws, old) : List ℤ × List ℕ × List ℤ = (x.now, w.now, out.old) in
+    let n = 64 * length ws in
+    let row-valid : (i : ℕ) → IsValid (signed_kind size64) (num x i) = λ i.
+      let cases : (i < length x) ⊎ (length x ≤ i) = omega in
+      elim cases [ inl lt ↦ valid.0.1 i lt | inr ge ↦ subst (IsValid (signed_kind size64)) (sym (beyond x i ge)) grind ] in
+    let wide : range (num (squeezed x ws)) 0 (length old) ≡ answer x ws = ap (range (num (squeezed x ws)) 0) requires.1 in
+    record {
+      result = counts (bit ws) n;
+      left = (answer x ws, tt);
+      is_valid = (omega (picks-most (bit ws) 0 n, valid.0.0), ((range-length (num (squeezed x ws)) 0 n ∙ sym requires.1, λ i h.
+        subst (IsValid (signed_kind size64)) (sym (range-at (num (squeezed x ws)) 0 n i (pos 0) (omega (h, requires.1))))
+          (picked-all (IsValid (signed_kind size64)) (num x) (picks (bit ws) 0 n) (0 + i) grind λ i. row-valid i)), tt));
+      is_allowed = record { count = sym (length-map (picks (bit ws) 0 n) (num x)); rows = sym wide; };
+      is_only = λ _ others _ same. (same.count ∙ length-map (picks (bit ws) 0 n) (num x), λ i. ((same.rows ∙ wide) i, tt));
+      computes = runs x ws (length old) _ _ requires.0 requires.1 (answer-at x ws);
+    }
+
+-- ---- the reference
+
+squeezed-next : (xs out : List ℤ) (done : List ℕ) (r : ℕ) (v : ℤ) → Squeezed xs out done → length done < length out → num xs r ≡ v
+    → Squeezed xs (set out (length done) v) (done ++ [ r ])
+squeezed-next xs out done r v before room is q lt =
+    let z = length done in
+    let A = map (num xs) done in
+    let long : length A ≡ z = length-map done (num xs) in
+    let joined-is : num (map (num xs) (done ++ [ r ])) q ≡ num (A ++ [ num xs r ]) q = ap (λ l. num l q) (map-append (num xs) done [ r ]) in
+    let old = before q (omega (lt, length-set out z v)) in
+    let cases : (q < z) ⊎ ((q ≡ z) ⊎ (z < q)) = omega in
+    joined-is' joined-is (elim cases [
+      | inl under ↦ get_or-set-ne out z q v (pos 0) (λ e. omega (e, under)) ∙ old ∙ sym (get_or-append A [ num xs r ] (pos 0) q (omega (under, long)))
+      | inr (inl here) ↦ ap (num (set out z v)) here ∙ get_or-set_same out z v (pos 0) room ∙ sym is
+          ∙ ap (num [ num xs r ]) {x = 0} {y = q - length A} (omega (here, long)) ∙ sym (get_or-append_right A [ num xs r ] (pos 0) q (omega (here, long)))
+      | inr (inr over) ↦ get_or-set-ne out z q v (pos 0) (λ e. omega (e, over)) ∙ old ∙ beyond A q (omega (over, long))
+          ∙ sym (get_or-append_right A [ num xs r ] (pos 0) q (omega (over, long)) ∙ beyond [ num xs r ] (q - length A) (omega (over, long)))
+    ])
+  where
+    joined-is' : {a b c : ℤ} → b ≡ c → a ≡ c → a ≡ b
+    joined-is' e f = f ∙ sym e
+
+-- The next set bit: the row that it names, and that there is room for it.
+next-row : (ws : List ℕ) (j v t : ℕ) (done : List ℕ) → TrailingZeros 64 v t → ¬ (v ≡ 0) → Walk (bit ws) j v done → j < length ws → length done < 64 * length ws
+next-row ws j v t done zeros some-bit walk lt =
+    omega ((walk-at (bit ws) j v t (64 * length ws) done zeros (omega some-bit) walk (omega lt)).0, picks-most (bit ws) 0 (64 * length ws))
+
+pub squeeze512-squeeze-loop-i-preserved : squeeze512-squeeze-loop-i-preserved-goal {𝓁}
+squeeze512-squeeze-loop-i-preserved known =
+    let (out, i) : List ℤ × ℕ = (known.loop-i.out, known.loop-i.i) in
+    let less : i < length out = omega (known.loop-i-test.is, known.len.ensures.value) in
+    (omega (less, known.i.is, length-set out i (pos 0)), λ q lt.
+      let cases : (q < i) ⊎ (q ≡ i) = omega (lt, known.i.is) in
+      elim cases [
+        | inl before ↦ get_or-set-ne out i q (pos 0) (pos 0) (λ e. omega (e, before)) ∙ known.loop-i.invariant.1 q before
+        | inr here ↦ ap (num (set out i (pos 0))) here ∙ get_or-set_same out i (pos 0) (pos 0) less
+      ])
+
+pub squeeze512-squeeze-loop-v-init : squeeze512-squeeze-loop-v-init-goal {𝓁}
+squeeze512-squeeze-loop-v-init known =
+    let (ws, j) : List ℕ × ℕ = (known.args.w.now, known.loop-j.j) in
+    (picks (bit ws) 0 (64 * j), walk-start (bit ws) j known.element-w.value (λ i lt.
+        ap (λ w. test_bit w i) (sym (or-at 0 ws j known.element-w.is)) ∙ ap (λ a. test_bit (get_or ws a 0) i) {x = j} {y = (64 * j + i) / 64} (omega lt)
+          ∙ ap (test_bit (get_or ws ((64 * j + i) / 64) 0)) {x = i} {y = (64 * j + i) % 64} (omega lt)),
+      known.loop-j.invariant.1, known.loop-j.invariant.2)
+
+pub squeeze512-squeeze-in_bounds-out-2 : squeeze512-squeeze-in_bounds-out-2-goal {𝓁}
+squeeze512-squeeze-in_bounds-out-2 known =
+    let (done, walk, at-is, _) = known.loop-v.invariant in
+    omega (next-row known.args.w.now known.loop-j.j known.loop-v.v known.trailing_zeros-t.result done known.trailing_zeros-t.ensures.value known.loop-v-test.is walk
+        (omega (known.loop-j-test.is, known.len-2.ensures.value)),
+      at-is, known.requires.1, known.loop-v.out-keeps_length, known.loop-j.out-keeps_length, known.loop-i.out-keeps_length)
+
+pub squeeze512-squeeze-overflow_add-at : squeeze512-squeeze-overflow_add-at-goal {𝓁}
+squeeze512-squeeze-overflow_add-at known =
+    omega (squeeze512-squeeze-in_bounds-out-2 known.at-in_bounds-out-2, known.loop-v.out-keeps_length, known.loop-j.out-keeps_length, known.loop-i.out-keeps_length, known.ranges.out-length)
+
+pub squeeze512-squeeze-loop-v-preserved : squeeze512-squeeze-loop-v-preserved-goal {𝓁}
+squeeze512-squeeze-loop-v-preserved known =
+    let (ws, j, v, t) : List ℕ × ℕ × ℕ × ℕ = (known.args.w.now, known.loop-j.j, known.loop-v.v, known.trailing_zeros-t.result) in
+    let (done, walk, at-is, rows-are) = known.loop-v.invariant in
+    let zeros = known.trailing_zeros-t.ensures.value in
+    let small = (ones-pop v t zeros (omega known.loop-v-test.is)).0 in
+    let v-is : known.v.result ≡ bit_xor v (2 ^ t) = known.v.is ∙ ap (bit_xor v) (one-shift t small) in
+    let room : length done < length known.loop-v.out =
+      omega (next-row ws j v t done zeros known.loop-v-test.is walk (omega (known.loop-j-test.is, known.len-2.ensures.value)),
+        known.requires.1, known.loop-v.out-keeps_length, known.loop-j.out-keeps_length, known.loop-i.out-keeps_length) in
+    (done ++ [ 64 * j + t ], subst (λ v. Walk (bit ws) j v (done ++ [ 64 * j + t ])) (sym v-is) (walk-next (bit ws) j v t done zeros (omega known.loop-v-test.is) walk),
+      omega (known.at.is, at-is, length-append done [ 64 * j + t ]),
+      subst (λ at. Squeezed known.args.x.now (set known.loop-v.out at known.element-x.value) (done ++ [ 64 * j + t ])) (sym at-is)
+        (squeezed-next known.args.x.now known.loop-v.out done (64 * j + t) known.element-x.value rows-are room (or-at (pos 0) known.args.x.now (64 * j + t) known.element-x.is)))
+
+pub squeeze512-squeeze-loop-v-smaller : squeeze512-squeeze-loop-v-smaller-goal {𝓁}
+squeeze512-squeeze-loop-v-smaller known =
+    let (v, t) : ℕ × ℕ = (known.loop-v.v, known.trailing_zeros-t.result) in
+    let (small, pop) = ones-pop v t known.trailing_zeros-t.ensures.value (omega known.loop-v-test.is) in
+    omega (ap length pop, ap (λ v. length (bits_of v)) (known.v.is ∙ ap (bit_xor v) (one-shift t small)))
+
+pub squeeze512-squeeze-loop-j-preserved : squeeze512-squeeze-loop-j-preserved-goal {𝓁}
+squeeze512-squeeze-loop-j-preserved known =
+    let (ws, j) : List ℕ × ℕ = (known.args.w.now, known.loop-j.j) in
+    let (done, walk, at-is, rows-are) = known.loop-v.invariant in
+    let done-is : done ≡ picks (bit ws) 0 (64 * known.j.result) =
+      walk-end (bit ws) j done (subst (λ v. Walk (bit ws) j v done) known.loop-v-test.is walk) ∙ ap (λ j. picks (bit ws) 0 (64 * j)) {x = suc j} {y = known.j.result} (omega known.j.is) in
+    (omega (known.j.is, known.loop-j-test.is, known.len-2.ensures.value), at-is ∙ ap length done-is, subst (Squeezed known.args.x.now known.loop-v.out) done-is rows-are)
+
+pub squeeze512-squeeze-returns-clause-count : squeeze512-squeeze-returns-clause-count-goal {𝓁}
+squeeze512-squeeze-returns-clause-count known =
+    let (x, ws, j) : List ℤ × List ℕ × ℕ = (known.args.x.now, known.args.w.now, known.loop-j.j) in
+    let whole : 64 * j ≡ 64 * length ws = omega (known.loop-j.invariant.0, known.loop-j-test.is, known.len-2.ensures.value) in
+    known.loop-j.invariant.1 ∙ ap (counts (bit ws)) whole ∙ sym (length-map (picks (bit ws) 0 (64 * length ws)) (num x))
+
+pub squeeze512-squeeze-returns-clause-rows : squeeze512-squeeze-returns-clause-rows-goal {𝓁}
+squeeze512-squeeze-returns-clause-rows known =
+    let (x, ws, j, out) : List ℤ × List ℕ × ℕ × List ℤ = (known.args.x.now, known.args.w.now, known.loop-j.j, known.loop-j.out) in
+    let whole : 64 * j ≡ 64 * length ws = omega (known.loop-j.invariant.0, known.loop-j-test.is, known.len-2.ensures.value) in
+    let long : length out ≡ length known.args.out.old = known.loop-j.out-keeps_length ∙ known.loop-i.out-keeps_length in
+    known.end-out ∙ sym (range-whole (pos 0) out) ∙ range-same (num out) (num (squeezed x ws)) 0 0 (length out) (λ q lt.
+        ap (num out) {x = 0 + q} {y = q} omega ∙
+        known.loop-j.invariant.2 q lt ∙ ap (λ n. num (map (num x) (picks (bit ws) 0 n)) q) whole ∙ ap (num (squeezed x ws)) {x = q} {y = 0 + q} omega)
+      ∙ ap (range (num (squeezed x ws)) 0) long
