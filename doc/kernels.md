@@ -272,7 +272,7 @@ misses the cache somewhat less.
 | enc.rs         | Order::word                         | replaced   | the error value carries the number       |
 | enc.rs         | pack_block                          | ported     | enc.rt:pack_block, proved                |
 | enc.rs         | encode_meta_blk                     | ported     | enc.rt:encode_meta_blk, proved           |
-| enc.rs         | incongruent                         | ported     | enc.rt:incongruent, proved               |
+| enc.rs         | incongruent                         | replaced   | scale.rt:scale_of, for each block        |
 | enc.rs         | decode                              | ported     | enc.rt:decode, proved                    |
 | enc.rs         | elts                                | replaced   | the element type is a type parameter     |
 | enc.rs         | for_meta                            | replaced   | enc.rt:encode_meta_blk                   |
@@ -328,7 +328,7 @@ misses the cache somewhat less.
 | ffi.rs         | Sink::answer_nul                    | ported     | sink.rt:answer_nul, proved               |
 | ffi.rs         | Sink::bools                         | not needed | buffers under qrs's C entries            |
 | ffi.rs         | Sink::finish                        | not needed | buffers under qrs's C entries            |
-| ffi.rs         | Sink::step                          | ported     | sink.rt:step, proved                     |
+| ffi.rs         | Sink::step                          | replaced   | scale.rt:scale_of, for each block        |
 | ffi.rs         | Sink::enc                           | not needed | buffers under qrs's C entries            |
 | ffi.rs         | Sink::no_min                        | ported     | sink.rt:no_min, proved                   |
 | ffi.rs         | Sink::order                         | ported     | sink.rt:order, proved                    |
@@ -817,10 +817,10 @@ misses the cache somewhat less.
 | simd.rs        | prefix_add                          | ported     | simd.rt:prefix_add, proved               |
 | simd.rs        | res_unpack                          | ported     | simd.rt:res_unpack, proved               |
 | simd.rs        | res_unpack_add                      | ported     | simd.rt:res_unpack_add, proved           |
-| simd.rs        | res_vcmp                            | ported     | simd.rt:res_vcmp, proved                 |
-| simd.rs        | unpack16_u8                         | missing    | AVX-512 form; portable one is ported     |
-| simd.rs        | unpack16                            | missing    | AVX-512 form; portable one is ported     |
-| simd.rs        | unpack32                            | missing    | AVX-512 form; portable one is ported     |
+| simd.rs        | res_vcmp                            | ported     | window.rt:res_vcmp, proved               |
+| simd.rs        | unpack16_u8                         | replaced   | narrow.rt:to_8, widths 1..8              |
+| simd.rs        | unpack16                            | replaced   | narrow.rt:to_16, widths 9..16            |
+| simd.rs        | unpack32                            | replaced   | narrow.rt:to_32, widths 17..32 but 31    |
 | simd.rs        | unpack64                            | missing    | AVX-512 form; portable one is ported     |
 | simd.rs        | add16_u8                            | missing    | AVX-512 form; portable one is ported     |
 | simd.rs        | add16_i16                           | missing    | AVX-512 form; portable one is ported     |
@@ -829,9 +829,9 @@ misses the cache somewhat less.
 | simd.rs        | add32_i32                           | missing    | AVX-512 form; portable one is ported     |
 | simd.rs        | add32_i64                           | replaced   | simd512.rt:unpack_add, widths 1..57      |
 | simd.rs        | add64_i64                           | replaced   | simd512.rt:unpack_add, widths 1..57      |
-| simd.rs        | vcmp16                              | missing    | AVX-512 form; portable one is ported     |
-| simd.rs        | vcmp32                              | missing    | AVX-512 form; portable one is ported     |
-| simd.rs        | vcmp64                              | missing    | AVX-512 form; portable one is ported     |
+| simd.rs        | vcmp16                              | replaced   | window.rt:test_8 and test_16             |
+| simd.rs        | vcmp32                              | replaced   | window.rt:test_32, 31 by test_64         |
+| simd.rs        | vcmp64                              | replaced   | window.rt:test_64, widths 33..57         |
 | simd.rs        | pack16_u8                           | replaced   | simd512.rt:pack_less, widths 1..57       |
 | simd.rs        | pack16                              | replaced   | simd512.rt:pack_less, widths 1..57       |
 | simd.rs        | pack32                              | replaced   | simd512.rt:pack_less, widths 1..57       |
