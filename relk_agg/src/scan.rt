@@ -2563,100 +2563,6 @@ impl Fill<u64> for Moving<'_, '_> {
     }
 }
 
-/// `Op.factor` (Rel/Kernel/Scan.lean): the `c` of a step that is `x ↦ c·x + d` on every word, `acc` as `span`'s.
-fn factor(op: u8, acc: bool, k: u64) -> Option<i128>
-    ensures {
-        (c : ℤ) → result ≡ Some c → specs.Slope op acc k c × (neg_ℤ (pos (2 ^ 63)) ≤ℤ c) × (c <ℤ pos (2 ^ 63))
-    }
-{
-    match (op, acc) {
-        (0, _) | (1, true) | (18, true) | (19, false) => Some(1),
-        (1, false) | (7, false) => Some(-1),
-        (2, _) => Some(k.cast_signed() as i128),
-        _ => None,
-    }
-}
-
-/// The `c` of a chain whose every step is `x ↦ c·x + d`. An overflow past `i128` is a factor past `2^63`, which no step
-/// admits.
-fn chain_factor(steps: &[(u8, u64)]) -> Option<i128>
-    ensures { (c : ℤ) → result ≡ Some c → specs.Linear (specs.chainAll steps.now) c }
-{
-    let mut a = 1i128;
-    for &(o, k) in steps {
-        let Some(f) = factor(o, false, k) else { return None };
-        let Some(p) = a.checked_mul(f) else { return None };
-        a = p;
-    }
-    Some(a)
-}
-
-/// The step of the first of the blocks behind a column, 1 where it has none: the writer tries the answer's step from it.
-fn step_of(c: &Col) -> u64
-    ensures { result ≡ specs.stepOf c.now }
-{
-    let Col::One(Raw::Blk(bl, _, _)) = *c else { return 1 };
-    let Src::For(c) = bl.src else { return 1 };
-    if c.meta.mblk == 0 { 1 } else { c.meta.step[0] }
-}
-
-/// The operand of a map whose words the answers follow, the other one the same word on every row: its number, the factor
-/// of the main step and the step of its blocks.
-fn step_src(r: &Scan) -> Option<(usize, i128, u64)>
-    requires written { specs.All (λ c. specs.AsWritten c r.now.n) (r.now.seed ∷ r.now.xs.now) }
-    ensures { (i : ℕ) (f : ℤ) (k : ℕ) → result ≡ Some (i, f, k) → specs.MapsBy r.now i f k }
-{
-    match r.xs {
-        [] => Some((0, 1, step_of(&r.seed))),
-        [x] => match r.one(x) {
-            Some(k) => match factor(r.op, true, k) { Some(f) => Some((0, f, step_of(&r.seed))), None => None },
-            None => {
-                let Some(k) = r.one(&r.seed) else { return None };
-                match factor(r.op, false, k) { Some(f) => Some((1, f, step_of(x))), None => None }
-            }
-        },
-        _ => None,
-    }
-}
-
-/// `Kernel.kscanStep` up to its divisibility test, which the writer makes: the source operand and the step `c·s` a map
-/// `x ↦ c·x + d` of it answers at; `None` where the step is 1.
-fn step_cand(r: &Scan, post: &[(u8, u64)], t: u8, stream: bool) -> Option<(usize, u64)>
-    requires written { specs.All (λ c. specs.AsWritten c r.now.n) (r.now.seed ∷ r.now.xs.now) }
-    ensures { (i k : ℕ) → result ≡ Some (i, k) → specs.StepsBy r.now post.now i k }
-{
-    if r.seg.is_some() || stream || r.fill.is_some() || t == QT_BOOLEAN {
-        return None;
-    }
-    let Some((i, f, s)) = step_src(r) else { return None };
-    let Some(a) = chain_factor(r.pre) else { return None };
-    let Some(b) = chain_factor(post) else { return None };
-    let Some(af) = a.checked_mul(f) else { return None };
-    let Some(c) = af.checked_mul(b) else { return None };
-    let Some(k) = c.checked_mul(s as i128) else { return None };
-    if c >= 1 && k >= 2 && k < 1i128 << 63 { Some((i, k as u64)) } else { None }
-}
-
-/// Whether every word lies a multiple of `step` from the first, as `i64`s.
-fn on_step(o: &[u64], step: u64) -> bool
-    requires { 0 < step }
-    ensures on { result ≡ true → (lo : ℕ) → relk.OnStep false step [] lo (relk.words (signed 64) o.now) }
-    ensures off { result ≡ false → ¬ (step ≡ 1) }
-{
-    if step == 1 || o.is_empty() {
-        return true;
-    }
-    let f = o[0];
-    for i in 1..o.len() {
-        let v = o[i];
-        let d = if v.cast_signed() < f.cast_signed() { f.wrapping_sub(v) } else { v.wrapping_sub(f) };
-        if d % step != 0 {
-            return false;
-        }
-    }
-    true
-}
-
 /// An answer that owns its blocks' ends and sums, and reads its offsets, widths and residuals where its source holds them.
 #[derive(Drop)]
 pub struct Shared<'a> {
@@ -2695,7 +2601,7 @@ impl Shared<'_> {
 }
 
 /// What `kscan` writes. The crate's `fin` and `off`, cells that its producer sets on the way, have no counterpart: the
-/// last row is read off the answer, and a block with a word off the step is refused.
+/// last row is read off the answer.
 #[derive(Clone, Copy)]
 struct ScanProd<'a, 'b> {
     r: &'b Scan<'a, 'b>,
@@ -2703,8 +2609,6 @@ struct ScanProd<'a, 'b> {
     post_divisors: &'b [ChainDivisor],
     low: u64,
     has_nul: bool,
-    /// the answer's step; `kscan` writes again at 1 where a block refuses it
-    step: u64,
     /// block `b` has no metadata-only answer (`Scan::varies`), so every probe declines it at one read
     varies: &'b [bool],
     /// the answer is written at the widths of the operands' envelopes (`bound`)
@@ -2715,7 +2619,6 @@ struct ScanProd<'a, 'b> {
     ghost carried: { specs.Carries r.now r.now.carry },
     ghost prepared: { post_divisors.now ≡ specs.preparedAll post.now },
     ghost cuts: { (low ≡ 1) ⊎ (low ≡ 2 ^ 64 - 1) },
-    ghost steps: { 0 < step },
     // `x * y` with every row a segment, no chain, and no cut
     ghost product: {
         env ≡ true → (r.now.op ≡ 2) × (r.now.seg ≡ None) × (r.now.pre.now ≡ []) × (post.now ≡ []) × (low ≡ 2 ^ 64 - 1)
@@ -2723,13 +2626,11 @@ struct ScanProd<'a, 'b> {
 }
 
 impl ScanProd<'_, '_> {
-    /// The answer words of block `b`, the rows from `lo`, into `o`: whether they lie on the step.
-    fn rows(&self, b: usize, lo: usize, o: &mut [u64], w: &mut Work) -> bool
+    /// The answer words of block `b`, the rows from `lo`, into `o`.
+    fn rows(&self, b: usize, lo: usize, o: &mut [u64], w: &mut Work)
         requires at { lo ≡ b * 1024 }
         requires block { (lo < self.now.r.now.n) × (length o.old ≡ specs.blockRows self.now.r.now.n b) }
-        ensures rows { o.new ≡ relk.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b }
-        ensures step { result ≡ true → relk.OnStep false self.now.step [] lo (relk.words (signed 64) o.new) }
-        ensures off { result ≡ false → ¬ (self.now.step ≡ 1) }
+        ensures { o.new ≡ relk.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b }
     {
         let r = self.r;
         let mut w64 = [0u64; BLK / 64];
@@ -2746,8 +2647,7 @@ impl ScanProd<'_, '_> {
         }
         // `post` maps the answer words, never the carry that `r.block` folds from
         chain(self.post, self.post_divisors, o);
-        cut(self.low, o);
-        on_step(o, self.step)
+        cut(self.low, o)
     }
 
     /// The one number of block `b` where the ends of operand `i` meet through the whole map.
@@ -2796,13 +2696,11 @@ impl ScanProd<'_, '_> {
             (c : _) (pb : ℕ) (delta : ℤ) → result ≡ Some (c, pb, delta)
               → relk.Moved c pb delta
                   (relk.words (signed 64) (relk.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
-                × relk.OnStep false self.now.step [] (b * 1024)
-                    (relk.words (signed 64) (relk.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
         }
     {
         let Some((col, s)) = self.r.block_span(i, b, self.post) else { return None };
         let Some((c, d)) = self.r.shift_of(col, s) else { return None };
-        if c.meta.step[b] == self.step && shiftable::<u64>(&c, b, b, self.r.n, d) { Some((c, b, d)) } else { None }
+        if shiftable::<u64>(&c, b, b, self.r.n, d) { Some((c, b, d)) } else { None }
     }
 
     /// Block `b` as operand `i`'s, each word times a number and more by another; 0 is `konst`'s and 1 `shift`'s.
@@ -2845,6 +2743,8 @@ impl<'a> ScanProd<'a, '_> {
                 × (pos 0 ≤ℤ s.c → unsigned 64 s.min ≡ specs.image s.c s.d (unsigned 64 (relk.baseAt (relk.of src) b)))
                 × relk.ScaledTo s b
                     (relk.words (signed 64) (relk.blockOf (specs.answers self.now.r.now self.now.post.now self.now.low) b))
+                × (pos 0 ≤ℤ s.c → (j : ℕ) → j < relk.countAt (relk.of src) b
+                    → unsigned 64 s.c * (relk.stepAt (relk.of src) b * relk.resOf (relk.of src) b j) < 2 ^ 64)
         }
     {
         let Some((_, s)) = self.r.block_span(i, b, self.post) else { return None };
@@ -2856,6 +2756,9 @@ impl<'a> ScanProd<'a, '_> {
     /// residuals as they lie, a block's step times the number. None where a block is no such map, or where `no_min` forbids
     /// the word that a block's minimum is, so that the `Sink` names the row.
     fn share(&self, i: usize, no_min: bool) -> Result<Option<Shared<'a>>, NoRoom>
+        ensures exact {
+            (c : _) → result ≡ Ok (Some c) → (b : ℕ) → b < length c.base → relk.Exact (specs.ofShared c) b
+        }
         ensures stored {
             (c : _) → result ≡ Ok (Some c)
               → relk.Stored false (2 ^ 63) []
@@ -2894,6 +2797,9 @@ impl<'a> ScanProd<'a, '_> {
 
     /// The whole answer over a source's own residuals, where `share` finds one.
     fn try_share_shift(&self, no_min: bool) -> Result<Option<Shared<'a>>, NoRoom>
+        ensures exact {
+            (c : _) → result ≡ Ok (Some c) → (b : ℕ) → b < length c.base → relk.Exact (specs.ofShared c) b
+        }
         ensures stored {
             (c : _) → result ≡ Ok (Some c)
               → relk.Stored false (2 ^ 63) []
@@ -2914,18 +2820,16 @@ impl<'a> ScanProd<'a, '_> {
 
 impl Producer<u64> for ScanProd<'_, '_> {
     ghost rows = { λ p. specs.answers p.r.now p.post.now p.low };
-    ghost refused = { λ p. ¬ (p.step ≡ 1) };
-    ghost held = {
-        λ p b. relk.OnStep false p.step [] (b * 1024)
-          (relk.words (signed 64) (relk.blockOf (specs.answers p.r.now p.post.now p.low) b))
-    };
+    ghost refused = { λ p. ⊥ };
+    ghost held = { λ p b. ⊤ };
 
     fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [u64]) -> Option<&'s [u64]> {
         self.block_in(b, lo, nb, buf, &mut Work::new())
     }
 
     fn block_in<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [u64], w: &mut Work) -> Option<&'s [u64]> {
-        if self.rows(b, lo, &mut buf[..nb], w) { Some(&buf[..nb]) } else { None }
+        self.rows(b, lo, &mut buf[..nb], w);
+        Some(&buf[..nb])
     }
 
     fn shift<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize, i64)> {
@@ -2936,9 +2840,9 @@ impl Producer<u64> for ScanProd<'_, '_> {
         }
     }
 
-    // The writer asks at step 1 alone. The crate also asks whether the block sums are the column's own rows': here they always are.
+    // The crate also asks whether the block sums are the column's own rows': here they always are.
     fn scale<'s>(&'s self, b: usize) -> Option<ScaledBlock<'s>> {
-        if self.step != 1 || !self.whole(b) { return None }
+        if !self.whole(b) { return None }
         match self.scale_of(0, b) {
             Some(s) => Some(s),
             None => self.scale_of(1, b),
@@ -2953,17 +2857,16 @@ impl Producer<u64> for ScanProd<'_, '_> {
     /// one overflows `i64` (then the whole answer is written exactly).
     fn bound(&self, b: usize) -> Option<(i64, i64)> {
         let r = self.r;
-        if !self.env || self.step != 1 { return None }
+        if !self.env { return None }
         let [x] = r.xs else { return None };
         let ((a, c), (d, e)) = (r.seed.ends(b)?, x.ends(b)?);
         let (ad, ae, cd, ce) = (a.checked_mul(d)?, a.checked_mul(e)?, c.checked_mul(d)?, c.checked_mul(e)?);
         Some((ad.min(ae).min(cd.min(ce)), ad.max(ae).max(cd.max(ce))))
     }
 
-    // The crate tests the step on no block that a bitmap answers; here 0 and 1 stand only on step 1.
     fn bits(&self, b: usize, lo: usize, nb: usize, bits: &mut [u64], w: &mut Work) -> bool {
         let r = self.r;
-        if self.has_nul || self.step != 1 || !self.post.is_empty() || r.op < 9 || r.op > 14 { return false }
+        if self.has_nul || !self.post.is_empty() || r.op < 9 || r.op > 14 { return false }
         r.cmp_blk(b, nb, bits, w.bytes.uninit((nb + 7) / 8 * 64))
     }
 }
@@ -3145,7 +3048,6 @@ impl ScanProd<'_, '_> {
                 continue;
             }
             let o = st.uninit(nb);
-            // the words are the answers whether or not they lie on the step
             self.rows(b, lo, o, &mut w);
             more("kscan", "the kept rows", &mut words, nb)?;
             more("kscan", "the kept rows' null bits", &mut bits, nb.div_ceil(8) + 1)?;
@@ -3156,7 +3058,7 @@ impl ScanProd<'_, '_> {
 
     /// The answer's column, its null rows the set bits of `nul`.
     fn write(&self, nul: &[u8], no_min: bool, threads: u32) -> Result<Enc, SinkErr>
-        requires step { (self.now.step ≡ 1) ⊎ (nul.now ≡ []) }
+        ensures exact { (c : _) → result ≡ Ok c → (b : ℕ) → b < length c.base → relk.Exact (relk.ofEnc c) b }
         ensures stored {
             (c : _) → result ≡ Ok c
               → relk.Stored false (2 ^ 63) nul.now
@@ -3173,17 +3075,17 @@ impl ScanProd<'_, '_> {
                 × relk.FirstWith nul.now (2 ^ 63) 0
                   (relk.words (signed 64) (specs.answers self.now.r.now self.now.post.now self.now.low)) h.row
         }
-        ensures refused { result ≡ Err relk_types.Producer → ¬ (self.now.step ≡ 1) }
+        ensures whole { ¬ (result ≡ Err relk_types.Producer) }
         total_if { 2 < this-call.lock_limit }
     {
-        let s = Sink::new(self.r.n)?.on(threads).step(self.step)?;
+        let s = Sink::new(self.r.n)?.on(threads);
         (if no_min { s.no_min("kscan") } else { s }).answer_nul(self, nul)
     }
 
     /// The answer: the words of the rows that end a segment (`ends`) or of all, their null rows the set bits of `nul`.
     fn answer(&self, ends: bool, nul: &[u8], no_min: bool, threads: u32) -> Result<Enc, SinkErr>
         requires nulls { (nul.now ≡ []) ⊎ (length nul.now ≡ relk.ceil self.now.r.now.n 3) }
-        requires step { (self.now.step ≡ 1) ⊎ (nul.now ≡ []) }
+        ensures exact { (c : _) → result ≡ Ok c → (b : ℕ) → b < length c.base → relk.Exact (relk.ofEnc c) b }
         ensures holds {
             (c : _) → result ≡ Ok c
               → specs.Holding self.now.r.now self.now.post.now self.now.low (specs.rowsAsked ends self.now.r.now)
@@ -3205,21 +3107,7 @@ impl ScanProd<'_, '_> {
             let s = Sink::new(words.len())?.on(threads);
             return (if no_min { s.no_min("kscan") } else { s }).answer_nul(&Blocks::dense(&words), &bits);
         }
-        match self.write(nul, no_min, threads) {
-            // a block's words lie off the step: the answer is written again at 1
-            Err(SinkErr::Producer) => ScanProd {
-                r: self.r,
-                post: self.post,
-                post_divisors: self.post_divisors,
-                low: self.low,
-                has_nul: self.has_nul,
-                step: 1,
-                varies: self.varies,
-                env: self.env,
-            }
-            .write(nul, no_min, threads),
-            w => w,
-        }
+        self.write(nul, no_min, threads)
     }
 
     /// The answer word of the row that the fold ends at, cut to `keep`; none where there is no row.
@@ -3243,7 +3131,6 @@ impl ScanProd<'_, '_> {
         let (lo, nb) = Grid { n: r.n, lg: DEFAULT_LG }.span(i >> DEFAULT_LG);
         let mut st = Scr::<u64>::new();
         let o = st.uninit(nb);
-        // the words are the answers whether or not they lie on the step
         self.rows(i >> DEFAULT_LG, lo, o, &mut Work::new());
         Some(o[i - lo] & keep)
     }
@@ -3442,18 +3329,6 @@ fn is_product(r: &Scan, post: &[(u8, u64)], low: u64) -> bool
         && r.xs.len() == 1 && is_for(&r.seed) && is_for(&r.xs[0])
 }
 
-/// The answer's step where its metadata prove one and no answer is null; else 1.
-fn answer_step(r: &Scan, post: &[(u8, u64)], t: u8, stream: bool, nul: &[u8]) -> u64
-    requires { specs.ScanWritten r.now }
-    ensures range { (0 < result) × (result < 2 ^ 63) }
-    ensures nulls { (result ≡ 1) ⊎ (nul.now ≡ []) }
-{
-    match step_cand(r, post, t, stream) {
-        Some((_, k)) if nul.is_empty() => k,
-        _ => 1,
-    }
-}
-
 /// The scan of the columns, before its carries.
 fn scanned<'a, 'b>(
     op: u8,
@@ -3561,7 +3436,6 @@ fn scan_cols<'a>(
         post_divisors: &post_divisors,
         low,
         has_nul,
-        step: answer_step(&r, post, t, stream, &nul),
         varies: &varies,
         env: !ends && !has_nul && is_product(&r, post, low),
     };
