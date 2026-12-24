@@ -425,6 +425,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - A table keyed by (key, row number) and looked up in itself has each row at its own place, since the row numbers alone
   differ: `matching` asks `order::distinct` for one such column. A running sum by key went from 13.7 to 0.73 billion
   instructions at 10^7 rows, because three sorts went away.
+- The columns of a cut table are picks of slots. Run a kernel over the slots and answer with the same picks, instead of taking
+  the rows out first: a running sum by key went from 3.6 to 1.9 billion instructions for five runs at 10^7 rows. Questions
+  about order can be asked of the slots too, since picks of a column that never falls never fall.
 - Before you prove a shortcut, break on the slow function with `gdb` and read which columns enter it. A first shortcut for
   two `Nums::Stored` was proved in full and never ran, because the columns were `Nums::At`.
 - One rank out of the middle needs no sort: two words from a sample enclose it, the blocks' ends count or skip whole
