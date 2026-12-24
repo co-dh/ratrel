@@ -1,0 +1,127 @@
+//! The residuals of a packed block in the narrowest lane that holds them: 64 rows a vector of up to 8 bits, 32 of up to 16, 16 of
+//! up to 32. One body in specs/Narrow.antt, by the size of the lane. Kernels that need a residual itself, as a sum does, read it here.
+
+use crate::BLK;
+use crate::coc::Coc;
+use crate::pod::Elt;
+use crate::simd512::scaled;
+
+ghost { from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.relk.specs.Narrow use held, narrowing, residuals };
+ghost { from RattleAssembly.State use size16, size32, size8 };
+ghost { from Rattle.relk.specs.Enc use total as added };
+ghost { from native.List use drop, length, take };
+ghost { from std.List use List, map };
+
+/// The first residuals of the block `p`, one for each row of `out`.
+pub asm fn to_8(p: &[u8], w: u8, out: &mut [u8])
+    requires width { (0 < w) × (w ≤ 8) }
+    requires rows { length out.old ≤ 1024 }
+    requires turns { length out.old % 64 ≡ 0 }
+    requires long { 128 ≤ length p.now }
+    requires inside { length out.old * w + 64 ≤ 8 * length p.now }
+    ensures { out.new ≡ residuals p.now w (length out.old) }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" { narrowing size8 }
+{
+    scaled(p, w, 0, 1, out);
+}
+
+/// `to_8` in 16-bit lanes.
+pub asm fn to_16(p: &[u8], w: u8, out: &mut [u16])
+    requires width { (0 < w) × (w ≤ 16) }
+    requires rows { length out.old ≤ 1024 }
+    requires turns { length out.old % 64 ≡ 0 }
+    requires long { 128 ≤ length p.now }
+    requires inside { length out.old * w + 64 ≤ 8 * length p.now }
+    ensures { out.new ≡ residuals p.now w (length out.old) }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" { narrowing size16 }
+{
+    scaled(p, w, 0, 1, out);
+}
+
+/// `to_8` in 32-bit lanes. A field of 31 bits may span more than the word that a lane is cut from.
+pub asm fn to_32(p: &[u8], w: u8, out: &mut [u32])
+    requires width { (0 < w) × ((w ≤ 30) ⊎ (w ≡ 32)) }
+    requires rows { length out.old ≤ 1024 }
+    requires turns { length out.old % 64 ≡ 0 }
+    requires long { 128 ≤ length p.now }
+    requires inside { length out.old * w + 64 ≤ 8 * length p.now }
+    ensures { out.new ≡ residuals p.now w (length out.old) }
+    for "x86-64-v4+vbmi2+vnni+vpopcntdq" { narrowing size32 }
+{
+    scaled(p, w, 0, 1, out);
+}
+
+/// Where a block's residuals are left.
+#[derive(Drop)]
+pub struct Room {
+    b: [u8; BLK],
+    h: [u16; BLK],
+    w: [u32; BLK],
+}
+
+impl Room {
+    pub fn new() -> Room {
+        Room { b: [0; BLK], h: [0; BLK], w: [0; BLK] }
+    }
+}
+
+/// The residuals of a block's first rows.
+#[derive(Clone, Copy)]
+pub enum Lanes<'a> {
+    B(&'a [u8]),
+    H(&'a [u16]),
+    W(&'a [u32]),
+}
+
+/// The first `n` residuals of block `b`. None where they have no bits or more than 32, or the rows aren't whole words of 64.
+pub fn narrowed<'a>(c: &Coc, b: usize, n: usize, room: &'a mut Room) -> Option<Lanes<'a>>
+    requires block { b < c.now.meta.mblk }
+    ensures { (l : _) → result ≡ Some l → held l ≡ specs.span (specs.resOf (specs.of c.now) b) 0 n }
+{
+    let w = c.meta.w(b);
+    let p = c.pack.split_at(c.meta.off[b] as usize).1;
+    if w == 0 || w == 31 || w > 32 || n > BLK || n % 64 != 0 || p.len() < 128 || n * w as usize / 8 + 9 > p.len() {
+        return None;
+    }
+    if w <= 8 {
+        let out = room.b.split_at_mut(n).0;
+        to_8(p, w, out);
+        return Some(Lanes::B(out));
+    }
+    if w <= 16 {
+        let out = room.h.split_at_mut(n).0;
+        to_16(p, w, out);
+        return Some(Lanes::H(out));
+    }
+    let out = room.w.split_at_mut(n).0;
+    to_32(p, w, out);
+    Some(Lanes::W(out))
+}
+
+/// The wrapping sum of the bits.
+fn summed<T: Elt>(xs: &[T]) -> u64
+    ensures { result ≡ added (map T-Elt.bits_of xs.now) % 2 ^ 64 }
+{
+    let mut s = 0u64;
+    let mut i = 0;
+    while i < xs.len() {
+        s = s.wrapping_add(xs[i].bits());
+        i += 1;
+    }
+    s
+}
+
+impl Lanes<'_> {
+    /// The wrapping sum of the residuals from `lo` to `hi`.
+    pub fn sum(&self, lo: usize, hi: usize) -> u64
+        requires { (lo ≤ hi) × (hi ≤ length (held self.now)) }
+        ensures { result ≡ added (drop lo (take hi (held self.now))) % 2 ^ 64 }
+    {
+        match self {
+            Lanes::B(x) => summed(&x[lo..hi]),
+            Lanes::H(x) => summed(&x[lo..hi]),
+            Lanes::W(x) => summed(&x[lo..hi]),
+        }
+    }
+}
