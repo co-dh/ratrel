@@ -42,6 +42,8 @@ The choice is in `tools/BUILD.bazel`.
 | `relk_sort`                      | the sorts of those columns, their groups and the join           |
 | `relk_agg`                       | their scans and folds, and the files that hold them             |
 | `tick`, `framegroup`, ..         | programs, one directory for each file of rel                    |
+| `tick/programs`                  | the definitions of a directory's programs, without proofs       |
+| `tick/tied`                      | the proofs that these programs are rel's relations              |
 | `bench/engines/table.sh`         | the engines against rel, query by query                         |
 | `bench/nested/run.sh`            | a nested list with its ends and its items compressed            |
 | `doc/lessons.md`                 | what was met while porting; read it before writing a proof here |

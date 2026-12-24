@@ -7,7 +7,7 @@ def _source_impl(ctx):
     output = ctx.actions.declare_file("src/lib.rt")
     done = [DefaultInfo(files = depset([output]))]
     if not ctx.attr.natives:
-        ctx.actions.write(output, "//! The specs alone: tools/compile.sh reads the programs from them.\n\n#![targets(\"x86_64-linux\")]\n#![total]\n")
+        ctx.actions.write(output, "//! The specs alone.\n\n#![targets(\"x86_64-linux\")]\n#![total]\n")
         return done
     logic = ctx.attr._logic[LogicInfo]
     layout = ["%s=%s" % (name, root.dirname) for name, root in logic.roots.items()]
@@ -63,7 +63,20 @@ def rel_programs(name, natives = []):
         root = name + ".source",
         srcs = [name + ".source"],
         # Only compiled programs need the crate of their words.
-        deps = ["//pilot", "//rel", "//rel_laws", "//rel_typed", "@rattle//library/std"] + (["//compiled"] if natives else []),
+        deps = ["//pilot", "//rel", "//rel_typed", "@rattle//library/std"] + (["//compiled"] if natives else []),
+    )
+
+def rel_tied(name, programs):
+    """A crate whose specs/ proves that the programs of the crate `programs` are rel's relations.
+
+    It stands apart so that no compiled program depends on rel's laws.
+    """
+    _source(name = name + ".source", crate = name)
+    rattle_library(
+        name = name,
+        root = name + ".source",
+        srcs = [name + ".source"],
+        deps = [programs, "//pilot", "//rel", "//rel_laws", "//rel_typed", "@rattle//library/std"],
     )
 
 def _compiled_impl(ctx):

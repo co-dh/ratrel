@@ -239,6 +239,8 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   `PowerAllegory` for relations between all types, given `SmallProp`.
 
 ### Relations and ties (`core typed.X ≡ rel.X`)
+- Ties stand in the crate `X_tied`, beside `X_programs`: every compiled program and kernel depends on the latter, and would
+  be built again after an edit of a law.
 - A word made of `π₁ π₂ ⟨│⟩ cons cat` and guards: prove `word ≡ graph f` with `maps_comp`, `maps_pair`, each guard
   `≡ corefl P` with `dom_comp_cor`, then reason about lists. This replaces a lemma for each guard and word.
 - One lemma `X-iff` for each relation, `(X.rel a b).0 ↔ ∥ what it says on lists ∥₁`, then rel's equation from two of
