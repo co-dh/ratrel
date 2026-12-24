@@ -1,0 +1,135 @@
+//! The as-of join of a few left rows: asof_bench REPS DIR LEFT, where DIR is a table cut by its key with `time` and `price`, and
+//! LEFT has a line `number,key,time` for each left row. The right side is the even rows of each key, cut again. It prints the least
+//! microseconds of REPS runs with warm and with cold caches, the rows with an answer and the sum of their prices. Each answer is
+//! checked against a loop over the key's rows.
+
+#![dialect(Rust)]
+
+use asof::search;
+use relk::blocks::Blocks;
+use relk::sink::{Enc, Sink};
+use relk::BLK;
+use relk_agg::own::QT_I64;
+use relk_agg::table::read_enc;
+use std::fmt::Display;
+use std::time::Instant;
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+fn done<T: Drop, E: Display>(what: &str, made: Result<T, E>) -> T
+    ensures { made ≡ Ok result }
+{
+    match made {
+        Ok(x) => x,
+        Err(why) => fail(format!("{}: {}", what, why)),
+    }
+}
+
+fn numbers(path: String, cut: bool) -> Vec<i64> {
+    let e = done(path.as_str(), read_enc(QT_I64, false, cut, path.as_str()));
+    let mut out = vec![0i64; e.n];
+    relk::enc::decode(&e.coc(), out.as_mut_slice());
+    out
+}
+
+/// The even rows of each key, whose blocks are filled up with its last row.
+fn right(xs: &[i64], ns: &[usize]) -> Vec<i64> {
+    let mut out = Vec::new();
+    let mut lo = 0;
+    for n in ns.iter() {
+        for i in 0..n.div_ceil(2) {
+            out.push(xs[lo + 2 * i]);
+        }
+        while out.len() % BLK != 0 {
+            out.push(out[out.len() - 1]);
+        }
+        lo += n.div_ceil(BLK) * BLK;
+    }
+    out
+}
+
+fn packed(xs: &[i64]) -> Enc {
+    done("encode", done("encode", Sink::new(xs.len())).answer(&Blocks::<i64>::dense(xs)))
+}
+
+fn number(s: Option<&str>) -> i64 {
+    match s.map(|s| s.parse::<i64>()) {
+        Some(Ok(v)) => v,
+        _ => fail(String::from("LEFT has a line that is not number,key,time")),
+    }
+}
+
+/// The slots and the sum of the answers' prices.
+fn joined(times: &Enc, prices: &Enc, firsts: &[usize], rows: &[usize], left: &[(usize, i64)]) -> (Vec<Option<usize>>, i64) {
+    let Some(found) = done("search", search(&times.coc(), firsts, rows, left)) else { fail(String::from("a key's rows are not in the column")) };
+    let p = prices.coc();
+    let mut sum = 0i64;
+    for at in found.iter() {
+        if let Some(i) = at {
+            if *i >= p.meta.n {
+                fail(format!("no slot {}", i));
+            }
+            sum = sum.wrapping_add(p.get(*i));
+        }
+    }
+    (found, sum)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [reps, dir, few] = args.as_slice() else { fail(String::from("usage: asof_bench REPS DIR LEFT")) };
+    let Ok(reps) = reps.parse::<usize>() else { fail(String::from("REPS is a number")) };
+    let ns: Vec<usize> = numbers(format!("{}/.cut.n", dir), false).iter().map(|n| *n as usize).collect();
+    let times = right(&numbers(format!("{}/time", dir), true), &ns);
+    let prices = right(&numbers(format!("{}/price", dir), true), &ns);
+    let (mut firsts, mut rows, mut b) = (Vec::new(), Vec::new(), 0);
+    for n in ns.iter() {
+        firsts.push(b);
+        rows.push(n.div_ceil(2));
+        b += n.div_ceil(2).div_ceil(BLK);
+    }
+    let mut left = Vec::new();
+    for line in done(few.as_str(), std::fs::read_to_string(few.as_str())).lines() {
+        let mut cells = line.split(',').skip(1);
+        let s = number(cells.next());
+        left.push((s as usize, number(cells.next())));
+    }
+    let (t, p) = (packed(&times), packed(&prices));
+
+    let mut junk = vec![0u8; 256 << 20];
+    for cold in [false, true] {
+        let mut best = u128::MAX;
+        let mut last = None;
+        for _ in 0..reps {
+            if cold {
+                for i in 0..junk.len() / 64 {
+                    junk[64 * i] = junk[64 * i].wrapping_add(1);
+                }
+            }
+            let start = Instant::now();
+            let made = joined(&t, &p, &firsts, &rows, &left);
+            best = best.min(start.elapsed().as_nanos());
+            last = Some(made);
+        }
+        let Some((found, sum)) = last else { fail(String::from("no run")) };
+        let mut hits = 0;
+        for (at, row) in found.iter().zip(left.iter()) {
+            let first = firsts[row.0] * BLK;
+            let mut want = None;
+            for i in first..first + rows[row.0] {
+                if times[i] <= row.1 {
+                    want = Some(i);
+                }
+            }
+            if *at != want {
+                fail(format!("key {}, time {}: {:?}, and not {:?}", row.0, row.1, at, want));
+            }
+            hits += want.is_some() as usize;
+        }
+        println!("{}\t{} us\t{} rows\t{} found\tprices {}", if cold { "cold" } else { "warm" }, best as f64 / 1000.0, left.len(), hits, sum);
+    }
+    println!("{} writes to clear the caches", junk[0]);
+}
