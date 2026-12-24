@@ -391,6 +391,13 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   repeats in one pass, and a sort of the rest is short. `di` on sym, price went from 20.7 to 8.4 ms at 10^7 rows.
 - SIGTRAP on a long list is also a function on lists that calls itself for each member: walk a list or a set by `Rest`,
   or take its `members`. A match on `Value::Cons` alone compiles and misses every `Value::Set`.
+- A fold with several results (`⟨f │ g⟩`) or a key of several numbers that has no cells of its own falls back to a list for
+  each group. `Folds` adds each result into its own cells, and `matching::apart` makes one number of the key: `tpch_q1`
+  went from 433 to 160 ms, `fr.summed` from 117 to 14.
+- The rows that a filter leaves come back as `Nums::At`, and each column read through them looks their numbers up in
+  themselves. `look::itself` compares the store and the picks, not the numbers: `tpch_q1` went from 160 to 99 ms.
+- Before you prove a shortcut, break on the slow function with `gdb` and read which columns enter it. A first shortcut for
+  two `Nums::Stored` was proved in full and never ran, because the columns were `Nums::At`.
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
