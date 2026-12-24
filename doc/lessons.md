@@ -344,6 +344,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   the packing of two keys, a key's words and the test for ascending rows read the rows through the filter (`&Nums` as a
   `Producer`, `Nums::close`), and only the result is packed. Store the kept rows only for what reads them more than once
   or out of order, such as a sort of several passes.
+- A key looked up in the rows that a filter leaves is the count of the kept rows before it: a bit test and one popcount
+  beside a count for each word (`Starts::Before`), where the numbers of the kept rows and a start for each took 13 ms of
+  tpch_q3's 67 (10^7 lines, one thread).
 - Share out sums of lists by chunks of 1024 rows, with a place for each list and each chunk (`relcol/src/totals.rt`),
   because a share of output rows leaves a long list to one thread, and a share of member rows leaves many short lists
   to one: a million lists of one row beside one long list went from 4.6 to 18.7 ms. `variance` on price went from 19.3
