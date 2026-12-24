@@ -1,0 +1,225 @@
+//! Passes over a whole table: cut_bench PASS REPS THREADS DIR.. where PASS is a pass or all, and each DIR is a table of time, sym, price and size, cut or not.
+//! Per pass and table it prints, tab separated, the least microseconds of REPS runs and of opening the table, the count of the answer's numbers and their hash, which
+//! has to be the same for each DIR. The tables take turns, so that a change of the machine's load meets all of them.
+
+#![dialect(Rust)]
+
+use demo_rows::{by_on, framed};
+use relcol::col::{copy, size, Col};
+use relcol::failed::Failed;
+use relcol::folds::sums;
+use relcol::calc::repeated;
+use relcol::nums::{Nums, Stored};
+use relcol::picks::{chosen, taken};
+use relcol::runs::Runs;
+use relcol::tab::Tab;
+use relcol::table::{readSchema, readSide};
+use std::time::Instant;
+ghost { use Rattle.relcol.specs as cols };
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+fn read(dir: &str, threads: u32) -> Col
+    ensures { cols.Fine result }
+{
+    let S = match readSchema(dir, threads) {
+        Ok(S) => S,
+        Err(why) => fail(format!("{}", why)),
+    };
+    match readSide(&S, dir, threads) {
+        Ok(c) => c,
+        Err(why) => fail(format!("{}", why)),
+    }
+}
+
+/// The columns of a table, each a pointer to its file.
+fn columns(t: &Col) -> Vec<Nums> {
+    let mut out = Vec::new();
+    let mut left = t;
+    while let Col::Pair(a, b) = left {
+        if let Col::Long(xs) = &**b {
+            out.push(xs.share());
+        }
+        left = &**a;
+    }
+    if let Col::Long(xs) = left {
+        out.push(xs.share());
+    }
+    out.reverse();
+    if out.len() != 4 {
+        fail(format!("{} columns of numbers, and not time, sym, price and size", out.len()));
+    }
+    out
+}
+
+/// The sum of the price, which is the third of four columns.
+fn total(t: &Col, threads: u32) -> Result<Col, Failed>
+    requires { cols.Fine t.now }
+{
+    if let Col::Pair(a, _) = t {
+        if let Col::Pair(_, price) = &**a {
+            let n = size(price);
+            if n < 1 << 40 {
+                return Ok(sums(&Col::List(Runs::of(vec![0, n]), Box::new(copy(price))), &[], threads)?.1);
+            }
+        }
+    }
+    fail(String::from("no table of four columns"))
+}
+
+fn asked(q: &str, columns: Vec<Nums>, threads: u32) -> Result<Col, Failed> {
+    let Some(t) = framed(columns) else { fail(format!("{}: no table", q)) };
+    match demo_queries::answer(q, &[Tab::columns(t)], &by_on(threads)) {
+        Some(t) => t?.column(),
+        None => fail(format!("{}: no such query", q)),
+    }
+}
+
+/// The query `q` on the size as the key and the price.
+fn grouped(q: &str, t: &Col, threads: u32) -> Result<Col, Failed> {
+    let mut cs = columns(t);
+    let (Some(size), Some(price)) = (cs.pop(), cs.pop()) else { fail(String::from("no table of four columns")) };
+    asked(q, vec![size, price], threads)
+}
+
+/// The rows whose price is below `v`: their numbers and the four columns.
+fn below(t: &Col, v: i64, threads: u32) -> Result<Col, Failed> {
+    let mut cs = columns(t);
+    let (Some(size), Some(price)) = (cs.pop(), cs.pop()) else { fail(String::from("no table of four columns")) };
+    let n = price.len();
+    let limit = repeated(v, n, threads)?;
+    if limit.len() != n {
+        fail(String::from("a column of one number has another length"));
+    }
+    let at = chosen(true, &price, &limit, threads)?;
+    if at.0.count != n {
+        fail(String::from("a filter of a table has another count"));
+    }
+    let mut all = vec![Nums::Stored(Stored::Pos { from: 0, down: false, n })];
+    for xs in cs {
+        all.push(xs);
+    }
+    all.push(price);
+    all.push(size);
+    let mut out = None;
+    for xs in &all {
+        if xs.len() != n {
+            fail(String::from("two columns of a table differ in length"));
+        }
+        let kept = Col::Long(taken(xs, &at.0, &at.1, threads)?);
+        out = Some(match out {
+            Some(before) => Col::Pair(Box::new(before), Box::new(kept)),
+            None => kept,
+        });
+    }
+    match out {
+        Some(c) => Ok(c),
+        None => fail(String::from("no columns")),
+    }
+}
+
+fn pass(name: &str, t: &Col, threads: u32) -> Result<Col, Failed>
+    requires { cols.Fine t.now }
+{
+    match name {
+        "sum" => total(t, threads),
+        "where" => asked("where", columns(t), threads),
+        // of the prices of tick.csv
+        "10% by price" => below(t, 79200, threads),
+        "half by price" => below(t, 288600, threads),
+        "sum by size" => grouped("ag", t, threads),
+        "count by size" => grouped("vc", t, threads),
+        _ => fail(format!("{}: no such pass", name)),
+    }
+}
+
+/// What is left to do of an answer: the numbers of a column that is made when it is read.
+fn made(c: Col, threads: u32) -> Result<Col, Failed> {
+    match c {
+        Col::Long(xs) => Ok(Col::Long(Nums::Stored(xs.stored(threads)?))),
+        Col::Pair(a, b) => Ok(Col::Pair(Box::new(made(*a, threads)?), Box::new(made(*b, threads)?))),
+        c => Ok(c),
+    }
+}
+
+/// Adds the numbers of `c` to the count and the hash.
+fn hash(c: &Col, to: &mut Best) {
+    match c {
+        Col::Long(xs) => match xs.whole(1) {
+            Ok(xs) => {
+                to.numbers = to.numbers.wrapping_add(xs.len());
+                for x in xs.iter() {
+                    to.hash = to.hash.wrapping_mul(6364136223846793005).wrapping_add(*x as u64);
+                }
+            }
+            Err(why) => fail(format!("the numbers of an answer: {}", why)),
+        },
+        Col::Pair(a, b) => {
+            hash(a, to);
+            hash(b, to);
+        }
+        _ => fail(String::from("an answer of another kind")),
+    }
+}
+
+fn number(arg: &str) -> usize {
+    match arg.parse() {
+        Ok(n) => n,
+        Err(_) => fail(format!("{} is no number", arg)),
+    }
+}
+
+/// The best run of a table, and the count and the hash of the numbers of its answer.
+struct Best {
+    micros: u128,
+    open: u128,
+    numbers: usize,
+    hash: u64,
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let (Some(only), Some(reps), Some(threads)) = (args.next(), args.next(), args.next()) else {
+        fail(String::from("usage: cut_bench PASS|all REPS THREADS DIR.."))
+    };
+    let (reps, threads) = (number(reps.as_str()), number(threads.as_str()) as u32);
+    let mut dirs = Vec::new();
+    for d in args {
+        dirs.push(d);
+    }
+    for name in ["sum", "where", "10% by price", "half by price", "sum by size", "count by size"] {
+        if only != name && only != "all" {
+            continue;
+        }
+        let mut all = Vec::new();
+        for _ in &dirs {
+            all.push(Best { micros: u128::MAX, open: u128::MAX, numbers: 0, hash: 0 });
+        }
+        for _ in 0..reps {
+            for (d, best) in dirs.iter().zip(all.iter_mut()) {
+                let start = Instant::now();
+                let t = read(d.as_str(), threads);
+                best.open = best.open.min(start.elapsed().as_micros());
+                let start = Instant::now();
+                let c = match pass(name, &t, threads).and_then(|c| made(c, threads)) {
+                    Ok(c) => c,
+                    Err(why) => fail(format!("{}: {}: {}", d, name, why)),
+                };
+                best.micros = best.micros.min(start.elapsed().as_micros());
+                (best.numbers, best.hash) = (0, 0);
+                hash(&c, best);
+            }
+        }
+        let mut first = None;
+        for (d, best) in dirs.iter().zip(all.iter()) {
+            println!("{}\t{}\t{}\t{}\t{}\t{}", name, d, best.micros, best.open, best.numbers, best.hash);
+            let same = *first.get_or_insert((best.numbers, best.hash)) == (best.numbers, best.hash);
+            if !same {
+                fail(format!("{}: {} gives another answer than the first table", name, d));
+            }
+        }
+    }
+}
