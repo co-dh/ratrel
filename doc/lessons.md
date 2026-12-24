@@ -154,7 +154,14 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
   lemma on the common `known.before`.
 - A result `&'static str` is a reference: `elim result [ | Ok v ↦ .. | Err e ↦ .. e.now .. ]`, its text `bytes ".."`.
 
+- A call that moves into a `match` arm takes its facts along, to `known.match-x.branch`: prove by one `elim` a tuple of what
+  both arms give, with its type written, and the rest of the old proof stays as it was.
+- State "the ends bound the answers" once, as "the function doesn't fall between these ranges" (`specs.Grows`), because each
+  verb then needs one short lemma. Subtraction falls in its second number and has its own case.
+
 ### Steps that do not go through
+- "`omega`: the goal is not yet determined" as an argument of `ap₂`: name all four ends, `ap₂ f {x = …} {y = …} {u = …}
+  {v = …} omega omega`, because `omega` doesn't choose them.
 - `omega` does not compute and takes a product as opaque: `ap pos omega` for `pos (0 + m) ≡ pos m`;
   `ap (λ i. i * w) h` or `mul-le-mul_right w h`; `mod-eq_of_lt` for `b + 1 ≡ (b + 1) % address_space t`.
 - `grind (integers, range)` proves `wrapped 64 v ≡ v`. Bit operations are opaque to `grind`, so its counterexamples are
@@ -279,6 +286,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 ## Build and tools
 - `antt check` on the specs is not the verdict: specs passed it while `bazel build //rel` failed on the contracts of
   `rel/src`, and an unproved build says nothing about a proof. Run `bazel build` before you hand in.
+- Name a new test module in `unproved_tests` of its BUILD.bazel, or prove it, because `bazel test` passes without and
+  only the build with proofs says "has goals that proofs/ doesn't answer".
+- "LOG_DIR_CLEANUP_FAILURE" (rc 36) is a full disk: each clone has its own output base, up to 36 GB. Run `bazel clean
+  --expunge` in a clone that is finished, because the disk cache makes it again.
 - A build trusts the results that AnTT kept (`.bazelrc`). `--config=fresh` proves everything again: only on request,
   because it does all the work of the caches anew.
 - After a change to a published spec, build the packages that use it: only Bazel reports a proof that no longer erases.
@@ -329,10 +340,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   and 8 threads) in place missed the cache 19-59% less and wrote no 80 MB column, at more instructions and between 10%
   less and 11% more cycles. Where the places are random and many (`Among`, `pick`, list columns) keep `whole()`: reading
   in place there cost 9-25% more cycles.
-- Share out sums of lists by chunks of 1024 rows, with a place for each list and each chunk (`relcol/src/totals.rt`), because
-  a share of output rows leaves a long list to one thread, and a share of member rows leaves many short lists to one: a
-  million lists of one row beside one long list went from 4.6 to 18.7 ms. `stat.vr` on price went from 19.3 to 13.1 ms on 8
-  threads at 10^7 rows. One thread, and lists below 16 rows on average, keep the direct way.
+- Share out sums of lists by chunks of 1024 rows, with a place for each list and each chunk (`relcol/src/totals.rt`),
+  because a share of output rows leaves a long list to one thread, and a share of member rows leaves many short lists
+  to one: a million lists of one row beside one long list went from 4.6 to 18.7 ms. `stat.vr` on price went from 19.3
+  to 13.1 ms on 8 threads at 10^7 rows. One thread, and lists below 16 rows on average, keep the direct way.
 - Copy kept rows by runs, not one by one: in a filter of 10^7 rows, 707503 kept rows stood in 6925 runs.
 - Measure a kernel's share of a program before writing its asm, and count the unpacking that feeds it: comparing alone
   was 15-20% of a filter by time, and its port was put off for a gain of 3%. A kernel that unpacks and compares in one
@@ -364,6 +375,12 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   function lands: 0.8 cycles a turn.
 - A column that is a line, row `i` = `from + i` or `from - i`, is stored as its start and direction. `sd` at 10^7 rows
   went from 255 to 132 ms and `tk` from 53 to 17 ms, because no pass writes or fetches the row numbers.
+- Let a block that its metadata doesn't settle cost one block, because `grade::bounds` turns it into a read of the whole
+  column: a float cast to itself went from 1.7 to 0.01 ms at 10^7 rows, on one thread.
+- Pass `worth` the blocks that will be read, not those still to be looked at, because threads are started for blocks
+  that the metadata settles: the same cast took 0.049 ms on 8 threads and 0.010 on one.
+- Make a block's scratch only on the path that uses it, as an `Option<&mut _>`, because zeroing 7 KB for each block
+  showed in a running sum: `cumSum` went from 12.58 to 11.84 ms without it (10^7 rows, one thread).
 - With scattered writes, keep each `&mut [T]` whole in a `Vec` and count in a `Vec<usize>` beside it
   (`to[v][c[v]] = x`), because cutting a slice for every row stores four words more.
 - `vec![0; n]` gives new 4 KiB pages: good for threads that fill it once, bad for one thread or many random passes (page
@@ -438,6 +455,12 @@ table, one thread, proved builds, unless a line says otherwise.
   ran 1.7-2.2 times slower, because nothing is inlined across crates.
 - Time against the Rust crate built with `-C target-cpu=native`: the generic build is 2 to 4 times slower where blocks
   are packed or unpacked. Set both sides to the same number of threads.
+- After a rebase, build the old side again from the new base in the same clone, because the gain of others counts as yours
+  otherwise. With the disk cache it takes seconds.
+- Count how often a program calls the kernel (`gdb`, `rbreak`) and work out its gain before the proof: 3 sums in `stat.vr`
+  and 9 in `stat.cr` gave 14 and 69 ms from the prototype, and the proved build took 13 and 59.
+- Compare `OWN_VERSION` of `relk_agg/src/own.rt` with byte 8 of the column files before you build a timing program,
+  because a build refuses the files of another version.
 - Count only the query: `perf stat --delay=-1 --control=fifo:CTL,ACK` as `bench/engines/table.sh` does, because
   `engine_run` loads, writes and hashes in each repetition.
 - A benchmark refuses a task or a source that it doesn't know: `decode open 5 width 8 1000` ran a scan, and its time
