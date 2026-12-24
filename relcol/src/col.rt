@@ -6,7 +6,7 @@ use core::marker::Model;
 use crate::calc::{calc, joined, kept, made, offered, repeated};
 use crate::nums::{lined, Nums, Stored};
 use crate::nodes::some_of;
-use crate::picks::Picks;
+use crate::picks::{alike, Picks};
 use crate::places::{counted, extend, Places};
 use crate::runs::{climb, Runs};
 use crate::through::{through, By};
@@ -19,7 +19,7 @@ use relk::enc::{movable, Producer};
 use relk::pool::dense;
 use relk::BLK;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌ };
-ghost { from Rattle.core.specs.Numbers.Int use unsigned };
+ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
 ghost { from Rattle.relk.specs use span };
 ghost { from Rattle.relk.specs.Blocks use part };
 ghost { from RattleIntegers.Integer use pos };
@@ -279,6 +279,14 @@ pub fn take(c: &Col, ix: Places, threads: u32) -> Result<Col, Failed>
         }
     }
     if let Places::Of(ix) = &ix {
+        // The columns of a filtered table pick the same rows, so where those lie is looked up once for all of them.
+        if let Some(p) = picks_of(c) {
+            if ix.len() <= p.count / 8 {
+                if let Some(at) = through(ix, Slot { p: &p }, threads)? {
+                    return slotted(c, ix, &p, &Nums::Stored(at), threads);
+                }
+            }
+        }
         return pulled(c, ix, threads);
     }
     if let Places::Picked(p) = &ix {
@@ -535,6 +543,54 @@ fn cut(c: &Col, lo: usize, hi: usize, threads: u32) -> Result<Col, Failed>
         _ => {}
     }
     gather(c, &Places::Span(lo, hi).whole()?, threads)
+}
+
+/// Where the row of a place among the picked ones lies in the stored column. A place past the end is refused.
+#[derive(Clone, Copy)]
+struct Slot<'a> {
+    p: &'a Picks,
+}
+
+impl By for Slot<'_> {
+    ghost at = { λ s x. signed 64 (get_or (specs.places s.p.now) (unsigned 64 x) 0) };
+    ghost shown = { λ s x. unsigned 64 (signed 64 (get_or (specs.places s.p.now) (unsigned 64 x) 0)) ≡ get_or (specs.places s.p.now) (unsigned 64 x) 0 };
+
+    #[inline(always)]
+    fn row(&self, x: i64) -> Option<i64> {
+        let i = x.cast_unsigned() as usize;
+        if i < self.p.count { Some((self.p.place(i) as u64).cast_signed()) } else { None }
+    }
+}
+
+/// The rows that the first column with a choice of rows picks: a filter gives one choice to all the columns of its table.
+fn picks_of(c: &Col) -> Option<Arc<Picks>> {
+    match c {
+        Col::Long(Nums::At { p, .. }) => Some(p.clone()),
+        Col::Pair(a, b) => match picks_of(a) {
+            Some(p) => Some(p),
+            None => picks_of(b),
+        },
+        _ => None,
+    }
+}
+
+/// `pulled` at `ix`, where `at` says where those of the rows that `p` picks lie.
+fn slotted(c: &Col, ix: &Nums, p: &Arc<Picks>, at: &Nums, threads: u32) -> Result<Col, Failed>
+    requires fine { specs.Fine c.now }
+    requires inside { (i : ℕ) → i < length ix.now → get_or (specs.counted ix.now) i 0 < specs.size c.now }
+    requires found {
+        (length at.now ≡ length ix.now)
+          × ((i : ℕ) → i < length ix.now → unsigned 64 (specs.num at.now i) ≡ get_or (specs.places p.now) (unsigned 64 (specs.num ix.now i)) 0)
+    }
+    ensures fine { (out : specs.Col) → result ≡ Ok out → specs.Fine out × (specs.size out ≡ length ix.now) }
+    ensures rows { (out : specs.Col) → result ≡ Ok out → (i : ℕ) → i < length ix.now → specs.at out i ≡ specs.at c.now (get_or (specs.counted ix.now) i 0) }
+    total_if { 2 < this-call.lock_limit }
+{
+    match c {
+        Col::Pair(a, b) => Ok(Col::Pair(Box::new(slotted(a, ix, p, at, threads)?), Box::new(slotted(b, ix, p, at, threads)?))),
+        Col::Long(Nums::At { xs, p: q }) if alike(p, q) => return pulled(&Col::Long(Nums::Stored(xs.share())), at, threads),
+        _ => pulled(c, ix, threads),
+    }
 }
 
 /// `gather` at places that are a column.
