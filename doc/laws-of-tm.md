@@ -16,8 +16,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | rel                              | ours                                         | statement                                                                                    |
 |----------------------------------|----------------------------------------------|----------------------------------------------------------------------------------------------|
-| Rel.Lang.Tm.allDef_fail_den      | -                                            | the term unfolded at a pair; all_rel reads the relation                                      |
-| Rel.Lang.Tm.allDef_den           | Lang.Laws.Along.all_rel                      | asks for Decided P                                                                           |
+| Rel.Lang.Tm.allDef_fail_den      | -                                            | the term unfolded at a pair                                                                  |
+| Rel.Lang.Tm.allDef_den           | -                                            | no proof of ours uses it                                                                     |
 | Rel.Lang.Tm.allDef_ldiv_den      | Lang.Laws.Prog.ranLdivSdiff                  | asks for Decided P                                                                           |
 | Rel.Lang.le_id_of_corefl         | -                                            | R ≤ 𝟙 is the premise everywhere here                                                         |
 | Rel.Lang.Tm.pullDef_le_iff       | -                                            | no proof of ours uses it: galois_ldiv, dom_comp_self and dom_mono give the two directions    |
@@ -31,7 +31,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.anyCall_pullCall_den | Lang.Laws.Prog.ranDomComp                    | any and pull written out with ran and dom                                                    |
 | Rel.Lang.any_rel                 | Core.Allegory.Along.any_eq_ran               | with ran written out                                                                         |
 | Rel.Lang.pull_rel                | Core.Allegory.Basic.Allegory.dom_comp_corefl | with pull f Q written out                                                                    |
-| Rel.Lang.all_rel                 | Lang.Laws.Along.all_rel                      | same                                                                                         |
+| Rel.Lang.all_rel                 | -                                            | no proof of ours uses it                                                                     |
 | Rel.Lang.ran_inf_ldivDen         | -                                            | a bound by the universes of terms                                                            |
 | Rel.Lang.any_pull_rel            | Lang.Laws.Prog.ranDomComp                    | any and pull written out with ran and dom                                                    |
 
@@ -110,8 +110,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.junc_comp_den               | Core.Allegory.Basic.Coproduct.Laws.junc_comp       | same                                                   |
 | Rel.Lang.Tm.compJoin_den                | Core.Allegory.Division.Joins.comp_sup              | same                                                   |
 | Rel.Lang.Tm.joinComp_den                | Core.Allegory.Division.Joins.sup_comp              | same                                                   |
-| Rel.Lang.Tm.u1_junc_den                 | Programs.Aop.A5_3.u1JuncLamEps                     | same                                                   |
-| Rel.Lang.Tm.u2_junc_den                 | Programs.Aop.A5_3.u2JuncLamEps                     | same                                                   |
+| Rel.Lang.Tm.u1_junc_den                 | -                                                  | no proof of ours uses it                               |
+| Rel.Lang.Tm.u2_junc_den                 | -                                                  | no proof of ours uses it                               |
 | Rel.Lang.Tm.junc_unique_den             | Lang.Laws.Prog.juncUnique                          | same                                                   |
 | Rel.Lang.Tm.juncConv                    | -                                                  | a term; Core.Rel.junc is the relation                  |
 | Rel.Lang.Tm.juncConv_den                | -                                                  | the term of the converse; ours is junc R S °           |
@@ -154,23 +154,23 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.cprStep           | -                                                 | the program as a term                                                           |
 | Rel.Lang.Tm.cprTm             | -                                                 | the program as a term                                                           |
 | Rel.Lang.Tm.cprTm_iff         | -                                                 | the program as a term                                                           |
-| Rel.Lang.setifyCprList        | Lang.Laws.AopA5_6_ListCombinators.setifyCpr       | same                                                                            |
+| Rel.Lang.setifyCprList        | -                                                 | no proof of ours uses it                                                        |
 | Rel.Lang.Tm.cplStep           | -                                                 | the program as a term                                                           |
 | Rel.Lang.Tm.cplTm             | -                                                 | the program as a term                                                           |
 | Rel.Lang.Tm.cplTm_iff         | -                                                 | the program as a term                                                           |
-| Rel.Lang.Tm.setifyCprList_den | Lang.Laws.AopA5_6_ListCombinators.setifyCpr       | same                                                                            |
-| Rel.Lang.setifyCplList        | Lang.Laws.AopA5_6_ListCombinators.setifyCpl       | same                                                                            |
+| Rel.Lang.Tm.setifyCprList_den | -                                                 | no proof of ours uses it                                                        |
+| Rel.Lang.setifyCplList        | -                                                 | no proof of ours uses it                                                        |
 | Rel.Lang.Tm.cppStep           | -                                                 | the program as a term                                                           |
 | Rel.Lang.Tm.cppTm             | -                                                 | the program as a term                                                           |
 | Rel.Lang.Tm.cppTm_iff         | -                                                 | the program as a term                                                           |
-| Rel.Lang.Tm.setifyCplList_den | Lang.Laws.AopA5_6_ListCombinators.setifyCpl       | same                                                                            |
-| Rel.Lang.Tm.setifyCppList_den | Lang.Laws.AopA5_6_ListCombinators.setifyCpp       | same                                                                            |
+| Rel.Lang.Tm.setifyCplList_den | -                                                 | no proof of ours uses it                                                        |
+| Rel.Lang.Tm.setifyCppList_den | -                                                 | no proof of ours uses it                                                        |
 | Rel.Lang.lamDen_graph_comp    | Lang.Laws.Prog.lamFusion                          | at a graph                                                                      |
 | Rel.Lang.setLamDen_transfer   | Lang.Laws.AopA5_6_ListCombinators.setLam_transfer | same                                                                            |
 | Rel.Lang.Tm.setLam_transfer   | Lang.Laws.AopA5_6_ListCombinators.setLam_transfer | same                                                                            |
-| Rel.Lang.Tm.setifyCpr_den     | Lang.Laws.AopA5_6_ListCombinators.setifyCpr       | same                                                                            |
-| Rel.Lang.Tm.setifyCpl_den     | Lang.Laws.AopA5_6_ListCombinators.setifyCpl       | same                                                                            |
-| Rel.Lang.Tm.setifyCpp_den     | Lang.Laws.AopA5_6_ListCombinators.setifyCpp       | same                                                                            |
+| Rel.Lang.Tm.setifyCpr_den     | -                                                 | no proof of ours uses it                                                        |
+| Rel.Lang.Tm.setifyCpl_den     | -                                                 | no proof of ours uses it                                                        |
+| Rel.Lang.Tm.setifyCpp_den     | -                                                 | no proof of ours uses it                                                        |
 
 ## Rel.Lang.Laws.AopA5_7
 
@@ -248,18 +248,18 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopA7_1
 
-| rel                                 | ours                                  | statement                                               |
-|-------------------------------------|---------------------------------------|---------------------------------------------------------|
-| Rel.Lang.Tm.setMemId_iff            | Lang.Laws.Prog.member_iff             | same                                                    |
-| Rel.Lang.Tm.singletonMapCompLb_den  | Programs.Aop.A7_1.singletonMapCompLb  | same                                                    |
-| Rel.Lang.Tm.lamCompLb_den           | Programs.Aop.A7_1.lamCompLb           | same                                                    |
-| Rel.Lang.Tm.bigUnionCompLb_den      | Programs.Aop.A7_1.bigUnionCompLb      | same                                                    |
-| Rel.Lang.Tm.memLeftDivEq_den        | Programs.Aop.A7_1.memLeftDivEq        | at the members of a set; rel divides by those of a list |
-| Rel.Lang.Tm.estPairTest_den         | Lang.Laws.Prog.est_cor                | same                                                    |
-| Rel.Lang.Tm.lamCompEst_den          | Lang.Laws.Prog.lamEst                 | same                                                    |
-| Rel.Lang.Tm.lamCompEstContext_den   | Lang.Laws.AopA7_1.lamCompEstContext   | without the premise that Λ is entire                    |
-| Rel.Lang.Tm.singletonMapCompEst_den | Programs.Aop.A7_1.singletonMapCompEst | same                                                    |
-| Rel.Lang.Tm.powerRelMapCompEst_den  | Lang.Laws.AopA7_1.powerRelMapCompEst  | same                                                    |
+| rel                                 | ours                                  | statement                |
+|-------------------------------------|---------------------------------------|--------------------------|
+| Rel.Lang.Tm.setMemId_iff            | Lang.Laws.Prog.member_iff             | same                     |
+| Rel.Lang.Tm.singletonMapCompLb_den  | Programs.Aop.A7_1.singletonMapCompLb  | same                     |
+| Rel.Lang.Tm.lamCompLb_den           | Programs.Aop.A7_1.lamCompLb           | same                     |
+| Rel.Lang.Tm.bigUnionCompLb_den      | Programs.Aop.A7_1.bigUnionCompLb      | same                     |
+| Rel.Lang.Tm.memLeftDivEq_den        | -                                     | no proof of ours uses it |
+| Rel.Lang.Tm.estPairTest_den         | Lang.Laws.Prog.est_cor                | same                     |
+| Rel.Lang.Tm.lamCompEst_den          | Lang.Laws.Prog.lamEst                 | same                     |
+| Rel.Lang.Tm.lamCompEstContext_den   | -                                     | no proof of ours uses it |
+| Rel.Lang.Tm.singletonMapCompEst_den | Programs.Aop.A7_1.singletonMapCompEst | same                     |
+| Rel.Lang.Tm.powerRelMapCompEst_den  | -                                     | no proof of ours uses it |
 
 ## Rel.Lang.Laws.AopA7_2
 
@@ -294,26 +294,26 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.excludeMonotonic_den | Lang.Laws.AopA7_3_Party.excludeMonotonic | same                        |
 | Rel.Lang.Tm.pairMonotonic_den    | Lang.Laws.AopA7_3_Party.pairMonotonic    | same                        |
 | Rel.Lang.Tm.partyMono_den        | Programs.Aop.A7_3_Party.partyMono        | same                        |
-| Rel.Lang.Tm.graphLeLamEst_den    | Lang.Laws.AopA7_3_Party.graphLeLamEst    | same                        |
+| Rel.Lang.Tm.graphLeLamEst_den    | -                                        | no proof of ours uses it    |
 
 ## Rel.Lang.Laws.AopA7_7_Filter
 
-| rel                           | ours                                   | statement                                                   |
-|-------------------------------|----------------------------------------|-------------------------------------------------------------|
-| Rel.Lang.filtStepNil          | Lang.Laws.Prog.foldR_nil               | same                                                        |
-| Rel.Lang.filtStepCons         | Lang.Laws.Prog.foldR_cons              | same                                                        |
-| Rel.Lang.filtSubseq_fix       | Lang.Laws.AopA7_7_Filter.filterAlgComm | same                                                        |
-| Rel.Lang.filtRanNil           | -                                      | the seed of a fold is a relation from one here, without ran |
-| Rel.Lang.Tm.subseqC           | -                                      | an abbreviation for a term                                  |
-| Rel.Lang.Tm.filtStep          | -                                      | an abbreviation for a term                                  |
-| Rel.Lang.Tm.closedNil_iff     | -                                      | the seed of a fold is a relation from one here, without ran |
-| Rel.Lang.Tm.nil_iff           | -                                      | unfolds the denotation of a term                            |
-| Rel.Lang.Tm.filtStep_iff      | -                                      | unfolds the denotation of a term                            |
-| Rel.Lang.Tm.subseqStep_iff    | -                                      | unfolds the denotation of a term                            |
-| Rel.Lang.Tm.filterAlgComm_den | Lang.Laws.AopA7_7_Filter.filterAlgComm | same                                                        |
-| Rel.Lang.Tm.keepFst           | -                                      | an abbreviation for a term                                  |
-| Rel.Lang.Tm.keepFst_iff       | -                                      | unfolds the denotation of a term                            |
-| Rel.Lang.Tm.filterMono_den    | Programs.Aop.A7_7_Filter.filterMono    | same                                                        |
+| rel                           | ours                                | statement                                                   |
+|-------------------------------|-------------------------------------|-------------------------------------------------------------|
+| Rel.Lang.filtStepNil          | Lang.Laws.Prog.foldR_nil            | same                                                        |
+| Rel.Lang.filtStepCons         | Lang.Laws.Prog.foldR_cons           | same                                                        |
+| Rel.Lang.filtSubseq_fix       | -                                   | no proof of ours uses it                                    |
+| Rel.Lang.filtRanNil           | -                                   | the seed of a fold is a relation from one here, without ran |
+| Rel.Lang.Tm.subseqC           | -                                   | an abbreviation for a term                                  |
+| Rel.Lang.Tm.filtStep          | -                                   | an abbreviation for a term                                  |
+| Rel.Lang.Tm.closedNil_iff     | -                                   | the seed of a fold is a relation from one here, without ran |
+| Rel.Lang.Tm.nil_iff           | -                                   | unfolds the denotation of a term                            |
+| Rel.Lang.Tm.filtStep_iff      | -                                   | unfolds the denotation of a term                            |
+| Rel.Lang.Tm.subseqStep_iff    | -                                   | unfolds the denotation of a term                            |
+| Rel.Lang.Tm.filterAlgComm_den | -                                   | no proof of ours uses it                                    |
+| Rel.Lang.Tm.keepFst           | -                                   | an abbreviation for a term                                  |
+| Rel.Lang.Tm.keepFst_iff       | -                                   | unfolds the denotation of a term                            |
+| Rel.Lang.Tm.filterMono_den    | Programs.Aop.A7_7_Filter.filterMono | same                                                        |
 
 ## Rel.Lang.Laws.AopA7_7_TakeWhile
 
@@ -329,18 +329,18 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.prefix_iff         | Lang.Laws.AopA7_7_TakeWhile.prefix_iff         | same                                                             |
 | Rel.Prog.idLePrefix         | Lang.Laws.AopA7_7_TakeWhile.idLePrefix         | same                                                             |
 | Rel.Prog.nilAt              | -                                              | no proof of ours uses it                                         |
-| Rel.Prog.consPrefixRecip    | Lang.Laws.AopA7_7_TakeWhile.consPrefixRecip    | same                                                             |
+| Rel.Prog.consPrefixRecip    | -                                              | no proof of ours uses it                                         |
 | Rel.Prog.prefixNil          | Lang.Laws.AopA7_7_TakeWhile.prefixNil          | same                                                             |
 | Rel.Prog.prefixCons         | Lang.Laws.AopA7_7_TakeWhile.prefixCons         | same                                                             |
 | Rel.Prog.prefixPrefC        | Lang.Laws.AopA7_7_TakeWhile.prefixPrefC        | same                                                             |
 | Rel.Prog.takewhileNil       | Lang.Laws.AopA7_7_TakeWhile.takewhileNil       | same                                                             |
 | Rel.Prog.takewhileCons      | Lang.Laws.AopA7_7_TakeWhile.takewhileCons      | same                                                             |
-| Rel.Prog.takewhileAlg       | Lang.Laws.AopA7_7_TakeWhile.takewhileAlg       | same                                                             |
+| Rel.Prog.takewhileAlg       | -                                              | no proof of ours uses it                                         |
 | Rel.Prog.takewhileMonoDisc  | Lang.Laws.AopA7_7_TakeWhile.takewhileMonoDisc  | same                                                             |
 | Rel.Prog.takewhileMonoSlide | Lang.Laws.AopA7_7_TakeWhile.takewhileMonoSlide | same                                                             |
 | Rel.Prog.nilTop             | Lang.Laws.AopA7_7_TakeWhile.nil_iff            | read at both sides                                               |
 | Rel.Prog.nilKeep            | Lang.Laws.AopA7_7_TakeWhile.nilKeep            | same                                                             |
-| Rel.Prog.takewhileSimple    | Lang.Laws.AopA7_7_TakeWhile.takewhileSimple    | same                                                             |
+| Rel.Prog.takewhileSimple    | -                                              | no proof of ours uses it                                         |
 | Rel.Prog.suffix_iff         | Lang.Laws.AopA7_7_TakeWhile.suffix_iff         | same                                                             |
 | Rel.Prog.lamSuffixEntire    | Lang.Laws.AopA7_7_TakeWhile.lamSuffixEntire    | same                                                             |
 | Rel.Prog.sumNil             | Lang.Laws.AopA7_7_TakeWhile.sumNil             | same                                                             |
@@ -441,11 +441,11 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.AopS2_40
 
-| rel                          | ours                      | statement |
-|------------------------------|---------------------------|-----------|
-| Rel.Lang.Tm.lam_simple_den   | Lang.Laws.Prog.lamSimple  | same      |
-| Rel.Lang.Tm.lam_id_monic_den | Lang.Laws.Prog.lamIdMonic | same      |
-| Rel.Lang.Tm.lam_of_map_den   | Lang.Laws.Prog.lamOfMap   | same      |
+| rel                          | ours                     | statement                |
+|------------------------------|--------------------------|--------------------------|
+| Rel.Lang.Tm.lam_simple_den   | Lang.Laws.Prog.lamSimple | same                     |
+| Rel.Lang.Tm.lam_id_monic_den | -                        | no proof of ours uses it |
+| Rel.Lang.Tm.lam_of_map_den   | Lang.Laws.Prog.lamOfMap  | same                     |
 
 ## Rel.Lang.Laws.Bag
 
@@ -497,7 +497,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.set_ext            | AscOrder.lt_sorted_unique          | a set is its ascending list                                 |
 | Rel.Lang.set_of_list        | Lang.Laws.Eunion.setOf             | gives the set as data                                       |
 | Rel.Lang.elemsDen_memDen    | Lang.Laws.Prog.member_iff          | same                                                        |
-| Rel.Lang.elemsDen_comp_conv | Lang.Laws.Elems.elemsDen_comp_conv | same                                                        |
+| Rel.Lang.elemsDen_comp_conv | -                                  | no proof of ours uses it                                    |
 | Rel.Lang.elemsDen_conv_comp | Lang.Laws.Elems.elemsDen_conv_comp | same                                                        |
 | Rel.Lang.lamDen_elems       | Lang.Laws.Elems.lamDen_elems       | same                                                        |
 | Rel.Lang.lamDen_elems_assoc | Lang.Laws.Elems.lamDen_elems       | same                                                        |
@@ -540,7 +540,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.Tm.nonEmptyMap          | -                                               | an abbreviation for a term; the relation is sect                                         |
 | Rel.Lang.Tm.nonEmptyLaxFold_den  | Lang.Laws.Prog.foldLax                          | same                                                                                     |
 | Rel.Lang.Tm.setifyLaxP_den       | Lang.Laws.Vec.setifyLaxP                        | same                                                                                     |
-| Rel.Lang.Tm.collectEst_den       | Lang.Laws.Prog.mapEstSetify                     | same                                                                                     |
+| Rel.Lang.Tm.collectEst_den       | -                                               | no proof of ours uses it                                                                 |
 | Rel.Lang.Tm.nComp_den            | Lang.Laws.Vec.N_comp                            | same                                                                                     |
 | Rel.Lang.Tm.nMono_den            | Lang.Laws.Prog.vecRelator                       | its field map_mono                                                                       |
 | Rel.Lang.Tm.nConv_den            | Lang.Laws.Prog.vecRelator                       | its field map_recip                                                                      |
@@ -584,12 +584,12 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.Fam
 
-| rel              | ours                  | statement                                          |
-|------------------|-----------------------|----------------------------------------------------|
-| Rel.Prog.fibIso  | -                     | no proof of ours uses it                           |
-| Rel.Prog.fibFam  | Lang.Laws.Fam.fibFam  | same                                               |
-| Rel.Prog.famMono | Lang.Laws.Fam.famMono | the order of families is written out at each index |
-| Rel.Prog.famInf  | Lang.Laws.Fam.famInf  | same                                               |
+| rel              | ours | statement                |
+|------------------|------|--------------------------|
+| Rel.Prog.fibIso  | -    | no proof of ours uses it |
+| Rel.Prog.fibFam  | -    | no proof of ours uses it |
+| Rel.Prog.famMono | -    | no proof of ours uses it |
+| Rel.Prog.famInf  | -    | no proof of ours uses it |
 
 ## Rel.Lang.Laws.FoldUP
 
@@ -956,23 +956,23 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.PairTest
 
-| rel                          | ours                             | statement                                               |
-|------------------------------|----------------------------------|---------------------------------------------------------|
-| Rel.Lang.Tm.Test             | -                                | the terms that `test` builds; C ≤ 𝟙 is the premise here |
-| Rel.Lang.Tm.Test.den_le      | -                                | the terms that `test` builds; C ≤ 𝟙 is the premise here |
-| Rel.Lang.Tm.onPairs_den      | Lang.Laws.PairTest.onPairs       | same                                                    |
-| Rel.Lang.Tm.onPairs_diff_den | Lang.Laws.PairTest.onPairs_diff  | same                                                    |
-| Rel.Lang.Tm.pairTest_back    | -                                | no proof of ours uses it                                |
-| Rel.Lang.back_iff            | Lang.Laws.PairTest.back_iff      | same                                                    |
-| Rel.Lang.id_back             | -                                | no proof of ours uses it                                |
-| Rel.Lang.inf_back            | -                                | no proof of ours uses it                                |
-| Rel.Lang.sup_back            | -                                | no proof of ours uses it                                |
-| Rel.Lang.sdiff_back          | -                                | no proof of ours uses it                                |
-| Rel.Lang.Tm.swap_back        | -                                | no proof of ours uses it                                |
-| Rel.Lang.Tm.testPre_back     | Lang.Laws.PairTest.testPre_back  | same                                                    |
-| Rel.Lang.Tm.testPost_back    | Lang.Laws.PairTest.testPost_back | same                                                    |
-| Rel.Lang.Tm.divTest_back     | -                                | no proof of ours uses it                                |
-| Rel.Lang.Tm.ldivTest_back    | -                                | no proof of ours uses it                                |
+| rel                          | ours                        | statement                                               |
+|------------------------------|-----------------------------|---------------------------------------------------------|
+| Rel.Lang.Tm.Test             | -                           | the terms that `test` builds; C ≤ 𝟙 is the premise here |
+| Rel.Lang.Tm.Test.den_le      | -                           | the terms that `test` builds; C ≤ 𝟙 is the premise here |
+| Rel.Lang.Tm.onPairs_den      | -                           | no proof of ours uses it                                |
+| Rel.Lang.Tm.onPairs_diff_den | -                           | no proof of ours uses it                                |
+| Rel.Lang.Tm.pairTest_back    | -                           | no proof of ours uses it                                |
+| Rel.Lang.back_iff            | Lang.Laws.PairTest.back_iff | same                                                    |
+| Rel.Lang.id_back             | -                           | no proof of ours uses it                                |
+| Rel.Lang.inf_back            | -                           | no proof of ours uses it                                |
+| Rel.Lang.sup_back            | -                           | no proof of ours uses it                                |
+| Rel.Lang.sdiff_back          | -                           | no proof of ours uses it                                |
+| Rel.Lang.Tm.swap_back        | -                           | no proof of ours uses it                                |
+| Rel.Lang.Tm.testPre_back     | -                           | no proof of ours uses it                                |
+| Rel.Lang.Tm.testPost_back    | -                           | no proof of ours uses it                                |
+| Rel.Lang.Tm.divTest_back     | -                           | no proof of ours uses it                                |
+| Rel.Lang.Tm.ldivTest_back    | -                           | no proof of ours uses it                                |
 
 ## Rel.Lang.Laws.PartyCostSem
 
@@ -1139,7 +1139,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.elemsEntire                                                     | Lang.Laws.Prog.elemsEntire                                     | same                                                                                                               |
 | Rel.Prog.elemsSimple                                                     | Lang.Laws.Prog.elemsSimple                                     | same                                                                                                               |
 | Rel.Prog.lamSimple                                                       | Lang.Laws.Prog.lamSimple                                       | same                                                                                                               |
-| Rel.Prog.lamIdMonic                                                      | Lang.Laws.Prog.lamIdMonic                                      | same                                                                                                               |
+| Rel.Prog.lamIdMonic                                                      | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.lam_eq                                                          | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.lam_elems_subsingleton                                          | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.lamSimpleEntire                                                 | Lang.Laws.Prog.lamSimpleEntire                                 | asks for Decided (dom R)                                                                                           |
@@ -1187,7 +1187,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.nonEmptyRow                                                     | Lang.Laws.Prog.nonEmptyRow                                     | same                                                                                                               |
 | Rel.Prog.consAt                                                          | Lang.Laws.Prog.consAt                                          | same                                                                                                               |
 | Rel.Prog.consLeAt                                                        | Lang.Laws.Prog.consLeAt                                        | same                                                                                                               |
-| Rel.Prog.atLeCons                                                        | Lang.Laws.Prog.atLeCons                                        | same                                                                                                               |
+| Rel.Prog.atLeCons                                                        | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.wrapAt                                                          | Lang.Laws.Prog.wrapAt                                          | same                                                                                                               |
 | Rel.Prog.atSimple                                                        | Lang.Laws.Prog.atSimple                                        | same                                                                                                               |
 | Rel.Prog.atComp                                                          | -                                                              | for #rel_compile: there at is a word on (list, long), here a relation for each count                               |
@@ -1241,7 +1241,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.foldNP_iff                                                      | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.foldNP_up                                                       | Lang.Laws.Prog.foldNP_up                                       | same                                                                                                               |
 | Rel.Prog.foldNCancel                                                     | Lang.Laws.Prog.foldNCancel                                     | same                                                                                                               |
-| Rel.Prog.hyloL_up                                                        | Lang.Laws.Prog.hyloL_up                                        | asks for Decided, where rel uses classical logic                                                                   |
+| Rel.Prog.hyloL_up                                                        | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.foldRP_fusion                                                   | Lang.Laws.Prog.armsFusion                                      | same                                                                                                               |
 | Rel.Prog.foldRFusion                                                     | Lang.Laws.Prog.foldRFusion                                     | same                                                                                                               |
 | Rel.Prog.foldRSimple                                                     | Lang.Laws.Prog.foldRSimple                                     | same                                                                                                               |
@@ -1267,8 +1267,8 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.foldLReflect                                                    | Lang.Laws.Prog.foldLReflect                                    | same                                                                                                               |
 | Rel.Prog.foldLSimple                                                     | Lang.Laws.Prog.foldLSimple                                     | same                                                                                                               |
 | Rel.Prog.nilBagifyRecip                                                  | Lang.Laws.Prog.nilBagifyRecip                                  | same                                                                                                               |
-| Rel.Prog.hyloFix                                                         | Lang.Laws.Prog.hyloFix                                         | same                                                                                                               |
-| Rel.Prog.hyloLe                                                          | Lang.Laws.Prog.hyloLe                                          | same                                                                                                               |
+| Rel.Prog.hyloFix                                                         | -                                                              | no proof of ours uses it                                                                                           |
+| Rel.Prog.hyloLe                                                          | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.leIdComp                                                        | Lang.Laws.Prog.leIdComp                                        | same                                                                                                               |
 | Rel.Prog.tauNat                                                          | Lang.Laws.Prog.tauNat                                          | same                                                                                                               |
 | Rel.Prog.tauEstPt                                                        | Lang.Laws.Prog.tauEstPt                                        | same                                                                                                               |
@@ -1345,7 +1345,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.prodInterchange                                                 | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.foldRP_fmapFusion                                               | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.catNat                                                          | Lang.Laws.Prog.catNat                                          | same                                                                                                               |
-| Rel.Prog.concatNat                                                       | Lang.Laws.Prog.concatNat                                       | same                                                                                                               |
+| Rel.Prog.concatNat                                                       | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.foldDropFusion                                                  | Lang.Laws.Prog.foldDropFusion                                  | same                                                                                                               |
 | Rel.Prog.pairRecipPair                                                   | Lang.Laws.Prog.pairRecipPair                                   | same                                                                                                               |
 | Rel.Prog.recipPairPairLe                                                 | Lang.Laws.Prog.recipPairPairLe                                 | same                                                                                                               |
@@ -1403,7 +1403,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.flatten_le_concat                                               | Lang.Laws.Prog.flatten_iff                                     | one half of the equivalence                                                                                        |
 | Rel.Prog.estConcat                                                       | Lang.Laws.Relator.estConcat                                    | same                                                                                                               |
 | Rel.Prog.cons713                                                         | Lang.Laws.Prog.cons713                                         | same                                                                                                               |
-| Rel.Prog.mapEstSetify                                                    | Lang.Laws.Prog.mapEstSetify                                    | same                                                                                                               |
+| Rel.Prog.mapEstSetify                                                    | -                                                              | no proof of ours uses it                                                                                           |
 | Rel.Prog.greedyCons                                                      | Lang.Laws.GreedyFold.greedy                                    | at F(X) = 1 + D × X; asks for Decided (Λ H ≫ est R), and not for the premise dom (Λ T) = 𝟙, which rel does not use |
 | Rel.Prog.greedySnoc                                                      | Lang.Laws.GreedyFold.greedy                                    | at F(X) = 1 + X × D; asks for Decided (Λ H ≫ est R), and not for the premise dom (Λ T) = 𝟙, which rel does not use |
 | Rel.Prog.greedySnocContext                                               | Lang.Laws.GreedyFold.greedySnocContext                         | asks for Decided C (rel's P) and Decided (Λ H ≫ est R)                                                             |
@@ -1613,9 +1613,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |   634 |
-| the statement differs                                        |   251 |
-| no counterpart                                               |   371 |
+| same                                                         |   601 |
+| the statement differs                                        |   246 |
+| no counterpart                                               |   409 |
 | constructors, which Lean makes                               |     7 |
 | other declarations that Lean makes, with no place in a file  |   104 |
 | all that the index has                                       |  1367 |

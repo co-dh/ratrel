@@ -599,7 +599,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | lamDen                               | Lang.Den.lamDen                                           | same                                                                                                                 |
 | lamDen_iff                           | Lang.Den.lamDen_iff                                       | same                                                                                                                 |
 | lamSet_iff                           | Lang.Den.lamSet_iff                                       | same                                                                                                                 |
-| lamDen_symDiv                        | Lang.Den.lamDen_symDiv                                    | rel's symDivDen has two bounds for its evaluator, here none                                                          |
+| lamDen_symDiv                        | -                                                         | no proof of ours uses it                                                                                             |
 | lamDen_absorb                        | Lang.Laws.Prog.absorption                                 | E written as Λ (∋ ≫ T)                                                                                               |
 | mapDen                               | Lang.Den.mapDen                                           | same                                                                                                                 |
 | mapDen_iff                           | Lang.Den.mapDen                                           | by definition the pointwise relation Maps                                                                            |
@@ -1299,7 +1299,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prelude.thinLSpec         | Lang.Laws.ListThinning.thin-members      | at a predicate V that holds on the list                                                     |
 | Rel.Prelude.thinningFold      | -                                        | no proof of ours uses it                                                                    |
 | Rel.Prelude.lamBagifyRecipDom | Lang.Laws.Orderings.lamBagifyRecipDom    | same                                                                                        |
-| Rel.Prelude.lamSnagRecipDom   | Lang.Laws.Orderings.lamSnagRecipDom      | same                                                                                        |
+| Rel.Prelude.lamSnagRecipDom   | -                                        | no proof of ours uses it                                                                    |
 | Rel.Prelude.nilIff            | Lang.PreludeLaws.nilIff                  | same                                                                                        |
 | Rel.Prelude.snocIff           | Lang.PreludeLaws.snoc_graph              | same                                                                                        |
 | Rel.Prelude.cplRow            | Lang.Laws.Count.cpl_graph                | same                                                                                        |
@@ -1945,22 +1945,22 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Programs.Aop.A2_6
 
-| rel             | ours                          | statement |
-|-----------------|-------------------------------|-----------|
-| Aop.zer         | Programs.Aop.A2_6.zer         | same      |
-| Aop.suc         | Programs.Aop.A2_6.suc         | same      |
-| Aop.addN        | Programs.Aop.A2_6.addN        | same      |
-| Aop.not         | Programs.Aop.A2_6.not         | same      |
-| Aop.tt          | Programs.Aop.A2_6.tt          | same      |
-| Aop.even        | Programs.Aop.A2_6.even        | same      |
-| Aop.geq         | Programs.Aop.A2_6.geq         | same      |
-| Aop.addZer      | Programs.Aop.A2_6.addZer      | same      |
-| Aop.addSuc      | Programs.Aop.A2_6.addSuc      | same      |
-| Aop.evenZer     | Programs.Aop.A2_6.evenZer     | same      |
-| Aop.evenSuc     | Programs.Aop.A2_6.evenSuc     | same      |
-| Aop.geqZer      | Programs.Aop.A2_6.geqZer      | same      |
-| Aop.geqSuc      | Programs.Aop.A2_6.geqSuc      | same      |
-| Aop.natFoldSpec | Programs.Aop.A2_6.natFoldSpec | same      |
+| rel             | ours                          | statement                |
+|-----------------|-------------------------------|--------------------------|
+| Aop.zer         | Programs.Aop.A2_6.zer         | same                     |
+| Aop.suc         | Programs.Aop.A2_6.suc         | same                     |
+| Aop.addN        | Programs.Aop.A2_6.addN        | same                     |
+| Aop.not         | Programs.Aop.A2_6.not         | same                     |
+| Aop.tt          | Programs.Aop.A2_6.tt          | same                     |
+| Aop.even        | Programs.Aop.A2_6.even        | same                     |
+| Aop.geq         | Programs.Aop.A2_6.geq         | same                     |
+| Aop.addZer      | -                             | no proof of ours uses it |
+| Aop.addSuc      | -                             | no proof of ours uses it |
+| Aop.evenZer     | -                             | no proof of ours uses it |
+| Aop.evenSuc     | -                             | no proof of ours uses it |
+| Aop.geqZer      | -                             | no proof of ours uses it |
+| Aop.geqSuc      | -                             | no proof of ours uses it |
+| Aop.natFoldSpec | Programs.Aop.A2_6.natFoldSpec | same                     |
 
 ## Rel.Programs.Aop.A4_1
 
@@ -1981,20 +1981,20 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Programs.Aop.A4_4
 
-| rel                 | ours                              | statement |
-|---------------------|-----------------------------------|-----------|
-| Aop.mapCompDivLe    | Programs.Aop.A4_4.mapCompDivLe    | same      |
-| Aop.mapCompDivGe    | Programs.Aop.A4_4.mapCompDivGe    | same      |
-| Aop.mapCompDiv      | Programs.Aop.A4_4.mapCompDiv      | same      |
-| Aop.divCompRecipMap | Programs.Aop.A4_4.divCompRecipMap | same      |
+| rel                 | ours                           | statement                |
+|---------------------|--------------------------------|--------------------------|
+| Aop.mapCompDivLe    | Programs.Aop.A4_4.mapCompDivLe | same                     |
+| Aop.mapCompDivGe    | Programs.Aop.A4_4.mapCompDivGe | same                     |
+| Aop.mapCompDiv      | -                              | no proof of ours uses it |
+| Aop.divCompRecipMap | -                              | no proof of ours uses it |
 
 ## Rel.Programs.Aop.A5_1
 
-| rel                | ours                             | statement           |
-|--------------------|----------------------------------|---------------------|
-| Aop.mapIsMapEntire | Core.RelatorCat.Basic.map_entire | at the list relator |
-| Aop.mapIsMapSimple | Programs.Aop.A5_1.mapIsMapSimple | same                |
-| Aop.mapDom         | Programs.Aop.A5_1.mapDom         | same                |
+| rel                | ours                             | statement                |
+|--------------------|----------------------------------|--------------------------|
+| Aop.mapIsMapEntire | Core.RelatorCat.Basic.map_entire | at the list relator      |
+| Aop.mapIsMapSimple | Programs.Aop.A5_1.mapIsMapSimple | same                     |
+| Aop.mapDom         | -                                | no proof of ours uses it |
 
 ## Rel.Programs.Aop.A5_2
 
@@ -2007,12 +2007,12 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Programs.Aop.A5_3
 
-| rel                  | ours                               | statement |
-|----------------------|------------------------------------|-----------|
-| Aop.juncRecipJunc    | Programs.Aop.A5_3.juncRecipJunc    | same      |
-| Aop.juncEqLamJuncEps | Programs.Aop.A5_3.juncEqLamJuncEps | same      |
-| Aop.u1JuncLamEps     | Programs.Aop.A5_3.u1JuncLamEps     | same      |
-| Aop.u2JuncLamEps     | Programs.Aop.A5_3.u2JuncLamEps     | same      |
+| rel                  | ours                            | statement                |
+|----------------------|---------------------------------|--------------------------|
+| Aop.juncRecipJunc    | Programs.Aop.A5_3.juncRecipJunc | same                     |
+| Aop.juncEqLamJuncEps | -                               | no proof of ours uses it |
+| Aop.u1JuncLamEps     | -                               | no proof of ours uses it |
+| Aop.u2JuncLamEps     | -                               | no proof of ours uses it |
 
 ## Rel.Programs.Aop.A5_5
 
@@ -2022,9 +2022,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Programs.Aop.A5_5_Leaf
 
-| rel             | ours                               | statement |
-|-----------------|------------------------------------|-----------|
-| Aop.pairFoldHom | Programs.Aop.A5_5_Leaf.pairFoldHom | same      |
+| rel             | ours | statement                |
+|-----------------|------|--------------------------|
+| Aop.pairFoldHom | -    | no proof of ours uses it |
 
 ## Rel.Programs.Aop.A5_5_TypeFunctor
 
@@ -2054,14 +2054,14 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Aop.Perm.exch             | Programs.Aop.A5_6_Perm.exch             | same                     |
 | Aop.Perm.insertAny        | Programs.Aop.A5_6_Perm.insertAny        | same                     |
 | Aop.Perm.assoclSwapAssocr | Programs.Aop.A5_6_Perm.assoclSwapAssocr | same                     |
-| Aop.Perm.bconsExch        | Programs.Aop.A5_6_Perm.bconsExch        | same                     |
+| Aop.Perm.bconsExch        | -                                       | no proof of ours uses it |
 | Aop.Perm.consBcons        | Programs.Aop.A5_6_Perm.consBcons        | same                     |
 | Aop.Perm.bagifyCons       | Programs.Aop.A5_6_Perm.bagifyCons       | same                     |
 | Aop.Perm.permCons         | Programs.Aop.A5_6_Perm.permCons         | same                     |
 | Aop.Perm.swapNat          | -                                       | no proof of ours uses it |
 | Aop.Perm.exchCons         | -                                       | no proof of ours uses it |
 | Aop.Perm.bconsBagifyRecip | Programs.Aop.A5_6_Perm.bconsBagifyRecip | same                     |
-| Aop.Perm.permCata         | Programs.Aop.A5_6_Perm.permCata         | same                     |
+| Aop.Perm.permCata         | -                                       | no proof of ours uses it |
 
 ## Rel.Programs.Aop.A5_7
 
@@ -2078,9 +2078,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Programs.Aop.A6_1_RelSet
 
-| rel            | ours                                | statement |
-|----------------|-------------------------------------|-----------|
-| Aop.rprodIdSnd | Programs.Aop.A6_1_RelSet.rprodIdSnd | same      |
+| rel            | ours | statement                |
+|----------------|------|--------------------------|
+| Aop.rprodIdSnd | -    | no proof of ours uses it |
 
 ## Rel.Programs.Aop.A6_5
 
@@ -2118,7 +2118,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 |-------------------------|---------------------------------------|------------------------------------------------------------|
 | Aop.lamCompLb           | Programs.Aop.A7_1.lamCompLb           | same                                                       |
 | Aop.singletonMapCompLb  | Programs.Aop.A7_1.singletonMapCompLb  | same                                                       |
-| Aop.memLeftDivEq        | Programs.Aop.A7_1.memLeftDivEq        | same                                                       |
+| Aop.memLeftDivEq        | -                                     | no proof of ours uses it                                   |
 | Aop.estLdiv             | -                                     | no proof of ours uses it                                   |
 | Aop.estLb               | Programs.Aop.A7_1.estLb               | same                                                       |
 | Aop.lamCompEst          | Lang.Laws.Prog.lamEst                 | same                                                       |
@@ -2187,9 +2187,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Programs.Aop.A8_1
 
-| rel      | ours                   | statement |
-|----------|------------------------|-----------|
-| Aop.thin | Programs.Aop.A8_1.thin | same      |
+| rel      | ours | statement                |
+|----------|------|--------------------------|
+| Aop.thin | -    | no proof of ours uses it |
 
 ## Rel.Programs.Aop.A8_2_Exec
 
@@ -2250,29 +2250,29 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Programs.Aop.S2_10
 
-| rel                      | ours                                    | statement |
-|--------------------------|-----------------------------------------|-----------|
-| Aop.entireComp           | Programs.Aop.S2_10.entireComp           | same      |
-| Aop.entireOfCompEntire   | Programs.Aop.S2_10.entireOfCompEntire   | same      |
-| Aop.simpleComp           | Programs.Aop.S2_10.simpleComp           | same      |
-| Aop.eqOfLeEntireSimpleGe | Programs.Aop.S2_10.eqOfLeEntireSimpleGe | same      |
-| Aop.eqOfLeEntireSimple   | Programs.Aop.S2_10.eqOfLeEntireSimple   | same      |
+| rel                      | ours                                    | statement                |
+|--------------------------|-----------------------------------------|--------------------------|
+| Aop.entireComp           | Programs.Aop.S2_10.entireComp           | same                     |
+| Aop.entireOfCompEntire   | -                                       | no proof of ours uses it |
+| Aop.simpleComp           | Programs.Aop.S2_10.simpleComp           | same                     |
+| Aop.eqOfLeEntireSimpleGe | Programs.Aop.S2_10.eqOfLeEntireSimpleGe | same                     |
+| Aop.eqOfLeEntireSimple   | Programs.Aop.S2_10.eqOfLeEntireSimple   | same                     |
 
 ## Rel.Programs.Aop.S2_20
 
-| rel                | ours                              | statement |
-|--------------------|-----------------------------------|-----------|
-| Aop.recipUnion     | Programs.Aop.S2_20.recipUnion     | same      |
-| Aop.recipUnionEqId | Programs.Aop.S2_20.recipUnionEqId | same      |
+| rel                | ours                              | statement                |
+|--------------------|-----------------------------------|--------------------------|
+| Aop.recipUnion     | -                                 | no proof of ours uses it |
+| Aop.recipUnionEqId | Programs.Aop.S2_20.recipUnionEqId | same                     |
 
 ## Rel.Programs.Aop.S2_30
 
-| rel                 | ours                               | statement |
-|---------------------|------------------------------------|-----------|
-| Aop.oneLeDivSelf    | Programs.Aop.S2_30.oneLeDivSelf    | same      |
-| Aop.divComp         | Programs.Aop.S2_30.divComp         | same      |
-| Aop.divSelfComp     | Programs.Aop.S2_30.divSelfComp     | same      |
-| Aop.divSelfCompSelf | Programs.Aop.S2_30.divSelfCompSelf | same      |
+| rel                 | ours                            | statement                |
+|---------------------|---------------------------------|--------------------------|
+| Aop.oneLeDivSelf    | Programs.Aop.S2_30.oneLeDivSelf | same                     |
+| Aop.divComp         | Programs.Aop.S2_30.divComp      | same                     |
+| Aop.divSelfComp     | -                               | no proof of ours uses it |
+| Aop.divSelfCompSelf | -                               | no proof of ours uses it |
 
 ## Rel.Programs.Bitonic
 
@@ -3058,18 +3058,18 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Programs.ListFixCalc
 
-| rel                 | ours                             | statement                |
-|---------------------|----------------------------------|--------------------------|
-| ListFix.up          | Programs.ListFixCalc.up          | same                     |
-| ListFix.upLax       | Programs.ListFixCalc.upLax       | same                     |
-| ListFix.init        | Programs.ListFixCalc.init        | same                     |
-| ListFix.down        | Programs.ListFixCalc.down        | same                     |
-| ListFix.downLax     | Programs.ListFixCalc.downLax     | same                     |
-| ListFix.upN         | Programs.ListFixCalc.upN         | same                     |
-| ListFix.downN       | Programs.ListFixCalc.downN       | same                     |
-| ListFix.moves       | Programs.ListFixCalc.moves       | same                     |
-| ListFix.lplusToList | Programs.ListFixCalc.lplusToList | same                     |
-| ListFix.alSolve     | -                                | no proof of ours uses it |
+| rel                 | ours                         | statement                |
+|---------------------|------------------------------|--------------------------|
+| ListFix.up          | Programs.ListFixCalc.up      | same                     |
+| ListFix.upLax       | Programs.ListFixCalc.upLax   | same                     |
+| ListFix.init        | Programs.ListFixCalc.init    | same                     |
+| ListFix.down        | Programs.ListFixCalc.down    | same                     |
+| ListFix.downLax     | Programs.ListFixCalc.downLax | same                     |
+| ListFix.upN         | Programs.ListFixCalc.upN     | same                     |
+| ListFix.downN       | Programs.ListFixCalc.downN   | same                     |
+| ListFix.moves       | Programs.ListFixCalc.moves   | same                     |
+| ListFix.lplusToList | -                            | no proof of ours uses it |
+| ListFix.alSolve     | -                            | no proof of ours uses it |
 
 ## Rel.Programs.MonoStack
 
@@ -3394,10 +3394,10 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prelude.asc            | Programs.Prelude.Words.asc        | same                                                       |
 | Rel.Prelude.iasc_count     | Lang.Laws.Iasc.iasc_count         | asks Decided (dom c), which holds of every relation in rel |
 | Rel.Prelude.iasc_perm      | Lang.Laws.Iasc.iasc_perm          | same                                                       |
-| Rel.Prelude.iasc_iasc_perm | Lang.Laws.Iasc.iasc_iasc_perm     | same                                                       |
+| Rel.Prelude.iasc_iasc_perm | -                                 | no proof of ours uses it                                   |
 | Rel.Prelude.asc_corefl     | Lang.Laws.Iasc.asc_corefl         | same                                                       |
 | Rel.Prelude.iasc_isPerm    | Lang.Laws.Iasc.iasc_isPerm        | same                                                       |
-| Rel.Prelude.iasc_iasc      | Lang.Laws.Iasc.iasc_iasc          | same                                                       |
+| Rel.Prelude.iasc_iasc      | -                                 | no proof of ours uses it                                   |
 | Rel.Prelude.iasc_simple    | Programs.Prelude.Iasc.iasc_simple | without rel's bound on dom c                               |
 | Rel.Prelude.iasc_inj       | Programs.Prelude.Iasc.iasc_inj    | without rel's bound on dom c                               |
 | Rel.Prelude.iasc_count_ran | Lang.Laws.Iasc.iasc_count_ran     | same                                                       |
@@ -3913,9 +3913,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |  1642 |
-| the statement differs                                        |   258 |
-| no counterpart                                               |   710 |
+| same                                                         |  1616 |
+| the statement differs                                        |   257 |
+| no counterpart                                               |   737 |
 | left out as a whole                                          |  4641 |
 | constructors, which Lean makes                               |    18 |
 | other declarations that Lean makes, with no place in a file  | 43653 |
