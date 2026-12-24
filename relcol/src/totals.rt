@@ -1,0 +1,128 @@
+//! The sum of the floats of a list, in the sixteen lanes of rel's `Total`.
+use crate::floats512::rounds;
+use crate::nums::Nums;
+use core::simd::f64x16;
+use rel::{across, added, fits, floats_of, rank, QAtomicType};
+use relk::enc::Producer;
+use relk::BLK;
+
+ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, min };
+ghost { use Rattle.rel.specs.Kernel.Total as sums };
+ghost { from native.List use length };
+
+/// A column read a block at a time, whatever its form, with one block of it in memory.
+#[derive(Drop)]
+pub struct Rows<'a> {
+    pub xs: &'a Nums,
+    n: usize,
+    buf: [i64; BLK],
+    /// Where the column makes a block.
+    spare: [i64; BLK],
+    /// The block that `buf` holds.
+    k: usize,
+    ghost long: { n ≡ length xs.now },
+    ghost held: { (j : ℕ) → j < 1024 → 1024 * k + j < n → specs.num buf j ≡ specs.num xs.now (1024 * k + j) },
+}
+
+impl<'a> Rows<'a> {
+    pub fn of(xs: &'a Nums) -> Rows<'a>
+        ensures { result.xs.now ≡ xs.now }
+    {
+        // No block has this number.
+        Rows { xs, n: xs.len(), buf: [0; BLK], spare: [0; BLK], k: usize::MAX }
+    }
+
+    fn load(&mut self, b: usize)
+        requires { b * 1024 < length self.old.xs.now }
+        ensures { (self.new.k ≡ b) × (self.new.xs ≡ self.old.xs) }
+    {
+        let lo = b * BLK;
+        let nb = (self.n - lo).min(BLK);
+        if let Some(x) = self.xs.block(b, lo, nb, self.spare.as_mut_slice()) {
+            self.buf[..nb].copy_from_slice(x);
+        }
+        self.k = b;
+    }
+
+    /// Row `i` and those after it in its block.
+    pub fn rest<'s>(&'s mut self, i: usize) -> &'s [i64]
+        requires { i < length self.old.xs.now }
+        ensures some { length result.now ≡ min 1024 (length self.old.xs.now - i / 1024 * 1024) - (i - i / 1024 * 1024) }
+        ensures rows { (j : ℕ) → j < length result.now → specs.num result.now j ≡ specs.num self.old.xs.now (i + j) }
+        ensures same { self.new.xs ≡ self.old.xs }
+    {
+        let b = i / BLK;
+        if b != self.k {
+            self.load(b);
+        }
+        let lo = b * BLK;
+        &self.buf[i - lo..(self.n - lo).min(BLK)]
+    }
+
+    pub fn at(&mut self, i: usize) -> i64
+        requires { i < length self.old.xs.now }
+        ensures { (result ≡ specs.num self.old.xs.now i) × (self.new.xs ≡ self.old.xs) }
+    {
+        self.rest(i)[0]
+    }
+}
+
+/// The sum of at most a chunk of rows.
+fn chunk(r: &[i64]) -> f64
+    requires { length r.now ≤ 1024 }
+    ensures { sums.OneFloat result (sums.chunk (sums.row r.now) (length r.now)) }
+{
+    let mut acc = [0.0; 16];
+    if !rounds(r, &mut acc) {
+        // A number that is no rank has a float all the same.
+        let mut x = [0.0; BLK];
+        floats_of(r, &mut x[..r.len()]);
+        return rel::chunk(&x[..r.len()]);
+    }
+    let i = r.len() / 16 * 16;
+    if i < r.len() {
+        let mut last = [0.0; 16];
+        floats_of(&r[i..], &mut last[..r.len() - i]);
+        acc = (f64x16::from_array(acc) + f64x16::from_array(last)).to_array();
+    }
+    across(acc)
+}
+
+/// `chunk` of the rows from `at` on, which lie in one block or in two.
+fn piece(rows: &mut Rows, at: usize, nb: usize) -> f64
+    requires { (0 < nb) × (nb ≤ 1024) × (at + nb ≤ length rows.old.xs.now) }
+    ensures sum { sums.OneFloat result (sums.chunk (sums.row (specs.range (specs.num rows.old.xs.now) at nb)) nb) }
+    ensures same { rows.new.xs ≡ rows.old.xs }
+{
+    let r = rows.rest(at);
+    let k = r.len();
+    if nb <= k {
+        return chunk(&r[..nb]);
+    }
+    let mut t = [0i64; BLK];
+    t[..k].copy_from_slice(r);
+    t[k..nb].copy_from_slice(&rows.rest(at + k)[..nb - k]);
+    chunk(&t[..nb])
+}
+
+/// What stands for a sum that is no number: a number that no float has for its rank.
+pub const NO_SUM: i64 = i64::MIN;
+
+/// The rank of the sum of the floats from row `lo` to `hi`.
+pub fn summed(rows: &mut Rows, lo: usize, hi: usize) -> i64
+    requires { (lo ≤ hi) × (hi ≤ length rows.old.xs.now) }
+    ensures sum { result ≡ specs.sum-or (sums.total (specs.range (specs.num rows.old.xs.now) lo (hi - lo))) }
+    ensures same { rows.new.xs ≡ rows.old.xs }
+{
+    let mut sum = 0.0;
+    let mut at = lo;
+    while at < hi {
+        let nb = (hi - at).min(BLK);
+        sum = added(sum, piece(rows, at, nb));
+        at += nb;
+    }
+    match rank(sum) {
+        Some(r) if fits(QAtomicType::F64, r) => r,
+        _ => NO_SUM,
+    }
+}

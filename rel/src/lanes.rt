@@ -1,0 +1,103 @@
+//! The sum of floats in the order of `specs/Kernel/Total.antt`: sixteen lanes in each chunk of 1024 rows, two registers of
+//! AVX-512, and the chunks from the left. Eight lanes take 1.4 times as long, as each addition waits for the one before it, and
+//! 32 or 64 are no faster.
+use crate::floats::{rank, verbed};
+use crate::words::Verb;
+use core::num::MaybeNan;
+use core::simd::f64x16;
+use core::slice::copy_chunk_at;
+
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌ };
+ghost { use Rattle.rel.specs.Kernel.Op as verbs };
+ghost { use Rattle.rel.specs.Kernel.Total as sums };
+ghost { from native.List use length };
+
+/// The float that this rank stands for, also where the number is the rank of none.
+#[inline(always)]
+pub fn float_of(r: i64) -> f64
+    ensures { result ≡ verbs.fval r }
+{
+    let sign: u64 = 0x8000000000000000;
+    f64::from_bits(if r >= 0 { r as u64 } else if r == i64::MIN { sign } else { sign + (-r) as u64 })
+}
+
+/// The sum of two, where a NaN has some bits of its own.
+#[inline(always)]
+pub fn added(x: f64, y: f64) -> f64
+    ensures { sums.OneFloat result (verbs.fverb verbs.add x y) }
+{
+    f64::from_bits(verbed(Verb::Add, MaybeNan::new(x), MaybeNan::new(y)).to_bits())
+}
+
+/// Lanes K to 2K - 1 are added to the K before them.
+#[inline(always)]
+fn halved<const K: usize>(a: &mut [f64; 16])
+    requires { K + K ≤ 16 }
+    ensures {
+        (j : ℕ) → j < K
+          → sums.OneFloat (sums.float-at a.new j) (verbs.fverb verbs.add (sums.float-at a.old j) (sums.float-at a.old (j + K)))
+    }
+{
+    let mut j = 0;
+    while j < K {
+        a[j] = added(a[j], a[j + K]);
+        j += 1;
+    }
+}
+
+/// Sixteen lanes to one.
+pub fn across(mut a: [f64; 16]) -> f64
+    ensures { sums.OneFloat result (sums.across 4 (sums.float-at a)) }
+{
+    halved::<8>(&mut a);
+    halved::<4>(&mut a);
+    halved::<2>(&mut a);
+    halved::<1>(&mut a);
+    a[0]
+}
+
+/// The sum of one chunk.
+pub fn chunk(x: &[f64]) -> f64
+    ensures { sums.OneFloat result (sums.chunk (sums.float-at x.now) (length x.now)) }
+{
+    let mut acc = f64x16::splat(0.0);
+    let mut i = 0;
+    while i + 16 <= x.len() {
+        acc = acc + f64x16::from_array(copy_chunk_at(x, i));
+        i += 16;
+    }
+    if i < x.len() {
+        let mut last = [0.0; 16];
+        last[..x.len() - i].copy_from_slice(&x[i..]);
+        acc = acc + f64x16::from_array(last);
+    }
+    across(acc.to_array())
+}
+
+/// The floats of these ranks.
+pub fn floats_of(r: &[i64], x: &mut [f64])
+    requires { length r.now ≡ length x.old }
+    ensures { (j : ℕ) → j < length x.old → sums.float-at x.new j ≡ sums.row r.now j }
+{
+    let mut j = 0;
+    while j < x.len() {
+        x[j] = float_of(r[j]);
+        j += 1;
+    }
+}
+
+/// The rank of the sum of the floats of these ranks. None where that is a NaN.
+pub fn total(ns: &[i64]) -> Option<i64>
+    ensures { result ≡ verbs.rank (sums.total ns.now) }
+{
+    let mut x = [0.0; 1024];
+    let mut sum = 0.0;
+    let mut lo = 0;
+    while lo < ns.len() {
+        let nb = (ns.len() - lo).min(1024);
+        floats_of(&ns[lo..lo + nb], &mut x[..nb]);
+        sum = added(sum, chunk(&x[..nb]));
+        lo += nb;
+    }
+    rank(sum)
+}
