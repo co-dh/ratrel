@@ -287,10 +287,11 @@ opened_codecol() { # N ENTRY
 
 # A piece that is named once stands where it is named, since each piece is a type with a proof for each method. One that keeps its
 # pairs needs its own type, and a fused kernel a proof of its own, about parts that are named. A table that is written out is known by
-# an equation and not by unfolding, so it stays apart too. With more than `most` constructors in one piece, Rattle takes longer
-# than for two, and with some hundred it gives up.
+# an equation and not by unfolding, so it stays apart too. Rattle's search for the impls of a nested type takes several times
+# longer from some level of nesting on, so a piece nests at most `deep` levels; the proofs give up on one with too many constructors, so
+# it has at most `most`.
 inline() {
-    local named=() n it entry body depth at most=20 fused='\((Firsts|Forked|Sums|Totals) '
+    local named=() n it entry body depth at most=20 deep=5 fused='\((Firsts|Forked|Sums|Totals) '
     for n in "${!text[@]}"; do
         entry=${text[n]}
         while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
@@ -307,10 +308,11 @@ inline() {
                 case ${body:at:1} in ')') depth=$((depth + 1)) ;; '(') depth=$((depth - 1)) ;; esac
                 ((depth > 0)) || [[ ${body:at-1:1} != ' ' ]] || break
             done
-            body=${body:at} at=${text[n]}$body
-            at=${at//[^(]/}
-            ((${#at} <= most)) || continue
-            text[n]=${text[n]/"(@$it)"/"$body"}
+            body=${text[n]/"(@$it)"/"${body:at}"} at=${body//[^()]/}
+            ((${#at} <= 2 * most)) || continue
+            for ((depth = 0; ${#at} > 0; depth++)); do at=${at//()/}; done
+            ((depth <= deep)) || continue
+            text[n]=$body
             unset "text[$it]"
         done
     done
