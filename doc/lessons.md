@@ -134,6 +134,9 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - A typed program uses only verbs that `tools/compile.sh` imports. A long literal needs `max_macro_depth` and
   `max_macro_steps` (values in `.bazelrc`).
 - "no rule matches" at a constructor of a compiled program: two imported modules bring the name; import it from one.
+- Ask of a word that is partial what its callers get where it has no image: `take 10` of 3 rows gave no list, so `topK 10`
+  gave an empty table with no error. Mend the lowest word that no caller needs partial: `rdrop` stays, as `rdrop 1` of the
+  empty list must have no image.
 
 ## Proofs
 
