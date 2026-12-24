@@ -177,24 +177,75 @@ fn each(at: &mut Vec<usize>, vals: &mut Vec<i64>, lo: usize, xs: &[i64]) -> Resu
     Ok(true)
 }
 
+/// The number of row `i` of a column, of the rows that it holds.
+trait Row {
+    ghost at: { Self → ℕ → ℤ };
+    ghost held: { Self → ℕ → Type 0 };
+
+    fn row(&self, i: usize) -> i64
+        requires { held self.now i }
+        ensures { result ≡ at self.now i };
+}
+
+impl Row for Coc {
+    ghost at = { λ c i. signed 64 (word (of c) i) };
+    ghost held = { λ c i. i < c.meta.n };
+
+    #[inline(always)]
+    fn row(&self, i: usize) -> i64 {
+        self.get(i)
+    }
+}
+
+/// The rows from `lo` on, unpacked.
+#[derive(Clone, Copy)]
+struct Restored<'a> {
+    lo: usize,
+    xs: &'a [i64],
+}
+
+impl Row for Restored<'_> {
+    ghost at = { λ s i. specs.num s.xs.now (i - s.lo) };
+    ghost held = { λ s i. (s.lo ≤ i) × (i < s.lo + length s.xs.now) };
+
+    #[inline(always)]
+    fn row(&self, i: usize) -> i64 {
+        self.xs[i - self.lo]
+    }
+}
+
+/// How many bits are set in the odd words of `news`.
+fn crowd(news: &[u64]) -> usize
+    requires { length news.now ≡ 32 }
+{
+    let mut n = 0;
+    let mut k = 0;
+    while k < 16 {
+        n += news[2 * k + 1].count_ones() as usize;
+        k += 1;
+    }
+    n
+}
+
 /// The `cnt` rows of `c` from `lo` on, after the rows before them. A row whose bit is not set in the odd words of `news` is as the one before.
-fn starts(at: &mut Vec<usize>, vals: &mut Vec<i64>, c: &Coc, lo: usize, cnt: usize, news: &[u64]) -> Result<bool, NoRoom>
+fn starts<C: Row>(at: &mut Vec<usize>, vals: &mut Vec<i64>, c: &C, lo: usize, cnt: usize, news: &[u64]) -> Result<bool, NoRoom>
     requires same { length at.old ≡ length vals.old }
-    requires rows { (0 < cnt) × (cnt ≤ 1024) × (lo + cnt ≤ c.now.meta.n) }
+    requires rows { (0 < cnt) × (cnt ≤ 1024) × (lo + cnt < 18446744073709551616) }
+    requires held { (i : ℕ) → lo ≤ i → i < lo + cnt → C-Row.held c.now i }
     requires words { length news.now ≡ 32 }
     requires first { test_bit (get_or news.now 1 0) 0 ≡ false }
     requires kept {
         (k i : ℕ) → i < 64 → 0 < 64 * k + i → 64 * k + i < cnt → test_bit (get_or news.now (2 * k + 1) 0) i ≡ false
-          → word (of c.now) (lo + (64 * k + i)) ≡ word (of c.now) (lo + (64 * k + i - 1))
+          → C-Row.at c.now (lo + (64 * k + i)) ≡ C-Row.at c.now (lo + (64 * k + i - 1))
     }
     ensures same { (out : _) → result ≡ Ok out → length at.new ≡ length vals.new }
     ensures more {
         (out : _) → result ≡ Ok out → out ≡ true
-          → (ks : List ℤ) → ((j : ℕ) → j < cnt → specs.num ks (lo + j) ≡ signed 64 (word (of c.now) (lo + j)))
+          → (ks : List ℤ) → ((j : ℕ) → j < cnt → specs.num ks (lo + j) ≡ C-Row.at c.now (lo + j))
           → specs.Levels ks vals.old at.old lo → specs.Levels ks vals.new at.new (lo + cnt)
     }
 {
-    if !next(at, vals, lo, c.get(lo))? {
+    if !next(at, vals, lo, c.row(lo))? {
         return Ok(false);
     }
     let mut k = 0;
@@ -203,7 +254,7 @@ fn starts(at: &mut Vec<usize>, vals: &mut Vec<i64>, c: &Coc, lo: usize, cnt: usi
         while new != 0 {
             let t = new.trailing_zeros();
             let i = lo + 64 * k + t as usize;
-            if !next(at, vals, i, c.get(i))? {
+            if !next(at, vals, i, c.row(i))? {
                 return Ok(false);
             }
             new ^= 1 << t;
@@ -213,7 +264,10 @@ fn starts(at: &mut Vec<usize>, vals: &mut Vec<i64>, c: &Coc, lo: usize, cnt: usi
     Ok(true)
 }
 
-/// The rows of block `b` after the rows before them: of a packed block only those that differ from the one before are unpacked.
+/// With more starts than this, unpacking the whole block costs less than reading each start: measured on a real `time` column.
+const CROWD: usize = 24;
+
+/// The rows of block `b` after the rows before them: of a packed block with few starts only those are unpacked.
 fn begun(at: &mut Vec<usize>, vals: &mut Vec<i64>, xs: &Blocks<i64>, b: usize, buf: &mut [i64]) -> Result<bool, NoRoom>
     requires same { length at.old ≡ length vals.old }
     requires block { b < ceil xs.now.g.n xs.now.g.lg }
@@ -229,6 +283,9 @@ fn begun(at: &mut Vec<usize>, vals: &mut Vec<i64>, xs: &Blocks<i64>, b: usize, b
     if let Src::For(c) = xs.src {
         let mut news = [0u64; 32];
         if c.marked(b, cnt, &mut news) {
+            if crowd(&news) > CROWD {
+                return starts(at, vals, &Restored { lo, xs: xs.view(b, buf) }, lo, cnt, &news);
+            }
             return starts(at, vals, &c, lo, cnt, &news);
         }
     }

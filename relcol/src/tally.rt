@@ -3,13 +3,12 @@
 use crate::failed::Failed;
 use crate::grade::bounds;
 use crate::nums::{Nums, Stored};
+use crate::picks;
 use crate::through::{through, By};
 use relk::coc::NUL_FLAG;
 use relk::enc::Producer;
-use relk::op::Op;
 use relk::pod::{self, NoRoom};
 use relk::pool::{run_map, Fill, COST_ARITH};
-use relk_agg::scatter::scatter;
 use relk::BLK;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
@@ -27,13 +26,13 @@ pub struct Cells {
     pub room: u64,
 }
 
-/// The cell of each key, marked in `on`. False where a key has none.
-fn placed(ks: &[i64], lo: i64, at: &mut [usize], on: &mut [bool]) -> bool
-    requires { (length ks.now ≤ length at.old) × (lo +ℤ pos (length on.old) ≤ℤ pos (2 ^ 63)) }
+/// Adds each number to its key's cell, which is marked in `on`. False where a key has none.
+fn added(ks: &[i64], vs: &[i64], lo: i64, at: &mut [i64], on: &mut [bool]) -> bool
+    requires { (length vs.now ≡ length ks.now) × (length at.old ≡ length on.old) × (lo +ℤ pos (length on.old) ≤ℤ pos (2 ^ 63)) }
     ensures same { (length at.new ≡ length at.old) × (length on.new ≡ length on.old) }
-    ensures cells {
-        result ≡ true → (j : ℕ) → j < length ks.now
-          → (get_or at.new j 0 < length on.old) × (specs.num ks.now j ≡ lo +ℤ pos (get_or at.new j 0))
+    ensures sums {
+        result ≡ true → (x : ℕ) → x < length on.old → magnitude (specs.num at.old x) + specs.reach (specs.num vs.now) 0 (length ks.now) < 2 ^ 63
+          → specs.num at.new x ≡ specs.num at.old x +ℤ specs.tally (specs.has-key ks.now (lo +ℤ pos x)) (specs.num vs.now) 0 (length ks.now)
     }
     ensures marks {
         (x : ℕ) → get_or on.new x false ≡ true
@@ -46,7 +45,7 @@ fn placed(ks: &[i64], lo: i64, at: &mut [usize], on: &mut [bool]) -> bool
         if x >= on.len() {
             return false;
         }
-        at[j] = x;
+        at[x] = at[x].wrapping_add(vs[j]);
         on[x] = true;
         j += 1;
     }
@@ -64,6 +63,28 @@ fn widest(vs: &[i64]) -> u64
         j += 1;
     }
     most
+}
+
+/// `widest` of the block's numbers, by the metadata of a stored block.
+fn most(xs: &Nums, b: usize, nb: usize, vs: &[i64]) -> u64
+    requires { (0 < nb) × (nb ≤ 1024) × (1024 * b + nb ≤ length xs.now) × (length vs.now ≡ nb) }
+    requires rows { (j : ℕ) → j < nb → specs.num vs.now j ≡ specs.num xs.now (1024 * b + j) }
+    ensures { (j : ℕ) → j < nb → magnitude (specs.num vs.now j) ≤ result }
+{
+    if let Nums::Stored(xs) = xs {
+        if let Some((lo, hi)) = picks::ends(xs, b, nb) {
+            return lo.unsigned_abs().max(hi.unsigned_abs());
+        }
+    }
+    widest(vs)
+}
+
+/// `room` and what `nb` numbers of at most `top` add up to, where that is below 2^63.
+fn grown(room: u64, top: u64, nb: usize) -> Option<u64>
+    ensures { (r : _) → result ≡ Some r → (r ≡ room + top * nb) × (r < 2 ^ 63) }
+{
+    let r = room.checked_add(top.checked_mul(nb as u64)?)?;
+    if r < 1 << 63 { Some(r) } else { None }
 }
 
 /// The rows of a table, `per` blocks of them to a unit. The keys from `lo` on have `n` cells.
@@ -85,7 +106,7 @@ struct Rows<'a> {
 fn blank(n: usize) -> Result<Cells, NoRoom>
     ensures { (c : _) → result ≡ Ok c → (c.at ≡ replicate n (pos 0)) × (c.on ≡ replicate n false) × (c.room ≡ 0) }
 {
-    Ok(Cells { at: pod::zeroed("tally", "the sums of the keys", n)?, on: pod::vec_of("tally", "the marks of the keys", n, false)?, room: 0 })
+    Ok(Cells { at: pod::zeroed("tally", "the sums of the keys", n)?, on: pod::zeroed("tally", "the marks of the keys", n)?, room: 0 })
 }
 
 impl Rows<'_> {
@@ -99,18 +120,21 @@ impl Rows<'_> {
             (c : _) → result ≡ Some c → specs.Celled self.now.ks.now self.now.vs.now self.now.lo self.now.n from (to - from) c
         }
     {
-        let (mut r0, mut r1, mut at) = ([0i64; BLK], [0i64; BLK], [0usize; BLK]);
+        let (mut r0, mut r1) = ([0i64; BLK], [0i64; BLK]);
         let mut row = from;
         while row < to {
             let (b, nb) = (row / BLK, (to - row).min(BLK));
             let k = self.ks.block(b, row, (self.m - row).min(BLK), r0.as_mut_slice())?;
             let v = self.vs.block(b, row, (self.m - row).min(BLK), r1.as_mut_slice())?;
             let (k, v) = (&k[..nb], &v[..nb]);
-            c.room = c.room.checked_add(widest(v).checked_mul(nb as u64)?)?;
-            if c.room >= 1 << 63 || !placed(k, self.lo, at.as_mut_slice(), c.on.as_mut_slice()) {
+            c.room = match grown(c.room, most(self.vs, b, nb, v), nb) {
+                Some(room) => room,
+                // The metadata may say nearly twice the greatest number, so the numbers are read before the tally is given up.
+                None => grown(c.room, widest(v), nb)?,
+            };
+            if !added(k, v, self.lo, c.at.as_mut_slice(), c.on.as_mut_slice()) {
                 return None;
             }
-            scatter(Op::Add, &at[..nb], v, c.at.as_mut_slice());
             row += nb;
         }
         Some(c)
@@ -174,8 +198,11 @@ fn summed(ks: &Nums, vs: &Nums, lo: i64, n: usize, threads: u32) -> Result<Optio
     let per = blocks.div_ceil(units);
     let mut parts: Vec<Unit> = vec![Ok(None); units];
     run_map(threads, &mut parts, units, 1, COST_ARITH, per * BLK, &Rows { ks, vs, m, lo, n, per, units });
-    let mut all = blank(n)?;
-    let mut u = 0;
+    let first = core::mem::replace(&mut parts[0], Ok(None));
+    let Some(mut all) = first? else {
+        return Ok(None);
+    };
+    let mut u = 1;
     while u < parts.len() {
         match &parts[u] {
             Err(why) => return Err(*why),
@@ -227,7 +254,7 @@ pub fn tallied(ks: &Nums, vs: &Nums, qs: &Stored, lo: i64, n: usize, threads: u3
 }
 
 /// The least and the greatest key as a stored column's metadata says them. Nothing proves them of a file, and nothing needs to:
-/// `placed` refuses a key without a cell. `bounds` is proved, but may be nearly twice as wide.
+/// `added` refuses a key without a cell. `bounds` is proved, but may be nearly twice as wide.
 fn told(ks: &Stored) -> (i64, i64) {
     let Stored::For(c) = ks else { return bounds(ks) };
     if c.u {
@@ -249,7 +276,7 @@ fn told(ks: &Stored) -> (i64, i64) {
 }
 
 /// The least key and the number of cells up to the greatest, where the keys lie close enough for the rows: cells are cheaper
-/// than a sort while most of the rows find theirs in the caches.
+/// than a sort even where most of the rows miss the caches.
 pub fn span(ks: &Stored) -> Option<(i64, usize)>
     ensures { (at : ℤ × ℕ) → result ≡ Some at → at.0 +ℤ pos at.1 ≤ℤ pos (2 ^ 63) }
 {
@@ -257,6 +284,7 @@ pub fn span(ks: &Stored) -> Option<(i64, usize)>
     if lo > hi {
         return None;
     }
-    let n = hi.abs_diff(lo);
-    if n < ks.len() as u64 { Some((lo, n as usize + 1)) } else { None }
+    let n = hi.abs_diff(lo).checked_add(1)?;
+    // With two cells to a row the tally, then on one thread, is still faster than gathering the rows, on any number of threads.
+    if n / 2 <= ks.len() as u64 { Some((lo, n as usize)) } else { None }
 }
