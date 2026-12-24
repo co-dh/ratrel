@@ -495,7 +495,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | rel                         | ours                               | statement                                                   |
 |-----------------------------|------------------------------------|-------------------------------------------------------------|
 | Rel.Lang.set_ext            | AscOrder.lt_sorted_unique          | a set is its ascending list                                 |
-| Rel.Lang.set_of_list        | Lang.Laws.Prog.setOf               | gives the set as data                                       |
+| Rel.Lang.set_of_list        | Lang.Laws.Eunion.setOf             | gives the set as data                                       |
 | Rel.Lang.elemsDen_memDen    | Lang.Laws.Prog.member_iff          | same                                                        |
 | Rel.Lang.elemsDen_comp_conv | Lang.Laws.Elems.elemsDen_comp_conv | same                                                        |
 | Rel.Lang.elemsDen_conv_comp | Lang.Laws.Elems.elemsDen_conv_comp | same                                                        |
@@ -571,7 +571,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.arr_key_inj   | Run.Order.key_inj             | every key is injective here                                            |
 | Rel.Lang.lt_trans'     | Run.Order.lt_trans            | same                                                                   |
 | Rel.Lang.ins_pw        | Lang.Laws.Eunion.ins_pw       | same                                                                   |
-| Rel.Lang.sort_pw       | Lang.Laws.Prog.setOf          | every key is injective here, so nothing is asked of the list           |
+| Rel.Lang.sort_pw       | Lang.Laws.Eunion.setOf        | every key is injective here, so nothing is asked of the list           |
 | Rel.Lang.lamDen_unique | Lang.Laws.Prog.lamSimple      | as Λ R ° ≫ Λ R ≤ 𝟙                                                     |
 | Rel.Lang.images        | -                             | a step of EDen_comp; ours is absorption, whose proof reads the one set |
 | Rel.Lang.EDen_union    | Lang.Laws.Prog.Eunion         | same                                                                   |
@@ -580,7 +580,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.arr_lt_append | -                             | no proof of ours uses it                                               |
 | Rel.Lang.arr_lt_take   | -                             | no proof of ours uses it                                               |
 | Rel.Lang.lamDen_eq     | Lang.Laws.Eunion.lamDen_eq    | same                                                                   |
-| Rel.Lang.lamDen_inits  | Lang.Laws.Eunion.lamDen_inits | the prefixes are the recursion inits                                   |
+| Rel.Lang.lamDen_inits  | -                             | no proof of ours uses it                                               |
 
 ## Rel.Lang.Laws.Fam
 
@@ -662,34 +662,34 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 ## Rel.Lang.Laws.Iasc
 
-| rel                             | ours                               | statement                                       |
-|---------------------------------|------------------------------------|-------------------------------------------------|
-| Rel.Prog.range_self_iff         | Lang.Laws.Iasc.range_iff           | off the diagonal too                            |
-| Rel.Prog.dom_self_iff           | Lang.PreludeLaws.domIff            | same                                            |
-| Rel.Prog.ran_self_iff           | -                                  | unfolding ran; no proof here names it           |
-| Rel.Prog.lam_elems_comp         | -                                  | one step inside grade_iff here, with lam_iff    |
-| Rel.Prog.gtRel                  | Lang.Laws.Iasc.gtRel               | same                                            |
-| Rel.Prog.gtRel_iff              | Lang.Laws.Iasc.gtRel_iff           | same                                            |
-| Rel.Prog.succ_toInt_of_le_id    | Lang.Laws.Iasc.succ_toInt_of_le_id | without 0 ≤ u                                   |
-| Rel.Prog.lengthFold_toInt       | Lang.Laws.Iasc.lengthFold_toInt    | without length < 2^63                           |
-| Rel.Prog.lengthFold_of_le       | Lang.Laws.Iasc.lengthFold_of_le    | same                                            |
-| Rel.Prog.ltConvId               | Lang.Laws.Iasc.ltConvId            | same                                            |
-| Rel.Prog.gradePerm              | -                                  | no proof of ours uses it                        |
-| Rel.Prog.gradeIsPerm            | -                                  | no proof of ours uses it                        |
-| Rel.Prog.gradeAsc               | Lang.Laws.Iasc.gradeAsc            | same                                            |
-| Rel.Prog.gradeAscCol            | Lang.Laws.Iasc.gradeAscCol         | asks for Decided (dom c), where rel uses choice |
-| Rel.Prog.iascCorefl             | -                                  | no proof of ours uses it                        |
-| Rel.Prog.termGradeOf__          | Lang.Laws.Iasc.gradeOf             | a definition; a local notation in rel           |
-| Rel.Prog.termKeyLt_             | -                                  | no proof of ours uses it                        |
-| Rel.Prog.succ_toInt             | -                                  | no proof of ours uses it                        |
-| Rel.Prog.lengthFold_toInt_range | -                                  | no proof of ours uses it                        |
-| Rel.Prog.pairLt                 | Run.Order.lt_pair_iff              | same                                            |
-| Rel.Prog.keyLt_iff              | -                                  | no proof of ours uses it                        |
-| Rel.Prog.gradeCount             | -                                  | no proof of ours uses it                        |
-| Rel.Prog.gradeLt                | -                                  | no proof of ours uses it                        |
-| Rel.Prog.gradeSimple            | -                                  | no proof of ours uses it                        |
-| Rel.Prog.gradeInj               | -                                  | no proof of ours uses it                        |
-| Rel.Prog.gradeKey               | -                                  | no proof of ours uses it                        |
+| rel                             | ours                               | statement                                    |
+|---------------------------------|------------------------------------|----------------------------------------------|
+| Rel.Prog.range_self_iff         | Lang.Laws.Iasc.range_iff           | off the diagonal too                         |
+| Rel.Prog.dom_self_iff           | Lang.PreludeLaws.domIff            | same                                         |
+| Rel.Prog.ran_self_iff           | -                                  | unfolding ran; no proof here names it        |
+| Rel.Prog.lam_elems_comp         | -                                  | one step inside grade_iff here, with lam_iff |
+| Rel.Prog.gtRel                  | Lang.Laws.Iasc.gtRel               | same                                         |
+| Rel.Prog.gtRel_iff              | Lang.Laws.Iasc.gtRel_iff           | same                                         |
+| Rel.Prog.succ_toInt_of_le_id    | Lang.Laws.Iasc.succ_toInt_of_le_id | without 0 ≤ u                                |
+| Rel.Prog.lengthFold_toInt       | Lang.Laws.Iasc.lengthFold_toInt    | without length < 2^63                        |
+| Rel.Prog.lengthFold_of_le       | Lang.Laws.Iasc.lengthFold_of_le    | same                                         |
+| Rel.Prog.ltConvId               | Lang.Laws.Iasc.ltConvId            | same                                         |
+| Rel.Prog.gradePerm              | -                                  | no proof of ours uses it                     |
+| Rel.Prog.gradeIsPerm            | -                                  | no proof of ours uses it                     |
+| Rel.Prog.gradeAsc               | -                                  | no proof of ours uses it                     |
+| Rel.Prog.gradeAscCol            | -                                  | no proof of ours uses it                     |
+| Rel.Prog.iascCorefl             | -                                  | no proof of ours uses it                     |
+| Rel.Prog.termGradeOf__          | -                                  | no proof of ours uses it                     |
+| Rel.Prog.termKeyLt_             | -                                  | no proof of ours uses it                     |
+| Rel.Prog.succ_toInt             | -                                  | no proof of ours uses it                     |
+| Rel.Prog.lengthFold_toInt_range | -                                  | no proof of ours uses it                     |
+| Rel.Prog.pairLt                 | Run.Order.lt_pair_iff              | same                                         |
+| Rel.Prog.keyLt_iff              | -                                  | no proof of ours uses it                     |
+| Rel.Prog.gradeCount             | -                                  | no proof of ours uses it                     |
+| Rel.Prog.gradeLt                | -                                  | no proof of ours uses it                     |
+| Rel.Prog.gradeSimple            | -                                  | no proof of ours uses it                     |
+| Rel.Prog.gradeInj               | -                                  | no proof of ours uses it                     |
+| Rel.Prog.gradeKey               | -                                  | no proof of ours uses it                     |
 
 ## Rel.Lang.Laws.LamTotal
 
@@ -1431,15 +1431,15 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Lang.junc_inl                    | Core.Allegory.Model.Obj.inl_junc              | read at a pair                                        |
 | Rel.Lang.junc_inr                    | Core.Allegory.Model.Obj.inr_junc              | read at a pair                                        |
 | Rel.Lang.PF.mem                      | Lang.Laws.Relator.PF.mem                      | same                                                  |
-| Rel.Lang.PF.memT                     | Lang.Laws.Relator.PF.memT                     | same                                                  |
+| Rel.Lang.PF.memT                     | -                                             | no proof of ours uses it                              |
 | Rel.Lang.listMem_lax                 | Lang.Laws.Relator.listMem_lax                 | same                                                  |
 | Rel.Lang.PF.mem_lax                  | Lang.Laws.Relator.PF.mem_lax                  | same                                                  |
 | Rel.Lang.listMembership              | Lang.Laws.Relator.listMembership              | same                                                  |
 | Rel.Lang.listMem_flatten             | Lang.Laws.Relator.listMem_flatten             | same                                                  |
 | Rel.Lang.listMemTrans                | Lang.Laws.Relator.listMem_lax                 | with Core.RelatorCat.Basic.laxNat                     |
-| Rel.Lang.PF.memT_lax                 | Lang.Laws.Relator.PF.memT_lax                 | same                                                  |
+| Rel.Lang.PF.memT_lax                 | -                                             | no proof of ours uses it                              |
 | Rel.Lang.PF.mapDen_local             | Lang.Laws.Relator.PF.mapDen_local             | same                                                  |
-| Rel.Lang.PF.memT_local               | Lang.Laws.Relator.PF.memT_local               | same                                                  |
+| Rel.Lang.PF.memT_local               | -                                             | no proof of ours uses it                              |
 | Rel.Lang.PF.membership               | Lang.Laws.Relator.PF.membership               | same                                                  |
 
 ## Rel.Lang.Laws.RemoveDup
@@ -1490,7 +1490,7 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 | Rel.Prog.RemoveDup.LaterL        | Lang.Laws.RemoveDup.Rows.LaterL                                | same                                                                 |
 | Rel.Prog.RemoveDup.laterIff      | Lang.Laws.RemoveDup.Rows.laterIff                              | same                                                                 |
 | Rel.Prog.RemoveDup.setifyMem     | Lang.Laws.RemoveDup.Rows.setifyMem                             | same                                                                 |
-| Rel.Prog.RemoveDup.setifyTotal   | Lang.Laws.Prog.setOf                                           | the set of a list with its members                                   |
+| Rel.Prog.RemoveDup.setifyTotal   | Lang.Laws.Eunion.setOf                                         | the set of a list with its members                                   |
 | Rel.Prog.RemoveDup.laterL_map    | Lang.Laws.RemoveDup.Rows.laterL_map                            | same                                                                 |
 | Rel.Prog.RemoveDup.laterL_split  | Lang.Laws.RemoveDup.Rows.laterL_split                          | the conclusion says setify (heads zs) R                              |
 | Rel.Prog.RemoveDup.cand_snoc     | Lang.Laws.RemoveDup.Lists.cand_snoc                            | same                                                                 |
@@ -1613,9 +1613,9 @@ In the third column, "same" is a statement equal up to notation. A clause says h
 
 | what                                                         | count |
 |--------------------------------------------------------------|------:|
-| same                                                         |   638 |
-| the statement differs                                        |   254 |
-| no counterpart                                               |   364 |
+| same                                                         |   634 |
+| the statement differs                                        |   251 |
+| no counterpart                                               |   371 |
 | constructors, which Lean makes                               |     7 |
 | other declarations that Lean makes, with no place in a file  |   104 |
 | all that the index has                                       |  1367 |
