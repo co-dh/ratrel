@@ -1,5 +1,6 @@
 //! The as-of join: for each left row the last right row of its key whose time is not after its own, where the right side is the table
 //! of a file, cut by the key and sorted by the time inside each key.
+use crate::col::{gather, Col};
 use crate::failed::Failed;
 use crate::image::Image;
 use crate::nums::{Nums, Stored};
@@ -12,7 +13,11 @@ use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌ };
 ghost { from RattleIntegers.Integer use ℤ };
+ghost { from Rattle.rel.specs.Run.Core use Obj };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Untyped use Tm };
 ghost { use Rattle.asof.specs as asof };
+ghost { use Rattle.relcol.specs.Kernels as kernels };
 ghost { use Rattle.relk.specs as relk };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
@@ -215,50 +220,111 @@ fn merged(right: &[Segment], u: &Arc<Enc>, m: usize, left: &[Segment], t: &Arc<E
     Ok(if i == n { Some(out) } else { None })
 }
 
-/// One side of the join: the segments of its keys, its times' column, and how many rows it has. None where the keys `ks` and the times
-/// `ts` aren't those of one cut table of a file, whose times ascend in each key.
-fn side(ks: &Nums, ts: &Nums, files: &[Image]) -> Result<Option<(Vec<Segment>, Arc<Enc>, usize)>, NoRoom>
-    ensures count { (out : _) → result ≡ Ok (Some out) → (out.2 ≡ length ks.now) × specs.Keys-rise out.0 }
-    ensures cut { (out : _) → result ≡ Ok (Some out) → specs.Trusted files.now → specs.Cut-side ks.now ts.now out.1 out.2 out.0 }
+/// `asof` has no kernel for such a column: which one, and what to do about it.
+fn refused(case: &'static str) -> Failed {
+    Failed::Missing { operator: "asof", case }
+}
+
+/// One side of the join: the segments of its keys, its times' column, and how many rows it has. Where the keys `ks` and the times
+/// `ts` aren't those of one cut table of a file, whose times ascend in each key, `uncut` or `unsorted` says so.
+fn side(ks: &Nums, ts: &Nums, files: &[Image], uncut: &'static str, unsorted: &'static str) -> Result<(Vec<Segment>, Arc<Enc>, usize), Failed>
+    ensures count { (out : _) → result ≡ Ok out → (out.2 ≡ length ks.now) × specs.Keys-rise out.0 }
+    ensures cut { (out : _) → result ≡ Ok out → specs.Trusted files.now → specs.Cut-side ks.now ts.now out.1 out.2 out.0 }
 {
-    let (Nums::At { xs: Stored::For(k), p }, Nums::At { xs: Stored::For(t), p: q }) = (ks, ts) else {
-        return Ok(None);
+    let Nums::At { xs: Stored::For(k), p } = ks else {
+        return Err(refused(uncut));
+    };
+    let Nums::At { xs: Stored::For(t), p: q } = ts else {
+        return Err(refused(unsorted));
     };
     if !p.same(q) || !sorted(files, t, k, p) || !based(&t.coc()) {
-        return Ok(None);
+        return Err(refused(unsorted));
     }
     let Some(ss) = segments(&Stored::For(k.clone()), p)? else {
-        return Ok(None);
+        return Err(refused(uncut));
     };
-    Ok(Some((ss, t.clone(), p.count)))
+    Ok((ss, t.clone(), p.count))
 }
 
 /// The left rows that have a match and their matches, for the keys `ks` and the times `ts` of the left side, `hs` and `us` of the
-/// right. None where the right side isn't the cut and sorted table of a file, or the left has many rows and isn't either.
-pub fn latest(ks: &Nums, ts: &Nums, hs: &Nums, us: &Nums, files: &[Image], threads: u32) -> Result<Option<(Vec<usize>, Vec<usize>)>, Failed>
+/// right. The right side is the cut and sorted table of a file, and so is a left side of many rows.
+pub fn latest(ks: &Nums, ts: &Nums, hs: &Nums, us: &Nums, files: &[Image], threads: u32) -> Result<(Vec<usize>, Vec<usize>), Failed>
     requires { length ts.now ≡ length ks.now }
     ensures inside {
-        (at : List ℕ × List ℕ) → result ≡ Ok (Some at)
+        (at : List ℕ × List ℕ) → result ≡ Ok at
           → (specs.Below (length ks.now) at.0) × specs.Below (length hs.now) at.1 × (length at.1 ≡ length at.0)
     }
     ensures rows {
-        (at : List ℕ × List ℕ) → result ≡ Ok (Some at) → specs.Trusted files.now → specs.Latest-rows ks.now ts.now hs.now us.now at.0 at.1
+        (at : List ℕ × List ℕ) → result ≡ Ok at → specs.Trusted files.now → specs.Latest-rows ks.now ts.now hs.now us.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let Some((right, u, m)) = side(hs, us, files)? else {
-        return Ok(None);
-    };
+    let (right, u, m) = side(
+        hs, us, files,
+        "a right key column that its file isn't cut by: write the right table cut by its key",
+        "a right time column that isn't sorted inside each key: write the right table cut by its key and sorted by its time",
+    )?;
     let found = if ks.len() <= FEW {
         searched(&right, &u, m, ks, ts, threads)?
     } else {
-        let Some((left, t, n)) = side(ks, ts, files)? else {
-            return Ok(None);
-        };
+        let (left, t, n) = side(
+            ks, ts, files,
+            "a left key column of more than 100,000 rows that its file isn't cut by: write the left table cut by its key",
+            "a left time column of more than 100,000 rows that isn't sorted inside each key: write the left table cut by its key and sorted by its time",
+        )?;
         merged(&right, &u, m, &left, &t, n)?
     };
     let Some(Found { lefts, rights }) = found else {
-        return Ok(None);
+        return Err(refused("a time column whose blocks say other rows than its table has: write the table again"));
     };
-    Ok(Some((lefts, rights)))
+    Ok((lefts, rights))
+}
+
+/// The numbers of a column of numbers.
+fn numbers(c: &Col) -> Option<&Nums>
+    ensures { (xs : _) → result ≡ Some xs → c.now ≡ specs.long xs.now }
+{
+    match c {
+        Col::Long(xs) => Some(xs),
+        _ => None,
+    }
+}
+
+/// Whether the two columns are one numbering of rows, in order.
+fn one_line(a: &Nums, b: &Nums) -> bool
+    ensures { result ≡ true → (a.now ≡ b.now) × specs.Climbs a.now 0 (length a.now) }
+{
+    match (a, b) {
+        (Nums::Stored(p), Nums::Stored(q)) => p.is(q) && p.climbing().is_some(),
+        _ => false,
+    }
+}
+
+/// The table of an as-of join: the row of each left row that has a match, beside the row of its match. `x` and `t` are the tables from
+/// a left row to its key and to its time, `y` that from a key to its right rows, and `u` that from a right row to its time.
+pub fn joined(x: &Col, t: &Col, y: &Col, u: &Col, files: &[Image], threads: u32) -> Result<Col, Failed>
+    requires { specs.Fine x.now × specs.Fine t.now × specs.Fine y.now × specs.Fine u.now }
+    ensures {
+        (c : specs.Col) → result ≡ Ok c → specs.Trusted files.now → (X : Tm) (A : Obj) (Y T U : Tm)
+          → specs.Tabled X → specs.Tabled T → specs.Tabled U
+          → specs.Tables (raw.table X) x.now → specs.Tables (raw.table T) t.now
+          → specs.Tables (raw.table (raw.conv A Y)) y.now → specs.Tables (raw.table U) u.now
+          → specs.Tables (raw.table (raw.comp (kernels.imaged (kernels.matching X A Y T U)) raw.last)) c
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (Col::Pair(i, ks), Col::Pair(i2, ts), Col::Pair(hs, j), Col::Pair(j2, us)) = (x, t, y, u) else {
+        return Err(refused("a relation whose table isn't one of pairs"));
+    };
+    let (Some(is), Some(is2), Some(js), Some(js2)) = (numbers(i), numbers(i2), numbers(j), numbers(j2)) else {
+        return Err(refused("rows that aren't numbers"));
+    };
+    let (Some(ks), Some(ts), Some(hs), Some(us)) = (numbers(ks), numbers(ts), numbers(hs), numbers(us)) else {
+        return Err(refused("a key or a time that isn't one number"));
+    };
+    if !one_line(is, is2) || !one_line(js, js2) {
+        return Err(refused("rows that aren't numbered in order"));
+    }
+    let (lefts, rights) = latest(ks, ts, hs, us, files, threads)?;
+    Ok(Col::Pair(Box::new(gather(i, &lefts, threads)?), Box::new(gather(j, &rights, threads)?)))
 }
