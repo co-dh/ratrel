@@ -1,0 +1,222 @@
+//! The statistics of integers that `specs/Kernel/Exact.antt` defines: exact sums of the distances from the least row, and one
+//! rounding of their quotient.
+
+use crate::atom::QAtomicType;
+use crate::floats::{known, rank, verbed, within};
+use crate::words::Verb;
+use core::marker::Model;
+
+use core::num::casts::FloatCast;
+use core::num::MaybeNan;
+
+ghost { from Prim.Native.Nat use ◌*◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from RattleFloats.Ieee use closest };
+ghost { from Rattle.rel.specs.Lemmas.Quotient use Short };
+ghost { from RattleIeee.Convert use of_int };
+ghost { from RattleIeee.Float use binary64 };
+ghost { from RattleIeee.Round use round };
+ghost { from RattleIntegers.Integer use negsuc, pos, ◌*ℤ◌, ◌-ℤ◌, ◌≤ℤ◌ };
+ghost { from std.Bool use false, true };
+ghost { use Rattle.rel.specs.Kernel.Exact as exact };
+ghost { use Rattle.rel.specs.Kernel.Op as verbs };
+ghost { use Rattle.rel.specs.Kernel.Value as atoms };
+ghost { use Rattle.rel.specs.Lemmas.Moments as moments };
+ghost { use Rattle.rel.specs.Words as words };
+ghost { from Rattle.pilot.specs use In };
+ghost { from native.List use length };
+
+/// A statistic of pairs of integers.
+#[derive(Drop, Clone, Copy)]
+pub enum Stat {
+    /// The covariance of all rows.
+    Covariance,
+    /// That of a sample.
+    Sample,
+    Correlation,
+}
+
+impl Model for Stat {
+    ghost Value = { exact.Stat };
+    ghost Covariance = { exact.Stat.covariance };
+    ghost Sample = { exact.Stat.sample };
+    ghost Correlation = { exact.Stat.correlation };
+}
+
+/// Why a statistic has no exact sums: `n` rows of one side of the pairs, whose values span `range`, are too wide for them.
+#[derive(Clone, Copy)]
+pub struct Wide {
+    pub side: &'static str,
+    pub n: usize,
+    pub range: u64,
+}
+
+/// The whole number nearest to `p / u`, a tie to the even one.
+fn closest(p: u128, u: u128) -> u128
+    requires { (0 < u) × (p < 2 ^ 127) }
+    ensures { result ≡ closest p u }
+{
+    let (q, r) = (p / u, p % u);
+    if r < u - r {
+        q
+    } else if u - r < r {
+        q + 1
+    } else {
+        q + q % 2
+    }
+}
+
+/// A numerator of 53 digits before its zeros, over `2^k`, that rounds as `d / m` does. Shifted, `d` has all its bits, so the
+/// digits of the quotient that count stand before its point.
+fn scaled(d: u128, m: u128) -> (u128, u32)
+    requires { (d < 2 ^ 127) × (0 < m) × (m ≤ 2 ^ 72) }
+    ensures short { Short result.0 }
+    ensures same { round binary64 false result.0 (2 ^ result.1) ≡ round binary64 false d m }
+    ensures k { result.1 < 127 }
+{
+    if d == 0 {
+        return (0, 0);
+    }
+    let k = d.leading_zeros() - 1;
+    let p = d << k;
+    let j = 75 - (p / m).leading_zeros();
+    (closest(p, m << j) << j, k)
+}
+
+/// `d / m` to the nearest float.
+pub fn quotient(neg: bool, d: u128, m: u128) -> MaybeNan<f64>
+    requires { (d < 2 ^ 127) × (0 < m) × (m ≤ 2 ^ 72) }
+    ensures { result ≡ round binary64 neg d m }
+{
+    let (a, k) = scaled(d, m);
+    let above: MaybeNan<f64> = FloatCast::cast(a);
+    let below: MaybeNan<f64> = FloatCast::cast(1u128 << k);
+    if neg { -(above / below) } else { above / below }
+}
+
+fn ratio(p: i128, q: u128) -> MaybeNan<f64>
+    requires { (negsuc (2 ^ 126) ≤ℤ p) × (p ≤ℤ pos (2 ^ 126)) × (q ≤ 2 ^ 72) }
+    ensures { result ≡ exact.ratio p (pos q) }
+{
+    if q == 0 {
+        return MaybeNan::new(0.0) / MaybeNan::new(0.0);
+    }
+    quotient(p < 0, p.unsigned_abs(), q)
+}
+
+pub fn ratio_rank(m: i64, n: i64) -> Option<i64>
+    ensures { result ≡ words.said words.Op.ratio m n }
+{
+    if n < 0 {
+        return None;
+    }
+    within(QAtomicType::F64, rank(known(ratio(m as i128, n as u128))))
+}
+
+/// The sums over pairs of the distances from a number below each side: how many pairs, each side, and the products.
+#[derive(Clone, Copy)]
+pub struct Moments {
+    pub n: u64,
+    pub x: u64,
+    pub y: u64,
+    pub xx: u128,
+    pub xy: u128,
+    pub yy: u128,
+}
+
+fn spread(n: u64, x: u64, y: u64, xy: u128) -> i128
+    requires { (n * xy < 2 ^ 126) × (x < 2 ^ 63) × (y < 2 ^ 63) }
+    ensures value { result ≡ pos n *ℤ pos xy -ℤ pos x *ℤ pos y }
+    ensures low { negsuc (2 ^ 126) ≤ℤ result }
+    ensures high { result ≤ℤ pos (2 ^ 126) }
+{
+    (n as u128 * xy) as i128 - (x as u128 * y as u128) as i128
+}
+
+fn nearest(p: i128) -> MaybeNan<f64>
+    ensures { result ≡ of_int binary64 p }
+{
+    FloatCast::cast(p)
+}
+
+/// The statistic whose sums these are.
+pub fn stat(k: Stat, m: &Moments) -> Option<i64>
+    requires few { m.now.n ≤ 2 ^ 36 }
+    requires sides { (m.now.x < 2 ^ 63) × (m.now.y < 2 ^ 63) }
+    requires products { (m.now.n * m.now.xx < 2 ^ 126) × (m.now.n * m.now.xy < 2 ^ 126) × (m.now.n * m.now.yy < 2 ^ 126) }
+    ensures {
+        (a c : _) (ps : _) → moments.Sums m.now.n m.now.x m.now.y m.now.xx m.now.xy m.now.yy a c ps
+          → result ≡ words.within atoms.f64 (verbs.rank (exact.stat k ps))
+    }
+{
+    let xy = spread(m.n, m.x, m.y, m.xy);
+    let n = m.n as u128;
+    let r = match k {
+        Stat::Covariance => ratio(xy, n * n),
+        Stat::Sample => ratio(xy, n * n.saturating_sub(1)),
+        Stat::Correlation => {
+            let (xx, yy) = (spread(m.n, m.x, m.x, m.xx), spread(m.n, m.y, m.y, m.yy));
+            let slope = nearest(xy) / (nearest(xx) * nearest(yy)).sqrt();
+            verbed(Verb::Greater, verbed(Verb::Lesser, nearest(1), slope), nearest(-1))
+        }
+    };
+    within(QAtomicType::F64, rank(known(r)))
+}
+
+/// Whether the sums of `n` rows that span `range` are exact in `Moments`.
+pub fn narrow(n: usize, range: u64) -> bool
+    ensures { result ≡ true → (n ≤ 2 ^ 36) × (n * range < 2 ^ 63) }
+{
+    n <= (1 << 36) && (n as u128) * (range as u128) < (1 << 63)
+}
+
+/// The least and the greatest number of each side.
+#[derive(Clone, Copy)]
+struct Ends {
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+}
+
+fn ends(first: (i64, i64), xs: &[(i64, i64)]) -> Ends
+    ensures {
+        (p : _) → In p xs.now → moments.Between result.a result.b p.0 × moments.Between result.c result.d p.1
+    }
+{
+    let mut e = Ends { a: first.0, b: first.0, c: first.1, d: first.1 };
+    for p in xs.iter() {
+        e = Ends { a: e.a.min(p.0), b: e.b.max(p.0), c: e.c.min(p.1), d: e.d.max(p.1) };
+    }
+    e
+}
+
+fn sums(xs: &[(i64, i64)], e: &Ends, r: u64, s: u64) -> Moments
+    requires within { (p : _) → In p xs.now → moments.Near e.now.a r p.0 × moments.Near e.now.c s p.1 }
+    requires narrow { (length xs.now * r < 2 ^ 63) × (length xs.now * s < 2 ^ 63) }
+    ensures { moments.Sums result.n result.x result.y result.xx result.xy result.yy e.now.a e.now.c xs.now }
+{
+    let mut m = Moments { n: xs.len() as u64, x: 0, y: 0, xx: 0, xy: 0, yy: 0 };
+    for p in xs.iter() {
+        let (x, y) = (p.0.abs_diff(e.a), p.1.abs_diff(e.c));
+        let (u, v) = (x as u128, y as u128);
+        m = Moments { n: m.n, x: m.x + x, y: m.y + y, xx: m.xx + u * u, xy: m.xy + u * v, yy: m.yy + v * v };
+    }
+    m
+}
+
+/// The statistic of these pairs, if their sums are exact in `Moments`.
+pub fn statistic(k: Stat, xs: &[(i64, i64)]) -> Result<Option<i64>, Wide>
+    ensures { (r : _) → result ≡ Ok r → r ≡ words.within atoms.f64 (verbs.rank (exact.stat k xs.now)) }
+{
+    let n = xs.len();
+    let first = if n == 0 { (0, 0) } else { xs[0] };
+    let e = ends(first, xs);
+    let (r, s) = (e.b.abs_diff(e.a), e.d.abs_diff(e.c));
+    if !narrow(n, r) {
+        return Err(Wide { side: "first", n, range: r });
+    }
+    if !narrow(n, s) {
+        return Err(Wide { side: "second", n, range: s });
+    }
+    Ok(stat(k, &sums(xs, &e, r, s)))
+}
