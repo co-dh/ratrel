@@ -5,6 +5,7 @@ use crate::calc::kept;
 use crate::col::{size, Col};
 use crate::nodes::lengths;
 use crate::nums::{Nums, Stored};
+use crate::picks::Picks;
 use crate::reduce::{bare, unfolded};
 use crate::runs::{steps, Runs};
 use rel::Value;
@@ -24,6 +25,7 @@ ghost { use Rattle.relk.specs as relk };
 ghost { use Rattle.rel.specs.Values as values };
 ghost { from Rattle.relk.specs.Enc use blockOf };
 ghost { from RattleIntegers.Integer use pos, ℤ, ◌≤ℤ◌ };
+ghost { from native.Bool use ltb };
 ghost { from native.List use get_or, length, set };
 ghost { from std.Bool use Bool, false, true };
 ghost { from std.List use List, ◌∷◌ };
@@ -289,6 +291,95 @@ impl Told for Numbered<'_> {
         let lanes = narrowed(q, b, nb, room)?;
         Some(Rows::Few { lanes, base: q.meta.base[b], step: q.meta.step[b] })
     }
+}
+
+/// How many rows from `lo` on are picked, where none of the others of the `nb` is.
+fn front(p: &Picks, b: usize, nb: usize) -> Option<usize>
+    requires at { b * 1024 < p.now.n }
+    requires count { nb ≡ min (p.now.n - b * 1024) 1024 }
+    ensures {
+        (k : ℕ) → result ≡ Some k → (k ≤ nb) × ((i : ℕ) → i < nb → specs.pick p.now (b * 1024 + i) ≡ ltb i k)
+    }
+{
+    let mut k = 0;
+    let mut j = 0;
+    while j * 64 < nb {
+        let w = p.word(b * 16 + j);
+        let m = if k == j * 64 { w.trailing_ones() as usize } else { 0 };
+        if m < 64 && w >> m != 0 {
+            return None;
+        }
+        k += m;
+        j += 1;
+    }
+    Some(k.min(nb))
+}
+
+/// A column with 0 in each row that isn't picked. A sum over it is that of the picked rows, and they are not brought together
+/// for it: that costs a pass over the bits and moves each block.
+#[derive(Clone, Copy)]
+struct Blanked<'a> {
+    at: Numbered<'a>,
+    p: &'a Picks,
+    ghost long: { p.now.n ≡ length (specs.elements at.at) },
+}
+
+impl Producer<i64> for Blanked<'_> {
+    ghost rows = { λ s. specs.blanked (specs.elements s.at.at) s.p.now };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        if let Some(k) = front(self.p, b, nb) {
+            if k == nb {
+                return self.at.block(b, lo, nb, buf);
+            }
+        }
+        let mut own = [0i64; BLK];
+        let x = self.at.block(b, lo, nb, own.as_mut_slice())?;
+        let mut i = 0;
+        while i < nb {
+            buf[i] = if self.p.has(lo + i) { x[i] } else { 0 };
+            i += 1;
+        }
+        Some(&buf[..nb])
+    }
+}
+
+impl Told for Blanked<'_> {
+    ghost given = { λ s. s.at.trusts ≡ true → (c : _) → s.at.enc ≡ Some c → specs.Honest c.now };
+
+    fn told(&self, b: usize, room: Option<&mut Room>) -> Option<(Option<i64>, i64, i64)> {
+        let nb = (self.p.n - b * BLK).min(BLK);
+        let k = front(self.p, b, nb);
+        if let Some(k) = k {
+            if k == nb {
+                return self.at.told(b, room);
+            }
+        }
+        let (_, least, most) = self.at.told(b, None)?;
+        let sum = match (room, self.at.enc, &self.at.coc, k) {
+            (Some(room), Some(_c), Some(q), Some(k)) => added_residuals(q, b, k, room),
+            _ => None,
+        };
+        Some((sum, least, most))
+    }
+}
+
+/// Where the runs of the picked rows end among all rows.
+fn spread(ends: &[usize], p: &Picks) -> Result<Vec<usize>, NoRoom>
+    requires { (i : ℕ) → i < length ends.now → get_or ends.now i 0 ≤ p.now.count }
+    ensures {
+        (out : _) → result ≡ Ok out → (length out ≡ length ends.now)
+          × ((i : ℕ) → i < length ends.now → get_or out i 0 ≡ specs.slot p.now (get_or ends.now i 0))
+    }
+{
+    let mut out = pod::room("fold", "the ends among the slots", ends.len())?;
+    let mut i = 0;
+    while i < ends.len() {
+        let e = ends[i];
+        out.push(if e == 0 { 0 } else if e == p.count { p.n } else { p.place(e) });
+        i += 1;
+    }
+    Ok(out)
 }
 
 /// The wrapping sum of the first `n` rows of block `b`, from their residuals: no row is decoded.
@@ -631,6 +722,10 @@ pub fn sums(xs: &Col, files: &[Arc<Enc>], threads: u32) -> Result<(Runs, Col), F
             let ends = ends.whole()?;
             let zs = match ks {
                 Nums::Stored(s) => totals(&ends, &Numbered::of(s, files), threads)?,
+                // Where half of the rows are picked or more, all are read as they lie.
+                Nums::At { xs, p } if p.count > 0 && p.n / 2 <= p.count => {
+                    totals(&spread(&ends, p)?, &Blanked { at: Numbered::of(xs, &[]), p: &**p }, threads)?
+                }
                 _ => totals(&ends, ks, threads)?,
             };
             return match zs {

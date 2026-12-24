@@ -1,11 +1,15 @@
 //! A cut table is read as the rows that were written, and what can't be one is refused before a file is written.
 
-use rel::{Obj, QAtomicType};
+use rel::{Obj, Op, QAtomicType};
 use relcol::calc::kept;
 use relcol::col::Col;
 use relcol::nums::{Nums, Stored};
+use relcol::runs::Runs;
 use relcol::schema::{Cut, Schema};
 use relcol::table::{self, Refused};
+use relcol::verbs::op;
+
+use std::sync::Arc;
 
 /// The rows of each symbol: less than a block, one block, and more than one.
 const ROWS: [i64; 5] = [700, 1024, 3000, 1, 2049];
@@ -122,6 +126,60 @@ fn no_rows() {
     let S = schema(Some(("sym", "time")));
     wrote(&S, &d, &table(&[], &[], &[]));
     holds(&S, &d, &[Vec::new(), Vec::new(), Vec::new()]);
+}
+
+/// The price column of `x`, as read from a cut table.
+fn cut_price(name: &str, x: &[Vec<i64>; 3]) -> Nums {
+    let (S, d) = (schema(Some(("sym", "time"))), dir(name));
+    wrote(&S, &d, &table(&x[0], &x[1], &x[2]));
+    match table::readSide(&S, &d, 1) {
+        Ok(Col::Pair(_, c)) => match *c {
+            Col::Long(xs) => xs,
+            _ => panic!("another column"),
+        },
+        _ => panic!("no pair"),
+    }
+}
+
+/// The last row of a block that isn't full is repeated in its other slots, and none of these is counted.
+#[test]
+fn a_stored_sum_is_that_of_the_rows() {
+    let x = ticks();
+    let Nums::At { xs: Stored::For(c), .. } = cut_price("stored_sums", &x) else { panic!("not slots") };
+    let sums = c.bsum.as_slice();
+    let (mut b, mut from) = (0, 0);
+    for rows in ROWS {
+        let end = from + rows as usize;
+        while from < end {
+            let to = (from + 1024).min(end);
+            let mut sum = 0;
+            for i in from..to {
+                sum += x[2][i];
+            }
+            assert!(sums[b] == sum, "block {}: {} for {}", b, sums[b], sum);
+            (b, from) = (b + 1, to);
+        }
+    }
+    assert!(b * 1024 == c.n);
+}
+
+/// Runs that are empty, end inside a segment, or take several.
+#[test]
+fn lists_of_slots_sum_as_their_rows() {
+    let x = ticks();
+    let ends = vec![0, 0, 5, 700, 700, 1800, 4725, x[2].len(), x[2].len()];
+    let mut want = Vec::new();
+    for i in 1..ends.len() {
+        let mut sum = 0;
+        for j in ends[i - 1]..ends[i] {
+            sum += x[2][j];
+        }
+        want.push(sum);
+    }
+    let lists = Col::List(Runs::Ends(Arc::new(ends)), Box::new(Col::Long(cut_price("lists", &x))));
+    let Ok((_, Col::Long(s))) = op(&Op::Total, &lists, 1) else { panic!("no sums") };
+    let Ok(got) = s.whole(1) else { panic!("no rows") };
+    assert!(got.to_vec() == want);
 }
 
 /// Slots are never taken for rows, nor rows for slots.
