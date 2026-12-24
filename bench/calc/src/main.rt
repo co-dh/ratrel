@@ -11,6 +11,7 @@ use relcol::nums::{Nums, Stored};
 use relcol::prefix;
 use relcol::runs::{steps, Runs};
 use relk::blocks::Blocks;
+use relk::codec::{mask_unpacked, res_mask_cmp};
 use relk::coc::Coc;
 use relk::narrow::{narrowed, Room};
 use std::time::Instant;
@@ -152,6 +153,48 @@ fn runs(s: &Stored, m: usize, f: fn(&Coc, &Blocks<'_, i64>, usize, usize, &mut [
     (best as f64 / fit.len() as f64, sum, fit.len())
 }
 
+/// The least time of a block over 2000 passes of the test whether a residual lies in the middle half of its width's range, in
+/// the narrowest lane or as `old` in the loops of four lanes, with the count of the rows inside and the blocks tested.
+#[unconfined]
+fn tests(s: &Stored, old: bool) -> (f64, u64, usize) {
+    let c = match s {
+        Stored::For(c) => c.coc(),
+        _ => fail(String::from("the column isn't packed")),
+    };
+    let mut fit = Vec::new();
+    for b in 0..c.meta.mblk {
+        if b + 1 < s.len() / 1024 && c.meta.w(b) > 0 && c.meta.w(b) <= 57 {
+            fit.push(b);
+        }
+    }
+    let mut lanes = [0u8; 8192];
+    let mut best = u128::MAX;
+    let mut inside = 0u64;
+    for _ in 0..2000 {
+        let t = Instant::now();
+        for b in fit.iter() {
+            assert!(*b < c.meta.mblk && *b < c.meta.off.len());
+            let (at, w) = (c.meta.off[*b] as usize, c.meta.w(*b));
+            assert!(w > 0 && w <= 57 && at <= c.pack.len() && 128 * w as usize <= c.pack.len() - at);
+            let p = &c.pack[at..at + 128 * w as usize];
+            let end = 1u64 << w;
+            let (lo, hi) = (end / 4, end / 4 + end / 2);
+            assert!(lo < end && hi < end);
+            let mut out = [0u64; 16];
+            if old {
+                mask_unpacked(p, 1024, w, lo, hi, false, &mut out, &mut lanes)
+            } else {
+                res_mask_cmp(p, 1024, w, lo, hi, false, &mut out, &mut lanes)
+            }
+            for o in out.iter() {
+                inside = inside.wrapping_add(o.count_ones() as u64);
+            }
+        }
+        best = best.min(t.elapsed().as_nanos());
+    }
+    (best as f64 / fit.len() as f64, inside, fit.len())
+}
+
 /// Whether these are the ends of runs of `n` rows.
 fn cuts(ends: &[usize], n: usize) -> bool
     ensures { result ≡ true → Cuts ends.now n }
@@ -256,6 +299,12 @@ fn main() {
             let (ns, last) = sums_of(&s, m);
             println!("sums of {:<6} runs of {:>5} rows {:>7.1}   {}", name, m, ns, last);
         }
+    }
+    for (name, xs) in [("price", &price), ("size", &size), ("time", &time_)] {
+        let s = packed(xs.as_slice());
+        let ((ns, x, fit), (old, y, _)) = (tests(&s, false), tests(&s, true));
+        let same = if x == y { "same" } else { "DIFFERENT" };
+        println!("range test of {:<6} narrowest {:>7.1}   four lanes {:>7.1}   {} blocks   {}", name, ns, old, fit, same);
     }
     let zeros = packed(many(0).as_slice());
     for (name, xs) in [("price", &price), ("size", &size), ("time", &time_)] {
