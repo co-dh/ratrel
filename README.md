@@ -49,3 +49,6 @@ The choice is in `tools/BUILD.bazel`.
 | `doc/lessons.md`                 | what was met while porting; read it before writing a proof here |
 | `doc/differences.md`             | where the port differs from rel                                 |
 | `doc/ratrel-architecture.zh.pdf` | the design, in Chinese                                          |
+
+`specs/` holds what a contract names or a crate above uses. Everything else goes to `proofs/`, lemmas to `proofs/Lemmas/`,
+because a `pub` name in `specs/` re-proves every crate above.
