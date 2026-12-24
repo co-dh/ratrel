@@ -76,6 +76,17 @@ named answer was read against rel's statement. Reasons with one cause were judge
 | 727 names that only A7-A10 of Aop use                                      | 390 of them had no answer in any file                                   | fixed: Aop-library.txt                                          |
 | Aop.partySet, Aop.cMax                                                     | the declarations are missing                                            | fixed                                                           |
 
+## The as-of join by its meaning
+
+`Programs.FrameJoinCalc.asof` is not in rel. rel's `aj`, which we have unchanged, counts the right rows of a key up to each
+time and joins on the counts. `asof` says what a kernel has to answer: the last right row of the key with a time `≤ t`.
+
+- The two are equal where the right side's times ascend by position inside each key. A table that is cut by the key and
+  sorted by the time has that. The equality is not proved. rel's evaluator gave equal answers on four small random
+  frames with that order.
+- Elsewhere they differ. With the right rows 0 (A, 4) and 1 (A, 3), the left row (A, 5) gets row 0 from `aj`, the greatest
+  time, and row 1 from `asof`, the last position.
+
 # What rel runs and this port does not
 
 ## The CSV reader
