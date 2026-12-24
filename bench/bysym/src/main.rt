@@ -1,0 +1,127 @@
+//! Scans by symbol of a cut table: by_sym_bench REPS THREADS DIR, where DIR is a cut table with price and size. Per scan it prints,
+//! tab separated, the least microseconds of REPS runs, the null rows of its column, its blocks and those without a null. Each
+//! answer is checked once, against a loop over the rows.
+
+#![dialect(Rust)]
+
+use relk::blocks::Blocks;
+use relk::sink::{Enc, Sink};
+use relk::BLK;
+use relk_agg::own::QT_I64;
+use relk_agg::table::read_enc;
+use segments::{scanned, Keep};
+use std::fmt::Display;
+use std::time::Instant;
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+fn done<T: Drop, E: Display>(what: &str, made: Result<T, E>) -> T
+    ensures { made ≡ Ok result }
+{
+    match made {
+        Ok(x) => x,
+        Err(why) => fail(format!("{}: {}", what, why)),
+    }
+}
+
+/// The slots of the column of longs in `path`.
+fn column(path: String, cut: bool) -> Enc {
+    done(path.as_str(), read_enc(QT_I64, false, cut, path.as_str()))
+}
+
+/// Each slot, None where it is null.
+fn cells(e: &Enc) -> Vec<Option<i64>> {
+    let mut words = vec![0i64; e.n];
+    let c = e.coc();
+    relk::enc::decode(&c, words.as_mut_slice());
+    let mut out = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        let b = i / BLK;
+        if b >= c.meta.mblk {
+            fail(format!("no block {}", b));
+        }
+        out.push(if c.meta.nul(b) && c.res(b, i % BLK) == 0 { None } else { Some(*w) });
+    }
+    out
+}
+
+/// The column with its zeros as nulls.
+fn without_zeros(e: &Enc, threads: u32) -> Enc {
+    let mut words = vec![0i64; e.n];
+    relk::enc::decode(&e.coc(), words.as_mut_slice());
+    let mut bits = vec![0u8; e.n / 8];
+    for (i, w) in words.iter().enumerate() {
+        if *w == 0 {
+            bits[i / 8] |= 1 << (i % 8);
+        }
+    }
+    done("nulls", done("nulls", Sink::new(words.len())).on(threads).answer_nul(&Blocks::<i64>::dense(words.as_slice()), &bits))
+}
+
+fn check(name: &str, op: Keep, xs: &Enc, ns: &[usize], ys: &Enc) {
+    let (xs, ys) = (cells(xs), cells(ys));
+    let mut lo = 0;
+    for (s, n) in ns.iter().enumerate() {
+        let mut state = None;
+        for i in lo..lo + *n {
+            if let Some(v) = xs[i] {
+                state = match (op, state) {
+                    (Keep::Sum, Some(so_far)) => Some(v + so_far),
+                    _ => Some(v),
+                };
+            }
+            if ys[i] != state {
+                fail(format!("{}: row {} of segment {} is {:?}, and not {:?}", name, i - lo, s, ys[i], state));
+            }
+        }
+        lo += n.div_ceil(BLK) * BLK;
+    }
+}
+
+fn time(name: &str, op: Keep, xs: &Enc, ns: &[usize], reps: usize, threads: u32) {
+    let mut best = u128::MAX;
+    let mut last = None;
+    for _ in 0..reps {
+        let start = Instant::now();
+        let ys = match done(name, scanned(xs, op, ns, threads)) {
+            Some(ys) => ys,
+            None => fail(format!("{}: no answer", name)),
+        };
+        best = best.min(start.elapsed().as_micros());
+        last = Some(ys);
+    }
+    let Some(ys) = last else { fail(String::from("no run")) };
+    check(name, op, xs, ns, &ys);
+    let c = xs.coc();
+    let (mut nulls, mut clean) = (0, 0);
+    for x in cells(xs) {
+        nulls += x.is_none() as usize;
+    }
+    for b in 0..xs.base.len() {
+        clean += !c.meta.nul(b) as usize;
+    }
+    println!("{}\t{}\t{}\t{}\t{}", name, best, nulls, xs.base.len(), clean);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [reps, threads, dir] = args.as_slice() else { fail(String::from("usage: by_sym_bench REPS THREADS DIR")) };
+    let (Ok(reps), Ok(threads)) = (reps.parse::<usize>(), threads.parse::<u32>()) else { fail(String::from("REPS and THREADS are numbers")) };
+    let rows = cells(&column(format!("{}/.cut.n", dir), false));
+    let mut ns = Vec::new();
+    for n in rows {
+        match n {
+            Some(n) if n >= 0 => ns.push(n as usize),
+            _ => fail(format!("{}/.cut.n: a segment without a number of rows", dir)),
+        }
+    }
+    let (price, size) = (column(format!("{}/price", dir), true), column(format!("{}/size", dir), true));
+    let some_nulls = without_zeros(&price, threads);
+    time("forward fill, no nulls", Keep::Last, &price, &ns, reps, threads);
+    time("forward fill, zeros null", Keep::Last, &some_nulls, &ns, reps, threads);
+    time("running sum of price", Keep::Sum, &price, &ns, reps, threads);
+    time("running sum of size", Keep::Sum, &size, &ns, reps, threads);
+}
