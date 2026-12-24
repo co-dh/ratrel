@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # usage: table.sh build | data ROWS | check ROWS | run ROWS
 # The table of the column engine against rel: each query on this tree's engine on 1 thread, 8 and all, and on rel's compiled Lean,
-# all from the same compressed columns of the tick and ref tables. Beside the times stand the cycles and cache misses of the runs, the bytes of the columns and the memory that a run took.
+# each from the compressed columns that it made of the same CSVs of the tick and ref tables. Beside the times stand the cycles and cache misses of the runs, the bytes of the columns and the memory that a run took.
 #   build  the engine and its proofs with bazel, for PROCESSOR, a value of tools/BUILD.bazel, which is avx512 or for a machine
 #          without it x86-64-v3
-#   data   the tables of ROWS rows under WORK, cut from the CSVs in SOURCE and loaded by rel
+#   data   the tables of ROWS rows under WORK, cut from the CSVs in SOURCE and loaded by rel, and beside them by the engine that
+#          build made, in a directory with the version of its column files in the name
 #   check  one run of each cell, no times: do the answers agree?
 #   run    REPS runs of each cell, only on an idle machine; writes the table and names its file
 # rel's repository is read and never written. ENGINES_BZ names the script that builds, called with TREE LOG TARGET..: it limits
@@ -106,7 +107,17 @@ ours() { # BINARY ARGUMENT.., on the CPUs of on, or else on one, under the comma
 data() {
     exec 7> "$work/$rows.lock"
     flock 7
-    [[ ! -e $tables ]] || { echo "the tables of $rows rows are in $tables already"; return; }
+    [[ -e $tables ]] || data_lean
+    [[ ! -e $own ]] || { echo "the tables of $rows rows are in $tables and $own already"; return; }
+    [[ -x $bin/new ]] || die "no $bin/new: run table.sh build"
+    local part=$own.part t
+    rm -rf "$part"
+    mkdir -p "$part"
+    for t in tick ref; do ours new load "$tables/$t.csv" "$part/$t"; done
+    mv -T "$part" "$own"
+}
+
+data_lean() {
     # Made beside its place and moved there whole, so that a reader needs no lock.
     local part=$tables.part
     rm -rf "$part"
@@ -115,8 +126,7 @@ data() {
     local got=$(($(wc -l < "$part/tick.csv") - 1))
     ((got == rows)) || die "$source/tick.csv has $got rows, not $rows"
     cp "$source/ref.csv" "$part/"
-    cd "$part"
-    lean 8 "$eight" load 1
+    (cd "$part" && lean 8 "$eight" load 1)
     mv -T "$part" "$tables"
 }
 
@@ -140,7 +150,7 @@ cell_ours() { # QUERY THREADS
         mkfifo -m 600 "${fifos[@]}"
         counted=(perf stat -x, -o "$dir/perf.out" -e cycles:u,cache-misses --delay=-1 --control="fifo:${fifos[0]},${fifos[1]}" --)
     fi
-    ours new "$tables" "$dir/answer" "$1" "$reps" "$2" "${fifos[@]}" > "$dir/cell.out" 2> "$dir/cell.err" ||
+    ours new "$own" "$dir/answer" "$1" "$reps" "$2" "${fifos[@]}" > "$dir/cell.out" 2> "$dir/cell.err" ||
         { cat "$dir/cell.err" >&2; die "the engine failed on $1 with $2 threads"; }
     [[ $mode == check ]] || awk -F, -v OFS='\t' -v e=coc -v t="$2" -v q="$1" -v reps="$reps" '
         $3 ~ /^cycles/ && $1 ~ /^[0-9]+$/ { c = $1 / reps; n++ }  $3 ~ /^cache-misses/ && $1 ~ /^[0-9]+$/ { m = $1 / reps; n++ }
@@ -352,13 +362,13 @@ mkdir -p "$bin"
 exec 8> "$bin/lock"
 flock -n 8 || die "$bin/lock is held: another table.sh of this tree is running"
 if [[ $mode == build ]]; then build; exit; fi
-rows=$2 tables=$work/$2 dir=$bin/$2
+rows=$2 tables=$work/$2 own=$work/$2-v11 dir=$bin/$2
 cells=$dir/cells.tsv counts=$dir/counts.tsv
 lean_bin=$(cd "$rel" && elan which lean)
 if [[ $mode == data ]]; then data; exit; fi
 
 [[ $mode == check ]] || gate
-[[ -e $tables/ref/sector ]] || die "no tables in $tables: run table.sh data $rows"
+[[ -e $tables/ref/sector && -e $own/ref/sector ]] || die "no tables in $tables or $own: run table.sh data $rows"
 [[ -x $bin/new && -e $bin/new.commit ]] || die "no $bin/new: run table.sh build"
 [[ -e $bin/new.processor ]] || die "$bin/new is of an older table.sh: run table.sh build"
 [[ $(cat "$bin/new.commit") == "$(commit)" ]] || die "$bin/new is of $(cat "$bin/new.commit"), the tree is at $(commit): run table.sh build"
