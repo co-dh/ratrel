@@ -1,0 +1,138 @@
+//! The as-of join on compressed columns: for each left row `(s, t)` the last right row of the key `s` with a time `≤ t`.
+//!
+//! The right side is cut by the key and sorted by the time inside each key, as a table by symbol is. This file has the way for few
+//! left rows: a search each, by the blocks' bases and then in one block. It reads about ten bases and one block a row.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use relk::coc::Coc;
+use relk::pod::{room, NoRoom};
+use relk::window::res_vcmp;
+use relk::BLK;
+
+ghost { use Rattle.relk.specs as relk };
+ghost { from native.Bool use leb };
+ghost { from native.List use get_or, length };
+ghost { from std.Option use Option };
+
+/// Of the first `live` rows of block `b`, those with a number `≤ t`, one row at a time.
+fn each(q: &Coc, b: usize, live: usize, t: i64) -> usize
+    requires grid { q.now.meta.lg ≡ 10 }
+    requires block { b < q.now.meta.mblk }
+    requires rows { live ≤ 1024 }
+    ensures { result ≡ specs.count (specs.early (relk.of q.now) b t) live }
+{
+    let (base, step) = (q.meta.base[b].cast_unsigned(), q.meta.step[b]);
+    let mut k = 0;
+    let mut j = 0;
+    while j < live {
+        if base.wrapping_add(step.wrapping_mul(q.res(b, j))).cast_signed() <= t {
+            k += 1;
+        }
+        j += 1;
+    }
+    k
+}
+
+/// The same by one comparison of the packed residuals. With cold caches this beats ten halvings of the block, 0.33 ms against 0.46
+/// for 1000 searches in 5e6 rows; with warm ones it is 0.07 against 0.04.
+fn upto(q: &Coc, b: usize, live: usize, t: i64) -> usize
+    requires grid { q.now.meta.lg ≡ 10 }
+    requires block { b < q.now.meta.mblk }
+    requires rows { live ≤ 1024 }
+    ensures { result ≡ specs.count (specs.early (relk.of q.now) b t) live }
+{
+    let (base, step) = (q.meta.base[b], q.meta.step[b]);
+    let (p, w) = q.packed(b, live);
+    if step == 0 || w > 57 || q.meta.top(b).is_none() {
+        return each(q, b, live, t);
+    }
+    if t < base {
+        return 0;
+    }
+    let r = t.cast_unsigned().wrapping_sub(base.cast_unsigned()) / step;
+    if r >= (1 << w) - 1 {
+        return live;
+    }
+    let mut words = [0u64; 16];
+    if !res_vcmp(p, w, live, 0, r, false, words.as_mut_slice()) {
+        return each(q, b, live, t);
+    }
+    let mut k = 0;
+    let mut i = 0;
+    while i < 16 {
+        k += words[i].count_ones() as usize;
+        i += 1;
+    }
+    k
+}
+
+/// The last of the `n` rows from block `first` on with a time `≤ t`, as a slot of the column.
+fn find(q: &Coc, first: usize, n: usize, t: i64) -> Option<usize>
+    requires grid { q.now.meta.lg ≡ 10 }
+    requires inside { first * 1024 + n ≤ q.now.meta.n }
+    ensures {
+        specs.Sorted (relk.of q.now) first n
+          → (i : Option ℕ) × (result ≡ specs.slot first i) × specs.Last (specs.time (relk.of q.now) first n) n t i
+    }
+{
+    let (mut lo, mut hi) = (first, first + n.div_ceil(BLK));
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if q.meta.base[mid] <= t {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    // A base may lie below its block's first row, so a block may turn out to have no row for t.
+    let mut b = hi;
+    while first < b {
+        b -= 1;
+        let before = (b - first) * BLK;
+        let k = upto(q, b, (n - before).min(BLK), t);
+        if 0 < k {
+            return Some(b * BLK + (k - 1));
+        }
+    }
+    None
+}
+
+/// Whether each key's rows lie in the column.
+fn fits(q: &Coc, firsts: &[usize], rows: &[usize]) -> bool
+    requires same { length firsts.now ≡ length rows.now }
+    ensures { result ≡ true → (s : ℕ) → s < length rows.now → get_or firsts.now s 0 * 1024 + get_or rows.now s 0 ≤ q.now.meta.n }
+{
+    let n = q.meta.n;
+    let mut s = 0;
+    while s < rows.len() {
+        if firsts[s] > n / BLK || rows[s] > n - firsts[s] * BLK {
+            return false;
+        }
+        s += 1;
+    }
+    true
+}
+
+/// For each left row, its key and its time, the slot of the right row. Key `s` has `rows[s]` rows from block `firsts[s]` of the time
+/// column `q` on. None where they aren't rows of `q`.
+pub fn search(q: &Coc, firsts: &[usize], rows: &[usize], left: &[(usize, i64)]) -> Result<Option<Vec<Option<usize>>>, NoRoom>
+    ensures length { (out : _) → result ≡ Ok (Some out) → length out ≡ length left.now }
+    ensures each {
+        (out : _) → result ≡ Ok (Some out) → (i : ℕ) → i < length left.now
+          → specs.Answer (relk.of q.now) firsts.now rows.now (get_or left.now i (0, pos 0)).0 (get_or left.now i (0, pos 0)).1 (get_or out i None)
+    }
+{
+    if q.meta.lg != 10 || firsts.len() != rows.len() || !fits(q, firsts, rows) {
+        return Ok(None);
+    }
+    let mut out = room("asof", "the right row of each left row", left.len())?;
+    let mut i = 0;
+    while i < left.len() {
+        let (s, t) = left[i];
+        out.push(if s < rows.len() { find(q, firsts[s], rows[s], t) } else { None });
+        i += 1;
+    }
+    Ok(Some(out))
+}
