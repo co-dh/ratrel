@@ -1,0 +1,254 @@
+//! Scans inside each segment of a cut column, such as the rows of one symbol: forward fill and running sum are one scan.
+//!
+//! Each block gives a summary, on its own thread. The summaries of a segment's earlier blocks, joined, are the state that a
+//! block starts from, its carry. So each block is written on its own from its carry, on any thread.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use relk::coc::Coc;
+use relk::enc::Producer;
+use relk::pod::{room, vec_of, zeroed, NoRoom};
+use relk::pool::{run_map, Fill, COST_ARITH};
+use relk::sink::{Enc, Sink, SinkErr};
+use relk::BLK;
+
+ghost { use Rattle.relk.specs as relk };
+ghost { from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌%◌ };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.List use get_or, length };
+ghost { from std.List use List };
+ghost { from std.Option use Option, none, some };
+
+/// What a scan keeps of the rows so far: the last number (forward fill), or their sum.
+#[derive(Clone, Copy)]
+pub enum Keep {
+    Last,
+    Sum,
+}
+
+/// The segment that a block is of: its first block, and its rows.
+#[derive(Clone, Copy)]
+pub struct Home {
+    first: usize,
+    rows: usize,
+}
+
+/// `x` joined onto the state `c`. None where that is no `i64`.
+fn joined(op: Keep, c: Option<i64>, x: Option<i64>) -> Option<Option<i64>>
+    ensures { (y : Option ℤ) → result ≡ Some y → y ≡ specs.join op c x }
+{
+    let Some(v) = x else { return Some(c) };
+    let Some(s) = c else { return Some(x) };
+    match op {
+        Keep::Last => Some(x),
+        Keep::Sum => match s.checked_add(v) {
+            Some(t) => Some(Some(t)),
+            None => None,
+        },
+    }
+}
+
+/// The segment of each block, for segments of `ns` rows. None where they don't take `blocks` blocks.
+fn homes(ns: &[usize], blocks: usize) -> Result<Option<Vec<Home>>, NoRoom>
+    ensures { (hs : List types.Home) → result ≡ Ok (Some hs) → (hs ≡ specs.homes 0 ns.now) × (length hs ≡ blocks) }
+{
+    let mut hs = room("segments", "the segment of each block", blocks)?;
+    let mut s = 0;
+    while s < ns.len() {
+        let (first, k) = (hs.len(), ns[s].div_ceil(BLK));
+        if k > blocks - first {
+            return Ok(None);
+        }
+        hs.resize_with_copies(first + k, Home { first, rows: ns[s] });
+        s += 1;
+    }
+    Ok(if hs.len() == blocks { Some(hs) } else { None })
+}
+
+/// The scan of a column's segments.
+#[derive(Clone, Copy)]
+struct Scan<'a> {
+    op: Keep,
+    xs: &'a Enc,
+    /// The view of `xs`, taken once.
+    q: Coc<'a>,
+    homes: &'a [Home],
+    ghost seen: { relk.of q ≡ relk.ofEnc xs.now },
+    ghost housed: { specs.Housed homes.now },
+    ghost blocks: { xs.now.n ≡ length homes.now * 1024 },
+    ghost count: { length xs.now.base ≡ length homes.now },
+}
+
+impl Scan<'_> {
+    /// The first `live` rows of block `b` joined onto `c` in turn: each state into `out`, the last also into the slots left, a null as
+    /// the least `i64`. None where a state is no other `i64`.
+    fn turned(&self, b: usize, live: usize, c: Option<i64>, out: &mut [i64]) -> Option<Option<i64>>
+        requires block { b < length self.now.homes.now }
+        requires rows { live ≤ 1024 }
+        requires room { length out.old ≡ 1024 }
+        ensures length { length out.new ≡ 1024 }
+        ensures last {
+            (y : Option ℤ) → result ≡ Some y → y ≡ specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c live
+        }
+        ensures each {
+            (y : Option ℤ) → result ≡ Some y → (j : ℕ) → j < 1024
+              → specs.Plain (specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c (min (suc j) live))
+                × (get_or out.new j specs.least ≡ specs.shown (specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) c (min (suc j) live)))
+        }
+    {
+        let mut res = [0u64; BLK];
+        self.q.unpack_blk::<u64>(b, BLK, 0, 1, res.as_mut_slice());
+        let (nul, base, step) = (self.q.meta.nul(b), self.q.meta.base[b].cast_unsigned(), self.q.meta.step[b]);
+        let mut state = c;
+        let mut j = 0;
+        while j < BLK {
+            if j < live && !(nul && res[j] == 0) {
+                state = joined(self.op, state, Some(base.wrapping_add(step.wrapping_mul(res[j])).cast_signed()))?;
+            }
+            out[j] = match state {
+                Some(i64::MIN) => return None,
+                Some(v) => v,
+                None => i64::MIN,
+            };
+            j += 1;
+        }
+        Some(state)
+    }
+
+    /// What block `b` is to the blocks of its segment after it, if there are any. None where that is no `i64`.
+    fn summary(&self, b: usize) -> Option<Option<i64>>
+        requires { b < length self.now.homes.now }
+        ensures {
+            (y : Option ℤ) → result ≡ Some y → specs.Followed self.now.homes.now b
+              → y ≡ specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) none 1024
+        }
+    {
+        let h = self.homes[b];
+        if h.rows <= (b - h.first) * BLK + BLK {
+            return Some(None);
+        }
+        self.turned(b, BLK, None, [0i64; BLK].as_mut_slice())
+    }
+
+    /// The state that each block starts from. None where one is no `i64`.
+    fn carried(&self, sums: &[Option<Option<i64>>]) -> Result<Option<Vec<Option<i64>>>, NoRoom>
+        requires length { length sums.now ≡ length self.now.homes.now }
+        requires sums {
+            (b : ℕ) (y : Option ℤ) → b < length sums.now → get_or sums.now b None ≡ Some y → specs.Followed self.now.homes.now b
+              → y ≡ specs.along self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) (b * 1024) none 1024
+        }
+        ensures {
+            (cs : List (Option ℤ)) → result ≡ Ok (Some cs)
+              → specs.Carried self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now cs (length self.now.homes.now)
+        }
+    {
+        let mut cs = room("segments", "the state before each block", self.homes.len())?;
+        let mut last = None;
+        let mut b = 0;
+        while b < self.homes.len() {
+            let c = if self.homes[b].first == b { None } else { last };
+            cs.push(c);
+            let Some(sum) = sums[b] else {
+                return Ok(None);
+            };
+            let Some(next) = joined(self.op, c, sum) else {
+                return Ok(None);
+            };
+            last = next;
+            b += 1;
+        }
+        Ok(Some(cs))
+    }
+
+    /// The bitmap that marks each block with a null at its first slot, for the writer. None where that slot has no answer.
+    fn flagged(&self, cs: &[Option<i64>]) -> Result<Option<Vec<u8>>, NoRoom>
+        requires { specs.Carried self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now cs.now (length self.now.homes.now) }
+        ensures {
+            (bits : List ℕ) → result ≡ Ok (Some bits)
+              → specs.Flagged self.now.op (specs.cell (relk.ofEnc self.now.xs.now)) self.now.homes.now bits (length self.now.homes.now)
+        }
+    {
+        let mut bits = zeroed::<u8>("segments", "the blocks with a null", self.homes.len() * 128)?;
+        let mut b = 0;
+        while b < self.homes.len() {
+            let Some(first) = self.turned(b, 1, cs[b], [0i64; BLK].as_mut_slice()) else {
+                return Ok(None);
+            };
+            if first.is_none() {
+                bits[b * 128] = 1;
+            }
+            b += 1;
+        }
+        Ok(Some(bits))
+    }
+}
+
+impl Fill<Option<Option<i64>>> for Scan<'_> {
+    ghost len = { λ s. length s.homes.now };
+    ghost units = { λ s. length s.homes.now };
+    ghost start = { λ _ j. j };
+    ghost ready = { λ _. ⊤ };
+    ghost done = {
+        λ s b e. (y : Option ℤ) → e ≡ Some y → specs.Followed s.homes.now b
+          → y ≡ specs.along s.op (specs.cell (relk.ofEnc s.xs.now)) (b * 1024) none 1024
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Option<Option<i64>>]) {
+        for b in lo..hi {
+            out[b - lo] = self.summary(b);
+        }
+    }
+}
+
+/// The scan's answer at every slot, each block written from its carry. A block is refused where a state is no `i64` or is the
+/// least one, which stands for a null.
+#[derive(Clone, Copy)]
+struct Answer<'a> {
+    of: Scan<'a>,
+    carry: &'a [Option<i64>],
+    ghost carried: { specs.Carried of.op (specs.cell (relk.ofEnc of.xs.now)) of.homes.now carry.now (length of.homes.now) },
+}
+
+impl Producer<i64> for Answer<'_> {
+    ghost rows = { λ s. specs.answers s.of.op (specs.cell (relk.ofEnc s.of.xs.now)) s.of.homes.now };
+    ghost refused = { λ _. ⊤ };
+    ghost held = {
+        λ s b. (p : ℕ) → b * 1024 ≤ p → p < b * 1024 + 1024 → specs.Plain (specs.answer s.of.op (specs.cell (relk.ofEnc s.of.xs.now)) s.of.homes.now p)
+    };
+
+    fn block<'s>(&'s self, b: usize, _lo: usize, _nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let h = self.of.homes[b];
+        self.of.turned(b, (h.rows - (b - h.first) * BLK).min(BLK), self.carry[b], buf)?;
+        Some(buf)
+    }
+}
+
+/// The scan of `xs` inside each segment, for segments of `ns` rows that take whole blocks. None where the blocks of `xs` are
+/// not those of the segments, or where a sum is no `i64` or is the least one.
+pub fn scanned(xs: &Enc, op: Keep, ns: &[usize], threads: u32) -> Result<Option<Enc>, SinkErr>
+    ensures { (ys : _) → result ≡ Ok (Some ys) → (ys.n ≡ xs.now.n) × specs.Scanned op (relk.ofEnc xs.now) (relk.ofEnc ys) 0 ns.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let blocks = xs.base.len();
+    if xs.n % BLK != 0 || xs.n / BLK != blocks {
+        return Ok(None);
+    }
+    let Some(homes) = homes(ns, blocks)? else {
+        return Ok(None);
+    };
+    let of = Scan { op, xs, q: xs.coc(), homes: &homes };
+    let mut sums = vec_of("segments", "the blocks' summaries", blocks, Some(None))?;
+    run_map(threads, &mut sums, blocks, 1, COST_ARITH, 32 * BLK, &of);
+    let Some(carry) = of.carried(&sums)? else {
+        return Ok(None);
+    };
+    let Some(nul) = of.flagged(&carry)? else {
+        return Ok(None);
+    };
+    match Sink::new(xs.n)?.on(threads).unscaled().answer_nul(&Answer { of, carry: &carry }, &nul) {
+        Ok(ys) => Ok(Some(ys)),
+        Err(SinkErr::Producer) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
