@@ -3418,9 +3418,9 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.Prelude.sized          | Programs.Prelude.Words.sized      | same                                                       |
 | Rel.Prelude.split          | Programs.Prelude.Words.split      | same                                                       |
 | Rel.Prelude.rsplit         | Programs.Prelude.Words.rsplit     | same                                                       |
-| Rel.Prelude.take           | Programs.Prelude.Words.take       | same                                                       |
+| Rel.Prelude.take           | Programs.Prelude.Words.take       | the whole list where there are fewer                       |
 | Rel.Prelude.drop           | Programs.Prelude.Words.drop       | same                                                       |
-| Rel.Prelude.rtake          | Programs.Prelude.Words.rtake      | same                                                       |
+| Rel.Prelude.rtake          | Programs.Prelude.Words.rtake      | the whole list where there are fewer                       |
 | Rel.Prelude.rdrop          | Programs.Prelude.Words.rdrop      | same                                                       |
 | Rel.Prelude.inits          | Programs.Prelude.Words.inits      | same                                                       |
 | Rel.Prelude.setify         | Programs.Prelude.Words.setify     | same                                                       |

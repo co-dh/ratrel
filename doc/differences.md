@@ -131,6 +131,22 @@ the same rows into a file and differs from rel's `write` in this:
 - rel's `Enc.pos` is `0 … n-1` only. rel writes no file for it.
 - Ours is a line from any number, up or down: row `i` is `from + i` or `from - i`.
 
+## The first n, where there are fewer
+
+For `[45, 44, 43]`, `take 10` is the whole list. rel's `take` cuts at 10, and a list of 3 has no such cut: it gives no list,
+and a program that uses it an empty table with no error. TPC-H 18 finds 57 orders and asks for 100.
+
+| word                                                | rel, fewer than n | ours                   |
+|-----------------------------------------------------|-------------------|------------------------|
+| `take`, `rtake`                                     | no list           | the whole list         |
+| `Take`, `RTake`, `topBy`, `topK`, `range`, `sample` | no rows           | all the rows there are |
+| `takeK`, `rtakeK`                                   | the group is lost | the group's rows       |
+
+- The count is capped in `take` alone (`capped` in rel_laws/specs/Programs/Prelude/Words.antt). The others are made of it.
+- `Drop` and `RDrop` give no rows where n passes the count, which is right. The list words `drop` and `rdrop` stay as rel's:
+  `rdrop 1` is the list without its last member, and the empty list has none.
+- A negative n gives nothing, as in rel.
+
 ## The sum of a list of floats
 
 Every addition rounds, so another order of the additions gives other last digits.
