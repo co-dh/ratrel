@@ -198,6 +198,8 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - In a contract of a method with `&self`, write `self.now.field`: "record `…RefValue` has no field" means that `self` is
   the reference.
 - A fixed array loaded to lanes rejoins the list by a `Spelled l j s` helper (`relk_agg/proofs/Scan.antt`).
+- `omega integers` stops at 64 facts, so it proves sums of integers but not an identity with several products. Use the
+  ring laws in `Rattle.core.specs.Lemmas.Numbers.Integers.Ring` on plain variables, then rewrite with the result.
 
 ### Recursion and unfolding
 - `mutual` unfolds as a whole: `abbrev mutual`, or one `unfolding` line first inside the block. A `where` helper can't
@@ -413,6 +415,8 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   once they looked under the mask, an intersection of 5·10^6 with 5·10^6 rows went from 100.7 to 54.4 ms.
 - The order of the additions is a part of what a sum of floats means: fix it in the spec by place in the list (sixteen
   lanes, `rel`), so that neither threads nor blocks change the answer, before you write the kernel.
+- Subtract integers before rounding: `(x - mean) / deviation` with a rounded mean was off by up to 911309 units of the
+  last place for a row near the mean (10^7 prices by symbol), and `(n x - Σx) / (n deviation)` loses no digit there.
 - Distinct keys from few in many rows: a sieve of 65536 slots, each with the last word of its hash, drops nearly all
   repeats in one pass, and a sort of the rest is short. `di` on sym, price went from 20.7 to 8.4 ms at 10^7 rows.
 - SIGTRAP on a long list is also a function on lists that calls itself for each member: walk a list or a set by `Rest`,
