@@ -43,7 +43,6 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 |---------------------------------------------|---------------------------------------------------|
 | Prog.geqTrans, geqAntisym, geqTotal         | at every object, not only long                    |
 | Detab.succRange, Prelude.maxMono, maxMonoGe | no lower bound on the range: long has no null     |
-| Lang.lamCompEstContext                      | does not ask that Λ is entire                     |
 | Prelude.maxIdem                             | no range at all                                   |
 | Prelude.iasc_simple, iasc_inj, iasc_key     | no simple column and no bound on its domain asked |
 | Obj.fin_of_flat                             | the list is given, not only known to exist        |
