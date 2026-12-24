@@ -14,9 +14,9 @@ IFS=, read -ra tabled <<< "$9"
 shift 9
 case $machine in
 # A static's proof computes the word that it keeps. The proofs of columns open a word at a time.
-code) known=plain opacity=abbrev general='generals (' ;;
+code) kernels=⊥ known=plain opacity=abbrev general='generals (' ;;
 # Columns have one type.
-codecol) known=known opacity=unfoldable general='(' ;;
+codecol) kernels=Kernel known=known opacity=unfoldable general='(' ;;
 *) echo "$machine: compiled programs run on code or codecol" >&2; exit 1 ;;
 esac
 work=$(mktemp -d "$PWD/work.XXXXXX")
@@ -76,14 +76,14 @@ from Rattle.rel.specs.Words use Op
 from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos, fexp, ffloor, flog, fneg, fround, fsin, fsqrt, ftan, greater, idiv, imod, lesser, mul, sub
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
-# The pieces that only columns have.
-columns='Added, Adds, Count, Firsts, Forked, Grouped, Map, Null, Ones, Reverse, Shared, Sums, Tally, Totals'
+# The kernels that only columns have.
+columns='Added, Adds, Count, Firsts, Forked, Grouped, Map, Null, Ones, Reverse, Sums, Tally, Totals'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
-    printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, %s, %s\n' "$imports" "$constructors" "$columns"
+    printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, lists\n' "$machine" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nuse Rattle.rel.specs.Typed as typed\nuse Rattle.%s.specs as specs\n' "$specs"
     for word in "${programs[@]}"; do
@@ -91,15 +91,15 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
         applied=specs.$name type= closing= binders= tables= values=
         for i in "${!frames[@]}"; do
             it=${frames[i]}
-            printf '\nabbrev pub ends-%s-%s : Entry\nends-%s-%s = ends %s (%s)\n' "$name" "$i" "$name" "$i" "$i" "$applied"
+            printf '\nabbrev pub ends-%s-%s : Entry %s\nends-%s-%s = ends %s (%s)\n' "$name" "$i" "$kernels" "$name" "$i" "$i" "$applied"
             type+="On-table $i ($applied) (" closing+=")" binders+=" $it ok-$it" tables+=" (typed.tab (mark $i) ok-$it)" applied+=" blank"
             values+="${values:+, }$it"
         done
         whole=false
         [[ " ${tabled[*]} " != *" $name "* ]] || whole=true
         [[ $machine == code ]] || whole="(lists (typed.erase (specs.$name$tables)))"
-        printf '\nabbrev pub listed-%s : %sSeq Entry%s\nlisted-%s = %s%spieces %s %s [%s] (specs.%s%s))\n' \
-            "$name" "$type" "$closing" "$name" "${binders:+λ$binders. }" "$general" "$known" "$whole" "${values:+ $values }" "$name" "$tables"
+        printf '\nabbrev pub listed-%s : %sSeq (Entry %s)%s\nlisted-%s = %s%spieces %s %s [%s] (specs.%s%s))\n' \
+            "$name" "$type" "$kernels" "$closing" "$name" "${binders:+λ$binders. }" "$general" "$known" "$whole" "${values:+ $values }" "$name" "$tables"
     done
 } > "$work/listed/Lib.antt"
 
@@ -115,7 +115,7 @@ said=$("$antt" check --process-memory 8GiB "$work/listed/Lib.antt" 2>&1) || { ec
 printf '%s\nfrom Rattle.code.specs.Terms use Listing, Named, Tabled, %s\nfrom Rattle.rel.specs.Untyped use Tm\n' "$imports" "$constructors" > "$words"
 case $machine in
 code) [[ -z $framed ]] || printf 'from Rattle.code.specs.Views use Machine, view\nfrom Rattle.rel.specs.Values use Val\n' ;;
-codecol) printf 'from Rattle.%s.specs.Terms use %s\nfrom Rattle.rel.specs.Values use Val\nfrom std.Bool use false, true\n' "$machine" "$columns" ;;
+codecol) printf 'from Rattle.%s.specs.Terms use Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\nfrom std.Bool use false, true\n' "$machine" "$columns" ;;
 esac >> "$words"
 {
     printf '//! Written by tools/compile.sh from the specs of %s.\n\n' "$specs"
@@ -263,7 +263,7 @@ opened_codecol() { # N ENTRY
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
-    if [[ $2 =~ \((Firsts|Forked|Sums|Totals)\  ]]; then
+    if [[ $2 =~ \(Own\ \(?(Firsts|Forked|Sums|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
         for it in hull any core; do opened "$at-$it-returns" grind_qf; done
         for it in run reads hull any core; do opened "$at-$it-rows!of-requires" grind_qf "$words_are"; done
@@ -380,7 +380,7 @@ for word in "${programs[@]}"; do
     # A `Forked` names its general form last, and both are one relation. Whoever runs that form asks the `Forked`, whose table costs
     # one pass.
     for n in "${!text[@]}"; do
-        [[ ${text[n]} =~ ^([^@]*)\(Forked\ .*\(@([0-9]+)\)\)$ ]] || continue
+        [[ ${text[n]} =~ ^([^@]*)\(With\ \(With\ \(With\ \(Own\ Forked\)\ .*\(@([0-9]+)\)\)$ ]] || continue
         before=${BASH_REMATCH[1]} it=${BASH_REMATCH[2]}
         before=${before//[^()]/}
         while [[ $before == *'()'* ]]; do before=${before//'()'/}; done
@@ -413,7 +413,7 @@ for word in "${programs[@]}"; do
         [[ -z ${kept[n]:-} && $entry != @(Tabled|Listing)* ]] || paired[n]=1
         # A fold asks its step again for every round, and the table of the groups asks for the pairs and then for their images.
         [[ ! $entry =~ \((Foldl|Foldr|Loop|Loopr|Nu)\  ]] || ((times *= 2, often *= 2))
-        [[ -z ${paired[n]:-} || $entry != *'(Grouped '* ]] || ((often *= 2))
+        [[ -z ${paired[n]:-} || $entry != *'(Own Grouped)'* ]] || ((often *= 2))
         # Where a piece is asked for its pairs, its first part is too, and the images of the others.
         [[ -z ${paired[n]:-} || ! $entry =~ @([0-9]+) ]] || paired[BASH_REMATCH[1]]=1
         while [[ $entry =~ @([0-9]+) ]]; do
