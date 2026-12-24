@@ -144,6 +144,7 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
   where its four stages took 20, and the run was no faster beyond the noise.
 - State "another row of the same key differs" as a count of distinct values above 1: the relation of all such pairs has
   no room at 6 million rows.
+- Write `dom R ≫ ⟨ 𝟙 │ R ⟩`, not `⟨ 𝟙 │ R ⟩`, for a table on one side of a join: `𝟙` has no list of its rows.
 
 ## Proofs
 
