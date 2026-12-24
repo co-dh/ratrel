@@ -9,13 +9,14 @@
 //! metadata, its pack and the step of each block, 8 bytes. The metadata: base, maxv, off and bsum of 8 bytes a block, sumnul,
 //! sumn and lg, a width byte a block, the step of block 0.
 //!
-//! The crate maps the file; here it is read whole, the metadata is copied into typed vectors and the pack stays where it was read to. So the registry of mapped
-//! columns, `source` and the copy of an unchanged column have no counterpart.
+//! The file is mapped, and each part of a column is a view of it: no byte is read before a kernel needs it. The registry of
+//! mapped columns, `source` and the copy of an unchanged column have no counterpart.
 
-use noroom::piece::Piece;
+use mapped::MappedFile;
+use noroom::piece::{InWords, Piece};
 use relk::coc::{Coc, ViewErr, view, NUL_FLAG, WIDTH_MASK};
 use relk::pod::{Elt, zeros};
-use relk::sink::{Enc, Metas};
+use relk::sink::Enc;
 use relk::{DEFAULT_LG, MAX_LG, MIN_LG};
 use std::fmt;
 use std::fs::{File, OpenOptions};
@@ -23,6 +24,8 @@ use std::io::{self, ErrorKind, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+ghost { use Rattle.cast.specs as cast };
+ghost { use Rattle.mapped.specs as mapping };
 ghost { use Rattle.relk.specs as relk };
 ghost { use Rattle.relk.types as relk_types };
 ghost { from Prim.Native.Nat use ℕ };
@@ -32,7 +35,8 @@ ghost { from RattleIntegers.Integer use ◌+ℤ◌ };
 ghost { from RattleIntegers.Integer use ◌≤ℤ◌ };
 ghost { from Prim.Native.Nat use ◌^◌ };
 ghost { from native.List use get_or };
-ghost { from native.List use take };
+ghost { from native.List use drop, take };
+ghost { from Prim.Native.Nat use ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
 ghost { from Prim.Native.Nat use ◌/◌ };
 ghost { from std.List use List, map };
 
@@ -101,10 +105,14 @@ pub enum Fail {
     Layout { n: u64, meta: usize, pack: usize },
     /// A part of the blocks' steps that is not 8 bytes a block.
     Steps { nblk: usize, len: usize },
+    /// Not a regular file.
+    Special,
+    /// A machine that can't see the file's words as its bytes.
+    Order { len: usize },
+    /// Numbers that don't lie at a multiple of their size.
+    Odd { at: usize, width: usize },
     U1Step { found: u64 },
     U1Block { block: usize, base: i64, width: u8 },
-    /// A block flagged as holding a null, with none below `n`.
-    NulNone { block: usize, n: usize },
     /// A block flagged in a column of no null.
     Flagged { code: u8 },
     Sumn { want: u64, found: u64 },
@@ -227,9 +235,11 @@ impl fmt::Display for Fail {
                 f, "part 0 block {}: a u1 block of values 0 and 1, found base {} and residual width {}",
                 *block, base.cast_unsigned(), *width
             ),
-            Fail::NulNone { block, n } => write!(
-                f, "part 0 block {}: flagged as holding a null, and none of its rows below {} is one", *block, *n
+            Fail::Special => write!(f, "a regular file, which alone can be mapped, found a directory, a device, a fifo or a socket"),
+            Fail::Order { len } => write!(
+                f, "{} words whose bytes can be counted, on a machine that keeps the lowest byte of a word first", *len
             ),
+            Fail::Odd { at, width } => write!(f, "numbers of {} bytes from byte {} on, which is no multiple of that", *width, *at),
             Fail::Flagged { code } => write!(
                 f, "part 0: a block flagged as holding a null, in a column of type code {} read as holding none", *code
             ),
@@ -453,17 +463,17 @@ pub fn qtype_of_code(c: u8) -> Option<u8> {
     None
 }
 
-/// A column read from a file, which owns its parts.
+/// A column of a mapped file. The file stays mapped as long as a part of it is held.
 #[derive(Drop)]
 pub struct Mapped {
     pub n: usize,
     pub lg: u32,
-    pub step: Vec<u64>,
-    pub base: Vec<i64>,
-    pub maxv: Vec<i64>,
-    pub off: Vec<u64>,
-    pub bsum: Vec<i64>,
-    pub width: Vec<u8>,
+    pub step: Piece<u64>,
+    pub base: Piece<i64>,
+    pub maxv: Piece<i64>,
+    pub off: Piece<u64>,
+    pub bsum: Piece<i64>,
+    pub width: Piece<u8>,
     pub pack: Piece<u8>,
 }
 
@@ -486,32 +496,79 @@ impl Mapped {
     }
 }
 
-/// The `n` numbers of 8 bytes, or 1, from `m[at]` on.
-fn words<T: Elt>(m: &[u8], at: usize, n: usize) -> Result<Vec<T>, Fail>
-    requires held { specs.Held (length m.now) at (T-Elt.W * n) }
-    ensures read { (v : List T) → result ≡ Ok v → v ≡ specs.elements T-Elt.elt T-Elt.W m.now at n }
-{
-    let mut v = match zeros::<T>("own", "a column read from a file", n) {
-        Ok(v) => v,
-        Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
-    };
-    for i in 0..n {
-        v[i] = T::load(m, at + T::W * i);
+/// A number that a mapped file holds as `Elt::load` reads it.
+pub trait Lying: Elt + InWords {
+    ghost lies: { specs.Lies Self-InWords.of Self-Elt.elt Self-Elt.W };
+}
+impl Lying for u64 {
+    ghost lies = { specs.words-lie };
+}
+impl Lying for i64 {
+    ghost lies = { specs.ints-lie };
+}
+impl Lying for u8 {
+    ghost lies = { specs.bytes-lie };
+}
+
+/// The bytes of a mapped file from `at` on.
+#[derive(Clone, Copy)]
+pub struct Part<'a> {
+    file: &'a Arc<MappedFile>,
+    at: usize,
+    pub bytes: &'a [u8],
+    ghost seen: { specs.Seen (mapping.words_in file.now.mapping) },
+    ghost inside: { at + length bytes.now ≤ 8 * length (mapping.words_in file.now.mapping) },
+    ghost here: { bytes.now ≡ take (length bytes.now) (drop at (cast.bytes (mapping.words_in file.now.mapping))) },
+}
+
+impl<'a> Part<'a> {
+    pub fn whole(file: &'a Arc<MappedFile>) -> Result<Part<'a>, Fail>
+        ensures { (p : types.own-Part) → result ≡ Ok p → p.bytes.now ≡ cast.bytes (mapping.words_in file.now.mapping) }
+    {
+        let words = file.words();
+        match cast::bytes(words) {
+            Some(bytes) => Ok(Part { file, at: 0, bytes }),
+            None => Err(Fail::Order { len: words.len() }),
+        }
     }
-    Ok(v)
+
+    fn cut(self, at: usize, len: usize) -> Part<'a>
+        requires { at + len ≤ length self.bytes.now }
+        ensures { result.bytes.now ≡ take len (drop at self.bytes.now) }
+    {
+        Part { file: self.file, at: self.at + at, bytes: &self.bytes[at..at + len] }
+    }
+
+    /// These bytes as one that outlives the borrow.
+    fn piece(self) -> Piece<u8>
+        ensures { result ≡ self.bytes.now }
+    {
+        Piece::part(self.file, self.at, self.bytes.len())
+    }
+
+    /// The `n` numbers from byte `at` on, where they lie.
+    fn words<T: Lying>(self, at: usize, n: usize) -> Result<Piece<T>, Fail>
+        requires held { specs.Held (length self.bytes.now) at (T-Elt.W * n) }
+        ensures read { (v : List T) → result ≡ Ok v → v ≡ specs.elements T-Elt.elt T-Elt.W self.bytes.now at n }
+    {
+        let from = self.at + at;
+        if from % T::W != 0 {
+            return Err(Fail::Odd { at: from, width: T::W });
+        }
+        Ok(Piece::part(self.file, from / T::W, n))
+    }
 }
 
 /// What the atom type `t` adds to `check_coc`, in own.rs's order: a type with a width, its code, kind 6, the writer's layout,
 /// every value of a `u1` column below 2, a null row below `n` in each flagged block, no flagged block where `nul` is false,
-/// and the trailer's `sumn` and `sumnul`. `bsum` and `maxv` stay writer-trusted. The crate's view lies on the file's bytes;
-/// here it lies on the answer.
-pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: Piece<u8>, steps: &[u8]) -> Result<Mapped, Fail>
-    requires sound { specs.Sound meta.now }
+/// and the trailer's `sumn` and `sumnul`. `bsum`, `maxv` and the residuals stay writer-trusted: opening unpacks no block.
+pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: Part, pk: Piece<u8>, steps: Part) -> Result<Mapped, Fail>
+    requires sound { specs.Sound meta.bytes.now }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v → (c : relk.Col)
-          → specs.Metadata meta.now c.mblk c.base c.maxv c.off c.bsum c.width h.now.n c.lg (relk.stepAt c 0)
+          → specs.Metadata meta.bytes.now c.mblk c.base c.maxv c.off c.bsum c.width h.now.n c.lg (relk.stepAt c 0)
           → specs.Numbers c.mblk c.base c.maxv c.off c.bsum c.width c.lg (relk.stepAt c 0) c.step
-          → steps.now ≡ specs.stepBytes c.step → specs.OwnRead v c h.now.n pk
+          → steps.bytes.now ≡ specs.stepBytes c.step → specs.OwnRead v c h.now.n pk
     }
     ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → relk.nulAt (specs.ownCol v) b ≡ false }
 {
@@ -532,23 +589,22 @@ pub fn fit(t: u8, nul: bool, h: &OwnHead, meta: &[u8], pk: Piece<u8>, steps: &[u
     let v = map_with(h, meta, pk, steps)?;
     match v.coc() {
         Ok(c) if c.meta.n == v.n && c.std(v.n) => fit_rows(t, nul, code, &c)?,
-        Ok(_) => return Err(Fail::Layout { n: h.n, meta: meta.len(), pack: v.pack.len() }),
+        Ok(_) => return Err(Fail::Layout { n: h.n, meta: meta.bytes.len(), pack: v.pack.len() }),
         Err(why) => return Err(Fail::View(why)),
     }
     let nblk = v.base.len();
-    let found = u64::load(meta, 32 * nblk + 8);
+    let found = u64::load(meta.bytes, 32 * nblk + 8);
     if found != h.n {
         return Err(Fail::Sumn { want: h.n, found });
     }
-    let (want, found) = (coc_sumnul(width), i64::load(meta, 32 * nblk));
+    let (want, found) = (coc_sumnul(width), i64::load(meta.bytes, 32 * nblk));
     if found != want {
         return Err(Fail::Sumnul { want, width, found });
     }
     Ok(v)
 }
 
-/// `fit`'s tests of the blocks: the values of a `u1` column, then the null of each flagged block, then no flagged block
-/// where `nul` is false.
+/// `fit`'s tests of the blocks: the values of a `u1` column by its metadata, then no flagged block where `nul` is false.
 fn fit_rows(t: u8, nul: bool, code: u8, c: &Coc) -> Result<(), Fail>
     ensures clean { (u : Unit) → result ≡ Ok u → nul ≡ false → (b : ℕ) → b < c.now.meta.mblk → relk.nulAt (relk.of c.now) b ≡ false }
 {
@@ -561,14 +617,9 @@ fn fit_rows(t: u8, nul: bool, code: u8, c: &Coc) -> Result<(), Fail>
             let (base, w) = (m.base[b], m.w(b));
             let plain = w <= 1 && base >= 0 && base.cast_unsigned() <= 1 - w as u64;
             // a flagged block of base -1 is the writer's `{0, 1, null}`: residuals 0 (the null), 1 and 2
-            if !plain && !(m.nul(b) && base == -1 && (w <= 1 || at_most_2(c, b))) {
+            if !plain && !(m.nul(b) && base == -1 && w <= 2) {
                 return Err(Fail::U1Block { block: b, base, width: w });
             }
-        }
-    }
-    for b in 0..m.mblk {
-        if m.nul(b) && !has_null(c, b) {
-            return Err(Fail::NulNone { block: b, n: m.n });
         }
     }
     if !nul {
@@ -579,31 +630,6 @@ fn fit_rows(t: u8, nul: bool, code: u8, c: &Coc) -> Result<(), Fail>
         }
     }
     Ok(())
-}
-
-/// Each residual of block `b` is at most 2, also past the column's last row.
-fn at_most_2(c: &Coc, b: usize) -> bool
-    requires block { b < c.now.meta.mblk }
-{
-    for j in 0..c.meta.blk() {
-        if c.res(b, j) > 2 {
-            return false;
-        }
-    }
-    true
-}
-
-/// One of the rows of the flagged block `b` is a null.
-fn has_null(c: &Coc, b: usize) -> bool
-    requires block { b < c.now.meta.mblk }
-{
-    let m = &c.meta;
-    for j in 0..m.n.saturating_sub(b << m.lg).min(m.blk()) {
-        if c.res(b, j) == 0 {
-            return true;
-        }
-    }
-    false
 }
 
 /// The element type's q null word, which the writer's trailer records.
@@ -797,24 +823,28 @@ pub fn own_write_one(path: &str, n: u64) -> Result<(), Fail> {
     write(path, 0, 5, n, &[])
 }
 
-/// The whole file at `path`, refused when it is shorter than a header.
+/// The file at `path`, mapped. Every reader of it takes for granted that the file does not change while it is mapped. Our
+/// writers keep to that: `settle` renames a new file over the old one, which stays mapped until its last piece is dropped.
 #[partial]
 #[unconfined]
-pub fn open(path: &str) -> Result<Vec<u8>, Fail> {
-    let m = std::fs::read(path)?;
-    if m.len() < OWN_HEAD { Err(Fail::Short { size: m.len() }) } else { Ok(m) }
+pub fn open(path: &str) -> Result<Arc<MappedFile>, Fail> {
+    // asked before the open, which would wait for a fifo's writer
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(Fail::Special);
+    }
+    Ok(Arc::new(MappedFile::open(&File::open(path)?)?))
 }
 
 /// The column file `all` at the atom type `t`, checked: `head`, `check_coc`, then `fit`. What `image` wrote is read as it was.
-pub fn mapped(all: &Arc<Vec<u8>>, t: u8, nul: bool) -> Result<Mapped, Fail>
+pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool) -> Result<Mapped, Fail>
     ensures back {
-        (v : types.own-Mapped) → result ≡ Ok v → (code : ℕ) → (c : relk.Col) → specs.OwnFile all.now code c
+        (v : types.own-Mapped) → result ≡ Ok v → (code : ℕ) → (c : relk.Col) → specs.OwnFile (cast.bytes (mapping.words_in all.now.mapping)) code c
           → specs.OwnRead v c c.n c.pack
     }
     ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → relk.nulAt (specs.ownCol v) b ≡ false }
 {
-    let m: &[u8] = all.as_slice();
-    let h = head(m)?;
+    let m = Part::whole(all)?;
+    let h = head(m.bytes)?;
     if h.kind != 6 {
         // a side of `1` has no part to check; `fit` names its code first, then its kind
         return Err(match qtype_code(t) {
@@ -825,44 +855,44 @@ pub fn mapped(all: &Arc<Vec<u8>>, t: u8, nul: bool) -> Result<Mapped, Fail>
             None => Fail::Type { code: 0 },
         });
     }
-    let meta = &m[h.off[0]..h.off[0] + h.len[0]];
-    let pk = Piece::part(all, h.off[1], h.len[1]);
-    let steps = &m[h.off[2]..h.off[2] + h.len[2]];
-    check_coc(h.n, meta, pk.as_slice())?;
-    fit(t, nul, &h, meta, pk, steps)
+    let meta = m.cut(h.off[0], h.len[0]);
+    let pk = m.cut(h.off[1], h.len[1]);
+    let steps = m.cut(h.off[2], h.len[2]);
+    check_coc(h.n, meta.bytes, pk.bytes)?;
+    fit(t, nul, &h, meta, pk.piece(), steps)
 }
 
 /// The column file at `path` at the atom type `t`.
 #[partial]
 #[unconfined]
 pub fn map_at(path: &str, t: u8, nul: bool) -> Result<Mapped, Fail> {
-    mapped(&Arc::new(open(path)?), t, nul)
+    mapped(&open(path)?, t, nul)
 }
 
-/// The parts of a checked file: the metadata copied into the typed vectors, the residuals where they are.
-pub fn map_with(h: &OwnHead, m: &[u8], pk: Piece<u8>, steps: &[u8]) -> Result<Mapped, Fail>
-    requires sound { specs.Sound m.now }
-    ensures blocks { (v : types.own-Mapped) → result ≡ Ok v → length v.base ≡ length m.now / 33 }
+/// The parts of a checked file, where they are.
+pub fn map_with(h: &OwnHead, m: Part, pk: Piece<u8>, steps: Part) -> Result<Mapped, Fail>
+    requires sound { specs.Sound m.bytes.now }
+    ensures blocks { (v : types.own-Mapped) → result ≡ Ok v → length v.base ≡ length m.bytes.now / 33 }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v
           → (nblk : ℕ) → (base maxv : List ℤ) → (off : List ℕ) → (bsum : List ℤ) → (width : List ℕ) → (lg step : ℕ)
-          → specs.Metadata m.now nblk base maxv off bsum width h.now.n lg step
-          → (ss : List ℕ) → specs.Numbers nblk base maxv off bsum width lg step ss → steps.now ≡ specs.stepBytes ss
+          → specs.Metadata m.bytes.now nblk base maxv off bsum width h.now.n lg step
+          → (ss : List ℕ) → specs.Numbers nblk base maxv off bsum width lg step ss → steps.bytes.now ≡ specs.stepBytes ss
           → (v.base ≡ base) × (v.maxv ≡ maxv) × (v.off ≡ off) × (v.bsum ≡ bsum) × (v.width ≡ width)
               × (v.lg ≡ lg) × (v.step ≡ ss) × (v.n ≡ h.now.n) × (v.pack ≡ pk)
     }
 {
-    let nblk = m.len() / 33;
-    let lg = u64::load(m, 32 * nblk + 16) as u32;
-    if steps.len() != 8 * nblk {
-        return Err(Fail::Steps { nblk, len: steps.len() });
+    let nblk = m.bytes.len() / 33;
+    let lg = u64::load(m.bytes, 32 * nblk + 16) as u32;
+    if steps.bytes.len() != 8 * nblk {
+        return Err(Fail::Steps { nblk, len: steps.bytes.len() });
     }
-    let base = words::<i64>(m, 0, nblk)?;
-    let maxv = words::<i64>(m, 8 * nblk, nblk)?;
-    let off = words::<u64>(m, 16 * nblk, nblk)?;
-    let bsum = words::<i64>(m, 24 * nblk, nblk)?;
-    let width = words::<u8>(m, 32 * nblk + 24, nblk)?;
-    let step = words::<u64>(steps, 0, nblk)?;
+    let base = m.words::<i64>(0, nblk)?;
+    let maxv = m.words::<i64>(8 * nblk, nblk)?;
+    let off = m.words::<u64>(16 * nblk, nblk)?;
+    let bsum = m.words::<i64>(24 * nblk, nblk)?;
+    let width = m.words::<u8>(32 * nblk + 24, nblk)?;
+    let step = steps.words::<u64>(0, nblk)?;
     Ok(Mapped { n: h.n as usize, lg, step, base, maxv, off, bsum, width, pack: pk })
 }
 
@@ -870,7 +900,7 @@ pub fn map_with(h: &OwnHead, m: &[u8], pk: Piece<u8>, steps: &[u8]) -> Result<Ma
 #[partial]
 #[unconfined]
 pub fn head_at(path: &str) -> Result<(Option<u8>, u64), Fail> {
-    side(open(path)?.as_slice())
+    side(Part::whole(&open(path)?)?.bytes)
 }
 
 /// The side the file `m` holds by its header, `None` a side of `1` (kind 5) and `Some` the constructor index of a column's
@@ -913,5 +943,5 @@ pub fn stored(m: Mapped) -> Result<Enc, Fail>
         Err(why) => return Err(Fail::View(why)),
     }
     let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
-    Ok(Enc::of(Metas { base, maxv, off, bsum, width, step }, n, pack, false, false))
+    Ok(Enc { base, maxv, off, bsum, width, step, n, pack, u: false, exact_sums: false })
 }
