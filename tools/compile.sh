@@ -77,7 +77,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The pieces that only columns have.
-columns='Added, Adds, Count, Forked, Grouped, Map, Null, Ones, Reverse, Shared, Sums, Tally, Totals'
+columns='Added, Adds, Count, Firsts, Forked, Grouped, Map, Null, Ones, Reverse, Shared, Sums, Tally, Totals'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, %s, %s\n' "$imports" "$constructors" "$columns"
@@ -259,7 +259,7 @@ opened_codecol() { # N ENTRY
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
-    if [[ $2 =~ \((Forked|Sums|Totals)\  ]]; then
+    if [[ $2 =~ \((Firsts|Forked|Sums|Totals)\  ]]; then
         opened "$at-run-returns" grind_qf
         opened "$at-hull-returns" grind_qf
         for it in run reads hull; do opened "$at-$it-rows!of-requires" grind_qf "$words_are"; done
