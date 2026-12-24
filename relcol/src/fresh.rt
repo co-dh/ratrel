@@ -1,0 +1,203 @@
+//! The rows whose key occurs at no earlier row, by comparing each row with the few before it. That these are enough follows from the
+//! order of the keys' leading part, which is checked on the way: a key can then only occur again in the run that it lies in.
+use crate::col::{size, Col};
+use crate::failed::Failed;
+use crate::picks::{pairs, Picks};
+use crate::words::{codes, lay, lower, Lay};
+use relk::pod;
+use relk::BLK;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.relk.specs.Cols use ceil };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from native.Bits use test_bit };
+ghost { from native.Bool use ltb };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use false, true, ◌&&◌ };
+ghost { from std.List use List };
+ghost { from std.Logic use ◌≢◌, ◌⊎◌ };
+
+/// How far back a row is compared. Where a run needs more, a sort or a table costs less.
+const BACK: usize = 16;
+
+/// Whether no word without its `low` lowest bits lies below the one beside it in `was`.
+fn climbs(was: &[u64], ws: &[u64], low: u32) -> bool
+    requires { (low < 64) × (length was.now ≡ length ws.now) }
+    ensures { result ≡ true → (j : ℕ) → j < length ws.now → get_or was.now j 0 / 2 ^ low ≤ get_or ws.now j 0 / 2 ^ low }
+{
+    let mut up = true;
+    let mut j = 0;
+    while j < ws.len() {
+        up = up & (was[j] >> low <= ws[j] >> low);
+        j += 1;
+    }
+    up
+}
+
+/// Marks each word that is the one beside it in `was`, and says whether an unmarked one is alike above its `low` lowest bits.
+fn mark(was: &[u64], ws: &[u64], low: u32, marks: &mut [i64]) -> bool
+    requires { (low < 64) × (length was.now ≡ length ws.now) × (length marks.old ≡ length ws.now) }
+    ensures same { length marks.new ≡ length marks.old }
+    ensures made {
+        (j : ℕ) → j < length ws.now
+          → ((get_or was.now j 0 ≡ get_or ws.now j 0) × (specs.num marks.new j ≡ pos 1))
+            ⊎ ((get_or was.now j 0 ≢ get_or ws.now j 0) × (specs.num marks.new j ≡ specs.num marks.old j))
+    }
+    ensures shut {
+        result ≡ false → (j : ℕ) → j < length ws.now → specs.unmarked (specs.num marks.new j) ≡ true
+          → get_or was.now j 0 / 2 ^ low ≢ get_or ws.now j 0 / 2 ^ low
+    }
+{
+    let mut open = false;
+    let mut j = 0;
+    while j < ws.len() {
+        let t = if was[j] == ws[j] { 1 } else { marks[j] };
+        marks[j] = t;
+        open = open | ((t < 1) & (was[j] >> low == ws[j] >> low));
+        j += 1;
+    }
+    open
+}
+
+/// Compares each row with the one `k` before it, where there is one. False where no row that is still new lies in its run.
+fn compare(buf: &[u64], lo: usize, nb: usize, k: usize, low: u32, marks: &mut [i64]) -> bool
+    requires { (length buf.now ≡ 1040) × (nb ≤ 1024) × (length marks.old ≡ 1024) × (low < 64) }
+    requires back { (0 < k) × (k ≤ 16) }
+    ensures same { length marks.new ≡ length marks.old }
+    ensures more {
+        (f : ℕ → ℕ) → specs.Behind f lo nb buf.now
+          → ((j : ℕ) → j < nb → specs.Newly f (lo + j) (k - 1) (specs.unmarked (specs.num marks.old j)))
+          → (j : ℕ) → j < nb → specs.Newly f (lo + j) k (specs.unmarked (specs.num marks.new j))
+    }
+    ensures shut {
+        result ≡ false → (f : ℕ → ℕ) → specs.Behind f lo nb buf.now → (j : ℕ) → j < nb → k ≤ lo + j
+          → specs.unmarked (specs.num marks.new j) ≡ true → f (lo + j - k) / 2 ^ low ≢ f (lo + j) / 2 ^ low
+    }
+{
+    let from = k.saturating_sub(lo).min(nb);
+    mark(&buf[BACK + from - k..BACK + nb - k], &buf[BACK + from..BACK + nb], low, &mut marks[from..nb])
+}
+
+/// Whether the words without their `low` lowest bits don't fall in this block either.
+fn rising(buf: &[u64], lo: usize, nb: usize, low: u32) -> bool
+    requires { (length buf.now ≡ 1040) × (nb ≤ 1024) × (low < 64) }
+    ensures {
+        result ≡ true → (f : ℕ → ℕ) → specs.Behind f lo nb buf.now → specs.Leading f low lo → specs.Leading f low (lo + nb)
+    }
+{
+    let from = 1usize.saturating_sub(lo).min(nb);
+    climbs(&buf[BACK - 1 + from..BACK - 1 + nb], &buf[BACK + from..BACK + nb], low)
+}
+
+/// Marks the rows of a block whose word a row before them has. False where a run is too long to tell.
+fn seen(buf: &[u64], lo: usize, nb: usize, low: u32, marks: &mut [i64]) -> bool
+    requires { (length buf.now ≡ 1040) × (nb ≤ 1024) × (length marks.old ≡ 1024) × (low < 64) }
+    requires blank { (j : ℕ) → j < nb → specs.num marks.old j ≡ pos 0 }
+    ensures same { length marks.new ≡ length marks.old }
+    ensures all {
+        result ≡ true → (f : ℕ → ℕ) → specs.Behind f lo nb buf.now → specs.Leading f low (lo + nb)
+          → (j : ℕ) → j < nb → specs.Newly f (lo + j) (lo + j) (specs.unmarked (specs.num marks.new j))
+    }
+{
+    let mut k = 1;
+    while k <= BACK {
+        if !compare(buf, lo, nb, k, low, marks) {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// Adds the bits of the rows of a block that aren't marked.
+fn add(marks: &[i64], nb: usize, words: &mut Vec<u64>)
+    requires { (length marks.now ≡ 1024) × (nb ≤ 1024) }
+    ensures long { length words.new ≡ length words.old + ceil nb 6 }
+    ensures kept { (v : ℕ) → v < length words.old → get_or words.new v 0 ≡ get_or words.old v 0 }
+    ensures made {
+        (v j : ℕ) → v < ceil nb 6 → j < 64
+          → test_bit (get_or words.new (length words.old + v) 0) j ≡ (ltb (64 * v + j) nb && specs.unmarked (specs.num marks.now (64 * v + j)))
+    }
+{
+    let ones = [1i64; BLK];
+    let mut out = [0u64; 16];
+    pairs(true, &marks[..nb], &ones, &mut out);
+    let mut v = 0;
+    while v < nb.div_ceil(64) {
+        words.push(out[v]);
+        v += 1;
+    }
+}
+
+/// Moves the last words of a block before its first, and reads the words of the next one there.
+fn load(l: &Lay, lo: usize, nb: usize, buf: &mut [u64])
+    requires well { specs.Well l.now × (specs.bits l.now ≤ 64) }
+    requires rows { (nb ≤ 1024) × (lo + nb ≤ specs.size (specs.laid l.now)) }
+    requires before { (length buf.old ≡ 1040) × ((lo ≡ 0) ⊎ ((1024 ≤ lo) × specs.Behind (specs.code l.now) (lo - 1024) 1024 buf.old)) }
+    ensures same { length buf.new ≡ length buf.old }
+    ensures made { specs.Behind (specs.code l.now) lo nb buf.new }
+{
+    let mut i = 0;
+    while i < BACK {
+        buf[i] = buf[BLK + i];
+        i += 1;
+    }
+    let mut i = 0;
+    while i < BLK {
+        buf[BACK + i] = 0;
+        i += 1;
+    }
+    codes(l, 0, lo, &mut buf[BACK..BACK + nb]);
+}
+
+/// The bits of the rows of a layout whose word no earlier row has. None where the order or the length of the runs doesn't tell.
+fn bits(l: &Lay, n: usize) -> Result<Option<Vec<u64>>, Failed>
+    requires well { specs.Well l.now × (specs.bits l.now ≤ 64) }
+    requires size { n ≡ specs.size (specs.laid l.now) }
+    ensures {
+        (w : List ℕ) → result ≡ Ok (Some w) → (length w ≡ ceil n 6) × specs.Clear n w
+          × ((i : ℕ) → i < n → specs.Newly (specs.code l.now) i i (specs.bit w i))
+    }
+{
+    let part = lower(l);
+    if part >= 64 {
+        return Ok(None);
+    }
+    // While whole words ascend, a run is one key, and one step back tells. Later a run is that of the leading part.
+    let mut low = 0;
+    let mut words = pod::room::<u64>("relcol", "the first rows", n.div_ceil(64))?;
+    let mut buf = [0u64; BACK + BLK];
+    let mut lo = 0;
+    while lo < n {
+        let nb = (n - lo).min(BLK);
+        load(l, lo, nb, &mut buf);
+        if !rising(&buf, lo, nb, low) {
+            if low == part || !rising(&buf, lo, nb, part) {
+                return Ok(None);
+            }
+            low = part;
+        }
+        let mut marks = [0i64; BLK];
+        if !seen(&buf, lo, nb, low, &mut marks) {
+            return Ok(None);
+        }
+        add(&marks, nb, &mut words);
+        lo += nb;
+    }
+    Ok(Some(words))
+}
+
+/// The rows whose key occurs at no earlier row. None where the keys' leading part falls somewhere, or one of its runs is long.
+pub fn fresh(c: &Col, threads: u32) -> Result<Option<Picks>, Failed>
+    requires { specs.Fine c.now }
+    ensures { (p : _) → result ≡ Ok (Some p) → specs.Unseen c.now p }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some((l, _)) = lay(c, false, threads)? else {
+        return Ok(None);
+    };
+    let n = size(c);
+    let Some(words) = bits(&l, n)? else {
+        return Ok(None);
+    };
+    Ok(Some(Picks::of(n, words)?))
+}
