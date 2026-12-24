@@ -445,6 +445,10 @@ table, one thread, proved builds, unless a line says otherwise.
   negative number.
 - Unmap a file in runs below 256 KiB, because Rattle's runtime discards a longer run first and the proved model of Linux
   takes file pages back only in shorter ones.
+- Take a column's view (`Enc::coc`) once for a loop and not in each block, because it looks at all seven parts, each in a
+  buffer or in a file: a sum that only the metadata answers went from 42 to 23 us at 10^7 rows.
+- Expect the first run over a mapped column to pay for its pages: `last` takes 0.09 ms longer, after an open that is 2.4 ms
+  shorter. Time the open and the run together.
 - Try a new reader with `proved = False` on a real file before its proofs, because that takes seconds and shows a wrong
   design. Take the line out again: such a build checks no contract.
 
