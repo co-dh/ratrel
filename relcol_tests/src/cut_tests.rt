@@ -1,0 +1,171 @@
+//! A cut table is read as the rows that were written, and what can't be one is refused before a file is written.
+
+use rel::{Obj, QAtomicType};
+use relcol::calc::kept;
+use relcol::col::Col;
+use relcol::nums::{Nums, Stored};
+use relcol::schema::{Cut, Schema};
+use relcol::table::{self, Refused};
+
+/// The rows of each symbol: less than a block, one block, and more than one.
+const ROWS: [i64; 5] = [700, 1024, 3000, 1, 2049];
+
+fn atom(name: &str) -> (String, Obj) {
+    (String::from(name), Obj::Atom(QAtomicType::I64))
+}
+
+fn schema(cut: Option<(&str, &str)>) -> Schema {
+    let cut = cut.map(|c| Cut { by: String::from(c.0), up: String::from(c.1) });
+    Schema(vec![atom("time"), atom("sym"), atom("price")], cut)
+}
+
+fn stored(xs: &[i64]) -> Col {
+    let Ok(c) = kept(xs, 1) else { panic!("no column") };
+    Col::Long(Nums::Stored(c))
+}
+
+fn table(time: &[i64], sym: &[i64], price: &[i64]) -> Col {
+    Col::Pair(Box::new(Col::Pair(Box::new(stored(time)), Box::new(stored(sym)))), Box::new(stored(price)))
+}
+
+/// Symbols that don't ascend, and a time that begins again in each.
+fn ticks() -> [Vec<i64>; 3] {
+    let (mut time, mut sym, mut price) = (Vec::new(), Vec::new(), Vec::new());
+    for s in 0..ROWS.len() {
+        for i in 0..ROWS[s] {
+            time.push(i * 3);
+            sym.push([9, 2, 7, 0, 5][s]);
+            price.push((i * 7919 + s as i64) % 1000);
+        }
+    }
+    [time, sym, price]
+}
+
+fn columns(c: &Col, out: &mut Vec<Vec<i64>>) {
+    match c {
+        Col::Pair(a, b) => {
+            columns(a, out);
+            columns(b, out);
+        }
+        Col::Long(xs) => {
+            let Ok(xs) = xs.whole(1) else { panic!("no rows") };
+            out.push(xs.to_vec());
+        }
+        _ => panic!("another column"),
+    }
+}
+
+fn dir(name: &str) -> String {
+    let Ok(tmp) = std::env::var("TEST_TMPDIR") else { panic!("no TEST_TMPDIR") };
+    format!("{}/{}", tmp, name)
+}
+
+fn wrote(S: &Schema, dir: &str, x: &Col) {
+    if let Err(why) = table::write(S, dir, x, 1) {
+        panic!("{}", why);
+    }
+}
+
+/// The side in `dir` has the rows `want`.
+fn holds(S: &Schema, dir: &str, want: &[Vec<i64>; 3]) {
+    match table::readSide(S, dir, 1) {
+        Ok(c) => {
+            let mut got = Vec::new();
+            columns(&c, &mut got);
+            assert!(got.len() == 3 && got[0] == want[0] && got[1] == want[1] && got[2] == want[2]);
+        }
+        Err(why) => panic!("{}", why),
+    }
+}
+
+/// Refused, for the reason that has these words.
+fn refused<T: Drop>(r: Result<T, Refused>, words: &str) {
+    match r {
+        Ok(_) => panic!("not refused: {}", words),
+        Err(why) => {
+            let why = format!("{}", why);
+            assert!(why.contains(words), "{}", why);
+        }
+    }
+}
+
+#[test]
+fn the_rows_come_back() {
+    let (d, x) = (dir("round"), ticks());
+    let S = schema(Some(("sym", "time")));
+    wrote(&S, &d, &table(&x[0], &x[1], &x[2]));
+    holds(&S, &d, &x);
+    // the files say themselves how they are cut
+    holds(&schema(None), &d, &x);
+    let Ok(disk) = table::readSchema(&d, 1) else { panic!("no schema") };
+    let Some(c) = &disk.1 else { panic!("not cut") };
+    assert!(c.by == "sym" && c.up == "time");
+}
+
+#[test]
+fn a_write_replaces_the_cut() {
+    let (d, x) = (dir("replaced"), ticks());
+    let rows = table(&x[0], &x[1], &x[2]);
+    let (S, plain) = (schema(Some(("sym", "time"))), schema(None));
+    wrote(&S, &d, &rows);
+    wrote(&plain, &d, &rows);
+    holds(&plain, &d, &x);
+    refused(table::readSide(&S, &d, 1), "not cut on disk");
+    wrote(&S, &d, &rows);
+    holds(&S, &d, &x);
+    refused(table::readSide(&schema(Some(("sym", "price"))), &d, 1), "on disk, declared");
+}
+
+#[test]
+fn no_rows() {
+    let d = dir("empty");
+    let S = schema(Some(("sym", "time")));
+    wrote(&S, &d, &table(&[], &[], &[]));
+    holds(&S, &d, &[Vec::new(), Vec::new(), Vec::new()]);
+}
+
+/// Slots are never taken for rows, nor rows for slots.
+#[test]
+fn files_without_their_directory() {
+    let (cut, plain, x) = (dir("cut"), dir("plain"), ticks());
+    let rows = table(&x[0], &x[1], &x[2]);
+    let S = schema(Some(("sym", "time")));
+    wrote(&S, &cut, &rows);
+    wrote(&schema(None), &plain, &rows);
+    for part in ["lo", "hi", "e", "n"] {
+        let (from, to) = (format!("{}/.cut.{}", cut, part), format!("{}/.cut.{}", plain, part));
+        let Ok(n) = std::fs::read(&from) else { panic!("no directory") };
+        let Ok(_) = std::fs::write(&to, &n) else { panic!("not written") };
+        let Ok(_) = std::fs::remove_file(&from) else { panic!("not removed") };
+    }
+    refused(table::readSide(&schema(None), &cut, 1), "kind 7");
+    refused(table::readSide(&schema(None), &plain, 1), "kind 6");
+}
+
+/// The rows of each segment of another table.
+#[test]
+fn a_directory_of_other_rows() {
+    let (d, e, x) = (dir("ours"), dir("theirs"), ticks());
+    let S = schema(Some(("sym", "time")));
+    wrote(&S, &d, &table(&x[0], &x[1], &x[2]));
+    wrote(&S, &e, &table(&[1, 2], &[4, 4], &[5, 6]));
+    let Ok(n) = std::fs::read(&format!("{}/.cut.n", e)) else { panic!("no directory") };
+    let Ok(_) = std::fs::write(&format!("{}/.cut.n", d), &n) else { panic!("not written") };
+    refused(table::readSide(&S, &d, 1), "don't take the 9216 slots");
+}
+
+#[test]
+fn rows_that_are_not_cut_so() {
+    let S = schema(Some(("sym", "time")));
+    let d = dir("never");
+    refused(table::write(&S, &d, &table(&[1, 2, 3], &[4, 5, 4], &[0, 0, 0]), 1), "in two places");
+    refused(table::write(&S, &d, &table(&[1, 3, 2], &[4, 4, 4], &[0, 0, 0]), 1), "in row 2 'time' is below");
+    refused(table::write(&S, &d, &table(&[1, 2, 3], &[4, 5, 6], &[0, 0, 0]), 1), "takes 3 blocks where the rows fill 1");
+    refused(table::write(&schema(Some(("sim", "time"))), &d, &table(&[1], &[4], &[0]), 1), "has no column 'sim'");
+    let pair = Obj::Prod(Box::new(Obj::Atom(QAtomicType::I64)), Box::new(Obj::Atom(QAtomicType::I64)));
+    let two = Schema(vec![(String::from("k"), pair), atom("v")], Some(Cut { by: String::from("k"), up: String::from("v") }));
+    refused(table::write(&two, &d, &table(&[1], &[4], &[0]), 1), "no atom");
+    refused(table::write(&Schema(vec![atom(".cut.n")], None), &d, &stored(&[1]), 1), "a name of the directory's own");
+    // each is refused before the directory is made
+    assert!(std::fs::metadata(&d).is_err());
+}
