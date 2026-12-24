@@ -1,0 +1,128 @@
+-- The AVX-512 code that compares each residual with the one before it, and what it computes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌
+from Rattle.relk.specs.Column use resAt
+from Rattle.relk.specs.Turns use back, prepare, unpack
+from RattleAssembly.Body use Body
+from RattleAssembly.Mnemonics use
+    add, at, cmp, imm, jb, jmp, k1, k2, kmovq, label, machine_code, mov, or, r10, r11, r8, r9, rax, rcx, rdi, rdx, ret, rsi, shlx,
+    sub, vmovdqu64, vpaddq, vpbroadcastq, vpmullq, vzeroupper, zmm0, zmm1, zmm3, zmm6, zmm7
+from RattleAssembly.State use Register, Size, bytes, size16, size32, size64, size8
+from RattleAssembly.Vector use vreg
+from RattleAssembly.Wide use with_bits
+from RattleAssembly.WideNotation use before, different, vpbroadcast_general, vpcmpu, vpermt2
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- The row before row i, where `first` stands before row 0.
+abbrev pub previous : (first : ℕ) (r : ℕ → ℕ) → ℕ → ℕ
+previous first r zero = first
+previous first r (suc i) = r i
+
+abbrev pub falls : (first : ℕ) (r : ℕ → ℕ) → ℕ → Bool
+falls first r i = ltb (r i) (previous first r i)
+
+abbrev pub changes : (first : ℕ) (r : ℕ → ℕ) → ℕ → Bool
+changes first r i = not (eqb (r i) (previous first r i))
+
+-- Of each 64 rows, a word of those that lie below the row before, and then a word of those that differ from it.
+abbrev pub marks : (p : List ℕ) (w first : ℕ) → ℕ → ℕ
+marks p w first k =
+    with_bits 64 λ i. cond (eqb (k % 2) 0) (falls first (resAt p 0 w) (64 * (k / 2) + i)) (changes first (resAt p 0 w) (64 * (k / 2) + i))
+
+-- Whether `at` holds of a row j that has a row after it among the first n.
+abbrev pub Somewhere : (at : ℕ → Bool) (n : ℕ) (seen : Bool) → Type 0
+Somewhere at n seen =
+    (seen ≡ false → (j : ℕ) → suc j < n → at j ≡ false) × (seen ≡ true → (j : ℕ) × (suc j < n) × (at j ≡ true))
+
+-- What `steps` tells of the first n rows.
+abbrev pub Stepped : (r : ℕ → ℕ) (n : ℕ) (falls same rises : Bool) → Type 0
+Stepped r n falls same rises =
+    Somewhere (λ j. ltb (r (suc j)) (r j)) n falls × Somewhere (λ j. eqb (r (suc j)) (r j)) n same
+      × Somewhere (λ j. ltb (r j) (r (suc j))) n rises
+
+abbrev pub words : ℕ
+words = 0
+
+abbrev pub turn : ℕ
+turn = 1
+
+abbrev pub load : ℕ
+load = 2
+
+abbrev pub last : ℕ
+last = 3
+
+abbrev pub finish : ℕ
+finish = 4
+
+-- For lane k, the lane before it in two vectors, of which the second is the turn's: what a word adds for each word before it, and
+-- the lanes of the first word.
+abbrev pub apart : Size → ℕ
+apart size8 = 0x0808_0808_0808_0808
+apart size16 = 0x0004_0004_0004_0004
+apart size32 = 0x0000_0002_0000_0002
+apart size64 = 1
+
+abbrev pub lanes-before : Size → ℕ
+lanes-before size8 = 0x4645_4443_4241_403F
+lanes-before size16 = 0x0022_0021_0020_001F
+lanes-before size32 = 0x0000_0010_0000_000F
+lanes-before size64 = 7
+
+-- `p` is at rdi with its length in rsi, `w` in rdx, `first` in rcx, and `out` at r8 with its length in r9.
+abbrev pub comparing : Size → Body
+comparing size = machine_code (prepare size ++ [
+    mov rax (imm (apart size)),
+    vpbroadcastq zmm3 rax,
+    vpmullq zmm3 zmm1 zmm3,
+    mov rax (imm (lanes-before size)),
+    vpbroadcastq zmm7 rax,
+    vpaddq zmm7 zmm7 zmm3,
+    -- zmm6 has the turn before, r10 is where the next word goes, and r9 how many are left.
+    vpbroadcast_general size 6 Register.rcx,
+    mov r10 r8,
+
+  label words,
+    cmp r9 (imm 2),
+    jb finish,
+    mov rax (imm 0),
+    mov r11 (imm 0),
+    mov rcx (imm 0),
+
+  label turn,
+    -- rax and r11 have the answers of the first rcx rows of these 64.
+    cmp rsi (imm 64),
+    jb last,
+
+  label load ] ++ unpack ++ [
+    vpermt2 size 6 7 (vreg 0),
+    vpcmpu before size 1 0 (vreg 6),
+    vpcmpu different size 2 0 (vreg 6),
+    vmovdqu64 zmm6 zmm0,
+    kmovq r8 k1,
+    shlx r8 r8 rcx,
+    or rax r8,
+    kmovq r8 k2,
+    shlx r8 r8 rcx,
+    or r11 r8,
+    add rdi rdx,
+    sub rsi rdx,
+    add rcx (imm (64 / bytes size)),
+    cmp rcx (imm 64),
+    jb turn,
+    mov (at r10 0) rax,
+    mov (at r10 8) r11,
+    add r10 (imm 16),
+    sub r9 (imm 2),
+    jmp words,
+
+  label last ] ++ back ++ [
+    jmp load,
+
+  label finish,
+    vzeroupper,
+    ret
+  ])

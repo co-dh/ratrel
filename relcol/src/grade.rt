@@ -10,15 +10,16 @@ use relk::coc::{Coc, Meta};
 use relk::key::{SK_I64, SK_KEY};
 use relk::pod::{self, room, Elt, NoRoom, Scr};
 use relk::sink::Enc;
-use relk_sort::sort::{grade_keyed, keys_range, order_keyed, Held, Keyed, Ksrc};
+use relk::BLK;
+use relk_sort::sort::{chained, grade_keyed, keys_range, order_keyed, Held, Keyed, Ksrc};
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, ℕ, ◌%◌, ◌+◌, ◌*◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from RattleIntegers.Integer use pos, positive_part, ℤ, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use false, true };
 ghost { from std.List use List, ◌++◌ };
-ghost { from Rattle.relk_sort.specs use Grade };
-ghost { from Rattle.relk.specs use Topped, ofEnc };
+ghost { from Rattle.relk_sort.specs use Exact, Grade };
+ghost { from Rattle.relk.specs use Topped, of, ofEnc, word };
 ghost { from Rattle.relk_sort.types use sort-Keyed as sort_Keyed };
 
 /// What makes the unsigned order of the words the signed one of the numbers.
@@ -58,6 +59,19 @@ fn tops(c: &Enc) -> Result<Option<Vec<i64>>, NoRoom>
     Ok(Some(out))
 }
 
+/// The column with the numbers `maxv` in place of its blocks' greatest ones: the sorts then need no row for the ends of a block.
+fn bounded<'a>(c: &'a Enc, maxv: &'a [i64]) -> Coc<'a>
+    requires { (length maxv.now ≡ length c.now.base) × ((b : ℕ) → b < length c.now.base → Topped (ofEnc c.now) b (specs.num maxv.now b)) }
+    ensures exact { Exact 4 (of result) }
+    ensures rows { (of result).n ≡ c.now.n }
+    ensures words { (i : ℕ) → word (of result) i ≡ word (ofEnc c.now) i }
+{
+    let c = c.coc();
+    let m = c.meta;
+    let (base, off, bsum, width, step) = (m.base, m.off, m.bsum, m.width, m.step);
+    Coc { meta: Meta { base, maxv, off, bsum, width, step, lg: m.lg, n: m.n, nblk: m.nblk, mblk: m.mblk }, pack: c.pack }
+}
+
 /// Two numbers around every row, where each block tells its own.
 fn around(ks: &Stored) -> Option<(i64, i64)>
     ensures {
@@ -74,6 +88,48 @@ fn around(ks: &Stored) -> Option<(i64, i64)>
         b += 1;
     }
     Some((least, most))
+}
+
+/// Whether each number lies above the one before it, or below it where `desc`.
+pub fn strict(xs: &Stored, desc: bool) -> bool
+    ensures { result ≡ true → specs.Strictly desc (specs.num xs.now) (length xs.now) }
+{
+    if !desc {
+        if let Some(_n) = xs.climbing() {
+            return true;
+        }
+    }
+    if let Stored::For(c) = xs {
+        // Without room for the tops the words are read below, which needs none and answers the same.
+        if let Ok(Some(maxv)) = tops(c) {
+            return chained(SK_I64, desc, true, &bounded(c, maxv.as_slice()));
+        }
+    }
+    let ks = xs.blocks();
+    let mut room = Scr::<i64>::new();
+    let buf = room.uninit(BLK);
+    let n = xs.len();
+    let mut last = 0;
+    let mut lo = 0;
+    while lo < n {
+        let x = ks.range(lo, (n - lo).min(BLK), buf);
+        let mut ok = true;
+        let mut j = 0;
+        if lo == 0 {
+            last = x[0];
+            j = 1;
+        }
+        while j < x.len() {
+            ok = ok & if desc { x[j] < last } else { last < x[j] };
+            last = x[j];
+            j += 1;
+        }
+        if !ok {
+            return false;
+        }
+        lo += x.len();
+    }
+    true
 }
 
 /// The least and the greatest number, or numbers around them that the metadata has.
@@ -144,12 +200,7 @@ fn keyed(ks: &Stored, out: &mut [i64], ends: bool, threads: u32) -> Result<Optio
     }
     if let Stored::For(c) = ks {
         if let Some(maxv) = tops(c)? {
-            let c = c.coc();
-            let m = c.meta;
-            let (base, off, bsum, width, step) = (m.base, m.off, m.bsum, m.width, m.step);
-            let meta = Meta { base, maxv: maxv.as_slice(), off, bsum, width, step, lg: m.lg, n: m.n, nblk: m.nblk, mblk: m.mblk };
-            let c = Coc { meta, pack: c.pack };
-            return order_keyed(threads, SK_I64, false, false, &c, out, ends);
+            return order_keyed(threads, SK_I64, false, false, &bounded(c, maxv.as_slice()), out, ends);
         }
     }
     let mut k = pod::zeros::<u64>("relcol", "the keys of a sort", n)?;
