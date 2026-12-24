@@ -462,6 +462,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - `dom q` and then `q` on the same ranks ran the selection twice. `Order` keeps the rows of the ranks that it found, and
   that alone gained nothing: `kept::rank` made a new order for each ask. A breakpoint on the selection showed both calls,
   and the stack of each named the piece that made the order. `stat.median` went from 80 to 10 ms, as fast as `stat.g50`.
+- With few keys, compare each key once and let all the sums share its bits: `masked::sum_picked` adds a block up under them.
+  TPC-H Q1 (4 keys, scale 1, one thread) went from 75.9 to 60.7 ms. At 8 threads it stayed at 22 ms, because one thread
+  makes the bits. In `bench/masked` the sums by bits win at 8 keys and lose at 12, so `tally::keyed` stops at 8.
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
