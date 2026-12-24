@@ -340,6 +340,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   and 8 threads) in place missed the cache 19-59% less and wrote no 80 MB column, at more instructions and between 10%
   less and 11% more cycles. Where the places are random and many (`Among`, `pick`, list columns) keep `whole()`: reading
   in place there cost 9-25% more cycles.
+- The same holds for what is computed from a filtered column: a filter commutes with a function of one row, so arithmetic,
+  the packing of two keys, a key's words and the test for ascending rows read the rows through the filter (`&Nums` as a
+  `Producer`, `Nums::close`), and only the result is packed. Store the kept rows only for what reads them more than once
+  or out of order, such as a sort of several passes.
 - Share out sums of lists by chunks of 1024 rows, with a place for each list and each chunk (`relcol/src/totals.rt`),
   because a share of output rows leaves a long list to one thread, and a share of member rows leaves many short lists
   to one: a million lists of one row beside one long list went from 4.6 to 18.7 ms. `variance` on price went from 19.3
