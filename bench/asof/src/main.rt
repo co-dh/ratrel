@@ -1,11 +1,12 @@
-//! The as-of join of a few left rows: asof_bench REPS DIR LEFT, where DIR is a table cut by its key with `time` and `price`, and
-//! LEFT has a line `number,key,time` for each left row. The right side is the even rows of each key, cut again. It prints the least
-//! microseconds of REPS runs with warm and with cold caches, the rows with an answer and the sum of their prices. Each answer is
-//! checked against a loop over the key's rows.
+//! The as-of join on a cut right side: asof_bench REPS DIR LEFT, where DIR is a table cut by its key with `time` and `price`, and
+//! LEFT has a line `number,key,time` for each left row. The right side is the even rows of each key, cut again. First `search` takes
+//! LEFT, then `merge` takes the odd rows of each key, cut too. It prints the least microseconds of REPS runs, for the search with warm
+//! and with cold caches, the rows with an answer and the sum of their prices. Each answer is checked against a loop over the key's
+//! rows.
 
 #![dialect(Rust)]
 
-use asof::search;
+use asof::{merge, search};
 use relk::blocks::Blocks;
 use relk::sink::{Enc, Sink};
 use relk::BLK;
@@ -35,13 +36,13 @@ fn numbers(path: String, cut: bool) -> Vec<i64> {
     out
 }
 
-/// The even rows of each key, whose blocks are filled up with its last row.
-fn right(xs: &[i64], ns: &[usize]) -> Vec<i64> {
+/// The even rows of each key, or the odd ones where `odd` is 1. Its blocks are filled up with its last row.
+fn half(xs: &[i64], ns: &[usize], odd: usize) -> Vec<i64> {
     let mut out = Vec::new();
     let mut lo = 0;
     for n in ns.iter() {
-        for i in 0..n.div_ceil(2) {
-            out.push(xs[lo + 2 * i]);
+        for i in 0..(n + 1 - odd) / 2 {
+            out.push(xs[lo + 2 * i + odd]);
         }
         while out.len() % BLK != 0 {
             out.push(out[out.len() - 1]);
@@ -78,13 +79,42 @@ fn joined(times: &Enc, prices: &Enc, firsts: &[usize], rows: &[usize], left: &[(
     (found, sum)
 }
 
+/// The counts of `merge` and the prices of the answers, a missing one as the least number.
+fn both(times: &Enc, prices: &Enc, firsts: &[usize], rows: &[usize], left: &Enc, keys: &[(usize, usize, usize)]) -> (Vec<Vec<usize>>, Vec<Vec<i64>>) {
+    let Some(found) = done("merge", merge(&times.coc(), firsts, rows, &left.coc(), keys)) else { fail(String::from("a key's rows are not in the column")) };
+    let p = prices.coc();
+    let mut out = Vec::new();
+    let mut ps = Vec::new();
+    for (g, counts) in found.iter().enumerate() {
+        ps.resize(ps.len().max(rows[g].next_multiple_of(BLK) + 1), i64::MIN);
+        for b in 0..rows[g].div_ceil(BLK) {
+            if p.meta.lg != 10 || firsts[g] + b >= p.meta.mblk {
+                fail(format!("key {}: no block {} of prices", g, b));
+            }
+            p.decode_blk(firsts[g] + b, BLK, &mut ps[1 + b * BLK..1 + (b + 1) * BLK]);
+        }
+        let mut taken = Vec::with_capacity(counts.len());
+        for k in counts.iter() {
+            taken.push(ps[*k]);
+        }
+        out.push(taken);
+    }
+    (found, out)
+}
+
+/// Whether each count of a key's times `zs` is right, by the row that it ends at and the row after.
+fn right(zs: &[i64], t: i64, k: usize) -> bool {
+    (k == 0 || zs[k - 1] <= t) && (k == zs.len() || t < zs[k])
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [reps, dir, few] = args.as_slice() else { fail(String::from("usage: asof_bench REPS DIR LEFT")) };
     let Ok(reps) = reps.parse::<usize>() else { fail(String::from("REPS is a number")) };
     let ns: Vec<usize> = numbers(format!("{}/.cut.n", dir), false).iter().map(|n| *n as usize).collect();
-    let times = right(&numbers(format!("{}/time", dir), true), &ns);
-    let prices = right(&numbers(format!("{}/price", dir), true), &ns);
+    let all = numbers(format!("{}/time", dir), true);
+    let times = half(&all, &ns, 0);
+    let prices = half(&numbers(format!("{}/price", dir), true), &ns, 0);
     let (mut firsts, mut rows, mut b) = (Vec::new(), Vec::new(), 0);
     for n in ns.iter() {
         firsts.push(b);
@@ -132,4 +162,42 @@ fn main() {
         println!("{}\t{} us\t{} rows\t{} found\tprices {}", if cold { "cold" } else { "warm" }, best as f64 / 1000.0, left.len(), hits, sum);
     }
     println!("{} writes to clear the caches", junk[0]);
+
+    let odds = half(&all, &ns, 1);
+    let (mut keys, mut b, mut of) = (Vec::new(), 0, 0);
+    for (g, n) in ns.iter().enumerate() {
+        keys.push((g, b, n / 2));
+        b += (n / 2).div_ceil(BLK);
+        of += n / 2;
+    }
+    let l = packed(&odds);
+    let (mut best, mut whole) = (u128::MAX, u128::MAX);
+    let mut last = None;
+    for _ in 0..reps {
+        let start = Instant::now();
+        let made = done("merge", merge(&t.coc(), &firsts, &rows, &l.coc(), &keys));
+        best = best.min(start.elapsed().as_nanos());
+        drop(made);
+        let start = Instant::now();
+        let made = both(&t, &p, &firsts, &rows, &l, &keys);
+        whole = whole.min(start.elapsed().as_nanos());
+        last = Some(made);
+    }
+    let Some((found, taken)) = last else { fail(String::from("no run")) };
+    let (mut hits, mut sum) = (0, 0i64);
+    for (g, b, m) in keys.iter() {
+        let first = firsts[*g] * BLK;
+        let zs = &times[first..first + rows[*g]];
+        for j in 0..*m {
+            let (k, at) = (found[*g][j], odds[b * BLK + j]);
+            if !right(zs, at, k) {
+                fail(format!("key {}, time {}: {} rows", g, at, k));
+            }
+            if k > 0 {
+                hits += 1;
+                sum = sum.wrapping_add(taken[*g][j]);
+            }
+        }
+    }
+    println!("merge\t{} us\twith prices {} us\t{} rows\t{} found\tprices {}", best as f64 / 1000.0, whole as f64 / 1000.0, of, hits, sum);
 }
