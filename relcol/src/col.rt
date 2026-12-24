@@ -3,7 +3,7 @@ use relk::pod::{self, NoRoom};
 use crate::failed::{full, Failed};
 use core::cmp::Ordering;
 use core::marker::Model;
-use crate::calc::{calc, joined, made, offered, repeated, rows};
+use crate::calc::{calc, joined, kept, made, offered, repeated};
 use crate::nums::{lined, Nums, Stored};
 use crate::nodes::some_of;
 use crate::picks::Picks;
@@ -14,7 +14,8 @@ use std::slot::Slots;
 use std::sync::Arc;
 use rel::{cons, pair, Op, Value, Verb};
 use relk::blocks::Blocks;
-use relk::enc::Producer;
+use relk::coc::Coc;
+use relk::enc::{movable, Producer};
 use relk::pool::dense;
 use relk::BLK;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌ };
@@ -117,15 +118,11 @@ pub fn all(side: &[bool], b: bool) -> bool
     true
 }
 
-/// The column, stored where so many of its rows are read that a walk to each would cost more, and dense where each is read again and
-/// again: beside the answer such a column is short.
+/// The column, stored where so many of its rows are read that a walk to each would cost more.
 fn near(xs: &Nums, many: usize, threads: u32) -> Result<Nums, Failed>
     ensures { (out : List ℤ) → result ≡ Ok out → out ≡ xs.now }
     total_if { 2 < this-call.lock_limit }
 {
-    if many / 8 >= xs.len() {
-        return Ok(Nums::Stored(Stored::Dense(xs.whole(threads)?)));
-    }
     if !matches!(xs, Nums::Stored(_)) && many > xs.len() / 8 { Ok(Nums::Stored(xs.stored(threads)?)) } else { Ok(xs.share()) }
 }
 
@@ -136,13 +133,15 @@ fn pick(xs: &Nums, ix: &[usize], threads: u32) -> Result<Nums, Failed>
     ensures taken { (out : List ℤ) → result ≡ Ok out → (p : ℕ) → p < length ix.now → specs.num out p ≡ specs.num xs.now (get_or ix.now p 0) }
     total_if { 2 < this-call.lock_limit }
 {
-    let xs = &near(xs, ix.len(), threads)?;
-    if let Nums::Stored(Stored::Dense(xs)) = xs {
+    xs.fits();
+    // Beside so many places the column is short: it is decoded once, and each row is read again and again.
+    if ix.len() / 8 >= xs.len() {
         let mut out = pod::zeroed("gather", "the rows", ix.len())?;
-        dense(ix, xs, &mut out, threads);
-        return Ok(Nums::of(out));
+        dense(ix, &xs.whole(threads)?, &mut out, threads);
+        return Ok(Nums::Stored(kept(&out, threads)?));
     }
-    Ok(Nums::of(rows(&Spots { xs, ix }, ix.len(), threads)?.unwrap()))
+    let xs = &near(xs, ix.len(), threads)?;
+    Ok(Nums::Stored(made(&Spots { xs, ix }, ix.len(), threads)?))
 }
 
 /// How many members the lists `ix` have in all.
@@ -207,7 +206,7 @@ pub fn gather(c: &Col, ix: &[usize], threads: u32) -> Result<Col, Failed>
         Col::Mixed(side, places, a, b) => {
             let s = picked(side, ix)?;
             let at = picked(places, ix)?;
-            // Rows of one shape go back to a plain column, which the other nodes take.
+            // Rows of one shape go back to a column of their own, which the other nodes take.
             if all(&s, false) {
                 return gather(a, &at, threads);
             }
@@ -382,7 +381,7 @@ fn pull(xs: &Nums, ix: &[i64], out: &mut [i64]) -> bool
     true
 }
 
-/// The rows of a column that isn't dense at a column of places.
+/// The rows of a column at a column of places.
 #[derive(Clone, Copy)]
 struct Pull<'a> {
     xs: &'a Nums,
@@ -405,7 +404,7 @@ impl Producer<i64> for Pull<'_> {
     }
 }
 
-/// The rows of a column that isn't dense at a list of places.
+/// The rows of a column at a list of places.
 #[derive(Clone, Copy)]
 struct Spots<'a> {
     xs: &'a Nums,
@@ -432,8 +431,8 @@ impl Producer<i64> for Spots<'_> {
     }
 }
 
-/// The rows of `xs` at a column of places: beside the memory of a plain column, or in the blocks of an encoded one. A row in place
-/// costs a header and a word of the pack, where the whole column would be written and read again.
+/// The rows of `xs` at a column of places. A row in place costs a header and a word of the pack, where the whole column would be
+/// written and read again; a short column, each row of which is read again and again, is decoded once.
 fn read(xs: &Nums, ix: &Nums, threads: u32) -> Result<Option<Stored>, Failed>
     ensures {
         (ys : List ℤ) → result ≡ Ok (Some ys)
@@ -441,12 +440,12 @@ fn read(xs: &Nums, ix: &Nums, threads: u32) -> Result<Option<Stored>, Failed>
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let xs = &near(xs, ix.len(), threads)?;
-    if let Nums::Stored(Stored::Dense(xs)) = xs {
-        return through(ix, Among { xs }, threads);
+    if ix.len() / 8 >= xs.len() {
+        return through(ix, Among { xs: &xs.whole(threads)? }, threads);
     }
+    let xs = &near(xs, ix.len(), threads)?;
     xs.fits();
-    offered(&Pull { xs, ix }, ix.len(), !ix.plain(), threads)
+    offered(&Pull { xs, ix }, ix.len(), threads)
 }
 
 /// `out.len()` rows of one block, from row `from` on.
@@ -481,6 +480,17 @@ impl Producer<i64> for Part<'_> {
         }
         Some(&buf[..nb])
     }
+
+    fn take<'s>(&'s self, b: usize) -> Option<(Coc<'s>, usize)> {
+        let Nums::Stored(Stored::For(c)) = self.xs else {
+            return None;
+        };
+        if c.u || self.lo % BLK != 0 {
+            return None;
+        }
+        let (e, pb) = (c.coc(), self.lo / BLK + b);
+        if movable::<i64>(&e, pb, b, self.n) { Some((e, pb)) } else { None }
+    }
 }
 
 /// `gather` at the places from `lo` to `hi`.
@@ -495,7 +505,7 @@ fn cut(c: &Col, lo: usize, hi: usize, threads: u32) -> Result<Col, Failed>
         Col::Pair(a, b) => return Ok(Col::Pair(Box::new(cut(a, lo, hi, threads)?), Box::new(cut(b, lo, hi, threads)?))),
         Col::Long(xs) => {
             xs.fits();
-            return Ok(Col::Long(Nums::Stored(made(&Part { xs, lo, n: hi - lo }, hi - lo, !xs.is_dense(), threads)?)));
+            return Ok(Col::Long(Nums::Stored(made(&Part { xs, lo, n: hi - lo }, hi - lo, threads)?)));
         }
         _ => {}
     }

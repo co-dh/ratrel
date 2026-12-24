@@ -31,8 +31,8 @@ pub struct Meta<'a> {
     pub off: &'a [u64],
     pub bsum: &'a [i64],
     pub width: &'a [u8],
-    /// row `i` is `base + step * residual`, `1 <= step < 2^63`
-    pub step: u64,
+    /// row `i` of a block is `base + step * residual`, `1 <= step < 2^63`
+    pub step: &'a [u64],
     /// the block size is `1 << lg`, `MIN_LG <= lg <= MAX_LG`
     pub lg: u32,
     /// slices are mblk long; nblk <= mblk is what n reaches
@@ -40,14 +40,14 @@ pub struct Meta<'a> {
     pub nblk: usize,
     pub mblk: usize,
     ghost shape: {
-        specs.Shape (specs.col base.now maxv.now off.now bsum.now width.now step lg n nblk mblk [])
+        specs.Shape (specs.col base.now maxv.now off.now bsum.now width.now step.now lg n nblk mblk [])
     },
 }
 
 /// Why metadata and a pack are no column.
 #[derive(Clone, Copy)]
 pub enum ViewErr {
-    /// Not four slices and the widths of one length, with `6 <= lg <= 16` and `1 <= step < 2^63`.
+    /// Not six slices of one length, with `6 <= lg <= 16` and `1 <= step < 2^63`.
     Meta,
     /// A pack of `pack` bytes, where the residuals of `mblk` blocks end at `end`, or one of them ends past it.
     Pack { pack: usize, end: usize, mblk: usize },
@@ -59,7 +59,7 @@ pub struct Coc<'a> {
     pub pack: &'a [u8],
     ghost inside: {
         specs.AllInside
-          (specs.col meta.base.now meta.maxv.now meta.off.now meta.bsum.now meta.width.now meta.step meta.lg meta.n meta.nblk
+          (specs.col meta.base.now meta.maxv.now meta.off.now meta.bsum.now meta.width.now meta.step.now meta.lg meta.n meta.nblk
             meta.mblk pack.now)
     },
 }
@@ -72,7 +72,7 @@ impl<'a> Meta<'a> {
         off: &'a [u64],
         bsum: &'a [i64],
         width: &'a [u8],
-        step: u64,
+        step: &'a [u64],
         lg: u32,
         n: usize,
     ) -> Result<Meta<'a>, ViewErr>
@@ -80,18 +80,23 @@ impl<'a> Meta<'a> {
             (m : types.coc-Meta) → result ≡ Ok m
               → let rows = min n (length base.now * 2 ^ lg) in
                 specs.ofMeta m []
-                  ≡ specs.col base.now maxv.now off.now bsum.now width.now step lg rows (specs.ceil rows lg) (length base.now) []
+                  ≡ specs.col base.now maxv.now off.now bsum.now width.now step.now lg rows (specs.ceil rows lg) (length base.now) []
         }
         ensures refused {
-            (e : types.coc-ViewErr) → result ≡ Err e → ¬ specs.Sized base.now maxv.now off.now bsum.now width.now step lg
+            (e : types.coc-ViewErr) → result ≡ Err e → ¬ specs.Sized base.now maxv.now off.now bsum.now width.now step.now lg
         }
     {
         let nb = base.len();
-        if maxv.len() != nb || off.len() != nb || bsum.len() != nb || width.len() != nb {
+        if maxv.len() != nb || off.len() != nb || bsum.len() != nb || width.len() != nb || step.len() != nb {
             return Err(ViewErr::Meta);
         }
-        if lg < MIN_LG || lg > MAX_LG || step == 0 || step >= 1 << 63 || nb > usize::MAX >> lg {
+        if lg < MIN_LG || lg > MAX_LG || nb > usize::MAX >> lg {
             return Err(ViewErr::Meta);
+        }
+        for b in 0..nb {
+            if step[b] == 0 || step[b] >= 1 << 63 {
+                return Err(ViewErr::Meta);
+            }
         }
         let n = n.min(nb << lg);
         Ok(Meta { base, maxv, off, bsum, width, step, lg, n, nblk: n.div_ceil(1 << lg), mblk: nb })
@@ -190,7 +195,7 @@ impl<'a> Coc<'a> {
             off: &m.off[b0..b1],
             bsum: &m.bsum[b0..b1],
             width: &m.width[b0..b1],
-            step: m.step,
+            step: &m.step[b0..b1],
             lg: m.lg,
             n,
             nblk: k,
@@ -206,7 +211,7 @@ impl<'a> Coc<'a> {
         requires room { nb ≤ length out.old }
         ensures { out.new ≡ map T-Elt.elt (specs.span (specs.wordAt (specs.of self.now) b) 0 nb) ++ drop nb out.old }
     {
-        self.unpack_blk(b, nb, self.meta.base[b].cast_unsigned(), self.meta.step, out)
+        self.unpack_blk(b, nb, self.meta.base[b].cast_unsigned(), self.meta.step[b], out)
     }
 
     /// Block `b`'s first `nb` residuals and the lane width that they stand at: in place, or unpacked into `lb`.
@@ -386,7 +391,7 @@ pub fn no_min(m: Meta, n: usize) -> bool
         if w >= 64 {
             return false;
         }
-        let (bs, s) = (m.base[b] as i128, m.step as i128);
+        let (bs, s) = (m.base[b] as i128, m.step[b] as i128);
         let low = if m.nul(b) { s } else { 0 };
         if bs + low <= i64::MIN as i128 || bs + s * ((1u64 << w) - 1) as i128 > i64::MAX as i128 {
             return false;
@@ -414,7 +419,7 @@ pub fn view<'a>(
     off: &'a [u64],
     bsum: &'a [i64],
     width: &'a [u8],
-    step: u64,
+    step: &'a [u64],
     lg: u32,
     pack: &'a [u8],
     n: usize,
@@ -423,12 +428,12 @@ pub fn view<'a>(
         (c : types.coc-Coc) → result ≡ Ok c
           → let rows = min n (length base.now * 2 ^ lg) in
             specs.of c
-              ≡ specs.col base.now maxv.now off.now bsum.now width.now step lg rows (specs.ceil rows lg) (length base.now) pack.now
+              ≡ specs.col base.now maxv.now off.now bsum.now width.now step.now lg rows (specs.ceil rows lg) (length base.now) pack.now
     }
     ensures refused {
         (e : types.coc-ViewErr) → result ≡ Err e
-          → let c = specs.col base.now maxv.now off.now bsum.now width.now step lg n 0 (length base.now) pack.now in
-            ¬ (specs.Sized base.now maxv.now off.now bsum.now width.now step lg × (length pack.now ≡ specs.resEnd c) × specs.AllInside c)
+          → let c = specs.col base.now maxv.now off.now bsum.now width.now step.now lg n 0 (length base.now) pack.now in
+            ¬ (specs.Sized base.now maxv.now off.now bsum.now width.now step.now lg × (length pack.now ≡ specs.resEnd c) × specs.AllInside c)
     }
 {
     let m = Meta::new(base, maxv, off, bsum, width, step, lg, n)?;

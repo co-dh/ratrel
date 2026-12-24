@@ -1,6 +1,6 @@
 //! The fold of the lists of a column by a function of two numbers: from the left or the right, from any start, and where
 //! the step says so over nulls. The members are read once: a fold from the right takes those of a list from its end.
-use crate::calc::word;
+use crate::calc::{kept, word};
 use crate::nodes::constant;
 use crate::col::{gather, room, size, words, Col};
 use crate::equal::owner;
@@ -8,7 +8,8 @@ use crate::failed::{full, missing, Failed};
 use crate::nums::{Nums, Reader, Stored};
 use crate::runs::{is_steps, steps, Runs};
 use crate::verbs;
-use rel::{said, Op, Value};
+use crate::floats::settled;
+use rel::{fits, float, floating, said, verbed, Op, Value};
 use std::sync::Arc;
 use relk::pod::{self, NoRoom};
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
@@ -18,7 +19,7 @@ ghost { from Rattle.rel.specs.Values use Val };
 ghost { use Rattle.rel.specs.Words as tags };
 ghost { from RattleIntegers.Integer use ℤ };
 ghost { from native.List use get_or, length };
-ghost { from std.Bool use true };
+ghost { from std.Bool use false, true };
 ghost { from std.List use List, [], ◌∷◌ };
 ghost { from std.Option use none, some };
 
@@ -53,7 +54,7 @@ fn cells(nul: bool, c: &Col, threads: u32) -> Result<(Arc<Vec<usize>>, Stored), 
     }
     let xs = match &vs {
         Col::Long(xs) => xs.stored(threads)?,
-        _ => if size(&vs) == 0 { Nums::of(Vec::new()).stored(threads)? } else { return Err(missing("fold", &vs)) },
+        _ => if size(&vs) == 0 { kept(&[], threads)? } else { return Err(missing("fold", &vs)) },
     };
     Ok((has, xs))
 }
@@ -119,6 +120,49 @@ fn turn(back: bool, lo: usize, hi: usize, q: usize) -> usize
     if back { lo + (hi - 1 - q) } else { q }
 }
 
+/// What the first members of list `i` fold to, and how many those are: all of them where the step is a verb on floats that
+/// has a number for each, and else none. The loop keeps its value as a float and asks no row what the step is.
+fn floated(back: bool, s: &Step, start: Option<i64>, ends: &[usize], i: usize, read: &mut Reader) -> (Option<i64>, usize)
+    requires place { i < length ends.now - 1 }
+    requires rows {
+        (m : ℕ) × specs.Cuts ends.now m × ((q : ℕ) → q < m → s.now.nul ≡ false → q < length (specs.elements read.old.xs))
+    }
+    ensures few { get_or ends.now i 0 + result.1 ≤ get_or ends.now (suc i) 0 }
+    ensures same { read.new.xs ≡ read.old.xs }
+    ensures value {
+        (m : ℕ) (has : List ℕ) → specs.Cuts ends.now m
+          → specs.Folded back s.now.op s.now.nul s.now.wins start has (specs.elements read.old.xs) m
+              (specs.onset back (get_or ends.now i 0) (get_or ends.now (suc i) 0) result.1) result.1 result.0 1
+    }
+{
+    let lo = ends[i];
+    let hi = ends[i + 1];
+    if s.nul {
+        return (start, 0);
+    }
+    let Op::Real(f, k) = s.op else { return (start, 0) };
+    let Some(mut u) = start else { return (start, 0) };
+    let t = floating(f);
+    if !fits(t, u) {
+        return (start, 0);
+    }
+    let mut a = float(f, u);
+    let mut q = lo;
+    while q < hi {
+        let b = read.at(turn(back, lo, hi, q));
+        if !fits(t, b) {
+            return (start, 0);
+        }
+        let y = float(f, b);
+        let (m, n) = if back { (y, a) } else { (a, y) };
+        let Some((r, x)) = settled(f, verbed(k, m, n)) else { return (start, 0) };
+        u = r;
+        a = x;
+        q += 1;
+    }
+    (Some(u), hi - lo)
+}
+
 /// Each list folded, and the runs that say how many images it has.
 fn reduce(back: bool, s: &Step, start: Option<i64>, ends: &[usize], has: &[usize], xs: &Stored) -> Result<(Vec<Option<i64>>, Vec<usize>), Failed>
     requires {
@@ -137,9 +181,9 @@ fn reduce(back: bool, s: &Step, start: Option<i64>, ends: &[usize], has: &[usize
     let mut sum = 0;
     let mut i = 0;
     while i < ends.len() - 1 {
-        let mut u = start;
+        let (mut u, folded) = floated(back, s, start, ends, i, &mut read);
         let mut t = 1;
-        let mut q = ends[i];
+        let mut q = ends[i] + folded;
         while q < ends[i + 1] {
             if t > 0 {
                 let p = turn(back, ends[i], ends[i + 1], q);
@@ -172,11 +216,12 @@ fn reduce(back: bool, s: &Step, start: Option<i64>, ends: &[usize], has: &[usize
 }
 
 /// The values as a column: numbers, or with `nul` numbers and nulls.
-fn column(nul: bool, us: &[Option<i64>]) -> Result<Option<Col>, NoRoom>
+fn column(nul: bool, us: &[Option<i64>], threads: u32) -> Result<Option<Col>, Failed>
     ensures {
         (c : specs.Col) → result ≡ Ok (Some c)
           → specs.Fine c × (specs.size c ≡ length us.now) × ((i : ℕ) → i < length us.now → specs.at c i ≡ specs.shown nul (get_or us.now i none))
     }
+    total_if { 2 < this-call.lock_limit }
 {
     let mut side = pod::room("fold", "the sides of the images", us.len())?;
     let mut ix = pod::room("fold", "the places of the images in their sides", us.len())?;
@@ -194,12 +239,12 @@ fn column(nul: bool, us: &[Option<i64>]) -> Result<Option<Col>, NoRoom>
         xs.push(us[i].unwrap_or(0));
         i += 1;
     }
-    let xs = Col::Long(Nums::of(xs));
+    let xs = Col::Long(Nums::Stored(kept(&xs, threads)?));
     if !nul {
         return Ok(Some(xs));
     }
     let sides = Col::Mixed(Arc::new(side), Arc::new(ix), Box::new(Col::One(us.len())), Box::new(xs));
-    Ok(Some(Col::Pair(Box::new(Col::Long(Nums::of(tags))), Box::new(sides))))
+    Ok(Some(Col::Pair(Box::new(Col::Long(Nums::Stored(kept(&tags, threads)?))), Box::new(sides))))
 }
 
 /// Whether no row has a member: the lists of a frame without rows.
@@ -262,7 +307,7 @@ pub fn stepped(back: bool, step: &Step, begins: &Runs, s: &Col, xs: &Col, thread
     let start = cell(step.nul, &first, &one, 0);
     let (has, ks) = cells(step.nul, c, threads)?;
     let (us, new) = reduce(back, step, start, &ends.whole()?, &has, &ks)?;
-    let Some(base) = column(step.nul, &us)? else {
+    let Some(base) = column(step.nul, &us, threads)? else {
         return Err(Failed::Missing { operator: "fold", case: "a null that the step doesn't take" });
     };
     // The number of its list for each image, beside the image.

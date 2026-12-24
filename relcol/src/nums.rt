@@ -36,7 +36,6 @@ pub fn lined(from: i64, down: bool, lo: usize, n: usize) -> Option<(i64, i64)>
 #[derive(Drop)]
 #[total]
 pub enum Stored {
-    Dense(Arc<Vec<i64>>),
     For(Arc<Enc>),
     /// Row `i` is `from + i`, or `from - i` where it goes `down`.
     Pos { from: i64, down: bool, n: usize },
@@ -44,7 +43,6 @@ pub enum Stored {
 
 impl Model for Stored {
     ghost Value = { List ℤ };
-    ghost Dense = { λ xs. xs };
     ghost For = { specs.unpacked };
     ghost Pos = { λ from down n. specs.lined from down n };
 }
@@ -96,7 +94,6 @@ impl Stored {
         ensures { result ≡ self.now }
     {
         match self {
-            Stored::Dense(xs) => Stored::Dense(xs.clone()),
             Stored::For(c) => Stored::For(c.clone()),
             Stored::Pos { from, down, n } => Stored::Pos { from: *from, down: *down, n: *n },
         }
@@ -106,7 +103,6 @@ impl Stored {
         ensures { result ≡ length self.now }
     {
         match self {
-            Stored::Dense(xs) => xs.len(),
             Stored::For(c) => c.n,
             Stored::Pos { n, .. } => *n,
         }
@@ -117,19 +113,10 @@ impl Stored {
         ensures { result ≡ true → self.now ≡ xs.now }
     {
         match (self, xs) {
-            (Stored::Dense(a), Stored::Dense(b)) => Arc::ptr_eq(a, b),
             (Stored::For(a), Stored::For(b)) => Arc::ptr_eq(a, b),
             (Stored::Pos { from, down, n }, Stored::Pos { from: f, down: d, n: m }) => *from == *f && *down == *d && *n == *m,
             _ => false,
         }
-    }
-
-    pub fn is_dense(&self) -> bool {
-        matches!(self, Stored::Dense(_))
-    }
-
-    pub fn is_packed(&self) -> bool {
-        matches!(self, Stored::For(_))
     }
 
     /// The number that every row of block `b` is, where the block's metadata says so.
@@ -149,7 +136,6 @@ impl Stored {
         ensures { result ≡ specs.num self.now i }
     {
         match self {
-            Stored::Dense(xs) => xs[i],
             Stored::For(c) => c.coc().get(i),
             Stored::Pos { from, down, .. } => {
                 let i = i64::wrap(i as u64);
@@ -162,8 +148,9 @@ impl Stored {
     pub fn fits(&self)
         ensures { (i : ℕ) → i < length self.now → fits (specs.num self.now i) ≡ true }
     {
-        if let Stored::Dense(xs) = self {
-            let _xs: &[i64] = xs;
+        match self {
+            Stored::For(_) => {}
+            Stored::Pos { .. } => {}
         }
     }
 
@@ -172,7 +159,6 @@ impl Stored {
         ensures { specs.elements result ≡ self.now }
     {
         match self {
-            Stored::Dense(xs) => Blocks::dense(xs.as_slice()),
             Stored::For(c) => Blocks::from(c.coc()),
             Stored::Pos { from, down, n } => Blocks::new(Src::Pos { from: *from, down: *down }, *n),
         }
@@ -183,9 +169,6 @@ impl Stored {
         ensures { (xs : _) → result ≡ Ok xs → xs ≡ self.now }
         total_if { (threads ≤ 1) ⊎ (2 < this-call.lock_limit) }
     {
-        if let Stored::Dense(xs) = self {
-            return Ok(xs.clone());
-        }
         Ok(Arc::new(rows(&self.blocks(), self.len(), threads)?.unwrap()))
     }
 }
@@ -254,12 +237,6 @@ impl Due {
 }
 
 impl Nums {
-    pub fn of(xs: Vec<i64>) -> Nums
-        ensures { result ≡ xs }
-    {
-        Nums::Stored(Stored::Dense(Arc::new(xs)))
-    }
-
     /// The same column. It costs a count, not a copy.
     pub fn share(&self) -> Nums
         ensures { result ≡ self.now }
@@ -280,19 +257,6 @@ impl Nums {
             Nums::At { p, .. } => p.count,
             Nums::Due(s) => s.a.len(),
             Nums::Turned(t) => t.p.count,
-        }
-    }
-
-    pub fn is_dense(&self) -> bool {
-        matches!(self, Nums::Stored(Stored::Dense(_)))
-    }
-
-    /// Whether a plain column is among those that the rows are made of.
-    pub fn plain(&self) -> bool {
-        match self {
-            Nums::Stored(xs) | Nums::At { xs, .. } => xs.is_dense(),
-            Nums::Due(s) => s.a.is_dense() || s.b.is_dense(),
-            Nums::Turned(t) => t.xs.is_dense(),
         }
     }
 
@@ -345,15 +309,11 @@ impl Nums {
         ensures room { result ≡ Err types.Overflow → ⊥ }
         total_if { 2 < this-call.lock_limit }
     {
-        // Encoded where all that it is made of is: a number for every row is, also beside a plain column.
-        let coc = match self {
-            Nums::Stored(xs) => return Ok(xs.share()),
-            Nums::At { xs, .. } => xs.is_packed(),
-            Nums::Due(s) => s.a.is_packed() && s.b.is_packed(),
-            Nums::Turned(t) => t.xs.is_packed(),
-        };
+        if let Nums::Stored(xs) = self {
+            return Ok(xs.share());
+        }
         self.fits();
-        made(self, self.len(), coc, threads)
+        made(self, self.len(), threads)
     }
 
     /// The number that every row is, as the blocks' numbers say. No row is read.
@@ -387,8 +347,7 @@ impl Producer<i64> for Nums {
             Nums::Stored(xs) => return Some(xs.blocks().range(lo, nb, buf)),
             Nums::At { xs, p } => kept(xs, p, b, nb, buf),
             Nums::Due(s) => {
-                let mut room = [0i64; BLK];
-                buf[..nb].copy_from_slice(s.calc().block(b, lo, nb, room.as_mut_slice())?);
+                s.calc().fill(b, lo, nb, buf)?;
             }
             Nums::Turned(t) => t.fill(lo, &mut buf[..nb]),
         }

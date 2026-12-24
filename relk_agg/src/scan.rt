@@ -1121,6 +1121,14 @@ impl ChainDivisor {
     }
 }
 
+/// The words of the quotient, or under `REM` of the remainder, of each word by one divisor, rounded down.
+pub fn floored<const REM: bool>(divisor: i64, v: &mut [u64])
+    requires { ¬ (divisor ≡ pos 0) }
+    ensures { v.new ≡ map (specs.divided REM divisor) v.old }
+{
+    ChainDivisor { divisor, reciprocal: u64::MAX / divisor.unsigned_abs() }.apply::<REM>(v)
+}
+
 // One loop per op, so that no loop tests the op of its words; the casts share `CAST`'s.
 macro_rules! by_op { ($op:expr, $k:ident => $body:expr) => { by_op!(@ $op, $k, $body; 0 1 2 3 4 5 6 7 8 9 10 11 12 13
     14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48) };
@@ -2583,13 +2591,13 @@ fn chain_factor(steps: &[(u8, u64)]) -> Option<i128>
     Some(a)
 }
 
-/// The step of the blocks behind a column, 1 where it has none.
+/// The step of the first of the blocks behind a column, 1 where it has none: the writer tries the answer's step from it.
 fn step_of(c: &Col) -> u64
     ensures { result ≡ specs.stepOf c.now }
 {
     let Col::One(Raw::Blk(bl, _, _)) = *c else { return 1 };
     let Src::For(c) = bl.src else { return 1 };
-    c.meta.step
+    if c.meta.mblk == 0 { 1 } else { c.meta.step[0] }
 }
 
 /// The operand of a map whose words the answers follow, the other one the same word on every row: its number, the factor
@@ -2658,7 +2666,7 @@ pub struct Shared<'a> {
     off: &'a [u64],
     width: &'a [u8],
     pack: &'a [u8],
-    step: u64,
+    step: Vec<u64>,
     n: usize,
     ghost shape: { relk.Shape (relk.col base maxv off.now bsum width.now step 10 n (length base) (length base) []) },
     ghost inside: { relk.AllInside (relk.col base maxv off.now bsum width.now step 10 n (length base) (length base) pack.now) },
@@ -2676,7 +2684,7 @@ impl Shared<'_> {
             off: self.off,
             bsum: self.bsum.as_slice(),
             width: self.width,
-            step: self.step,
+            step: self.step.as_slice(),
             lg: DEFAULT_LG,
             n: self.n,
             nblk,
@@ -2794,7 +2802,7 @@ impl ScanProd<'_, '_> {
     {
         let Some((col, s)) = self.r.block_span(i, b, self.post) else { return None };
         let Some((c, d)) = self.r.shift_of(col, s) else { return None };
-        if c.meta.step == self.step && shiftable::<u64>(&c, b, b, self.r.n, d) { Some((c, b, d)) } else { None }
+        if c.meta.step[b] == self.step && shiftable::<u64>(&c, b, b, self.r.n, d) { Some((c, b, d)) } else { None }
     }
 
     /// Block `b` as operand `i`'s, each word times a number and more by another; 0 is `konst`'s and 1 `shift`'s.
@@ -2845,8 +2853,8 @@ impl<'a> ScanProd<'a, '_> {
     }
 
     /// The whole answer as operand `i`'s column times one number, each block then more by its own: new metadata over the
-    /// residuals as they lie. None where a block is no such map, or one at another step than the answer's; and where `no_min`
-    /// forbids the word that a block's minimum is, so that the `Sink` names the row.
+    /// residuals as they lie, a block's step times the number. None where a block is no such map, or where `no_min` forbids
+    /// the word that a block's minimum is, so that the `Sink` names the row.
     fn share(&self, i: usize, no_min: bool) -> Result<Option<Shared<'a>>, NoRoom>
         ensures stored {
             (c : _) → result ≡ Ok (Some c)
@@ -2863,23 +2871,25 @@ impl<'a> ScanProd<'a, '_> {
         let nblk = n.div_ceil(BLK);
         let Some(src) = self.source(i) else { return Ok(None) };
         let m = src.meta;
-        if self.low != u64::MAX || self.step >= 1 << 63 { return Ok(None) }
+        if self.low != u64::MAX { return Ok(None) }
         if m.lg != DEFAULT_LG || m.n != n || m.nblk != nblk || m.mblk != nblk {
             return Ok(None);
         }
         let mut base = room("kscan", "the blocks' bases", nblk)?;
         let mut maxv = room("kscan", "the blocks' greatest words", nblk)?;
         let mut bsum = room("kscan", "the blocks' sums", nblk)?;
+        let mut step = room("kscan", "the blocks' steps", nblk)?;
         for b in 0..nblk {
             let Some(s) = self.mapped(i, b, src) else { return Ok(None) };
             if s.c < 1 { return Ok(None) }
-            let Some(k) = s.c.cast_unsigned().checked_mul(m.step) else { return Ok(None) };
-            if k != self.step || (no_min && s.min == i64::MIN) { return Ok(None) }
+            let Some(k) = s.c.cast_unsigned().checked_mul(m.step[b]) else { return Ok(None) };
+            if k >= 1 << 63 || (no_min && s.min == i64::MIN) { return Ok(None) }
             base.push(s.min);
             maxv.push(s.max);
             bsum.push(s.sum(b, (n - b * BLK).min(BLK)));
+            step.push(k);
         }
-        Ok(Some(Shared { base, maxv, bsum, off: m.off, width: m.width, pack: src.pack, step: self.step, n }))
+        Ok(Some(Shared { base, maxv, bsum, off: m.off, width: m.width, pack: src.pack, step, n }))
     }
 
     /// The whole answer over a source's own residuals, where `share` finds one.

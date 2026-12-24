@@ -14,9 +14,9 @@ IFS=, read -ra tabled <<< "$9"
 shift 9
 case $machine in
 # A static's proof computes the word that it keeps. The proofs of columns open a word at a time.
-code) known=plain opacity=abbrev general='generals (' ;;
+code) kernels=⊥ known=plain opacity=abbrev general='generals (' ;;
 # Columns have one type.
-codecol) known=known opacity=unfoldable general='(' ;;
+codecol) kernels=Kernel known=known opacity=unfoldable general='(' ;;
 *) echo "$machine: compiled programs run on code or codecol" >&2; exit 1 ;;
 esac
 work=$(mktemp -d "$PWD/work.XXXXXX")
@@ -76,14 +76,14 @@ from Rattle.rel.specs.Words use Op
 from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos, fexp, ffloor, flog, fneg, fround, fsin, fsqrt, ftan, greater, idiv, imod, lesser, mul, sub
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
-# The pieces that only columns have.
-columns='Added, Adds, Count, Forked, Grouped, Map, Null, Ones, Reverse, Shared, Sums, Tally, Totals'
+# The kernels that only columns have.
+columns='Added, Adds, Count, Firsts, Forked, Grouped, Map, Null, Ones, Reverse, Sums, Tally, Totals'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
-    printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, %s, %s\n' "$imports" "$constructors" "$columns"
+    printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, lists\n' "$machine" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nuse Rattle.rel.specs.Typed as typed\nuse Rattle.%s.specs as specs\n' "$specs"
     for word in "${programs[@]}"; do
@@ -91,15 +91,15 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
         applied=specs.$name type= closing= binders= tables= values=
         for i in "${!frames[@]}"; do
             it=${frames[i]}
-            printf '\nabbrev pub ends-%s-%s : Entry\nends-%s-%s = ends %s (%s)\n' "$name" "$i" "$name" "$i" "$i" "$applied"
+            printf '\nabbrev pub ends-%s-%s : Entry %s\nends-%s-%s = ends %s (%s)\n' "$name" "$i" "$kernels" "$name" "$i" "$i" "$applied"
             type+="On-table $i ($applied) (" closing+=")" binders+=" $it ok-$it" tables+=" (typed.tab (mark $i) ok-$it)" applied+=" blank"
             values+="${values:+, }$it"
         done
         whole=false
         [[ " ${tabled[*]} " != *" $name "* ]] || whole=true
         [[ $machine == code ]] || whole="(lists (typed.erase (specs.$name$tables)))"
-        printf '\nabbrev pub listed-%s : %sSeq Entry%s\nlisted-%s = %s%spieces %s %s [%s] (specs.%s%s))\n' \
-            "$name" "$type" "$closing" "$name" "${binders:+λ$binders. }" "$general" "$known" "$whole" "${values:+ $values }" "$name" "$tables"
+        printf '\nabbrev pub listed-%s : %sSeq (Entry %s)%s\nlisted-%s = %s%spieces %s %s [%s] (specs.%s%s))\n' \
+            "$name" "$type" "$kernels" "$closing" "$name" "${binders:+λ$binders. }" "$general" "$known" "$whole" "${values:+ $values }" "$name" "$tables"
     done
 } > "$work/listed/Lib.antt"
 
@@ -115,7 +115,7 @@ said=$("$antt" check --process-memory 8GiB "$work/listed/Lib.antt" 2>&1) || { ec
 printf '%s\nfrom Rattle.code.specs.Terms use Listing, Named, Tabled, %s\nfrom Rattle.rel.specs.Untyped use Tm\n' "$imports" "$constructors" > "$words"
 case $machine in
 code) [[ -z $framed ]] || printf 'from Rattle.code.specs.Views use Machine, view\nfrom Rattle.rel.specs.Values use Val\n' ;;
-codecol) printf 'from Rattle.%s.specs.Terms use %s\nfrom Rattle.rel.specs.Values use Val\nfrom std.Bool use false, true\n' "$machine" "$columns" ;;
+codecol) printf 'from Rattle.%s.specs.Terms use Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\nfrom std.Bool use false, true\n' "$machine" "$columns" ;;
 esac >> "$words"
 {
     printf '//! Written by tools/compile.sh from the specs of %s.\n\n' "$specs"
@@ -197,15 +197,18 @@ piece_code() { # N ENTRY
 
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
 piece_codecol() { # N ENTRY
-    local rows="rows!($2)" run= table= reads= hull= edge=
-    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)"
+    local rows="rows!($2)" run= table= reads= hull= edge= any= lefts=
+    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)"
     if [[ -n ${kept[$1]:-} ]]; then
         printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
             "$1" "$1" "$name" "$1" "${held//@/k}"
+        # Its pairs are asked for elsewhere too, so its left ends come from the cell and aren't made a second time.
+        lefts=' Ok(None)'
         case $2 in
         Listing*)
             run="${once[$1]:-look}(&held.k$1, &$rows, xs, by)" table="${once[$1]:+rank_}list(&held.k$1, &$rows, by)"
             reads="reads(&held.k$1, &$rows, by)" hull="hull(&held.k$1, &$rows, h, by)" edge="edge(&held.k$1, &$rows, by)"
+            [[ -n ${once[$1]:-} ]] || any="any(&held.k$1, &$rows, xs, by)"
             ;;
         Shared*)
             run="share(&held.k$1, &Whole($rows), xs, by)" table="list(&held.k$1, &Whole($rows), by)"
@@ -215,10 +218,10 @@ piece_codecol() { # N ENTRY
         *) table="list(&held.k$1, &Whole($rows), by)" ;;
         esac
     fi
-    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
-        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$bound" "$reads" "$bound" "$hull"
-    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.lefts(by) }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
-        "$1" "$bound" "$table" "$bound" "$rows" "$bound" "$edge"
+    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n    }\n' \
+        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows"
+    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "$bound" "$table" "$lefts" "$bound" "$edge"
 }
 
 # The tables of one run, and a cell for the pairs of each piece that keeps them.
@@ -255,16 +258,18 @@ opened_codecol() { # N ENTRY
             [[ $run == share ]] || opened "$at-reads-reads-requires" grind_qf
             opened "$at-hull-$hull-requires-clause-same" grind_qf
             opened "$at-hull-$hull-requires-clause-tabled" tt "$words_are"
+            [[ $run != look ]] || opened "$at-any-any-requires-clause-same" grind_qf
             opened "$listed-edge-$edge-requires" grind_qf
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
-    if [[ $2 =~ \((Forked|Sums|Totals)\  ]]; then
+    if [[ $2 =~ \(Own\ \(?(Firsts|Forked|Sums|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
-        opened "$at-hull-returns" grind_qf
-        for it in run reads hull; do opened "$at-$it-rows!of-requires" grind_qf "$words_are"; done
+        for it in hull any core; do opened "$at-$it-returns" grind_qf; done
+        for it in run reads hull any core; do opened "$at-$it-rows!of-requires" grind_qf "$words_are"; done
         [[ $2 != Named* ]] || return 0
         for it in table lefts edge; do
+            [[ $it != lefts || -z ${kept[$1]:-} ]] || continue
             opened "$listed-$it-returns" grind_qf
             opened "$listed-$it-rows!of-requires" grind_qf "$words_are"
         done
@@ -272,10 +277,45 @@ opened_codecol() { # N ENTRY
     fi
     opened "$at-run-returns" "λ at is. let said = known.$run.ensures.value at is in first_of (assumption, grind_qf)"
     opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
+    opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
+    opened "$at-core-returns" "λ is. let said = known.core.ensures.value is in first_of (assumption, grind_qf)"
     [[ $2 != Named* ]] || return 0
     opened "$listed-table-returns" "λ c is. let said = known.$table.ensures.value c is in first_of (assumption, grind_qf)"
-    opened "$listed-lefts-returns" "λ x is. let said = known.lefts.ensures.value x is in first_of (assumption, grind_qf)"
+    [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. let said = known.lefts.ensures.value x is in first_of (assumption, grind_qf)"
     opened "$listed-edge-returns" "λ at is. let said = known.$edge.ensures.value at is in first_of (assumption, grind_qf)"
+}
+
+# A piece that is named once stands where it is named, since each piece is a type with a proof for each method. One that keeps its
+# pairs needs its own type, and a fused kernel a proof of its own, about parts that are named. A table that is written out is known by
+# an equation and not by unfolding, so it stays apart too. Rattle's search for the impls of a nested type takes several times
+# longer from some level of nesting on, so a piece nests at most `deep` levels; the proofs give up on one with too many constructors, so
+# it has at most `most`.
+inline() {
+    local named=() n it entry body depth at most=20 deep=5 fused='\((Firsts|Forked|Sums|Totals) '
+    for n in "${!text[@]}"; do
+        entry=${text[n]}
+        while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
+    done
+    for n in "${!text[@]}"; do
+        entry=${text[n]}
+        [[ ! $entry =~ $fused ]] || continue
+        while [[ $entry =~ \(@([0-9]+)\) ]]; do
+            it=${BASH_REMATCH[1]} entry=${entry/"${BASH_REMATCH[0]}"/}
+            ((named[it] == 1)) && [[ -z ${kept[it]:-} && ! ${text[it]} =~ $fused && ${text[it]} != *'(cons '* ]] || continue
+            # What an entry says comes last, after its kind, its number and its two objects.
+            body=${text[it]} depth=0
+            for ((at = ${#body} - 1; at >= 0; at--)); do
+                case ${body:at:1} in ')') depth=$((depth + 1)) ;; '(') depth=$((depth - 1)) ;; esac
+                ((depth > 0)) || [[ ${body:at-1:1} != ' ' ]] || break
+            done
+            body=${text[n]/"(@$it)"/"${body:at}"} at=${body//[^()]/}
+            ((${#at} <= 2 * most)) || continue
+            for ((depth = 0; ${#at} > 0; depth++)); do at=${at//()/}; done
+            ((depth <= deep)) || continue
+            text[n]=$body
+            unset "text[$it]"
+        done
+    done
 }
 
 new_cells() {
@@ -373,7 +413,7 @@ for word in "${programs[@]}"; do
     # A `Forked` names its general form last, and both are one relation. Whoever runs that form asks the `Forked`, whose table costs
     # one pass.
     for n in "${!text[@]}"; do
-        [[ ${text[n]} =~ ^([^@]*)\(Forked\ .*\(@([0-9]+)\)\)$ ]] || continue
+        [[ ${text[n]} =~ ^([^@]*)\(With\ \(With\ \(With\ \(Own\ Forked\)\ .*\(@([0-9]+)\)\)$ ]] || continue
         before=${BASH_REMATCH[1]} it=${BASH_REMATCH[2]}
         before=${before//[^()]/}
         while [[ $before == *'()'* ]]; do before=${before//'()'/}; done
@@ -406,7 +446,7 @@ for word in "${programs[@]}"; do
         [[ -z ${kept[n]:-} && $entry != @(Tabled|Listing)* ]] || paired[n]=1
         # A fold asks its step again for every round, and the table of the groups asks for the pairs and then for their images.
         [[ ! $entry =~ \((Foldl|Foldr|Loop|Loopr|Nu)\  ]] || ((times *= 2, often *= 2))
-        [[ -z ${paired[n]:-} || $entry != *'(Grouped '* ]] || ((often *= 2))
+        [[ -z ${paired[n]:-} || $entry != *'(Own Grouped)'* ]] || ((often *= 2))
         # Where a piece is asked for its pairs, its first part is too, and the images of the others.
         [[ -z ${paired[n]:-} || ! $entry =~ @([0-9]+) ]] || paired[BASH_REMATCH[1]]=1
         while [[ $entry =~ @([0-9]+) ]]; do
@@ -422,6 +462,7 @@ for word in "${programs[@]}"; do
             [[ $entry != Listing* || $entry == *'(Tab '* ]] || kept[n]="Held<from!($entry), to!($entry), K$n>"
         done
     fi
+    [[ $machine == code ]] || inline
     {
         printf '\n#[allow(non_snake_case)]\npub mod %s {\n' "$name$tail"
         imported | sed 's/^./    &/'

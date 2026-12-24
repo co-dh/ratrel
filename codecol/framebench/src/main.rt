@@ -1,0 +1,391 @@
+//! The compiled frame programs on columns made from the real ticks, timed.
+//! frame_bench PROGRAM TABLE DATA ROWS REPS THREADS prints, per run, tab separated: program table rep run_us rows hash.
+//! The columns are compressed, the form of rel's column files, and their bytes stand behind the hash. ROWS is how many of the
+//! ticks are taken, which DATA/plain/tick has as little-endian i64.
+
+#![dialect(Rust)]
+
+use codecol::By;
+use core::sync::SetOnce;
+use relcol::calc::kept;
+use relcol::col::{copy, is_level, Col};
+use relcol::failed::Failed;
+use relcol::nums::{Nums, Stored};
+use relcol::tab::Tab;
+use std::fs::File;
+use std::io::Read;
+use std::time::Instant;
+
+ghost { use Rattle.relcol.specs as cols };
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+fn words(path: &str) -> Vec<i64> {
+    let mut bytes = Vec::new();
+    match File::open(path).and_then(|mut f| f.read_to_end(&mut bytes)) {
+        Ok(n) if n % 8 == 0 => {}
+        Ok(n) => fail(format!("{}: {} bytes are not a column of i64", path, n)),
+        Err(e) => fail(format!("{}: {}", path, e)),
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 8);
+    for w in bytes.chunks_exact(8) {
+        out.push(i64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
+    }
+    out
+}
+
+fn both(a: Col, b: Col) -> Col {
+    Col::Pair(Box::new(a), Box::new(b))
+}
+
+/// The answer with every column stored: one that is made only when it is read counts as run.
+fn made(c: Col, threads: u32) -> Result<Col, Failed> {
+    match c {
+        Col::Long(xs) => Ok(Col::Long(Nums::Stored(xs.stored(threads)?))),
+        Col::Pair(a, b) => Ok(both(made(*a, threads)?, made(*b, threads)?)),
+        Col::List(ends, a) => Ok(Col::List(ends, Box::new(made(*a, threads)?))),
+        Col::Mixed(side, ix, a, b) => Ok(Col::Mixed(side, ix, Box::new(made(*a, threads)?), Box::new(made(*b, threads)?))),
+        c => Ok(c),
+    }
+}
+
+fn long(xs: &[i64]) -> Col {
+    match kept(xs, 1) {
+        Ok(xs) => Col::Long(Nums::Stored(xs)),
+        Err(why) => fail(format!("the numbers of a column: {}", why)),
+    }
+}
+
+fn bytes(c: &Col) -> usize {
+    match c {
+        // Of each block: base, max, offset, sum, width and step.
+        Col::Long(Nums::Stored(Stored::For(c))) => c.pack.len().wrapping_add(c.base.len().wrapping_mul(41)),
+        Col::Pair(a, b) => bytes(a).wrapping_add(bytes(b)),
+        _ => 0,
+    }
+}
+
+fn mix(h: &mut u64, x: u64) {
+    *h = h.wrapping_mul(6364136223846793005).wrapping_add(x);
+}
+
+/// The rows `ix` of an answer into its hash, column by column, whatever form the column has.
+fn hash(c: &Col, ix: &[usize], h: &mut u64) {
+    match c {
+        Col::One(_) => mix(h, ix.len() as u64),
+        Col::Long(xs) => match xs.whole(1) {
+            Ok(xs) => {
+                for i in ix {
+                    match xs.get(*i) {
+                        Some(x) => mix(h, *x as u64),
+                        None => fail(String::from("a row past the column")),
+                    }
+                }
+            }
+            Err(why) => fail(format!("the numbers of a column: {}", why)),
+        },
+        Col::Pair(a, b) => {
+            hash(a, ix, h);
+            hash(b, ix, h)
+        }
+        Col::List(ends, a) => match ends.whole() {
+            Ok(ends) => {
+                let mut at = Vec::new();
+                for i in ix {
+                    let (Some(from), Some(to)) = (ends.get(*i), ends.get(i.wrapping_add(1))) else {
+                        fail(String::from("a list past the column"))
+                    };
+                    mix(h, to.wrapping_sub(*from) as u64);
+                    for k in *from..*to {
+                        at.push(k);
+                    }
+                }
+                hash(a, &at, h)
+            }
+            Err(why) => fail(format!("the lists of a column: {}", why)),
+        },
+        Col::Mixed(side, places, a, b) => {
+            let (mut left, mut right) = (Vec::new(), Vec::new());
+            for i in ix {
+                let (Some(s), Some(k)) = (side.get(*i), places.get(*i)) else { fail(String::from("a side past the column")) };
+                mix(h, *s as u64);
+                if *s { right.push(*k) } else { left.push(*k) }
+            }
+            hash(a, &left, h);
+            hash(b, &right, h)
+        }
+    }
+}
+
+fn rows(c: &Col) -> usize {
+    match c {
+        Col::One(n) => *n,
+        Col::Long(xs) => xs.len(),
+        Col::Pair(a, _) => rows(a),
+        Col::List(ends, _) => match ends.whole() {
+            Ok(ends) => ends.len().saturating_sub(1),
+            Err(why) => fail(format!("the lists of a column: {}", why)),
+        },
+        Col::Mixed(side, _, _, _) => side.len(),
+    }
+}
+
+/// The columns, paired from the left.
+fn wide(columns: Vec<Col>) -> Col {
+    let mut all: Option<Col> = None;
+    for xs in columns {
+        all = Some(match all {
+            Some(all) => both(all, xs),
+            None => xs,
+        });
+    }
+    let Some(all) = all else { fail(String::from("no columns")) };
+    all
+}
+
+/// The ticks that the frames are made of.
+struct Ticks {
+    data: String,
+    n: usize,
+}
+
+impl Ticks {
+    fn all(&self, name: &str) -> Vec<i64> {
+        let mut xs = words(format!("{}/plain/tick/{}", self.data, name).as_str());
+        xs.truncate(self.n);
+        xs
+    }
+
+    fn col(&self, name: &str) -> Col {
+        long(&self.all(name))
+    }
+
+    /// The column as floats. A float that isn't negative has its bits as its rank.
+    fn float(&self, name: &str) -> Col {
+        let mut out = Vec::new();
+        for x in self.all(name) {
+            out.push((x as f64).to_bits() as i64);
+        }
+        long(&out)
+    }
+
+    /// `x / by % m` of each row.
+    fn part(&self, name: &str, by: i64, m: i64) -> Col {
+        let mut out = Vec::new();
+        for x in self.all(name) {
+            out.push(x.wrapping_div(by).wrapping_rem(m));
+        }
+        long(&out)
+    }
+
+    /// `i / by % m` for the row `i`.
+    fn line(&self, by: i64, m: i64) -> Col {
+        let mut out = Vec::new();
+        let mut i: i64 = 0;
+        for _x in self.all("sym") {
+            out.push(i.wrapping_div(by).wrapping_rem(m));
+            i = i.wrapping_add(1);
+        }
+        long(&out)
+    }
+
+    /// So many ticks as one of `by` is.
+    fn few(&self, by: usize) -> Ticks {
+        Ticks { data: self.data.clone(), n: self.n / by }
+    }
+
+    fn orders(&self) -> Col {
+        wide(vec![self.line(1, i64::MAX), self.part("price", 1, (self.n / 3) as i64), self.part("size", 1, 200), self.line(1, 5)])
+    }
+
+    fn frame(&self, name: &str) -> Col {
+        match name {
+            "price" => self.col("price"),
+            "size" => self.col("size"),
+            "sym" => self.col("sym"),
+            "fprice" => self.float("price"),
+            "sym,price" => both(self.col("sym"), self.col("price")),
+            "size,price" => both(self.col("size"), self.col("price")),
+            "price,size" => both(self.col("price"), self.col("size")),
+            "price%100,size" => both(self.part("price", 1, 100), self.col("size")),
+            "sym,fprice" => both(self.col("sym"), self.float("price")),
+            "size,fprice" => both(self.col("size"), self.float("price")),
+            "fprice,fsize" => both(self.float("price"), self.float("size")),
+            "sym,(size,price)" => both(self.col("sym"), both(self.col("size"), self.col("price"))),
+            "sym%4,(size%5,price)" => both(self.part("sym", 1, 4), both(self.part("size", 100, 5), self.col("price"))),
+            // Ten lines to an order, and thirty to a customer.
+            "li" => wide(vec![
+                self.line(10, i64::MAX), self.col("sym"), self.part("size", 100, 50), self.col("price"),
+                self.line(1, 10), self.part("price", 7, 200), self.part("size", 100, 3), self.part("sym", 1, 2),
+            ]),
+            "ord" => self.few(10).orders(),
+            "cust" => {
+                let t = self.few(30);
+                both(t.line(1, i64::MAX), t.line(1, 5))
+            }
+            _ => fail(format!("{}: no such frame", name)),
+        }
+    }
+}
+
+/// The columns under the row numbers.
+fn keyed(n: usize, c: Col) -> Col {
+    both(Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n })), c)
+}
+
+/// The frames that a program with several takes stand in `TABLE` with a `/` between them.
+fn compiled(q: &str, c: &Col, d: &Col, e: &Col, threads: u32) -> Result<Col, Failed>
+    requires { cols.Fine c.now × cols.Fine d.now × cols.Fine e.now }
+{
+    let by = By { read: vec![SetOnce::new(), SetOnce::new(), SetOnce::new()], threads };
+    let t = Tab::columns(copy(c));
+    let r = Tab::columns(copy(d));
+    let u = Tab::columns(copy(e));
+    let answer: Result<Tab, Failed> = match q {
+        "fo" => framegroup_cols::fo(&t, &by),
+        "gr" => framegroup_cols::gr(&t, &by),
+        "di" => framegroup_cols::di(&t, &by),
+        "ag" => framegroup_cols::ag(&t, &by),
+        "vc" => framegroup_cols::vc(&t, &by),
+        "cd" => framegroup_cols::cd(&t, &by),
+        "lo" => framegroup_cols::lo(&t, &by),
+        "co" => framegroup_cols::co(&t, &by),
+        "sb" => framegroup_cols::sb(&t, &by),
+        "sd" => framegroup_cols::sd(&t, &by),
+        "tk" => framegroup_cols::tk(&t, &by),
+        "mo" => framegroup_cols::mo(&t, &by),
+        "stat.av" => framestat_cols::av(&t, &by),
+        "stat.vr" => framestat_cols::vr(&t, &by),
+        "stat.sv" => framestat_cols::sv(&t, &by),
+        "stat.sd" => framestat_cols::sd(&t, &by),
+        "stat.dv" => framestat_cols::dv(&t, &by),
+        "stat.sk" => framestat_cols::sk(&t, &by),
+        "stat.zs" => framestat_cols::zs(&t, &by),
+        "stat.ds" => framestat_cols::ds(&t, &by),
+        "stat.vp" => framestat_cols::vp(&t, &by),
+        "stat.s5" => framestat_cols::s5(&t, &by),
+        "stat.q00" => framestat_cols::q00(&t, &by),
+        "stat.q25" => framestat_cols::q25(&t, &by),
+        "stat.q50" => framestat_cols::q50(&t, &by),
+        "stat.q100" => framestat_cols::q100(&t, &by),
+        "stat.fav" => framestat_cols::fav(&t, &by),
+        "stat.fvr" => framestat_cols::fvr(&t, &by),
+        "stat.fsd" => framestat_cols::fsd(&t, &by),
+        "stat.fsk" => framestat_cols::fsk(&t, &by),
+        "stat.fzs" => framestat_cols::fzs(&t, &by),
+        "stat.fds" => framestat_cols::fds(&t, &by),
+        "stat.fs1" => framestat_cols::fs1(&t, &by),
+        "stat.fs2" => framestat_cols::fs2(&t, &by),
+        "stat.cnt" => framestat_cols::cnt(&t, &by),
+        "stat.fq25" => framestat_cols::fq25(&t, &by),
+        "stat.fq50" => framestat_cols::fq50(&t, &by),
+        "stat.cv" => framestat_cols::cv(&t, &by),
+        "stat.scv" => framestat_cols::scv(&t, &by),
+        "stat.cr" => framestat_cols::cr(&t, &by),
+        "stat.fcv" => framestat_cols::fcv(&t, &by),
+        "stat.fcr" => framestat_cols::fcr(&t, &by),
+        "stat.ga" => framestat_cols::ga(&t, &by),
+        "stat.gv" => framestat_cols::gv(&t, &by),
+        "stat.gk" => framestat_cols::gk(&t, &by),
+        "stat.ag" => framestat_cols::ag(&t, &by),
+        "stat.sb" => framestat_cols::sb(&t, &by),
+        "fr.c0" => frames_cols::c0(&t, &by),
+        "fr.cge" => frames_cols::cge(&t, &by),
+        "fr.clt" => frames_cols::clt(&t, &by),
+        "fr.eq0" => frames_cols::eq0(&t, &by),
+        "fr.cnt" => frames_cols::cnt(&t, &by),
+        "fr.sm" => frames_cols::sm(&t, &by),
+        "fr.ag" => frames_cols::ag(&t, &by),
+        "fr.summed" => frames_cols::summed(&t, &by),
+        "fr.largest" => frames_cols::largest(&t, &by),
+        "fr.flag0" => frames_cols::flag0(&t, &by),
+        "fr.lj5" => frames_cols::lj5(&t, &by),
+        "fr.q4" => frames_cols::q4(&t, &by),
+        "fr.q4t" => frames_cols::q4t(&t, &by),
+        "fr.cXf" => frames_cols::cXf(&t, &by),
+        "fr.cJ" => frames_cols::cJ(&t, &by),
+        "fr.sJ" => frames_cols::sJ(&t, &by),
+        "fr.aggSum" => frames_cols::aggSum(&t, &by),
+        "fr.t4" => frames_cols::t4(&t, &by),
+        "fr.t5" => frames_cols::t5(&t, &by),
+        "fr.dr4" => frames_cols::dr4(&t, &by),
+        "fr.dr5" => frames_cols::dr5(&t, &by),
+        "fr.r" => frames_cols::r(&t, &by),
+        "fr.cs" => frames_cols::cs(&t, &by),
+        "fr.holes" => frames_cols::holes(&t, &by),
+        "fr.later" => frames_cols::later(&t, &by),
+        "fr.tk" => frames_cols::tk(&t, &by),
+        "fr.sb" => frames_cols::sb(&t, &by),
+        "fr.numbered" => frames_cols::numbered(&t, &by),
+        "fr.b1" => frames_cols::b1(&t, &by),
+        "fr.b6" => frames_cols::b6(&t, &by),
+        "fr.top10" => frames_cols::top10(&t, &by),
+        "fr.commonest" => frames_cols::commonest(&t, &by),
+        "fr.q1" => { let s = frames_cols::aggSum(&t, &by)?; frames_cols::tk(&s, &by) }
+        "fr.q2" => { let s = frames_cols::summed(&t, &by)?; frames_cols::largest(&s, &by) }
+        "fr.q3" => { let s = frames_cols::flag0(&t, &by)?; frames_cols::regions(&s, &by) }
+        "fr.q5" => { let s = frames_cols::lj5(&t, &by)?; frames_cols::q5(&s, &by) }
+        "fr.q4all" => { let s = frames_cols::q4(&t, &by)?; frames_cols::q4t(&s, &by) }
+        "fr.filled" => { let s = frames_cols::holes(&t, &by)?; frames_cols::forward(&s, &by) }
+        "fr.ajSum" => { let s = frames_cols::later(&t, &by)?; frames_cols::found(&s, &by) }
+        "fr.b13" => { let s = frames_cols::ordered(&t, &r, &by)?; let s = frames_cols::placed(&s, &by)?; frames_cols::commonest(&s, &by) }
+        "fr.b3" => {
+            let s = frames_cols::co(&t, &r, &by)?;
+            let s = frames_cols::lined(&s, &u, &by)?;
+            let s = frames_cols::revenue(&s, &by)?;
+            frames_cols::top10(&s, &by)
+        }
+        "fr.b4" => frames_cols::b4(&r, &u, &by),
+        "fr.both" => frames_cols::both(&t, &r, &by),
+        "stat.g50" => return Ok(framestat_cols::g50(&t, &Col::One(1), &by)?.1),
+        "stat.fg50" => return Ok(framestat_cols::fg50(&t, &Col::One(1), &by)?.1),
+        _ => fail(format!("{}: no such program", q)),
+    };
+    answer?.column()
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let (Some(q), Some(names), Some(data), Some(Ok(n)), Some(Ok(reps)), Some(Ok(threads))) = (
+        args.get(1),
+        args.get(2),
+        args.get(3),
+        args.get(4).map(|a| a.parse::<usize>()),
+        args.get(5).map(|a| a.parse::<usize>()),
+        args.get(6).map(|a| a.parse::<u32>()),
+    )
+    else {
+        fail(String::from("usage: frame_bench PROGRAM TABLE DATA ROWS REPS THREADS"))
+    };
+    let ticks = Ticks { data: data.clone(), n };
+    let mut frames = Vec::new();
+    let mut room: usize = 0;
+    for name in names.split('/') {
+        let c = ticks.frame(name);
+        room = room.wrapping_add(bytes(&c));
+        frames.push(keyed(rows(&c), c));
+    }
+    while frames.len() < 3 {
+        frames.push(keyed(1, long(&[0])));
+    }
+    let (Some(e), Some(d), Some(c)) = (frames.pop(), frames.pop(), frames.pop()) else { fail(String::from("three frames at most")) };
+    if !(is_level(&c) && is_level(&d) && is_level(&e)) {
+        fail(String::from("the columns differ in length"));
+    }
+    for rep in 0..reps {
+        let start = Instant::now();
+        match compiled(q, &c, &d, &e, threads).and_then(|c| made(c, threads)) {
+            Ok(answer) => {
+                let ran = start.elapsed().as_micros();
+                let mut h = 0;
+                let all: Vec<usize> = (0..rows(&answer)).collect();
+                hash(&answer, &all, &mut h);
+                println!("{}\t{}\t{}\t{}\t{}\t{}\t{}", q, names, rep, ran, all.len(), h, room);
+            }
+            Err(why) => println!("{}\t{}\t{}\t{}\trefused\t{}", q, names, rep, start.elapsed().as_micros(), why),
+        }
+    }
+}

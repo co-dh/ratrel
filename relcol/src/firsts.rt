@@ -1,0 +1,223 @@
+//! The first row of each key in one pass, by one bit for each word that a key can have. Only these rows are then put in order.
+use crate::col::{gather, picked, size, Col};
+use crate::failed::Failed;
+use crate::look::groups;
+use crate::nums::{Nums, Stored};
+use crate::sets::{distinct, strict};
+use crate::words::{codes, lay, Lay};
+use relk::pod;
+use relk::BLK;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use true };
+ghost { from std.List use List };
+ghost { from Rattle.rel.specs.Run.Core use Obj };
+ghost { from Rattle.rel.specs.Untyped use Tm, table };
+ghost { use Rattle.rel.specs.Untyped as raw };
+
+/// Marks the bits that the words name, and lists the rows, from `lo` on, that are the first to name one.
+fn note(ws: &[u64], lo: usize, marks: &mut [u64], out: &mut Vec<usize>)
+    requires inside { (j : ℕ) → j < length ws.now → get_or ws.now j 0 < 64 * length marks.old }
+    requires rows { lo + length ws.now < 2 ^ 64 }
+    ensures same { length marks.new ≡ length marks.old }
+    ensures more {
+        (f : ℕ → ℕ) → ((j : ℕ) → j < length ws.now → get_or ws.now j 0 ≡ f (lo + j)) → specs.Lit f lo marks.old → specs.Least f lo out.old
+          → specs.Lit f (lo + length ws.now) marks.new × specs.Least f (lo + length ws.now) out.new
+    }
+{
+    let mut j = 0;
+    while j < ws.len() {
+        let k = ws[j] as usize;
+        // Few rows are the first of their key, so the branch is one that the machine foresees.
+        if marks[k / 64] >> (k % 64) & 1 == 0 {
+            marks[k / 64] |= 1 << (k % 64);
+            out.push(lo + j);
+        }
+        j += 1;
+    }
+}
+
+/// The first row of each word of a layout, ascending.
+fn least(l: &Lay, bits: u32, n: usize) -> Result<Vec<usize>, Failed>
+    requires well { specs.Well l.now }
+    requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
+    requires size { n ≡ specs.size (specs.laid l.now) }
+    ensures { (out : List ℕ) → result ≡ Ok out → specs.Least (specs.code l.now) n out }
+{
+    let mut marks = pod::words("relcol", "the marks of the keys", (1usize << bits).div_ceil(64))?;
+    let mut out = pod::room::<usize>("relcol", "the first rows", n)?;
+    let mut lo = 0;
+    while lo < n {
+        let mut words = [0u64; BLK];
+        let nb = (n - lo).min(BLK);
+        codes(l, 0, lo, &mut words[..nb]);
+        note(&words[..nb], lo, &mut marks, &mut out);
+        lo += nb;
+    }
+    Ok(out)
+}
+
+/// Numbers from 1 on for the words that have none yet, after the `m` that are given.
+fn number(ws: &[u64], seats: &mut [u32], m: u32) -> u32
+    requires inside { (j : ℕ) → j < length ws.now → get_or ws.now j 0 < length seats.old }
+    requires room { m + length ws.now < 2 ^ 32 }
+    ensures same { length seats.new ≡ length seats.old }
+    ensures most { result ≤ m + length ws.now }
+    ensures more {
+        (f : ℕ → ℕ) (lo : ℕ) → ((j : ℕ) → j < length ws.now → get_or ws.now j 0 ≡ f (lo + j)) → specs.Numbered f lo seats.old m
+          → specs.Numbered f (lo + length ws.now) seats.new result
+    }
+{
+    let mut m = m;
+    let mut j = 0;
+    while j < ws.len() {
+        let k = ws[j] as usize;
+        if seats[k] == 0 {
+            m += 1;
+            seats[k] = m;
+        }
+        j += 1;
+    }
+    m
+}
+
+/// A number for each word of a layout that a row has, and how many there are.
+fn seated(l: &Lay, bits: u32, n: usize) -> Result<(Vec<u32>, u32), Failed>
+    requires well { specs.Well l.now }
+    requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
+    requires size { (n ≡ specs.size (specs.laid l.now)) × (n < 2 ^ 31) }
+    ensures { (at : List ℕ × ℕ) → result ≡ Ok at → specs.Numbered (specs.code l.now) n at.0 at.1 × (at.1 ≤ n) × (length at.0 ≡ 2 ^ bits) }
+{
+    let mut seats = pod::zeroed::<u32>("relcol", "the numbers of the keys", 1usize << bits)?;
+    let mut m = 0;
+    let mut lo = 0;
+    while lo < n {
+        let nb = (n - lo).min(BLK);
+        let mut room = [0u64; BLK];
+        let ws = &mut room[..nb];
+        codes(l, 0, lo, ws);
+        m = number(ws, &mut seats, m);
+        lo += nb;
+    }
+    Ok((seats, m))
+}
+
+/// Puts the numbers of two words beside each other in place of the first.
+fn join(us: &mut [u64], vs: &[u64], s: &[u32], t: &[u32], x: u64, wide: u64)
+    requires many { length vs.now ≡ length us.old }
+    requires inside { (j : ℕ) → j < length us.old → (get_or us.old j 0 < length s.now) × (get_or vs.now j 0 < length t.now) }
+    requires small { ((k : ℕ) → get_or s.now k 0 ≤ x) × ((k : ℕ) → get_or t.now k 0 < wide) × (suc x * wide < 2 ^ 64) }
+    ensures same { length us.new ≡ length us.old }
+    ensures made {
+        (j : ℕ) → j < length us.old → get_or us.new j 0 ≡ get_or s.now (get_or us.old j 0) 0 * wide + get_or t.now (get_or vs.now j 0) 0
+    }
+{
+    let mut j = 0;
+    while j < us.len() {
+        us[j] = s[us[j] as usize] as u64 * wide + t[vs[j] as usize] as u64;
+        j += 1;
+    }
+}
+
+/// `least` for two layouts beside each other: a bit for each pair of the numbers that their words have. None where these are many.
+fn paired(a: &Lay, p: u32, b: &Lay, q: u32, n: usize) -> Result<Option<Vec<usize>>, Failed>
+    requires well { specs.Well (specs.beside a.now b.now q) }
+    requires bits { (p ≡ specs.bits a.now) × (p < 64) × (q < 64) }
+    requires size { (n ≡ specs.size (specs.laid a.now)) × (n < 2 ^ 31) }
+    ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Least (specs.code (specs.beside a.now b.now q)) n out }
+{
+    let (s, x) = seated(a, p, n)?;
+    let (t, y) = seated(b, q, n)?;
+    let wide = y as usize + 1;
+    let cells = (x as usize + 1) * wide;
+    if cells / 8 > n {
+        return Ok(None);
+    }
+    let mut marks = pod::words("relcol", "the marks of the pairs", cells.div_ceil(64))?;
+    let mut out = pod::room::<usize>("relcol", "the first rows", n)?;
+    let mut lo = 0;
+    while lo < n {
+        let nb = (n - lo).min(BLK);
+        let (mut left, mut right) = ([0u64; BLK], [0u64; BLK]);
+        let (us, vs) = (&mut left[..nb], &mut right[..nb]);
+        codes(a, 0, lo, us);
+        codes(b, 0, lo, vs);
+        join(us, vs, &s, &t, x as u64, wide as u64);
+        note(us, lo, &mut marks, &mut out);
+        lo += nb;
+    }
+    Ok(Some(out))
+}
+
+/// Whether a table with a cell for each word of so many bits takes at most 8 bits a row.
+fn near(bits: u32, n: usize) -> bool
+    ensures { result ≡ true → bits < 64 }
+{
+    bits < 64 && (1usize << bits) / 8 <= n
+}
+
+/// The first row of each word of a layout, ascending. None where the words lie too far apart.
+fn found(l: &Lay, bits: u32, n: usize) -> Result<Option<Vec<usize>>, Failed>
+    requires well { specs.Well l.now }
+    requires bits { bits ≡ specs.bits l.now }
+    requires size { n ≡ specs.size (specs.laid l.now) }
+    ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Least (specs.code l.now) n out }
+{
+    if near(bits, n) {
+        return Ok(Some(least(l, bits, n)?));
+    }
+    if let Lay::Beside(a, b, q) = l {
+        let p = bits - *q;
+        if n < 1 << 31 && near(p, n) && near(*q, n) {
+            return paired(a, p, b, *q, n);
+        }
+    }
+    Ok(None)
+}
+
+/// The distinct rows of a column, ascending, and the first row that has each. None where the keys lie too far apart or in order
+/// already: a run of equal keys is then read by its ends.
+pub fn heads(c: &Col, threads: u32) -> Result<Option<(Col, Vec<usize>)>, Failed>
+    requires { specs.Fine c.now }
+    ensures { (at : specs.Col × List ℕ) → result ≡ Ok (Some at) → specs.Headed c.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Col::Long(Nums::Stored(ks)) = c {
+        if groups(ks)?.is_some() {
+            return Ok(None);
+        }
+    }
+    let Some((l, bits)) = lay(c, threads)? else {
+        return Ok(None);
+    };
+    let n = size(c);
+    let Some(few) = found(&l, bits, n)? else {
+        return Ok(None);
+    };
+    let part = gather(c, &few, threads)?;
+    let ix = distinct(&part, threads)?.whole()?;
+    let g = gather(&part, &ix, threads)?;
+    Ok(Some((g, picked(&few, &ix)?)))
+}
+
+/// Of a converse's table, whose keys are `k`, each key with the first of its rows `p`. None where one pass can't tell.
+pub fn headed(k: &Col, p: &Col, threads: u32) -> Result<Option<Col>, Failed>
+    requires { specs.Fine (specs.pair k.now p.now) }
+    ensures {
+        (c : specs.Col) → result ≡ Ok (Some c) → (t : Tm) (A : Obj) (back : Tm) → specs.Gathers t (raw.conv A back)
+          → specs.Tables (table (raw.conv A back)) (specs.pair k.now p.now) → specs.Tables (table (raw.comp t (raw.at 0))) c
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Col::Long(Nums::Stored(ps)) = p else {
+        return Ok(None);
+    };
+    if !strict(ps) {
+        return Ok(None);
+    }
+    let Some((g, out)) = heads(k, threads)? else {
+        return Ok(None);
+    };
+    let r = gather(p, &out, threads)?;
+    Ok(Some(Col::Pair(Box::new(g), Box::new(r))))
+}

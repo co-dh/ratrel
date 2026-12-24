@@ -12,6 +12,7 @@ use crate::pod::{room, zeroed, Elt, NoRoom, Scr};
 use crate::pool::{cut, run_map, worth, Fill, COST_ARITH, SPLIT};
 use crate::{BLK, DEFAULT_LG};
 use std::fmt;
+use std::sync::Arc;
 use core::marker::PhantomData;
 use std::thread;
 
@@ -30,9 +31,10 @@ pub struct Enc {
     pub off: Vec<u64>,
     pub bsum: Vec<i64>,
     pub width: Vec<u8>,
-    pub step: u64,
+    pub step: Vec<u64>,
     pub n: usize,
-    pub pack: Vec<u8>,
+    /// shared, so that `c * x + d` keeps the residuals
+    pub pack: Arc<Vec<u8>>,
     /// The order that base and maxv are the ends in: unsigned, or else signed.
     pub u: bool,
     ghost shape: { specs.Shape (specs.col base maxv off bsum width step 10 n (length base) (length base) []) },
@@ -54,7 +56,7 @@ impl Enc {
             off: self.off.as_slice(),
             bsum: self.bsum.as_slice(),
             width: self.width.as_slice(),
-            step: self.step,
+            step: self.step.as_slice(),
             lg: DEFAULT_LG,
             n: self.n,
             nblk,
@@ -112,8 +114,8 @@ pub struct Sink {
     ghost steps: { (0 < step) × (step < 2 ^ 63) },
 }
 
-/// What a column's metadata takes for each block: base, maxv, off, bsum and width.
-const META: usize = 33;
+/// What a column's metadata takes for each block: base, maxv, off, bsum, width and step.
+const META: usize = 41;
 
 /// The blocks that `computed` asks for a constant.
 const PROBES: usize = 16;
@@ -198,7 +200,7 @@ impl Sink {
             (c : types.sink-Enc) → result ≡ Ok (Some c) → nul.now ≡ []
               → specs.raw (specs.ofEnc c) ≡ specs.words T-Elt.int_of (P-Producer.rows p.now)
         }
-        ensures step { (c : types.sink-Enc) → result ≡ Ok (Some c) → c.step ≡ self.step }
+        ensures step { (c : types.sink-Enc) → result ≡ Ok (Some c) → (b : ℕ) → b < length c.base → specs.nth 1 c.step b ≡ self.step }
         ensures held {
             (c : types.sink-Enc) → result ≡ Ok (Some c) → (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b
         }
@@ -208,7 +210,7 @@ impl Sink {
         }
         ensures small {
             (c : types.sink-Enc) → result ≡ Ok (Some c) → shrinks ≡ true
-              → 33 * length c.base + length c.pack < self.n * T-Elt.W
+              → 41 * length c.base + length c.pack < self.n * T-Elt.W
         }
         ensures large { result ≡ Ok None → shrinks ≡ true }
         ensures first {
@@ -252,7 +254,7 @@ impl Sink {
         }
         ensures small {
             (c : types.sink-Enc) → result ≡ Ok (Some c) → shrinks ≡ true
-              → 33 * specs.ceil self.n 10 + length c.pack < self.n * T-Elt.W
+              → 41 * specs.ceil self.n 10 + length c.pack < self.n * T-Elt.W
         }
     {
         let g = Grid { n: self.n, lg: DEFAULT_LG };
@@ -264,12 +266,13 @@ impl Sink {
             return Ok(None);
         }
         let (mut base, mut maxv, mut off) = (Vec::<i64>::new(), Vec::<i64>::new(), Vec::<u64>::new());
-        let (mut bsum, mut width, mut pack) = (Vec::<i64>::new(), Vec::<u8>::new(), Vec::<u8>::new());
+        let (mut bsum, mut width, mut step, mut pack) = (Vec::<i64>::new(), Vec::<u8>::new(), Vec::<u64>::new(), Vec::<u8>::new());
         if base.try_reserve(b1 - b0).is_err()
             || maxv.try_reserve(b1 - b0).is_err()
             || off.try_reserve(b1 - b0).is_err()
             || bsum.try_reserve(b1 - b0).is_err()
             || width.try_reserve(b1 - b0).is_err()
+            || step.try_reserve(b1 - b0).is_err()
         {
             return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the metadata", n: nblk }));
         }
@@ -299,13 +302,14 @@ impl Sink {
             off.push(at);
             bsum.push(m.bsum);
             width.push(m.width);
+            step.push(m.step);
             if fixed + pack.len() as u128 >= below {
                 return Ok(None);
             }
             foresee(&mut pack, floors || k > 0, b1 - b0);
         }
         let n = self.n.min(b1 * BLK) - self.n.min(b0 * BLK);
-        Ok(Some(Enc { base, maxv, off, bsum, width, step: self.step, n, pack, u: self.ord.u }))
+        Ok(Some(Enc { base, maxv, off, bsum, width, step, n, pack: Arc::new(pack), u: self.ord.u }))
     }
 
     /// Every block at the width of its bounds, each thread's in its own slice of the one pack, so that no residual is written
@@ -328,7 +332,7 @@ impl Sink {
         }
         ensures small {
             (c : types.sink-Enc) → result ≡ Ok (Some c) → shrinks ≡ true
-              → 33 * specs.ceil self.n 10 + length c.pack < self.n * T-Elt.W
+              → 41 * specs.ceil self.n 10 + length c.pack < self.n * T-Elt.W
         }
         spec {
             λ run. total_if (λ call _ _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
@@ -357,8 +361,8 @@ impl Sink {
             Ok(None) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let Metas { base, maxv, off, bsum, width } = m;
-        Ok(Some(Enc { base, maxv, off, bsum, width, step: self.step, n: self.n, pack, u: self.ord.u }))
+        let Metas { base, maxv, off, bsum, width, step } = m;
+        Ok(Some(Enc { base, maxv, off, bsum, width, step, n: self.n, pack: Arc::new(pack), u: self.ord.u }))
     }
 
     /// `some` of all the blocks, each thread writing a part of them, and the parts then joined.
@@ -377,7 +381,7 @@ impl Sink {
         }
         ensures small {
             (c : types.sink-Enc) → result ≡ Ok (Some c) → shrinks ≡ true
-              → 33 * specs.ceil self.n 10 + length c.pack < self.n * T-Elt.W
+              → 41 * specs.ceil self.n 10 + length c.pack < self.n * T-Elt.W
         }
         spec {
             λ run. total_if (λ call _ _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
@@ -403,12 +407,13 @@ impl Sink {
             }
         }
         let (mut base, mut maxv, mut off) = (Vec::<i64>::new(), Vec::<i64>::new(), Vec::<u64>::new());
-        let (mut bsum, mut width, mut pack) = (Vec::<i64>::new(), Vec::<u8>::new(), Vec::<u8>::new());
+        let (mut bsum, mut width, mut step, mut pack) = (Vec::<i64>::new(), Vec::<u8>::new(), Vec::<u64>::new(), Vec::<u8>::new());
         if base.try_reserve(nblk).is_err()
             || maxv.try_reserve(nblk).is_err()
             || off.try_reserve(nblk).is_err()
             || bsum.try_reserve(nblk).is_err()
             || width.try_reserve(nblk).is_err()
+            || step.try_reserve(nblk).is_err()
             || pack.try_reserve(size).is_err()
         {
             return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the joined parts", n: nblk }));
@@ -424,13 +429,14 @@ impl Sink {
             maxv.extend_from_copies(&e.maxv);
             bsum.extend_from_copies(&e.bsum);
             width.extend_from_copies(&e.width);
+            step.extend_from_copies(&e.step);
             pack.extend_from_copies(&e.pack);
             shifted(&mut off, &e.off, at as u64);
             if fixed + pack.len() as u128 >= below {
                 return Ok(None);
             }
         }
-        Ok(Some(Enc { base, maxv, off, bsum, width, step: self.step, n: self.n, pack, u: self.ord.u }))
+        Ok(Some(Enc { base, maxv, off, bsum, width, step, n: self.n, pack: Arc::new(pack), u: self.ord.u }))
     }
 
     /// `write_nul` with no size test and no null: the answer of a kernel whose form is decided.
@@ -448,7 +454,7 @@ impl Sink {
             (c : types.sink-Enc) → result ≡ Ok c
               → specs.raw (specs.ofEnc c) ≡ specs.words T-Elt.int_of (P-Producer.rows p.now)
         }
-        ensures step { (c : types.sink-Enc) → result ≡ Ok c → c.step ≡ self.step }
+        ensures step { (c : types.sink-Enc) → result ≡ Ok c → (b : ℕ) → b < length c.base → specs.nth 1 c.step b ≡ self.step }
         ensures held { (c : types.sink-Enc) → result ≡ Ok c → (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b }
         ensures clean {
             (c : types.sink-Enc) → result ≡ Ok c → self.no_min ≢ None
@@ -485,7 +491,7 @@ impl Sink {
             (c : types.sink-Enc) → result ≡ Ok c → nul.now ≡ []
               → specs.raw (specs.ofEnc c) ≡ specs.words T-Elt.int_of (P-Producer.rows p.now)
         }
-        ensures step { (c : types.sink-Enc) → result ≡ Ok c → c.step ≡ self.step }
+        ensures step { (c : types.sink-Enc) → result ≡ Ok c → (b : ℕ) → b < length c.base → specs.nth 1 c.step b ≡ self.step }
         ensures held { (c : types.sink-Enc) → result ≡ Ok c → (b : ℕ) → b * 1024 < self.n → P-Producer.held p.now b }
         ensures clean {
             (c : types.sink-Enc) → result ≡ Ok c → self.no_min ≢ None
@@ -556,6 +562,7 @@ struct Metas {
     off: Vec<u64>,
     bsum: Vec<i64>,
     width: Vec<u8>,
+    step: Vec<u64>,
 }
 
 impl Metas {
@@ -570,6 +577,7 @@ impl Metas {
             || self.off.try_reserve(more.off.len()).is_err()
             || self.bsum.try_reserve(more.bsum.len()).is_err()
             || self.width.try_reserve(more.width.len()).is_err()
+            || self.step.try_reserve(more.step.len()).is_err()
         {
             return Err(SinkErr::Room(NoRoom { k: "Sink", what: "the metadata", n: more.base.len() }));
         }
@@ -578,6 +586,7 @@ impl Metas {
         shifted(&mut self.off, &more.off, at as u64);
         self.bsum.extend_from_copies(&more.bsum);
         self.width.extend_from_copies(&more.width);
+        self.step.extend_from_copies(&more.step);
         Ok(())
     }
 }
@@ -729,7 +738,9 @@ impl<'a, T: Elt, P: Producer<T>> Lay for Slices<'a, T, P> {
     };
 
     fn lay(&self, b0: usize, b1: usize, out: &mut [u8]) -> Result<Option<Metas>, SinkErr> {
-        let mut m = Metas { base: Vec::new(), maxv: Vec::new(), off: Vec::new(), bsum: Vec::new(), width: Vec::new() };
+        let mut m = Metas {
+            base: Vec::new(), maxv: Vec::new(), off: Vec::new(), bsum: Vec::new(), width: Vec::new(), step: Vec::new(),
+        };
         let (mut b, mut at) = (b0, 0usize);
         while b < b1 {
             let e = b + (b1 - b).min(CHUNK);
@@ -738,12 +749,12 @@ impl<'a, T: Elt, P: Producer<T>> Lay for Slices<'a, T, P> {
                 Ok(None) => unreachable!(),
                 Err(e) => return Err(e),
             };
-            let Enc { base, maxv, off, bsum, width, pack, .. } = c;
+            let Enc { base, maxv, off, bsum, width, step, pack, .. } = c;
             if pack.len() > out.len() - at {
                 return Ok(None);
             }
             put(out, at, &pack);
-            if let Err(e) = m.grow(&Metas { base, maxv, off, bsum, width }, at) {
+            if let Err(e) = m.grow(&Metas { base, maxv, off, bsum, width, step }, at) {
                 return Err(e);
             }
             at += pack.len();
