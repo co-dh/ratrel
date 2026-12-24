@@ -93,13 +93,13 @@ pub trait Folds: Drop {
     ghost term: { Self → Tm };
 
     /// What the fold makes of the rows of each key of `qs`, with a cell for each key from `lo` on. None where it can't.
-    fn folded(&self, ps: &Col, ks: &Stored, qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+    fn folded(&self, ps: &Col, ks: &Nums, qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
         requires { cols.Fine ps.now × (cols.size ps.now ≡ length ks.now) × (length ks.now < 4611686018427387904) × (lo +ℤ pos cells ≤ℤ pos (2 ^ 63)) }
         ensures { (c : cols.Col) → result ≡ Ok (Some c) → cols.InCells (term self.now) ps.now ks.now qs.now c };
 }
 
 /// `Folds::folded` of the sum of a number of each row.
-fn celled<W: Weighs>(w: &W, ps: &Col, ks: &Stored, qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+fn celled<W: Weighs>(w: &W, ps: &Col, ks: &Nums, qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
     requires { cols.Fine ps.now × (cols.size ps.now ≡ length ks.now) × (length ks.now < 4611686018427387904) × (lo +ℤ pos cells ≤ℤ pos (2 ^ 63)) }
     ensures { (c : cols.Col) → result ≡ Ok (Some c) → cols.InCells (W-Weighs.fold w.now) ps.now ks.now qs.now c }
     total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (ps : _) (by : _) → 2 < call.lock_limit → W-Weighs.weights-total_if call s ps by) }
@@ -107,7 +107,7 @@ fn celled<W: Weighs>(w: &W, ps: &Col, ks: &Stored, qs: &Stored, lo: i64, cells: 
     let Some(vs) = w.weights(ps, by)? else {
         return Ok(None);
     };
-    match tally::tallied(&Nums::Stored(ks.share()), &vs, qs, lo, cells, by.threads)? {
+    match tally::tallied(ks, &vs, qs, lo, cells, by.threads)? {
         Some(zs) => Ok(Some(Col::Long(Nums::Stored(zs)))),
         None => Ok(None),
     }
@@ -117,7 +117,7 @@ impl Folds for Ones {
     type Kind = ();
     ghost term = { λ _. cols.lengthening };
 
-    fn folded(&self, ps: &Col, ks: &Stored, qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+    fn folded(&self, ps: &Col, ks: &Nums, qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
         total_if { 2 < this-call.lock_limit }
     { celled(self, ps, ks, qs, lo, cells, by) }
 }
@@ -126,7 +126,7 @@ impl<D: Rows> Folds for Adds<D> {
     type Kind = ();
     ghost term = { λ p. cols.adding (D-Rows.word p.field-0) };
 
-    fn folded(&self, ps: &Col, ks: &Stored, qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+    fn folded(&self, ps: &Col, ks: &Nums, qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) }
     { celled(self, ps, ks, qs, lo, cells, by) }
 }
@@ -139,7 +139,7 @@ impl<F: Folds, G: Folds> Folds for Twin<F, G> {
     type Kind = ();
     ghost term = { λ p. raw.pair (F-Folds.term p.field-0) (G-Folds.term p.field-1) };
 
-    fn folded(&self, ps: &Col, ks: &Stored, qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+    fn folded(&self, ps: &Col, ks: &Nums, qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (ps : _) (ks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → F-Folds.folded-total_if call s ps ks qs lo cells by) × ((call : _) (s : _) (ps : _) (ks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → G-Folds.folded-total_if call s ps ks qs lo cells by) }
     {
         let Some(a) = self.0.folded(ps, ks, qs, lo, cells, by)? else {
@@ -258,6 +258,21 @@ impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Rows> Forked<P, Q, B, F, G> {
     { Forked { left, tally, general } }
 }
 
+/// The keys as one pass over the rows reads them, and a store that each of them is in. The slots of a cut table are read as they
+/// are: to bring their rows together costs as much as the pass. After a filter that leaves few rows it pays.
+fn held(ks: &Nums, threads: u32) -> Result<(Nums, Stored), Failed>
+    ensures { (at : List ℤ × List ℤ) → result ≡ Ok at → at.0 ≡ ks.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Nums::At { xs, p } = ks {
+        if p.n / 2 <= p.count {
+            return Ok((ks.share(), xs.share()));
+        }
+    }
+    let all = ks.stored(threads)?;
+    Ok((Nums::Stored(all.share()), all))
+}
+
 /// By a cell for each key. None where the keys lie too far apart or in order already, or a sum may pass an `i64`: the images are
 /// then gathered into runs before the sum.
 fn totals<Q: Rows, B: Listed, F: Folds>(t: &Tally<Q, B, F>, xs: &Col, by: &By) -> Result<Option<(Runs, Col)>, Failed>
@@ -281,12 +296,12 @@ fn totals<Q: Rows, B: Listed, F: Folds>(t: &Tally<Q, B, F>, xs: &Col, by: &By) -
             let Some(Some((ks, qs))) = spare(apart(&k, &q, by.threads))? else {
                 return Ok(None);
             };
-            let ks = ks.stored(by.threads)?;
+            let (ks, held) = held(&ks, by.threads)?;
             // The rows of an ascending key lie together already, and the metadata of their blocks answers much of the sum.
-            if ks.len() >= 4611686018427387904 || !ascends(ps) || groups(&ks)?.is_some() {
+            if ks.len() >= 4611686018427387904 || !ascends(ps) || groups(&held)?.is_some() {
                 return Ok(None);
             }
-            let Some((lo, cells)) = tally::span(&ks) else {
+            let Some((lo, cells)) = tally::span(&held, ks.len()) else {
                 return Ok(None);
             };
             if let Some(c) = t.sum.folded(&p, &ks, &qs.stored(by.threads)?, lo, cells, by)? {
