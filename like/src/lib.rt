@@ -1,0 +1,263 @@
+//! The rows of text that have some patterns one after another, which SQL writes `LIKE '%special%requests%'`.
+//!
+//! The text is one column of characters, as a file holds it, and another says where each row of it ends. `anchors` marks the places
+//! where the three rarest bytes of a pattern stand as in the pattern; only there is the text compared.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod anchors512;
+
+use anchors512::anchors;
+use relk::blocks::{Blocks, Src};
+use relk::narrow::to_8;
+use relk::pod::{self, NoRoom};
+use relk::BLK;
+ghost { from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use pos };
+ghost { from Rattle.relk.specs use ceil, span };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use false, true };
+ghost { from std.List use [] };
+ghost { from std.Path use ◌≡◌ };
+
+/// The letters of English from the most common on: P. Norvig's counts over the Google books corpus (norvig.com/mayzner.html), with
+/// the space before them. They only choose the bytes to test first: a column of other text is searched as correctly.
+const COMMON: [u8; 27] = *b" etaoinsrhldcumfpgwybvkxjqz";
+
+/// How common a byte is. Capitals, digits and signs are rarer than any small letter.
+fn common(c: u8) -> usize {
+    let mut i = 0;
+    while i < 27 && COMMON[i] != c {
+        i += 1;
+    }
+    27 - i
+}
+
+/// The place of the rarest byte that is at neither `a` nor `b`, or 0 where there is no other.
+fn rarest(p: &[u8], a: usize, b: usize) -> usize
+    requires { 0 < length p.now }
+    ensures { result < length p.now }
+{
+    let (mut best, mut least, mut i) = (0, 28, 0);
+    while i < p.len() {
+        let c = common(p[i]);
+        if c < least && i != a && i != b {
+            best = i;
+            least = c;
+        }
+        i += 1;
+    }
+    best
+}
+
+fn rare(p: &[u8]) -> [usize; 3]
+    requires { 0 < length p.now }
+    ensures { (j : ℕ) → j < 3 → get_or result j 0 < length p.now }
+{
+    let a = rarest(p, p.len(), p.len());
+    let b = rarest(p, a, a);
+    [a, b, rarest(p, a, b)]
+}
+
+/// The first place from `i` on whose bit is set, or the end.
+fn next(ws: &[u64], i: usize) -> usize
+    requires { i ≤ 64 * length ws.now }
+    requires few { 64 * length ws.now < 2 ^ 63 }
+    ensures { (i ≤ result) × (result ≤ 64 * length ws.now) × ((q : ℕ) → i ≤ q → q < result → specs.marked ws.now q ≡ false) }
+{
+    let mut at = i;
+    while at < 64 * ws.len() {
+        let w = ws[at / 64] >> (at % 64);
+        if w != 0 {
+            return at + w.trailing_zeros() as usize;
+        }
+        at = (at / 64 + 1) * 64;
+    }
+    at
+}
+
+/// Each row's search goes on from `at[j]` and ends at `to[j]`: moves it past the next `p`, or past the end where there is none.
+fn pass(x: &[u8], p: &[u8], ws: &[u64], to: &[usize], at: &mut [usize])
+    requires some { 0 < length p.now }
+    requires rows { length to.now ≡ length at.old }
+    requires inside { (j : ℕ) → j < length to.now → get_or to.now j 0 ≤ 64 * length ws.now }
+    requires room { 64 * length ws.now + length p.now ≤ length x.now }
+    requires marks { (q : ℕ) → q < 64 * length ws.now → specs.Here (specs.bytes x.now) p.now q → specs.marked ws.now q ≡ true }
+    ensures { length at.new ≡ length at.old }
+    ensures moved { (j : ℕ) → j < length at.old → specs.Past (specs.bytes x.now) p.now (get_or at.old j 0) (get_or to.now j 0) (get_or at.new j 0) }
+{
+    // No `p` stands from `low` to `near`: most rows end before `near`, and are passed by with no look at their text.
+    let (mut low, mut near, mut j) = (0, 0, 0);
+    let m = p.len();
+    while j < at.len() {
+        let (from, end) = (at[j], to[j]);
+        at[j] = end + 1;
+        if from <= end && from + m <= end {
+            if from < low || near < from {
+                low = from;
+                near = next(ws, from);
+            }
+            while near + m <= end && x[near..near + m] != *p {
+                near = next(ws, near + 1);
+            }
+            if near + m <= end {
+                at[j] = near + m;
+            }
+        }
+        j += 1;
+    }
+}
+
+/// `pass` for each pattern: a row has them all where its search still stands inside it.
+fn passes(x: &[u8], ps: &[Vec<u8>], ws: &mut [u64], to: &[usize], at: &mut [usize])
+    requires rows { length to.now ≡ length at.old }
+    requires inside { (j : ℕ) → j < length to.now → get_or to.now j 0 ≤ 64 * length ws.old }
+    requires room { (k : ℕ) → k < length ps.now → 64 * length ws.old + length (get_or ps.now k []) ≤ length x.now }
+    ensures { length at.new ≡ length at.old }
+    ensures found {
+        (j : ℕ) → j < length at.old
+          → (get_or at.new j 0 ≤ get_or to.now j 0) ↔ specs.Found (specs.bytes x.now) ps.now (get_or at.old j 0) (get_or to.now j 0)
+    }
+{
+    let mut k = 0;
+    while k < ps.len() {
+        let p = ps[k].as_slice();
+        if !p.is_empty() {
+            anchors(x, p, &rare(p), ws);
+            pass(x, p, ws, to, at);
+        }
+        k += 1;
+    }
+}
+
+/// The numbers as bytes, or false where one is none.
+fn bytes(x: &[i64], out: &mut [u8]) -> bool
+    requires { length x.now ≤ length out.old }
+    ensures { length out.new ≡ length out.old }
+    ensures same { result ≡ true → (j : ℕ) → j < length x.now → pos (get_or out.new j 0) ≡ get_or x.now j (pos 0) }
+{
+    let (mut all, mut j) = (true, 0);
+    while j < x.len() {
+        all &= x[j] >= 0 && x[j] < 256;
+        out[j] = (x[j].cast_unsigned() % 256) as u8;
+        j += 1;
+    }
+    all
+}
+
+/// Block `b` of a column of characters as bytes, or false where one is none. A block of a file is unpacked to bytes at once.
+fn characters(xs: &Blocks<i64>, b: usize, nb: usize, buf: &mut [i64], out: &mut [u8]) -> bool
+    requires rows { 1024 * b + nb ≤ xs.now.g.n }
+    requires some { (0 < nb) × (nb ≤ 1024) }
+    requires room { (length buf.old ≡ 1024) × (length out.old ≡ 1024) }
+    ensures { (length out.new ≡ 1024) × (length buf.new ≡ 1024) }
+    ensures same { result ≡ true → (j : ℕ) → j < nb → pos (get_or out.new j 0) ≡ specs.num xs.now (1024 * b + j) }
+{
+    if let Src::For(c) = xs.src {
+        if c.meta.lg == 10 {
+            if let Some(top) = c.meta.top(b) {
+                let (p, w) = c.packed(b, nb);
+                let (base, n) = (c.meta.base[b], nb.div_ceil(64) * 64);
+                if c.meta.step[b] == 1 && 0 < w && w <= 8 && 0 <= base && top < 256 && p.len() >= 128 && n * w as usize / 8 + 9 <= p.len() {
+                    to_8(p, w, base as u64, &mut out[..n]);
+                    return true;
+                }
+            }
+        }
+    }
+    bytes(xs.range(b * BLK, nb, buf), out)
+}
+
+/// `blocks` blocks of characters from block `first` on, one after another.
+fn window(xs: &Blocks<i64>, first: usize, blocks: usize, buf: &mut [i64], x: &mut [u8]) -> bool
+    requires rows { first + blocks ≤ ceil xs.now.g.n 10 }
+    requires room { (length buf.old ≡ 1024) × (1024 * blocks ≤ length x.old) }
+    ensures { (length x.new ≡ length x.old) × (length buf.new ≡ 1024) }
+    ensures same {
+        result ≡ true → (j : ℕ) → j < 1024 * blocks → 1024 * first + j < xs.now.g.n
+          → specs.bytes x.new j ≡ specs.num xs.now (1024 * first + j)
+    }
+{
+    let n = xs.g.n;
+    let mut k = 0;
+    while k < blocks {
+        let b = first + k;
+        if !characters(xs, b, (n - b * BLK).min(BLK), buf, &mut x[k * BLK..(k + 1) * BLK]) {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// The length of the longest pattern.
+fn longest(ps: &[Vec<u8>]) -> usize
+    ensures { (k : ℕ) → k < length ps.now → length (get_or ps.now k []) ≤ result }
+    ensures small { result < 2 ^ 63 }
+{
+    let (mut most, mut k) = (0, 0);
+    while k < ps.len() {
+        most = most.max(ps[k].len());
+        k += 1;
+    }
+    most
+}
+
+/// Why there is no answer.
+#[derive(Clone, Copy)]
+pub enum Refused {
+    Memory(NoRoom),
+    /// A character of more than a byte.
+    Wide,
+}
+
+impl From<NoRoom> for Refused {
+    fn from(why: NoRoom) -> Refused {
+        Refused::Memory(why)
+    }
+}
+
+/// Whether each row of the text `xs` is `LIKE` the patterns. `ends` says where each row ends; it begins where the one before ends.
+pub fn like(ends: &Blocks<i64>, xs: &Blocks<i64>, ps: &[Vec<u8>]) -> Result<Vec<bool>, Refused>
+    requires { specs.Cut ends.now xs.now }
+    ensures {
+        (out : _) → result ≡ Ok out → (length out ≡ ends.now.g.n)
+          × ((i : ℕ) → i < length out → (get_or out i false ≡ true) ↔ specs.Like ps.now (specs.text ends.now xs.now i))
+    }
+{
+    let (n, most) = (ends.g.n, longest(ps));
+    let mut mask = pod::room("like", "the answers", n)?;
+    let (mut x, mut ws): (Vec<u8>, Vec<u64>) = (Vec::new(), Vec::new());
+    let (mut buf, mut row, mut at, mut to) = ([0i64; BLK], [0i64; BLK], [0usize; BLK], [0usize; BLK]);
+    let (mut start, mut lo) = (0, 0);
+    while lo < n {
+        let nb = (n - lo).min(BLK);
+        let up = ends.range(lo, nb, &mut row);
+        let first = start / BLK;
+        let base = first * BLK;
+        let mut j = 0;
+        while j < nb {
+            at[j] = start - base;
+            start = up[j].cast_unsigned() as usize;
+            to[j] = start - base;
+            j += 1;
+        }
+        let blocks = start.div_ceil(BLK) - first;
+        if x.len() < blocks * BLK + most {
+            x = pod::zeros("like", "the text of a block of rows", blocks * BLK + most)?;
+            ws = pod::zeros("like", "the places of a pattern", blocks * 16)?;
+        }
+        if !window(xs, first, blocks, &mut buf, &mut x) {
+            return Err(Refused::Wide);
+        }
+        passes(&x, ps, &mut ws[..blocks * 16], &to[..nb], &mut at[..nb]);
+        let mut i = 0;
+        while i < nb {
+            mask.push(at[i] <= to[i]);
+            i += 1;
+        }
+        lo += nb;
+    }
+    Ok(mask)
+}
