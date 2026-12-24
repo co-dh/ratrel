@@ -1,5 +1,6 @@
 //! Which rows of a column are equal to a row of another. The places of those aren't listed: there can be as many for each row as
 //! the other has.
+use crate::bitset::{light, met};
 use crate::col::{size, Col};
 use crate::failed::{full, Failed};
 use crate::hashed::seats;
@@ -7,8 +8,9 @@ use crate::matching::{apart, matching, nothing, settled};
 use crate::nums::{Nums, Stored};
 use crate::picks::{compared, equal, narrowed, Picks};
 use crate::runs::{steps, Runs};
-use crate::sets::placed;
+use crate::sets::{placed, rising};
 use crate::tables::set;
+use crate::words::{lay, Lay};
 use relk::bitblk::live;
 use relk::pod::{self, NoRoom};
 use relk::BLK;
@@ -91,19 +93,57 @@ fn few(ks: &Stored, xs: &Nums) -> Result<Option<Runs>, NoRoom>
     }
 }
 
-/// `hit` of numbers. Of the different ones, few are compared with whole blocks, and more are looked up by their hash, however far
-/// apart they lie.
+/// The numbers that a bit may be kept for, against the rows of both sides. Of 6,001,215 rows of lineitem, those of 100,000 keys took
+/// 6.0 ms where the hash took 23.2 at 22 numbers a row, 39.5 against 55.6 at 44, 22.7 against 23.0 at 88, and 58.6 against 24.7 at 175.
+const SPARSE: usize = 64;
+
+/// `hit` by a bit for each number from the least to the most of `b`. None where those are many against the rows.
+fn dense(b: &Col, xs: &Nums, threads: u32) -> Result<Option<Runs>, Failed>
+    requires { specs.Fine b.now × (specs.size b.now < 4611686018427387904) × (length xs.now < 4611686018427387904) }
+    ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Hit b.now (specs.long xs.now) out }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some((l, bits)) = lay(b, false, threads)? else {
+        return Ok(None);
+    };
+    let n = size(b);
+    if let Lay::Field(_, least, _) = &l {
+        if bits < 64 && (1usize << bits) / SPARSE <= n + xs.len() {
+            let (_, marks) = light(&l, bits, n)?;
+            xs.fits();
+            if let Some(r) = met(xs, *least, &marks)? {
+                return Ok(Some(Runs::Picked { p: Arc::new(Picks::all(r.n)), r: Arc::new(r) }));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// `hit` of numbers. Of the different ones, few are compared with whole blocks, those that lie close have a bit each, and others are
+/// looked up by their hash.
 fn known(b: &Col, xs: &Nums, threads: u32) -> Result<Runs, Failed>
     requires { specs.Fine b.now × (length xs.now < 4611686018427387904) }
     ensures { (out : List ℕ) → result ≡ Ok out → specs.Hit b.now (specs.long xs.now) out }
     total_if { 2 < this-call.lock_limit }
 {
+    let m = size(b);
+    // The set of many costs more than the bits, and tells no more.
+    if m <= BLK {
+        if let Col::Long(ks) = &set(b, None, threads)? {
+            if let Some(ends) = few(&ks.stored(threads)?, xs)? {
+                return Ok(ends);
+            }
+        }
+    }
+    // Of far more numbers that climb, a few rows are found by search.
+    if m < 4611686018427387904 && (m / SPARSE <= xs.len() || rising(b).is_none()) {
+        if let Some(ends) = dense(b, xs, threads)? {
+            return Ok(ends);
+        }
+    }
     let d = set(b, placed(b, threads)?, threads)?;
     if let Col::Long(ks) = &d {
         let keys = ks.stored(threads)?;
-        if let Some(ends) = few(&keys, xs)? {
-            return Ok(ends);
-        }
         if ks.len() < 4611686018427387904 {
             if let Some(at) = seats(&keys, xs, threads)? {
                 ks.fits();
