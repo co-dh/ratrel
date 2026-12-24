@@ -286,19 +286,21 @@ opened_codecol() { # N ENTRY
 }
 
 # A piece that is named once stands where it is named, since each piece is a type with a proof for each method. One that keeps its
-# pairs needs its own type, and a fused kernel a proof of its own. With more than `most` constructors in one piece, Rattle takes longer
+# pairs needs its own type, and a fused kernel a proof of its own, about parts that are named. A table that is written out is known by
+# an equation and not by unfolding, so it stays apart too. With more than `most` constructors in one piece, Rattle takes longer
 # than for two, and with some hundred it gives up.
 inline() {
-    local named=() n it entry body depth at most=20
+    local named=() n it entry body depth at most=20 fused='\((Firsts|Forked|Sums|Totals) '
     for n in "${!text[@]}"; do
         entry=${text[n]}
         while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
     done
     for n in "${!text[@]}"; do
         entry=${text[n]}
+        [[ ! $entry =~ $fused ]] || continue
         while [[ $entry =~ \(@([0-9]+)\) ]]; do
             it=${BASH_REMATCH[1]} entry=${entry/"${BASH_REMATCH[0]}"/}
-            ((named[it] == 1)) && [[ -z ${kept[it]:-} && ! ${text[it]} =~ \((Firsts|Forked|Sums|Totals)\  ]] || continue
+            ((named[it] == 1)) && [[ -z ${kept[it]:-} && ! ${text[it]} =~ $fused && ${text[it]} != *'(cons '* ]] || continue
             # What an entry says comes last, after its kind, its number and its two objects.
             body=${text[it]} depth=0
             for ((at = ${#body} - 1; at >= 0; at--)); do
