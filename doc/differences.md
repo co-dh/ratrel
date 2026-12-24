@@ -152,6 +152,8 @@ rel/specs/Kernel/Exact.antt. A column of floats keeps rel's program.
 | standard deviation | the root of the variance    | the same                                                        | 2         |
 | correlation        | covariance / the deviations | C / √(X Y), of C = n Σxy − Σx Σy and X, Y the same of each side | 6         |
 
+- The z-score of a row x is (n x − Σx) / (n s), with s the deviation of the sample. The difference is exact, so a row near
+  the mean keeps its digits. It has no answer (`Overflow`) where n x leaves an i64.
 - The correlation is at most 1 and at least -1: a result that the roundings bring past an end is that end.
 - The mean has no answer (`Overflow`) where Σx leaves an i64; rel's has one, because it adds floats.
 - The others are refused (`Wide`) where the rows of a list, times the span of a side, are 2^63 or more, or the rows are
