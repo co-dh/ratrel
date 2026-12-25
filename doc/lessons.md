@@ -505,6 +505,10 @@ table, one thread, proved builds, unless a line says otherwise.
   then can't claim proved sums, so its sum went from 0.03 to 0.29 ms.
 
 ### Column files
+- Take of two equivalent forms the one whose value needs no second number: a list column keeps the ends after the first
+  (`0 ∷ hi`), not the starts and a count (`lo ++ [ m ]`), and the writer's law `cells-write` proves its reader.
+- Look for a list of places as long as the members before you add a kernel over a text column: `read_cells` made 8 bytes a
+  character, 582 MB for `o_comment`, only to learn that the cells follow each other.
 - Keep one form of a file, also where a second is smaller: a kind for columns of one scale saved 8 bytes a block and cost
   a case in the writer, the reader and each proof.
 - Align a file's parts to 64 bytes when you write them, because a mapped part can't be moved: one that starts at byte
