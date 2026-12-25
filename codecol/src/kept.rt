@@ -6,13 +6,14 @@ use core::marker::PhantomData;
 use core::sync::{KeyedOnce, Suits};
 use relcol::col::{copy, size, Col};
 use relcol::failed::{spare, Failed};
+use relcol::grid::Grid;
 use relcol::hull::numbered;
 use relcol::nodes;
 use relcol::nums::{Nums, Stored};
 use relcol::order::Order;
 use relcol::runs::Runs;
 use relcol::sets::placed;
-use relcol::tables::{counted, set, swapped};
+use relcol::tables::{counted, gathered, set, swapped};
 
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
 ghost { from Rattle.codecol.types use Ranks, Table };
@@ -232,6 +233,83 @@ fn fill<K, W: Keyed<K>, M: Makes>(cell: &KeyedOnce<K, Kept<W>>, m: &M, by: &By) 
     }
     Ok(())
 }
+
+/// The pairs as a grid, by a table that is kept in the cell. None where the cell has an order, whose ranks nobody may ask for.
+fn written<K, W: Keyed<K>, M: Makes>(cell: &KeyedOnce<K, Kept<W>>, m: &M, by: &By) -> Result<Option<Grid>, Failed>
+    requires { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    ensures { (h : _) → result ≡ Ok (Some h) → raw.table (M-Makes.term m.now) ≡ some (cols.lines h.keep h.xs) }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    if cell.get().is_none() {
+        let pairs = match m.make(by)? {
+            Pairs::Table(c) => Pairs::Table(gathered(&c, by.threads)?),
+            o => o,
+        };
+        let _spare = cell.set(Kept { pairs, of: PhantomData });
+    }
+    let Some(Kept { pairs: Pairs::Table(c), .. }) = cell.get() else { return Ok(None) };
+    Ok(Grid::of(c))
+}
+
+/// The grid of the pairs of the relation that `W` names.
+#[derive(Drop)]
+pub struct Drawn<W> {
+    h: Grid,
+    of: PhantomData<W>,
+}
+
+impl<K, W: Keyed<K>> Suits<K> for Drawn<W> {
+    ghost suits = { λ k it. raw.table (W-Keyed.term k) ≡ some (cols.lines it.h.keep it.h.xs) };
+}
+
+/// The pairs as a grid, made at the first use: on the rows that they come from, or else on those of the table in the cell.
+pub fn grid<K, W: Keyed<K>, R: Listed, M: Makes>(drawn: &KeyedOnce<K, Drawn<W>>, cell: &KeyedOnce<K, Kept<W>>, r: &R, m: &M, by: &By) -> Result<Option<Grid>, Failed>
+    requires same { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    requires own { R-Rows.word r.now ≡ W-Keyed.term cell.now }
+    requires one { drawn.now ≡ cell.now }
+    ensures { (h : _) → result ≡ Ok (Some h) → raw.table (R-Rows.word r.now) ≡ some (cols.lines h.keep h.xs) }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    if let Some(d) = drawn.get() {
+        return Ok(Some(d.h.share()));
+    }
+    let h = if let Some(h) = r.grid(by)? {
+        h
+    } else {
+        let Some(Some(h)) = spare(written(cell, m, by))? else { return Ok(None) };
+        h
+    };
+    let _spare = drawn.set(Drawn { h: h.share(), of: PhantomData });
+    Ok(Some(h))
+}
+
+/// The images of the rows of `g` by a search in the pairs, which are written where their left ends are no key.
+pub fn chain<K, W: Keyed<K>, R: Listed, M: Searched>(drawn: &KeyedOnce<K, Drawn<W>>, cell: &KeyedOnce<K, Kept<W>>, r: &R, m: &M, g: Grid, by: &By) -> Result<Option<Grid>, Failed>
+    requires same { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    requires own { R-Rows.word r.now ≡ W-Keyed.term cell.now }
+    requires one { drawn.now ≡ cell.now }
+    ensures { (h : _) → result ≡ Ok (Some h) → cols.Leads (raw.run (R-Rows.word r.now)) g.keep g.xs h.keep h.xs }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{
+    let Some(h) = grid(drawn, cell, r, m, by)? else { return Ok(None) };
+    if !h.lacks(&g) {
+        return g.looked(h, by.threads);
+    }
+    let Some(Some(h)) = spare(written(cell, m, by))? else { return Ok(None) };
+    g.looked(h, by.threads)
+}
+
+/// The same grid, where a search in the pairs gives the images.
+pub fn pairs<K, W: Keyed<K>, R: Listed, M: Searched>(drawn: &KeyedOnce<K, Drawn<W>>, cell: &KeyedOnce<K, Kept<W>>, r: &R, m: &M, by: &By) -> Result<Option<Grid>, Failed>
+    requires same { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    requires own { R-Rows.word r.now ≡ W-Keyed.term cell.now }
+    requires one { drawn.now ≡ cell.now }
+    ensures {
+        (h : _) → result ≡ Ok (Some h)
+          → (x : Val) → raw.run (R-Rows.word r.now) x ≡ some (raw.spread (raw.look x) (cols.lines h.keep h.xs))
+    }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{ grid(drawn, cell, r, m, by) }
 
 /// Whether the cell holds an order. One that can't be made says so where it is run.
 pub fn reads<K, W: Keyed<K>, M: Makes>(cell: &KeyedOnce<K, Kept<W>>, m: &M, by: &By) -> Result<Reads, Failed>

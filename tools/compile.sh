@@ -206,15 +206,17 @@ piece_code() { # N ENTRY
 
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
 piece_codecol() { # N ENTRY
-    local rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights=
+    local rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= pairs= grid= made=
     run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
+    chain="$rows.chain(g, by)" pairs="$rows.pairs(by)" grid="$rows.grid(by)"
     if [[ -n ${kept[$1]:-} ]]; then
         printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
             "$1" "$1" "$name" "$1" "${held//@/k}"
         # Its pairs are asked for elsewhere too, so its ends come from the cell and aren't made a second time.
-        lefts=' Ok(None)' rights=' Ok(None)'
+        lefts=' Ok(None)' rights=' Ok(None)' made="Whole($rows)"
         case $2 in
         Listing*)
+            made=$rows chain="chain(&held.g$1, &held.k$1, &$rows, &$rows, g, by)" pairs="pairs(&held.g$1, &held.k$1, &$rows, &$rows, by)"
             run="${once[$1]:-look}(&held.k$1, &$rows, xs, by)" table="${once[$1]:+rank_}list(&held.k$1, &$rows, by)"
             reads="reads(&held.k$1, &$rows, by)" hull="hull(&held.k$1, &$rows, h, by)" edge="edge(&held.k$1, &$rows, by)"
             [[ -n ${once[$1]:-} ]] || any="any(&held.k$1, &$rows, xs, by)"
@@ -226,11 +228,12 @@ piece_codecol() { # N ENTRY
             ;;
         *) table="list(&held.k$1, &Whole($rows), by)" ;;
         esac
+        grid="grid(&held.g$1, &held.k$1, &$rows, &$made, by)"
     fi
-    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n\n        fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.chain(g, by) }\n\n        fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.pairs(by) }\n    }\n' \
-        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows" "$bound" "$rows" "$bound" "$rows"
-    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.grid(by) }\n    }\n' \
-        "$1" "$bound" "$table" "$lefts" "$bound" "$edge" "$rights" "$bound" "$rows"
+    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n\n        fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows" "$bound" "$chain" "$bound" "$pairs"
+    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "$bound" "$table" "$lefts" "$bound" "$edge" "$rights" "$bound" "$grid"
 }
 
 # The tables of one run, and a cell for the pairs of each piece that keeps them.
@@ -238,6 +241,7 @@ run_type() {
     local cells= keys= n
     for n in "${!kept[@]}"; do
         cells+="        pub k$n: KeyedOnce<On, ${kept[n]}>,"$'\n' keys+="${keys:+ × }(k$n ≡ on)"
+        [[ $machine != codecol ]] || cells+="        pub g$n: KeyedOnce<On, Drawn<K$n>>,"$'\n' keys+=" × (g$n ≡ on)"
     done
     [[ -z $keys ]] || keys="        ghost keys: { $keys },"$'\n'
     printf '\n    #[derive(Drop)]\n    pub struct On(%s);\n    #[derive(Drop)]\n    pub struct Run {\n        pub on: On,\n%s%s    }\n' \
@@ -249,34 +253,51 @@ opened() { # GOAL PROOF [WORDS]
     printf '\npub %s {𝓁} : needs.%s-goal {𝓁}\n\nunfolding%s\n%s known = %s\n' "$1" "$1" "${3:- words.$name-w$n}" "$1" "$2"
 }
 
-# What a fused kernel asks of its parts: that they are those of the program, and of `Common` and `Chained` also that a table answers for
-# the first.
-opened_parts() { # AT ENTRY
-    local rest=$2 of=of made=1
-    # `Columns` asks only for a table. Those of an entry are made before the kernel that holds them, and a second call has a number.
-    while [[ $rest == *'(Own Columns)'* ]]; do
-        rest=${rest/'(Own Columns)'/} made=$((made + 1))
-        opened "$1-rows!$of-requires" tt "$words_are"
-        of=of-$made
+# What a fused kernel asks of its parts: that they are those of the program, of `Common` and `Chained` also that a table answers for
+# the first, and of `Forked` that its keys are what a pass finds.
+opened_parts() { # AT ENTRY [TIMES]
+    local rest of=of made=1 time
+    for ((time = 0; time < ${3:-1}; time++)); do
+        rest=$2
+        # `Columns` asks only for a table. Those of an entry are made before the kernel that holds them, and a second call has a number.
+        while [[ $rest == *'(Own Columns)'* ]]; do
+            rest=${rest/'(Own Columns)'/} made=$((made + 1))
+            opened "$1-rows!$of-requires" tt "$words_are"
+            of=of-$made
+        done
+        if [[ $rest =~ \(Own\ \(?(Chained|Common)[\ \)] ]]; then
+            opened "$1-rows!$of-requires-clause-same" grind_qf "$words_are"
+            opened "$1-rows!$of-requires-clause-tabled" tt "$words_are"
+        elif [[ $rest == *'(Own (Forked '* ]]; then
+            opened "$1-rows!$of-requires-clause-same" "first_of (grind_qf only, grind_qf)" "$words_are"
+            opened "$1-rows!$of-requires-clause-keyed" grind_qf "$words_are"
+        elif [[ $rest =~ \(Own\ \(?(Firsts|Products|Rolled|Totals)[\ \)] ]]; then
+            opened "$1-rows!$of-requires" grind_qf "$words_are"
+        else
+            continue
+        fi
+        made=$((made + 1)) of=of-$made
     done
-    if [[ $rest =~ \(Own\ \(?(Chained|Common)[\ \)] ]]; then
-        opened "$1-rows!$of-requires-clause-same" grind_qf "$words_are"
-        opened "$1-rows!$of-requires-clause-tabled" tt "$words_are"
-    elif [[ $rest =~ \(Own\ \(?(Firsts|Forked|Products|Rolled|Totals)[\ \)] ]]; then
-        opened "$1-rows!$of-requires" grind_qf "$words_are"
-    fi
 }
 
 # The call's fact is the goal by computation alone. Where the piece makes an object or a constant, that call's equation is left to a
 # tactic.
 opened_codecol() { # N ENTRY
-    local at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge
+    local clause at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge grids=1 chains=1
     # The cell's word is this piece's, of the tables that the run holds.
     if [[ -n ${kept[$1]:-} ]]; then
         table=${once[$1]:+rank_}list
         opened "$listed-table-$table-requires" grind_qf
+        opened "$listed-grid-grid-requires-clause-same" grind_qf
+        opened "$listed-grid-grid-requires-clause-own" grind_qf
+        opened "$listed-grid-grid-requires-clause-one" grind_qf
         case $2 in
-        Listing*) run=${once[$1]:-look} hull=hull edge=edge ;;
+        Listing*)
+            run=${once[$1]:-look} hull=hull edge=edge
+            for it in chain pairs; do
+                for clause in same own one; do opened "$at-$it-$it-requires-clause-$clause" grind_qf; done
+            done
+            ;;
         Shared*) run=share hull=share_hull edge=share_edge ;;
         esac
         if [[ $run != run ]]; then
@@ -293,12 +314,16 @@ opened_codecol() { # N ENTRY
     if [[ $2 =~ \(Own\ \(?(Chained|Columns|Common|Firsts|Forked|Products|Rolled|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
         for it in hull any core chain pairs; do opened "$at-$it-returns" grind_qf; done
-        for it in run reads hull any core chain pairs; do opened_parts "$at-$it" "$2"; done
+        # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
+        [[ -z ${kept[$1]:-} ]] || grids=2
+        [[ $2 != Listing* ]] || chains=$grids
+        for it in run reads hull any core; do opened_parts "$at-$it" "$2"; done
+        for it in chain pairs; do opened_parts "$at-$it" "$2" "$chains"; done
         [[ $2 != Named* ]] || return 0
         for it in table lefts edge rights grid; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] || continue
             opened "$listed-$it-returns" grind_qf
-            opened_parts "$listed-$it" "$2"
+            opened_parts "$listed-$it" "$2" $([[ $it != grid ]] || echo "$grids")
         done
         return 0
     fi
@@ -351,7 +376,10 @@ inline() {
 
 new_cells() {
     local n
-    for n in "${!kept[@]}"; do printf 'k%s: KeyedOnce::new(&on), ' "$n"; done
+    for n in "${!kept[@]}"; do
+        printf 'k%s: KeyedOnce::new(&on), ' "$n"
+        [[ $machine != codecol ]] || printf 'g%s: KeyedOnce::new(&on), ' "$n"
+    done
 }
 
 # The program itself: its word is the term that the specs give. With tables that is what the function promises which takes them.
@@ -484,7 +512,7 @@ for word in "${programs[@]}"; do
     # A `Forked` names its general form last, and both are one relation. Whoever runs that form asks the `Forked`, whose table costs
     # one pass.
     for n in "${!text[@]}"; do
-        [[ ${text[n]} =~ ^([^@]*)\(With\ \(With\ \(With\ \(Own\ Forked\)\ .*\)$ ]] || continue
+        [[ ${text[n]} =~ ^([^@]*)\(With\ \(With\ \(With\ \(Own\ \(Forked\ .*\)$ ]] || continue
         before=${BASH_REMATCH[1]//[^()]/}
         while [[ $before == *'()'* ]]; do before=${before//'()'/}; done
         [[ -z $before ]] || continue
