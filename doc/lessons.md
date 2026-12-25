@@ -641,7 +641,9 @@ table, one thread, proved builds, unless a line says otherwise.
   TPC-H's query 18 keeps then cost no pass over `lineitem`, 11 of its 70 ms (unproved trial, one thread, scale 1). Keep the rows
   found as bits, so that a key which repeats in the long side is found too, and stop at an eighth of the blocks: one thread reads.
 - Take the few rows out of whichever side of a join is long, and answer with a selection of that side. The ends of the runs of 60
-  million rows were written twice, once to say that 57 keys are found and once to nest that in the runs of the rows.
+  million rows were written twice, once to say that 57 keys are found and once to nest that in the runs of the rows. Then read the
+  lists of the rows that were found by their own ends (`Runs::handy`): `gather` decoded the ends of all rows for 228 of them.
+  The three together took TPC-H's query 18 from 203 to 129 ms and query 8 from 120 to 63 (scale 10, 8 threads).
 - Decide overflow for the block from base, scale and width, not in each row, because the test costs more than the sum:
   `time + size`, which had a test a row, went from 672 to 192 ns, `price + size` without one from 290 to 205.
 - Bound a block by its width (`Meta::top`), not by a stored maximum, because a proof can't rest on what a file says.
