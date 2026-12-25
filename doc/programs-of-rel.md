@@ -40,10 +40,10 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | blocks.plan  | Bench.Blocks.plan     | same                                                                              |
 | blocks.prog  | -                     | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                      | ours                    | how       |
-|--------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard (prog.plan.map Tab.toList).toOption == some [(0, (2, 2)), (1, (1, 2)), (2, (0, 1))] | blocks_demo/src/main.rt | asserted  |
-| #guard (prog.Q.map Tab.toList).toOption.map List.length == some 13                         | blocks_demo/src/main.rt | asserted  |
+| guard                                                                                      | ours                    | how      |
+|--------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard (prog.plan.map Tab.toList).toOption == some [(0, (2, 2)), (1, (1, 2)), (2, (0, 1))] | blocks_demo/src/main.rt | asserted |
+| #guard (prog.Q.map Tab.toList).toOption.map List.length == some 13                         | blocks_demo/src/main.rt | asserted |
 
 ## Bench.Chess
 
@@ -129,12 +129,12 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | CmpMeet.eq0  | Bench.CmpMeet.eq0       | same                                                                              |
 | CmpMeet.prog | -                       | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                            | ours                    | how       |
-|------------------------------------------------------------------|-------------------------|-----------|
-| #guard (prog.c0.map Tab.toList).toOption == some [((), 100000)]  | frames_demo/src/main.rt | asserted  |
-| #guard (prog.cge.map Tab.toList).toOption == some [((), 50000)]  | frames_demo/src/main.rt | asserted  |
-| #guard (prog.clt.map Tab.toList).toOption == some [((), 100000)] | frames_demo/src/main.rt | asserted  |
-| #guard (prog.eq0.map Tab.toList).toOption == some [(0, 0)]       | frames_demo/src/main.rt | asserted  |
+| guard                                                            | ours                    | how      |
+|------------------------------------------------------------------|-------------------------|----------|
+| #guard (prog.c0.map Tab.toList).toOption == some [((), 100000)]  | frames_demo/src/main.rt | asserted |
+| #guard (prog.cge.map Tab.toList).toOption == some [((), 50000)]  | frames_demo/src/main.rt | asserted |
+| #guard (prog.clt.map Tab.toList).toOption == some [((), 100000)] | frames_demo/src/main.rt | asserted |
+| #guard (prog.eq0.map Tab.toList).toOption == some [(0, 0)]       | frames_demo/src/main.rt | asserted |
 
 ## Bench.CompProf
 
@@ -215,11 +215,11 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | FrameBound.ag   | Bench.FrameBound.ag     | same                                                                              |
 | FrameBound.prog | -                       | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                    | ours                    | how       |
-|--------------------------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard (prog.cnt.map Tab.toList).toOption == some [((), 5000)]                                                           | frames_demo/src/main.rt | asserted  |
-| #guard (prog.sm.map Tab.toList).toOption == some [((), 22500)]                                                           | frames_demo/src/main.rt | asserted  |
-| #guard (prog.ag.map Tab.toList).toOption == some [(0, 500), (1, 500), (2, 500), (3, 500), (4, 500), (5, 500), (6, 500),… | frames_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                    | how      |
+|--------------------------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard (prog.cnt.map Tab.toList).toOption == some [((), 5000)]                                                           | frames_demo/src/main.rt | asserted |
+| #guard (prog.sm.map Tab.toList).toOption == some [((), 22500)]                                                           | frames_demo/src/main.rt | asserted |
+| #guard (prog.ag.map Tab.toList).toOption == some [(0, 500), (1, 500), (2, 500), (3, 500), (4, 500), (5, 500), (6, 500),… | frames_demo/src/main.rt | asserted |
 
 ## Bench.FrameQuery
 
@@ -231,10 +231,10 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | FrameQuery.c4tE | Bench.FrameQuery.c4tE | same                                                                              |
 | FrameQuery.prog | -                     | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                    | ours                    | how       |
-|----------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard (do pure ((← prog.c4.map Tab.toList).isPerm (← prog.c4E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.c4t.map Tab.toList).isPerm (← prog.c4tE.map Tab.toList))).toOption == some true | frames_demo/src/main.rt | asserted  |
+| guard                                                                                                    | ours                    | how      |
+|----------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard (do pure ((← prog.c4.map Tab.toList).isPerm (← prog.c4E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.c4t.map Tab.toList).isPerm (← prog.c4tE.map Tab.toList))).toOption == some true | frames_demo/src/main.rt | asserted |
 
 ## Bench.FrameScale
 
@@ -288,36 +288,36 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | FrameScale.sb5E  | Bench.FrameScale.sb5E  | same                                                                              |
 | FrameScale.prog  | -                      | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                      | ours                    | how       |
-|------------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard (prog.cXf4.map Tab.toList).toOption == some [((), 5000)]                                            | frames_demo/src/main.rt | asserted  |
-| #guard (prog.cJ4.map Tab.toList).toOption == some [((), 5000)]                                             | frames_demo/src/main.rt | asserted  |
-| #guard (prog.sJ4.map Tab.toList).toOption == some [((), 127500)]                                           | frames_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.ag4.map Tab.toList).isPerm (← prog.ag4E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted  |
-| #guard (prog.t4.map Tab.toList).toOption == some [((), 12497500)]                                          | frames_demo/src/main.rt | asserted  |
-| #guard (prog.dr4.map Tab.toList).toOption == some [((), 37497500)]                                         | frames_demo/src/main.rt | asserted  |
-| #guard (prog.r4.map Tab.toList).toOption == some [((), 149955004)]                                         | frames_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.cs4.map Tab.toList).isPerm (← prog.cs4E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.fi4.map Tab.toList).isPerm (← prog.fi4E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted  |
-| #guard (prog.aj4.map Tab.toList).toOption == some [((), 49009950)]                                         | frames_demo/src/main.rt | asserted  |
-| #guard (prog.tk4.map Tab.toList).toOption == some [(0, (99, 9999)), (1, (98, 9998)), (2, (97, 9997))]      | frames_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.sb4.map Tab.toList).isPerm (← prog.sb4E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted  |
-| #guard (prog.cXfM5.map Tab.toList).toOption == some [((), 5000)]                                           | frames_demo/src/main.rt | asserted  |
-| #guard (prog.cJM5.map Tab.toList).toOption == some [((), 5000)]                                            | frames_demo/src/main.rt | asserted  |
-| #guard (prog.sJM5.map Tab.toList).toOption == some [((), 127500)]                                          | frames_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.agM5.map Tab.toList).isPerm (← prog.agM5E.map Tab.toList))).toOption == some true | frames_demo/src/main.rt | asserted  |
-| #guard (prog.cXf5.map Tab.toList).toOption == some [((), 50000)]                                           | frames_demo/src/main.rt | asserted  |
-| #guard (prog.cJ5.map Tab.toList).toOption == some [((), 50000)]                                            | frames_demo/src/main.rt | asserted  |
-| #guard (prog.sJ5.map Tab.toList).toOption == some [((), 1275000)]                                          | frames_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.ag5.map Tab.toList).isPerm (← prog.ag5E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted  |
-| #guard (prog.t5.map Tab.toList).toOption == some [((), 1249975000)]                                        | frames_demo/src/main.rt | asserted  |
-| #guard (prog.dr5.map Tab.toList).toOption == some [((), 3749975000)]                                       | frames_demo/src/main.rt | asserted  |
-| #guard (prog.r5.map Tab.toList).toOption == some [((), 14999550004)]                                       | frames_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.cs5.map Tab.toList).isPerm (← prog.cs5E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.fi5.map Tab.toList).isPerm (← prog.fi5E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted  |
-| #guard (prog.aj5.map Tab.toList).toOption == some [((), 4990054950)]                                       | frames_demo/src/main.rt | asserted  |
-| #guard (prog.tk5.map Tab.toList).toOption == some [(0, (99, 99999)), (1, (98, 99998)), (2, (97, 99997))]   | frames_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.sb5.map Tab.toList).isPerm (← prog.sb5E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted  |
+| guard                                                                                                      | ours                    | how      |
+|------------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard (prog.cXf4.map Tab.toList).toOption == some [((), 5000)]                                            | frames_demo/src/main.rt | asserted |
+| #guard (prog.cJ4.map Tab.toList).toOption == some [((), 5000)]                                             | frames_demo/src/main.rt | asserted |
+| #guard (prog.sJ4.map Tab.toList).toOption == some [((), 127500)]                                           | frames_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.ag4.map Tab.toList).isPerm (← prog.ag4E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted |
+| #guard (prog.t4.map Tab.toList).toOption == some [((), 12497500)]                                          | frames_demo/src/main.rt | asserted |
+| #guard (prog.dr4.map Tab.toList).toOption == some [((), 37497500)]                                         | frames_demo/src/main.rt | asserted |
+| #guard (prog.r4.map Tab.toList).toOption == some [((), 149955004)]                                         | frames_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.cs4.map Tab.toList).isPerm (← prog.cs4E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.fi4.map Tab.toList).isPerm (← prog.fi4E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted |
+| #guard (prog.aj4.map Tab.toList).toOption == some [((), 49009950)]                                         | frames_demo/src/main.rt | asserted |
+| #guard (prog.tk4.map Tab.toList).toOption == some [(0, (99, 9999)), (1, (98, 9998)), (2, (97, 9997))]      | frames_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.sb4.map Tab.toList).isPerm (← prog.sb4E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted |
+| #guard (prog.cXfM5.map Tab.toList).toOption == some [((), 5000)]                                           | frames_demo/src/main.rt | asserted |
+| #guard (prog.cJM5.map Tab.toList).toOption == some [((), 5000)]                                            | frames_demo/src/main.rt | asserted |
+| #guard (prog.sJM5.map Tab.toList).toOption == some [((), 127500)]                                          | frames_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.agM5.map Tab.toList).isPerm (← prog.agM5E.map Tab.toList))).toOption == some true | frames_demo/src/main.rt | asserted |
+| #guard (prog.cXf5.map Tab.toList).toOption == some [((), 50000)]                                           | frames_demo/src/main.rt | asserted |
+| #guard (prog.cJ5.map Tab.toList).toOption == some [((), 50000)]                                            | frames_demo/src/main.rt | asserted |
+| #guard (prog.sJ5.map Tab.toList).toOption == some [((), 1275000)]                                          | frames_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.ag5.map Tab.toList).isPerm (← prog.ag5E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted |
+| #guard (prog.t5.map Tab.toList).toOption == some [((), 1249975000)]                                        | frames_demo/src/main.rt | asserted |
+| #guard (prog.dr5.map Tab.toList).toOption == some [((), 3749975000)]                                       | frames_demo/src/main.rt | asserted |
+| #guard (prog.r5.map Tab.toList).toOption == some [((), 14999550004)]                                       | frames_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.cs5.map Tab.toList).isPerm (← prog.cs5E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.fi5.map Tab.toList).isPerm (← prog.fi5E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted |
+| #guard (prog.aj5.map Tab.toList).toOption == some [((), 4990054950)]                                       | frames_demo/src/main.rt | asserted |
+| #guard (prog.tk5.map Tab.toList).toOption == some [(0, (99, 99999)), (1, (98, 99998)), (2, (97, 99997))]   | frames_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.sb5.map Tab.toList).isPerm (← prog.sb5E.map Tab.toList))).toOption == some true   | frames_demo/src/main.rt | asserted |
 
 ## Bench.MuGrow
 
@@ -357,13 +357,13 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | quicksort.graphSpec | Bench.Quicksort.graphSpec | same                                                                              |
 | quicksort.prog      | -                         | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                 | ours                       | how       |
-|-----------------------------------------------------------------------|----------------------------|-----------|
-| #guard prog.xs.map Tab.toList == .ok [((), [1, 2, 3])]                | quicksort_demo/src/main.rt | asserted  |
-| #guard prog.ys.map Tab.toList == .ok [((), [1, 2, 2])]                | quicksort_demo/src/main.rt | asserted  |
-| #guard prog.zs.map Tab.toList == .ok [((), [1, 2, 3, 4, 5])]          | quicksort_demo/src/main.rt | asserted  |
-| #guard prog.es.map Tab.toList == .ok [((), [])]                       | quicksort_demo/src/main.rt | asserted  |
-| #guard prog.graphSort.map Tab.toList == prog.graphSpec.map Tab.toList | quicksort_demo/src/main.rt | asserted  |
+| guard                                                                 | ours                       | how      |
+|-----------------------------------------------------------------------|----------------------------|----------|
+| #guard prog.xs.map Tab.toList == .ok [((), [1, 2, 3])]                | quicksort_demo/src/main.rt | asserted |
+| #guard prog.ys.map Tab.toList == .ok [((), [1, 2, 2])]                | quicksort_demo/src/main.rt | asserted |
+| #guard prog.zs.map Tab.toList == .ok [((), [1, 2, 3, 4, 5])]          | quicksort_demo/src/main.rt | asserted |
+| #guard prog.es.map Tab.toList == .ok [((), [])]                       | quicksort_demo/src/main.rt | asserted |
+| #guard prog.graphSort.map Tab.toList == prog.graphSpec.map Tab.toList | quicksort_demo/src/main.rt | asserted |
 
 ## Bench.SudokuPC9
 
@@ -406,10 +406,10 @@ A theorem with open parameters is a law and no program, so no code is made for i
 |----------------|----------------------|-----------|
 | TestEdit.pairs | Bench.TestEdit.pairs | same      |
 
-| guard                                                                                                                     | ours                  | how       |
-|---------------------------------------------------------------------------------------------------------------------------|-----------------------|-----------|
-| #guard match prog.Dmle₂ with \| .ok t => pairs.all (fun p => (t.toList.filter (·.1 == p)).length == 1) && t.toList.all f… | edit_demo/src/main.rt | asserted  |
-| #guard match prog.Dmle₂, prog.spec₂ with \| .ok m, .ok s => pairs.all (fun p => s.toList.any (·.1 == p)) && s.toList.all… | edit_demo/src/main.rt | asserted  |
+| guard                                                                                                                     | ours                  | how      |
+|---------------------------------------------------------------------------------------------------------------------------|-----------------------|----------|
+| #guard match prog.Dmle₂ with \| .ok t => pairs.all (fun p => (t.toList.filter (·.1 == p)).length == 1) && t.toList.all f… | edit_demo/src/main.rt | asserted |
+| #guard match prog.Dmle₂, prog.spec₂ with \| .ok m, .ok s => pairs.all (fun p => s.toList.any (·.1 == p)) && s.toList.all… | edit_demo/src/main.rt | asserted |
 
 ## Bench.Tick
 
@@ -462,23 +462,23 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Tick.semi₁     | Bench.Tick.semi₁     | same                                                                              |
 | Tick.prog      | -                    | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                  | ours                  | how       |
-|------------------------------------------------------------------------------------------------------------------------|-----------------------|-----------|
-| #guard (prog.proj₁.map Tab.toList).toOption == some [(0, (0, 10)), (1, (1, 20)), (2, (0, 30))]                         | tick_demo/src/main.rt | asserted  |
-| #guard (prog.wh₁.map Tab.toList).toOption == some [(0, (((36000000001, 0), 10), 2)), (1, (((39599999999, 0), 30), 4))] | tick_demo/src/main.rt | asserted  |
-| #guard (prog.notional₁.map Tab.toList).toOption == some [(0, 20), (1, 60), (2, 120)]                                   | tick_demo/src/main.rt | asserted  |
-| #guard (prog.lastPx₁.map Tab.toList).toOption == some [(0, (0, 30)), (1, (1, 20))]                                     | tick_demo/src/main.rt | asserted  |
-| #guard (prog.bySym₁.map Tab.toList).toOption == some [(0, ((0, 140), 6)), (1, ((1, 60), 3))]                           | tick_demo/src/main.rt | asserted  |
-| #guard (prog.dist₁.map Tab.toList).toOption == some [(0, 0), (1, 1)]                                                   | tick_demo/src/main.rt | asserted  |
-| #guard (prog.joined₁.map Tab.toList).toOption == some [(0, (10, 5)), (1, (20, 7)), (2, (30, 5))]                       | tick_demo/src/main.rt | asserted  |
-| #guard (prog.cJoin₁.map Tab.toList).toOption == some [(0, (3, 17))]                                                    | tick_demo/src/main.rt | asserted  |
-| #guard (prog.take₁.map Tab.toList).toOption == some [(0, (0, 10)), (1, (1, 20))]                                       | tick_demo/src/main.rt | asserted  |
-| #guard (prog.rtake₁.map Tab.toList).toOption == some [(0, (0, 30)), (1, (1, 20))]                                      | tick_demo/src/main.rt | asserted  |
-| #guard (prog.take₂.map Tab.toList).toOption == some [(0, (0, 40))]                                                     | tick_demo/src/main.rt | asserted  |
-| #guard (prog.gradePx₁.map Tab.toList).toOption == some [(0, 1), (1, 3), (2, 2), (3, 0)]                                | tick_demo/src/main.rt | asserted  |
-| #guard (prog.ascSym₁.map Tab.toList).toOption == some [(0, 0), (1, 1)]                                                 | tick_demo/src/main.rt | asserted  |
-| #guard (prog.rankPx₁.map Tab.toList).toOption == some [(0, 2), (1, 0), (2, 1), (3, 0)]                                 | tick_demo/src/main.rt | asserted  |
-| #guard (prog.semi₁.map Tab.toList).toOption == some [(0, (((1, 1), 30), 2)), (1, (((3, 1), 20), 4))]                   | tick_demo/src/main.rt | asserted  |
+| guard                                                                                                                  | ours                  | how      |
+|------------------------------------------------------------------------------------------------------------------------|-----------------------|----------|
+| #guard (prog.proj₁.map Tab.toList).toOption == some [(0, (0, 10)), (1, (1, 20)), (2, (0, 30))]                         | tick_demo/src/main.rt | asserted |
+| #guard (prog.wh₁.map Tab.toList).toOption == some [(0, (((36000000001, 0), 10), 2)), (1, (((39599999999, 0), 30), 4))] | tick_demo/src/main.rt | asserted |
+| #guard (prog.notional₁.map Tab.toList).toOption == some [(0, 20), (1, 60), (2, 120)]                                   | tick_demo/src/main.rt | asserted |
+| #guard (prog.lastPx₁.map Tab.toList).toOption == some [(0, (0, 30)), (1, (1, 20))]                                     | tick_demo/src/main.rt | asserted |
+| #guard (prog.bySym₁.map Tab.toList).toOption == some [(0, ((0, 140), 6)), (1, ((1, 60), 3))]                           | tick_demo/src/main.rt | asserted |
+| #guard (prog.dist₁.map Tab.toList).toOption == some [(0, 0), (1, 1)]                                                   | tick_demo/src/main.rt | asserted |
+| #guard (prog.joined₁.map Tab.toList).toOption == some [(0, (10, 5)), (1, (20, 7)), (2, (30, 5))]                       | tick_demo/src/main.rt | asserted |
+| #guard (prog.cJoin₁.map Tab.toList).toOption == some [(0, (3, 17))]                                                    | tick_demo/src/main.rt | asserted |
+| #guard (prog.take₁.map Tab.toList).toOption == some [(0, (0, 10)), (1, (1, 20))]                                       | tick_demo/src/main.rt | asserted |
+| #guard (prog.rtake₁.map Tab.toList).toOption == some [(0, (0, 30)), (1, (1, 20))]                                      | tick_demo/src/main.rt | asserted |
+| #guard (prog.take₂.map Tab.toList).toOption == some [(0, (0, 40))]                                                     | tick_demo/src/main.rt | asserted |
+| #guard (prog.gradePx₁.map Tab.toList).toOption == some [(0, 1), (1, 3), (2, 2), (3, 0)]                                | tick_demo/src/main.rt | asserted |
+| #guard (prog.ascSym₁.map Tab.toList).toOption == some [(0, 0), (1, 1)]                                                 | tick_demo/src/main.rt | asserted |
+| #guard (prog.rankPx₁.map Tab.toList).toOption == some [(0, 2), (1, 0), (2, 1), (3, 0)]                                 | tick_demo/src/main.rt | asserted |
+| #guard (prog.semi₁.map Tab.toList).toOption == some [(0, (((1, 1), 30), 2)), (1, (((3, 1), 20), 4))]                   | tick_demo/src/main.rt | asserted |
 
 ## Bench.TickRun
 
@@ -1192,7 +1192,7 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | companyParty.partyCut       | -                                   | a step of the proofs of A7_3, on the tree without its bounds; ours proves the laws on the bounded one |
 | companyParty.indepIff       | Lang.Laws.PartySetSem.indepIff      | same                                                                                                  |
 | companyParty.setifyIff      | -                                   | a step of the proofs of A7_3, on the tree without its bounds; ours proves the laws on the bounded one |
-| companyParty.partySetForest | Programs.Aop.A7_3_Party.partySet    | asks for Decided B                                                                                    |
+| companyParty.partySetForest | Programs.PartyCalc.Met.partySet     | asks for Decided B                                                                                    |
 | companyParty.inN            | -                                   | a step of the proofs of A7_3, on the tree without its bounds; ours proves the laws on the bounded one |
 | companyParty.inN_ne_nul     | -                                   | a step of the proofs of A7_3, on the tree without its bounds; ours proves the laws on the bounded one |
 | companyParty.leqIff         | -                                   | a step of the proofs of A7_3, on the tree without its bounds; ours proves the laws on the bounded one |
@@ -1392,11 +1392,11 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | TestDetab.strings  | -    | the test's own reference functions; ours are direct and search of detab_demo |
 | TestDetab.shortest | -    | the test's own reference functions; ours are direct and search of detab_demo |
 
-| guard                                                                                                                      | ours                   | how       |
-|----------------------------------------------------------------------------------------------------------------------------|------------------------|-----------|
-| #guard match prog.xDetab with \| .ok t => t.toList.map (·.2) == [detabL [Ch.a, Ch.b, Ch.TB, Ch.c, Ch.BL, Ch.d]] \| .error… | detab_demo/src/main.rt | asserted  |
-| #guard (shortest [Ch.a, Ch.a, Ch.a, Ch.BL, Ch.a]).length == 2                                                              | detab_demo/src/main.rt | asserted  |
-| #guard [(prog.xEntab, detabL [Ch.a, Ch.b, Ch.TB, Ch.c, Ch.BL, Ch.d]), (prog.pEntab, [Ch.a, Ch.BL, Ch.BL, Ch.BL]), (prog…   | detab_demo/src/main.rt | asserted  |
+| guard                                                                                                                      | ours                   | how      |
+|----------------------------------------------------------------------------------------------------------------------------|------------------------|----------|
+| #guard match prog.xDetab with \| .ok t => t.toList.map (·.2) == [detabL [Ch.a, Ch.b, Ch.TB, Ch.c, Ch.BL, Ch.d]] \| .error… | detab_demo/src/main.rt | asserted |
+| #guard (shortest [Ch.a, Ch.a, Ch.a, Ch.BL, Ch.a]).length == 2                                                              | detab_demo/src/main.rt | asserted |
+| #guard [(prog.xEntab, detabL [Ch.a, Ch.b, Ch.TB, Ch.c, Ch.BL, Ch.d]), (prog.pEntab, [Ch.a, Ch.BL, Ch.BL, Ch.BL]), (prog…   | detab_demo/src/main.rt | asserted |
 
 ## Rel.Lang.TestEdit
 
@@ -1406,10 +1406,10 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | TestEdit.chars | -                   | reads a Lean string as characters; ours are written as numbers |
 | TestEdit.pairs | Lang.TestEdit.pairs | same                                                           |
 
-| guard                                                                                                                     | ours                  | how       |
-|---------------------------------------------------------------------------------------------------------------------------|-----------------------|-----------|
-| #guard match prog.Dmle₁ with \| .ok t => pairs.all (fun p => (t.toList.filter (·.1 == p)).length == 1) && t.toList.all f… | edit_demo/src/main.rt | asserted  |
-| #guard match prog.Dmle₁, prog.spec₁ with \| .ok m, .ok s => pairs.all (fun p => s.toList.any (·.1 == p)) && s.toList.all… | edit_demo/src/main.rt | asserted  |
+| guard                                                                                                                     | ours                  | how      |
+|---------------------------------------------------------------------------------------------------------------------------|-----------------------|----------|
+| #guard match prog.Dmle₁ with \| .ok t => pairs.all (fun p => (t.toList.filter (·.1 == p)).length == 1) && t.toList.all f… | edit_demo/src/main.rt | asserted |
+| #guard match prog.Dmle₁, prog.spec₁ with \| .ok m, .ok s => pairs.all (fun p => s.toList.any (·.1 == p)) && s.toList.all… | edit_demo/src/main.rt | asserted |
 
 ## Rel.Lang.TestFrameBench
 
@@ -1650,14 +1650,14 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | TestKnapsack.packs    | -    | the test's own reference functions; ours are total and best of knapsack_demo |
 | TestKnapsack.agrees   | -    | the test's own reference functions; ours are total and best of knapsack_demo |
 
-| guard                                                                    | ours                      | how       |
-|--------------------------------------------------------------------------|---------------------------|-----------|
-| #guard items.map (best ·.2) == [11, 11, 1, 10]                           | knapsack_demo/src/main.rt | asserted  |
-| #guard agrees prog.s                                                     | knapsack_demo/src/main.rt | asserted  |
-| #guard agrees prog.p                                                     | knapsack_demo/src/main.rt | asserted  |
-| #guard (((packs prog.s).getD []).filter (·.1 == 3)).length == 2          | knapsack_demo/src/main.rt | asserted  |
-| #guard ((packs prog.knap).getD []).map (·.1) == [0, 1, 2, 3]             | knapsack_demo/src/main.rt | asserted  |
-| #guard ((packs prog.knap).getD []).all ((packs prog.s).getD []).contains | knapsack_demo/src/main.rt | asserted  |
+| guard                                                                    | ours                      | how      |
+|--------------------------------------------------------------------------|---------------------------|----------|
+| #guard items.map (best ·.2) == [11, 11, 1, 10]                           | knapsack_demo/src/main.rt | asserted |
+| #guard agrees prog.s                                                     | knapsack_demo/src/main.rt | asserted |
+| #guard agrees prog.p                                                     | knapsack_demo/src/main.rt | asserted |
+| #guard (((packs prog.s).getD []).filter (·.1 == 3)).length == 2          | knapsack_demo/src/main.rt | asserted |
+| #guard ((packs prog.knap).getD []).map (·.1) == [0, 1, 2, 3]             | knapsack_demo/src/main.rt | asserted |
+| #guard ((packs prog.knap).getD []).all ((packs prog.s).getD []).contains | knapsack_demo/src/main.rt | asserted |
 
 ## Rel.Lang.TestMss
 
@@ -1698,23 +1698,23 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.TestWumpus.safe.safe'       | Lang.TestWumpus.safe'     | same                                                                              |
 | Rel.TestWumpus.safe.given       | -                         | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                    | ours                    | how       |
-|--------------------------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard (given.noB'.map fun R => R.toList).toOption.any fun l => l.length == 11 && ([(0, 0, 0), (1, 0, 0), (2, 0, 0), (3… | wumpus_demo/src/main.rt | asserted  |
-| #guard (given.noPit'.map fun R => R.toList).toOption.any fun l => l.length == 28 && ([(0, 0, 0), (0, 1, 1), (0, 4, 4), … | wumpus_demo/src/main.rt | asserted  |
-| #guard (given.cand'.map fun R => R.toList).toOption.any fun l => l.length == 9 && ([(1, 4, 5), (1, 4, 8), (2, 4, 5), (2… | wumpus_demo/src/main.rt | asserted  |
-| #guard (given.pit'.map fun R => R.toList).toOption.any fun l => l.length == 3 && ([(3, 8, 8), (4, 8, 8), (5, 8, 8)] : L… | wumpus_demo/src/main.rt | asserted  |
-| #guard (given.noS'.map fun R => R.toList).toOption.any fun l => l.length == 13 && ([(0, 0, 0), (1, 0, 0), (1, 4, 4), (2… | wumpus_demo/src/main.rt | asserted  |
-| #guard (given.noW'.map fun R => R.toList).toOption.any fun l => l.length == 32 && ([(0, 0, 0), (0, 1, 1), (0, 4, 4), (1… | wumpus_demo/src/main.rt | asserted  |
-| #guard (given.wmay'.map fun R => R.toList.map fun (i, _, b) => (i, b)).toOption.any fun l => l.length == 56 && ([(0, 0)… | wumpus_demo/src/main.rt | asserted  |
-| #guard (given.wcand'.map fun R => R.toList.map fun (i, _, b) => (i, b)).toOption.any fun l => l.length == 38 && ([(0, 2… | wumpus_demo/src/main.rt | asserted  |
-| #guard (given.wumpus'.map fun R => R.toList).toOption.any fun l => l.length == 3 && ([(3, 2, 2), (4, 2, 2), (5, 2, 2)] … | wumpus_demo/src/main.rt | asserted  |
-| #guard (given.noWumpus'.map fun R => R.toList).toOption.any fun l => l.length == 58 && ([(0, 0, 0), (0, 1, 1), (0, 4, 4… | wumpus_demo/src/main.rt | asserted  |
-| #guard (given.safe'.map fun R => R.toList).toOption.any fun l => l.length == 25 && ([(0, 0, 0), (0, 1, 1), (0, 4, 4), (… | wumpus_demo/src/main.rt | asserted  |
-| #guard (prog.V.map fun R => R.toList).toOption.any fun l => l.length == 17 && ([(0, 0, 0), (1, 0, 0), (1, 4, 4), (2, 0,… | wumpus_demo/src/main.rt | asserted  |
-| #guard (prog.B.map fun R => R.toList).toOption.any fun l => l.length == 6 && ([(1, 4, 4), (2, 4, 4), (3, 4, 4), (4, 4, … | wumpus_demo/src/main.rt | asserted  |
-| #guard (prog.S.map fun R => R.toList).toOption.any fun l => l.length == 4 && ([(3, 1, 1), (4, 1, 1), (5, 1, 1), (5, 6, … | wumpus_demo/src/main.rt | asserted  |
-| #guard (prog.G.map fun R => R.toList).toOption.any fun l => l.length == 1 && ([(5, 6, 6)] : List (Int64 × Int64 × Int64… | wumpus_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                    | how      |
+|--------------------------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard (given.noB'.map fun R => R.toList).toOption.any fun l => l.length == 11 && ([(0, 0, 0), (1, 0, 0), (2, 0, 0), (3… | wumpus_demo/src/main.rt | asserted |
+| #guard (given.noPit'.map fun R => R.toList).toOption.any fun l => l.length == 28 && ([(0, 0, 0), (0, 1, 1), (0, 4, 4), … | wumpus_demo/src/main.rt | asserted |
+| #guard (given.cand'.map fun R => R.toList).toOption.any fun l => l.length == 9 && ([(1, 4, 5), (1, 4, 8), (2, 4, 5), (2… | wumpus_demo/src/main.rt | asserted |
+| #guard (given.pit'.map fun R => R.toList).toOption.any fun l => l.length == 3 && ([(3, 8, 8), (4, 8, 8), (5, 8, 8)] : L… | wumpus_demo/src/main.rt | asserted |
+| #guard (given.noS'.map fun R => R.toList).toOption.any fun l => l.length == 13 && ([(0, 0, 0), (1, 0, 0), (1, 4, 4), (2… | wumpus_demo/src/main.rt | asserted |
+| #guard (given.noW'.map fun R => R.toList).toOption.any fun l => l.length == 32 && ([(0, 0, 0), (0, 1, 1), (0, 4, 4), (1… | wumpus_demo/src/main.rt | asserted |
+| #guard (given.wmay'.map fun R => R.toList.map fun (i, _, b) => (i, b)).toOption.any fun l => l.length == 56 && ([(0, 0)… | wumpus_demo/src/main.rt | asserted |
+| #guard (given.wcand'.map fun R => R.toList.map fun (i, _, b) => (i, b)).toOption.any fun l => l.length == 38 && ([(0, 2… | wumpus_demo/src/main.rt | asserted |
+| #guard (given.wumpus'.map fun R => R.toList).toOption.any fun l => l.length == 3 && ([(3, 2, 2), (4, 2, 2), (5, 2, 2)] … | wumpus_demo/src/main.rt | asserted |
+| #guard (given.noWumpus'.map fun R => R.toList).toOption.any fun l => l.length == 58 && ([(0, 0, 0), (0, 1, 1), (0, 4, 4… | wumpus_demo/src/main.rt | asserted |
+| #guard (given.safe'.map fun R => R.toList).toOption.any fun l => l.length == 25 && ([(0, 0, 0), (0, 1, 1), (0, 4, 4), (… | wumpus_demo/src/main.rt | asserted |
+| #guard (prog.V.map fun R => R.toList).toOption.any fun l => l.length == 17 && ([(0, 0, 0), (1, 0, 0), (1, 4, 4), (2, 0,… | wumpus_demo/src/main.rt | asserted |
+| #guard (prog.B.map fun R => R.toList).toOption.any fun l => l.length == 6 && ([(1, 4, 4), (2, 4, 4), (3, 4, 4), (4, 4, … | wumpus_demo/src/main.rt | asserted |
+| #guard (prog.S.map fun R => R.toList).toOption.any fun l => l.length == 4 && ([(3, 1, 1), (4, 1, 1), (5, 1, 1), (5, 6, … | wumpus_demo/src/main.rt | asserted |
+| #guard (prog.G.map fun R => R.toList).toOption.any fun l => l.length == 1 && ([(5, 6, 6)] : List (Int64 × Int64 × Int64… | wumpus_demo/src/main.rt | asserted |
 
 ## Rel.Lang.TexDen
 
@@ -1857,10 +1857,10 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | allBy.divLaw  | Programs.AllBy.divLaw  | same                                                                              |
 | allBy.prog    | -                      | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                     | ours                    | how       |
-|---------------------------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard match prog.out with \| .ok t => let e : List (K.El × K.El) := [(K.A, K.A), (K.B, K.B)] t.toList.all e.contains &&… | sudoku_demo/src/main.rt | asserted  |
-| #guard match prog.outDiv with \| .ok t => let e : List (K.El × K.El) := [(K.A, K.A), (K.B, K.B)] t.toList.all e.contains… | sudoku_demo/src/main.rt | asserted  |
+| guard                                                                                                                     | ours                    | how      |
+|---------------------------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard match prog.out with \| .ok t => let e : List (K.El × K.El) := [(K.A, K.A), (K.B, K.B)] t.toList.all e.contains &&… | sudoku_demo/src/main.rt | asserted |
+| #guard match prog.outDiv with \| .ok t => let e : List (K.El × K.El) := [(K.A, K.A), (K.B, K.B)] t.toList.all e.contains… | sudoku_demo/src/main.rt | asserted |
 
 ## Rel.Programs.AnyPull
 
@@ -1881,10 +1881,10 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | anyPull.ranLaw  | Programs.AnyPull.ranLaw  | same                                                                              |
 | anyPull.prog    | -                        | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                     | ours                    | how       |
-|---------------------------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard match prog.out with \| .ok t => let e : List (K.El × K.El) := [(K.A, K.A), (K.C, K.C)] t.toList.all e.contains &&… | sudoku_demo/src/main.rt | asserted  |
-| #guard match prog.outRan with \| .ok t => let e : List (K.El × K.El) := [(K.A, K.A), (K.C, K.C)] t.toList.all e.contains… | sudoku_demo/src/main.rt | asserted  |
+| guard                                                                                                                     | ours                    | how      |
+|---------------------------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard match prog.out with \| .ok t => let e : List (K.El × K.El) := [(K.A, K.A), (K.C, K.C)] t.toList.all e.contains &&… | sudoku_demo/src/main.rt | asserted |
+| #guard match prog.outRan with \| .ok t => let e : List (K.El × K.El) := [(K.A, K.A), (K.C, K.C)] t.toList.all e.contains… | sudoku_demo/src/main.rt | asserted |
 
 ## Rel.Programs.Aop.A10_2_Detab
 
@@ -2143,7 +2143,7 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Aop.branchMonotonic  | Programs.Aop.A7_3_Party.branchMonotonic  | same                                                               |
 | Aop.excludeMonotonic | Programs.Aop.A7_3_Party.excludeMonotonic | same                                                               |
 | Aop.partyMono        | Programs.Aop.A7_3_Party.partyMono        | for any relation h in place of cons                                |
-| Aop.partySet         | Programs.Aop.A7_3_Party.partySet         | asks Decided B, which holds of every relation in rel               |
+| Aop.partySet         | Programs.PartyCalc.Met.partySet          | asks Decided B, which holds of every relation in rel               |
 | Aop.cMax             | Programs.Aop.A7_3_Party.cMax             | asks Decided B and Decided r, which holds of every relation in rel |
 | Aop.gfoldBest        | Programs.Aop.A7_3_Party.gfoldBest        | asks Decided B and Decided r, which holds of every relation in rel |
 | Aop.guestsBest       | Programs.Aop.A7_3_Party.guestsBest       | asks Decided B and Decided r, which holds of every relation in rel |
@@ -2333,10 +2333,10 @@ A theorem with open parameters is a law and no program, so no code is made for i
 |-------------|------|-----------------------------------------------------------------------------------|
 | blocks.prog | -    | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                      | ours                    | how       |
-|--------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard (prog.plan.map Tab.toList).toOption == some [(0, (2, 2)), (1, (1, 2)), (2, (0, 1))] | blocks_demo/src/main.rt | asserted  |
-| #guard (prog.Q.map Tab.toList).toOption.map List.length == some 13                         | blocks_demo/src/main.rt | asserted  |
+| guard                                                                                      | ours                    | how      |
+|--------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard (prog.plan.map Tab.toList).toOption == some [(0, (2, 2)), (1, (1, 2)), (2, (0, 1))] | blocks_demo/src/main.rt | asserted |
+| #guard (prog.Q.map Tab.toList).toOption.map List.length == some 13                         | blocks_demo/src/main.rt | asserted |
 
 ## Rel.Programs.CSP
 
@@ -2435,10 +2435,10 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | circuit.answer | Programs.Circuit.answer | same                                                                              |
 | circuit.prog   | -                       | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                    | ours                     | how       |
-|--------------------------------------------------------------------------------------------------------------------------|--------------------------|-----------|
-| #guard (prog.answer.map Tab.toList).toOption.any fun l => l.length == 3 && [(([0, 1, 1] : List Int64), (0 : Int64)), ([… | circuit_demo/src/main.rt | asserted  |
-| #guard (prog.add.map Tab.toList).toOption.any fun l => l.length == 8 && [(([0, 0, 0] : List Int64), ((0 : Int64), (0 : … | circuit_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                     | how      |
+|--------------------------------------------------------------------------------------------------------------------------|--------------------------|----------|
+| #guard (prog.answer.map Tab.toList).toOption.any fun l => l.length == 3 && [(([0, 1, 1] : List Int64), (0 : Int64)), ([… | circuit_demo/src/main.rt | asserted |
+| #guard (prog.add.map Tab.toList).toOption.any fun l => l.length == 8 && [(([0, 0, 0] : List Int64), ((0 : Int64), (0 : … | circuit_demo/src/main.rt | asserted |
 
 ## Rel.Programs.Cylinder
 
@@ -2606,16 +2606,16 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Domino.leastFirst  | Programs.Domino.leastFirst  | same                                                                              |
 | Domino.specDomino  | Programs.Domino.specDomino  | same                                                                              |
 
-| guard                                                                                                                    | ours                    | how       |
-|--------------------------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard prog.xSpec.map Tab.toList == .ok [(0, .inr 2), (1, .inl ()), (2, .inr 0), (3, .inl ())]                           | domino_demo/src/main.rt | asserted  |
-| #guard prog.xDomino.map Tab.toList == .ok [(0, .inr 2), (1, .inl ()), (2, .inr 0), (3, .inl ())]                         | domino_demo/src/main.rt | asserted  |
-| #guard prog.yDomino.map Tab.toList == .ok [(0, .inr 0), (1, .inr 0)]                                                     | domino_demo/src/main.rt | asserted  |
-| #guard prog.ySpec.map Tab.toList == .ok [(0, .inr 0), (1, .inr 0)]                                                       | domino_demo/src/main.rt | asserted  |
-| #guard prog.zDomino.map Tab.toList == .ok [(0, .inr 5)]                                                                  | domino_demo/src/main.rt | asserted  |
-| #guard prog.zSpec.map Tab.toList == .ok [(0, .inr 5)]                                                                    | domino_demo/src/main.rt | asserted  |
-| #guard (prog.ySafe.map fun t => t.toList.map Prod.fst) == .ok [0, 1]                                                     | domino_demo/src/main.rt | asserted  |
-| #guard (do let a ← prog.smallSpec; let b ← prog.smallDomino; pure (a.toList == b.toList && a.toList.length == 80)) == .… | domino_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                    | how      |
+|--------------------------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard prog.xSpec.map Tab.toList == .ok [(0, .inr 2), (1, .inl ()), (2, .inr 0), (3, .inl ())]                           | domino_demo/src/main.rt | asserted |
+| #guard prog.xDomino.map Tab.toList == .ok [(0, .inr 2), (1, .inl ()), (2, .inr 0), (3, .inl ())]                         | domino_demo/src/main.rt | asserted |
+| #guard prog.yDomino.map Tab.toList == .ok [(0, .inr 0), (1, .inr 0)]                                                     | domino_demo/src/main.rt | asserted |
+| #guard prog.ySpec.map Tab.toList == .ok [(0, .inr 0), (1, .inr 0)]                                                       | domino_demo/src/main.rt | asserted |
+| #guard prog.zDomino.map Tab.toList == .ok [(0, .inr 5)]                                                                  | domino_demo/src/main.rt | asserted |
+| #guard prog.zSpec.map Tab.toList == .ok [(0, .inr 5)]                                                                    | domino_demo/src/main.rt | asserted |
+| #guard (prog.ySafe.map fun t => t.toList.map Prod.fst) == .ok [0, 1]                                                     | domino_demo/src/main.rt | asserted |
+| #guard (do let a ← prog.smallSpec; let b ← prog.smallDomino; pure (a.toList == b.toList && a.toList.length == 80)) == .… | domino_demo/src/main.rt | asserted |
 
 ## Rel.Programs.Edit
 
@@ -2760,32 +2760,32 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | FrameCalcTest.ma   | -    | a frame or a query of a test; ours has the name in framecalc/programs/specs/Lib.antt |
 | FrameCalcTest.prog | -    | made by rel_compile from the words of the module; ours is compiled by its package    |
 
-| guard                                                                                                                    | ours                       | how       |
-|--------------------------------------------------------------------------------------------------------------------------|----------------------------|-----------|
-| #guard (prog.nu.map Tab.toList).toOption == some [((), 1)]                                                               | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.fi.map Tab.toList).toOption == some [(0, .inr 3), (1, .inr 5), (2, .inr 1), (3, .inr 1)]                    | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.x.map Tab.toList).toOption == some [(0, 5), (1, 3), (2, 5), (3, 1)]                                         | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.c.map Tab.toList).toOption == some [((), 4)]                                                                | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.t2.map Tab.toList).toOption == some [(0, 5), (1, 3)]                                                        | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.tm1.map Tab.toList).toOption == some [(0, 1)]                                                               | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.d1.map Tab.toList).toOption == some [(0, 3), (1, 5), (2, 1)]                                                | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.rd1.map Tab.toList).toOption == some [(0, 5), (1, 3), (2, 5)]                                               | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.rg.map Tab.toList).toOption == some [(0, 3), (1, 5)]                                                        | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.fb.map Tab.toList).toOption == some [(0, 5), (1, 5)]                                                        | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.rl.map Tab.toList).toOption == some [(0, 5), (1, 8), (2, 8), (3, 6)]                                        | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.cs.map Tab.toList).toOption == some [(0, 5), (1, 8), (2, 13), (3, 14)]                                      | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.sh.map Tab.toList).toOption == some [(0, .inl ()), (1, .inr 5), (2, .inr 3), (3, .inr 5)]                   | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.df.map Tab.toList).toOption == some [(0, .inl ()), (1, .inr (-2)), (2, .inr 2), (3, .inr (-4))]             | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.nx.map Tab.toList).toOption == some [(0, .inr 3), (1, .inr 5), (2, .inr 1), (3, .inl ())]                   | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.fo.map Tab.toList).toOption == some [((), .inr 5)]                                                          | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.lo.map Tab.toList).toOption == some [((), .inr 1)]                                                          | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.hs.map Tab.toList).toOption == some [(0, 5, 5), (1, 3, 8), (2, 5, 13), (3, 1, 14)]                          | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.nl2.map Tab.toList).toOption == some [(0, .inl ()), (1, .inr 10), (2, .inr 4), (3, .inl ())]                | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.ct.map Tab.toList).toOption == some [(0, 0), (2, 2)]                                                        | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.so.map Tab.toList).toOption == some [(0, [['a'], ['b']]), (1, [['a'], [], ['b']]), (2, [[]]), (3, [['a', '… | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.so2.map Tab.toList).toOption == some [(0, [[], ['b', 'a']]), (1, [[], ['b']]), (2, [['x'], ['y']])]         | framecalc_demo/src/main.rt | asserted  |
-| #guard (prog.mt.map Tab.toList).toOption == some [(0, 0), (3, 3)]                                                        | framecalc_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.ma.map Tab.toList).isPerm [(0, [2]), (0, [0]), (0, [4]), (0, [2, 0]), (0, [0, 2]), (0, [2, 4])… | framecalc_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                       | how      |
+|--------------------------------------------------------------------------------------------------------------------------|----------------------------|----------|
+| #guard (prog.nu.map Tab.toList).toOption == some [((), 1)]                                                               | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.fi.map Tab.toList).toOption == some [(0, .inr 3), (1, .inr 5), (2, .inr 1), (3, .inr 1)]                    | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.x.map Tab.toList).toOption == some [(0, 5), (1, 3), (2, 5), (3, 1)]                                         | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.c.map Tab.toList).toOption == some [((), 4)]                                                                | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.t2.map Tab.toList).toOption == some [(0, 5), (1, 3)]                                                        | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.tm1.map Tab.toList).toOption == some [(0, 1)]                                                               | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.d1.map Tab.toList).toOption == some [(0, 3), (1, 5), (2, 1)]                                                | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.rd1.map Tab.toList).toOption == some [(0, 5), (1, 3), (2, 5)]                                               | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.rg.map Tab.toList).toOption == some [(0, 3), (1, 5)]                                                        | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.fb.map Tab.toList).toOption == some [(0, 5), (1, 5)]                                                        | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.rl.map Tab.toList).toOption == some [(0, 5), (1, 8), (2, 8), (3, 6)]                                        | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.cs.map Tab.toList).toOption == some [(0, 5), (1, 8), (2, 13), (3, 14)]                                      | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.sh.map Tab.toList).toOption == some [(0, .inl ()), (1, .inr 5), (2, .inr 3), (3, .inr 5)]                   | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.df.map Tab.toList).toOption == some [(0, .inl ()), (1, .inr (-2)), (2, .inr 2), (3, .inr (-4))]             | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.nx.map Tab.toList).toOption == some [(0, .inr 3), (1, .inr 5), (2, .inr 1), (3, .inl ())]                   | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.fo.map Tab.toList).toOption == some [((), .inr 5)]                                                          | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.lo.map Tab.toList).toOption == some [((), .inr 1)]                                                          | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.hs.map Tab.toList).toOption == some [(0, 5, 5), (1, 3, 8), (2, 5, 13), (3, 1, 14)]                          | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.nl2.map Tab.toList).toOption == some [(0, .inl ()), (1, .inr 10), (2, .inr 4), (3, .inl ())]                | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.ct.map Tab.toList).toOption == some [(0, 0), (2, 2)]                                                        | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.so.map Tab.toList).toOption == some [(0, [['a'], ['b']]), (1, [['a'], [], ['b']]), (2, [[]]), (3, [['a', '… | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.so2.map Tab.toList).toOption == some [(0, [[], ['b', 'a']]), (1, [[], ['b']]), (2, [['x'], ['y']])]         | framecalc_demo/src/main.rt | asserted |
+| #guard (prog.mt.map Tab.toList).toOption == some [(0, 0), (3, 3)]                                                        | framecalc_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.ma.map Tab.toList).isPerm [(0, [2]), (0, [0]), (0, [4]), (0, [2, 0]), (0, [0, 2]), (0, [2, 4])… | framecalc_demo/src/main.rt | asserted |
 
 ## Rel.Programs.FrameGroupCalc
 
@@ -2838,14 +2838,14 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | FrameGroupCalcTest.cd   | -    | a frame or a query of a test; ours has the name in framegroup/programs/specs/Lib.antt |
 | FrameGroupCalcTest.prog | -    | made by rel_compile from the words of the module; ours is compiled by its package     |
 
-| guard                                                                                                                    | ours                        | how       |
-|--------------------------------------------------------------------------------------------------------------------------|-----------------------------|-----------|
-| #guard (prog.fo.map Tab.toList).toOption == some [(0, 0), (1, 1), (2, 3)]                                                | framegroup_demo/src/main.rt | asserted  |
-| #guard (prog.gr.map Tab.toList).toOption == some [(0, 0), (0, 2), (0, 6), (1, 1), (1, 4), (1, 7), (2, 3), (2, 5)]        | framegroup_demo/src/main.rt | asserted  |
-| #guard (prog.di.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.A, 3), (2, K.C, 1), (3, K.A, 7), (4, K.C, 2), (5, … | framegroup_demo/src/main.rt | asserted  |
-| #guard (prog.ag.map Tab.toList).toOption == some [(0, K.B, 11), (1, K.A, 13), (2, K.C, 3)]                               | framegroup_demo/src/main.rt | asserted  |
-| #guard (prog.vc.map Tab.toList).toOption == some [(0, K.B, 3), (1, K.A, 3), (2, K.C, 2)]                                 | framegroup_demo/src/main.rt | asserted  |
-| #guard (prog.cd.map Tab.toList).toOption == some [((), 6)]                                                               | framegroup_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                        | how      |
+|--------------------------------------------------------------------------------------------------------------------------|-----------------------------|----------|
+| #guard (prog.fo.map Tab.toList).toOption == some [(0, 0), (1, 1), (2, 3)]                                                | framegroup_demo/src/main.rt | asserted |
+| #guard (prog.gr.map Tab.toList).toOption == some [(0, 0), (0, 2), (0, 6), (1, 1), (1, 4), (1, 7), (2, 3), (2, 5)]        | framegroup_demo/src/main.rt | asserted |
+| #guard (prog.di.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.A, 3), (2, K.C, 1), (3, K.A, 7), (4, K.C, 2), (5, … | framegroup_demo/src/main.rt | asserted |
+| #guard (prog.ag.map Tab.toList).toOption == some [(0, K.B, 11), (1, K.A, 13), (2, K.C, 3)]                               | framegroup_demo/src/main.rt | asserted |
+| #guard (prog.vc.map Tab.toList).toOption == some [(0, K.B, 3), (1, K.A, 3), (2, K.C, 2)]                                 | framegroup_demo/src/main.rt | asserted |
+| #guard (prog.cd.map Tab.toList).toOption == some [((), 6)]                                                               | framegroup_demo/src/main.rt | asserted |
 
 ## Rel.Programs.FrameJoinCalc
 
@@ -2920,22 +2920,22 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | FrameJoinCalcTest.cj     | -    | a frame or a query of a test; ours has the name in framejoin/programs/specs/Lib.antt |
 | FrameJoinCalcTest.prog   | -    | made by rel_compile from the words of the module; ours is compiled by its package    |
 
-| guard                                                                                                                    | ours                       | how       |
-|--------------------------------------------------------------------------------------------------------------------------|----------------------------|-----------|
-| #guard (prog.j.map Tab.toList).toOption == some [(1, 0), (1, 2), (3, 1), (4, 0), (4, 2), (5, 1), (7, 0), (7, 2)]         | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.sj.map Tab.toList).toOption == some [(0, K.A, 3), (1, K.C, 1), (2, K.A, 7), (3, K.C, 2), (4, K.A, 3)]       | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.anj.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.B, 5), (2, K.B, 1)]                                | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.ap.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.A, 3), (2, K.B, 5), (3, K.C, 1), (4, K.A, 7), (5, … | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.ur.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.A, 3), (2, K.C, 1), (3, K.A, 7), (4, K.C, 2), (5, … | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.ix.map Tab.toList).toOption == some [(0, K.A, 3), (1, K.C, 2)]                                              | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.df.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.C, 1), (2, K.A, 7), (3, K.B, 1)]                    | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.sd.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.C, 1), (2, K.A, 7), (3, K.B, 1), (4, K.B, 4)]       | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.me.map Tab.toList).toOption == some [(0, S.a, 1), (1, S.a, 3), (2, S.a, 5), (3, S.b, 2), (4, S.b, 4), (5, … | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.pl.map Tab.toList).toOption == some [(0, K.A, S.a, 1), (1, K.B, S.a, 3), (2, K.C, S.a, 5), (3, K.A, S.b, 2… | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.ij.map Tab.toList).toOption == some [(0, (K.A, 3), (K.A, 9)), (1, (K.A, 3), (K.A, 6)), (2, (K.C, 1), (K.C,… | framejoin_demo/src/main.rt | asserted  |
-| #guard (do pure ((← prog.ij.map Tab.toList).isPerm (← prog.ijProd.map Tab.toList))).toOption == some true                | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.ij2.map Tab.toList).toOption == some [(0, (K.B, 5), (K.B, 5, 12)), (1, (K.A, 3), (K.A, 3, 11)), (2, (K.B, … | framejoin_demo/src/main.rt | asserted  |
-| #guard (prog.cj.map Tab.toList).toOption == some [(0, 0, 0), (1, 0, 1), (2, 0, 2), (3, 1, 0), (4, 1, 1), (5, 1, 2), (6,… | framejoin_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                       | how      |
+|--------------------------------------------------------------------------------------------------------------------------|----------------------------|----------|
+| #guard (prog.j.map Tab.toList).toOption == some [(1, 0), (1, 2), (3, 1), (4, 0), (4, 2), (5, 1), (7, 0), (7, 2)]         | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.sj.map Tab.toList).toOption == some [(0, K.A, 3), (1, K.C, 1), (2, K.A, 7), (3, K.C, 2), (4, K.A, 3)]       | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.anj.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.B, 5), (2, K.B, 1)]                                | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.ap.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.A, 3), (2, K.B, 5), (3, K.C, 1), (4, K.A, 7), (5, … | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.ur.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.A, 3), (2, K.C, 1), (3, K.A, 7), (4, K.C, 2), (5, … | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.ix.map Tab.toList).toOption == some [(0, K.A, 3), (1, K.C, 2)]                                              | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.df.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.C, 1), (2, K.A, 7), (3, K.B, 1)]                    | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.sd.map Tab.toList).toOption == some [(0, K.B, 5), (1, K.C, 1), (2, K.A, 7), (3, K.B, 1), (4, K.B, 4)]       | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.me.map Tab.toList).toOption == some [(0, S.a, 1), (1, S.a, 3), (2, S.a, 5), (3, S.b, 2), (4, S.b, 4), (5, … | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.pl.map Tab.toList).toOption == some [(0, K.A, S.a, 1), (1, K.B, S.a, 3), (2, K.C, S.a, 5), (3, K.A, S.b, 2… | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.ij.map Tab.toList).toOption == some [(0, (K.A, 3), (K.A, 9)), (1, (K.A, 3), (K.A, 6)), (2, (K.C, 1), (K.C,… | framejoin_demo/src/main.rt | asserted |
+| #guard (do pure ((← prog.ij.map Tab.toList).isPerm (← prog.ijProd.map Tab.toList))).toOption == some true                | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.ij2.map Tab.toList).toOption == some [(0, (K.B, 5), (K.B, 5, 12)), (1, (K.A, 3), (K.A, 3, 11)), (2, (K.B, … | framejoin_demo/src/main.rt | asserted |
+| #guard (prog.cj.map Tab.toList).toOption == some [(0, 0, 0), (1, 0, 1), (2, 0, 2), (3, 1, 0), (4, 1, 1), (5, 1, 2), (6,… | framejoin_demo/src/main.rt | asserted |
 
 ## Rel.Programs.FrameRandCalc
 
@@ -3007,9 +3007,9 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | jobshop.s     | Programs.JobShop.s     | same                                                                              |
 | jobshop.prog  | -                      | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                    | ours                     | how       |
-|--------------------------------------------------------------------------------------------------------------------------|--------------------------|-----------|
-| #guard (prog.s.map Tab.toList).toOption == some [(0, 0), (1, 10), (2, 10), (3, 10), (4, 20), (5, 20), (6, 11), (7, 11),… | jobshop_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                     | how      |
+|--------------------------------------------------------------------------------------------------------------------------|--------------------------|----------|
+| #guard (prog.s.map Tab.toList).toOption == some [(0, 0), (1, 10), (2, 10), (3, 10), (4, 20), (5, 20), (6, 11), (7, 11),… | jobshop_demo/src/main.rt | asserted |
 
 ## Rel.Programs.Knapsack
 
@@ -3048,14 +3048,14 @@ A theorem with open parameters is a law and no program, so no code is made for i
 |---------------|------|-----------------------------------------------------------------------------------|
 | knapsack.prog | -    | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                    | ours                      | how       |
-|--------------------------------------------------------------------------------------------------------------------------|---------------------------|-----------|
-| #guard prog.specFold.map Tab.toList == prog.specSeq.map Tab.toList                                                       | knapsack_demo/src/main.rt | asserted  |
-| #guard prog.p.map Tab.toList == prog.s.map Tab.toList                                                                    | knapsack_demo/src/main.rt | asserted  |
-| #guard (do let a ← prog.knap; let b ← prog.s; pure (a.toList.all b.toList.contains)) == .ok true                         | knapsack_demo/src/main.rt | asserted  |
-| #guard prog.s.map Tab.toList == .ok [(K.a, [(5, 4), (6, 5)]), (K.b, [(2, 2), (9, 8)]), (K.c, [(1, 9)]), (K.d, [(5, 4), … | knapsack_demo/src/main.rt | asserted  |
-| #guard (do let a ← prog.kept; pure (a.toList == [(K.a, [[(5, 4), (6, 5)], [(3, 3), (6, 5)], [(3, 3), (5, 4)], [(6, 5)],… | knapsack_demo/src/main.rt | asserted  |
-| #guard prog.knap.map Tab.toList == .ok [(K.a, [(5, 4), (6, 5)]), (K.b, [(2, 2), (9, 8)]), (K.c, [(1, 9)]), (K.d, [(5, 4… | knapsack_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                      | how      |
+|--------------------------------------------------------------------------------------------------------------------------|---------------------------|----------|
+| #guard prog.specFold.map Tab.toList == prog.specSeq.map Tab.toList                                                       | knapsack_demo/src/main.rt | asserted |
+| #guard prog.p.map Tab.toList == prog.s.map Tab.toList                                                                    | knapsack_demo/src/main.rt | asserted |
+| #guard (do let a ← prog.knap; let b ← prog.s; pure (a.toList.all b.toList.contains)) == .ok true                         | knapsack_demo/src/main.rt | asserted |
+| #guard prog.s.map Tab.toList == .ok [(K.a, [(5, 4), (6, 5)]), (K.b, [(2, 2), (9, 8)]), (K.c, [(1, 9)]), (K.d, [(5, 4), … | knapsack_demo/src/main.rt | asserted |
+| #guard (do let a ← prog.kept; pure (a.toList == [(K.a, [[(5, 4), (6, 5)], [(3, 3), (6, 5)], [(3, 3), (5, 4)], [(6, 5)],… | knapsack_demo/src/main.rt | asserted |
+| #guard prog.knap.map Tab.toList == .ok [(K.a, [(5, 4), (6, 5)]), (K.b, [(2, 2), (9, 8)]), (K.c, [(1, 9)]), (K.d, [(5, 4… | knapsack_demo/src/main.rt | asserted |
 
 ## Rel.Programs.ListFixCalc
 
@@ -3147,93 +3147,93 @@ A theorem with open parameters is a law and no program, so no code is made for i
 
 ## Rel.Programs.OddEvenJump
 
-| rel                      | ours                              | statement                                                                         |
-|--------------------------|-----------------------------------|-----------------------------------------------------------------------------------|
-| OddEvenJump.I            | Programs.OddEvenJump.I            | same                                                                              |
-| OddEvenJump.I.U          | -                                 | no program or proof of ours reads this order; it is that of long                  |
-| OddEvenJump.A            | Programs.OddEvenJump.A            | same                                                                              |
-| OddEvenJump.Cnt          | Programs.OddEvenJump.Cnt          | same                                                                              |
-| OddEvenJump.zero         | Programs.OddEvenJump.zero         | same                                                                              |
-| OddEvenJump.neg          | Programs.OddEvenJump.neg          | same                                                                              |
-| OddEvenJump.cand         | Programs.OddEvenJump.cand         | same                                                                              |
-| OddEvenJump.keyLt        | Programs.OddEvenJump.keyLt        | same                                                                              |
-| OddEvenJump.candLex      | Programs.OddEvenJump.candLex      | same                                                                              |
-| OddEvenJump.keyLtRan     | Programs.OddEvenJump.keyLtRan     | same                                                                              |
-| OddEvenJump.ascTransport | Programs.OddEvenJump.ascTransport | asks Decided c, which holds of every relation in rel; without hd                  |
-| OddEvenJump.jump         | Programs.OddEvenJump.jump         | same                                                                              |
-| OddEvenJump.final        | Programs.OddEvenJump.final        | same                                                                              |
-| OddEvenJump.idx          | Programs.OddEvenJump.idx          | same                                                                              |
-| OddEvenJump.pass         | Programs.OddEvenJump.pass         | same                                                                              |
-| OddEvenJump.step         | Programs.OddEvenJump.step         | same                                                                              |
-| OddEvenJump.good         | Programs.OddEvenJump.good         | same                                                                              |
-| OddEvenJump.spec         | Programs.OddEvenJump.spec         | same                                                                              |
-| OddEvenJump.oej          | Programs.OddEvenJump.oej          | same                                                                              |
-| OddEvenJump.jumpNxt      | Programs.OddEvenJump.jumpNxt      | asks Decided c, which holds of every relation in rel; without hd                  |
-| OddEvenJump.specOej      | Programs.OddEvenJump.specOej      | asks Decided a, which holds of every relation in rel; without hda and hdn         |
-| OddEvenJump.a0           | Programs.OddEvenJump.a0           | same                                                                              |
-| OddEvenJump.spec0        | Programs.OddEvenJump.spec0        | same                                                                              |
-| OddEvenJump.prog0        | Programs.OddEvenJump.prog0        | same                                                                              |
-| OddEvenJump.a1           | Programs.OddEvenJump.a1           | same                                                                              |
-| OddEvenJump.spec1        | Programs.OddEvenJump.spec1        | same                                                                              |
-| OddEvenJump.prog1        | Programs.OddEvenJump.prog1        | same                                                                              |
-| OddEvenJump.a2           | Programs.OddEvenJump.a2           | same                                                                              |
-| OddEvenJump.spec2        | Programs.OddEvenJump.spec2        | same                                                                              |
-| OddEvenJump.prog2        | Programs.OddEvenJump.prog2        | same                                                                              |
-| OddEvenJump.a3           | Programs.OddEvenJump.a3           | same                                                                              |
-| OddEvenJump.spec3        | Programs.OddEvenJump.spec3        | same                                                                              |
-| OddEvenJump.prog3        | Programs.OddEvenJump.prog3        | same                                                                              |
-| OddEvenJump.a4           | Programs.OddEvenJump.a4           | same                                                                              |
-| OddEvenJump.spec4        | Programs.OddEvenJump.spec4        | same                                                                              |
-| OddEvenJump.prog4        | Programs.OddEvenJump.prog4        | same                                                                              |
-| OddEvenJump.a5           | Programs.OddEvenJump.a5           | same                                                                              |
-| OddEvenJump.spec5        | Programs.OddEvenJump.spec5        | same                                                                              |
-| OddEvenJump.prog5        | Programs.OddEvenJump.prog5        | same                                                                              |
-| OddEvenJump.a6           | Programs.OddEvenJump.a6           | same                                                                              |
-| OddEvenJump.spec6        | Programs.OddEvenJump.spec6        | same                                                                              |
-| OddEvenJump.prog6        | Programs.OddEvenJump.prog6        | same                                                                              |
-| OddEvenJump.a7           | Programs.OddEvenJump.a7           | same                                                                              |
-| OddEvenJump.spec7        | Programs.OddEvenJump.spec7        | same                                                                              |
-| OddEvenJump.prog7        | Programs.OddEvenJump.prog7        | same                                                                              |
-| OddEvenJump.a8           | Programs.OddEvenJump.a8           | same                                                                              |
-| OddEvenJump.spec8        | Programs.OddEvenJump.spec8        | same                                                                              |
-| OddEvenJump.prog8        | Programs.OddEvenJump.prog8        | same                                                                              |
-| OddEvenJump.a9           | Programs.OddEvenJump.a9           | same                                                                              |
-| OddEvenJump.spec9        | Programs.OddEvenJump.spec9        | same                                                                              |
-| OddEvenJump.prog9        | Programs.OddEvenJump.prog9        | same                                                                              |
-| OddEvenJump.a10          | Programs.OddEvenJump.a10          | same                                                                              |
-| OddEvenJump.spec10       | Programs.OddEvenJump.spec10       | same                                                                              |
-| OddEvenJump.prog10       | Programs.OddEvenJump.prog10       | same                                                                              |
-| OddEvenJump.a11          | Programs.OddEvenJump.a11          | same                                                                              |
-| OddEvenJump.spec11       | Programs.OddEvenJump.spec11       | same                                                                              |
-| OddEvenJump.prog11       | Programs.OddEvenJump.prog11       | same                                                                              |
-| OddEvenJump.prog         | -                                 | made by rel_compile from the words of the module; ours is compiled by its package |
+| rel                      | ours                         | statement                                                                         |
+|--------------------------|------------------------------|-----------------------------------------------------------------------------------|
+| OddEvenJump.I            | Programs.OddEvenJump.I       | same                                                                              |
+| OddEvenJump.I.U          | -                            | no program or proof of ours reads this order; it is that of long                  |
+| OddEvenJump.A            | Programs.OddEvenJump.A       | same                                                                              |
+| OddEvenJump.Cnt          | Programs.OddEvenJump.Cnt     | same                                                                              |
+| OddEvenJump.zero         | Programs.OddEvenJump.zero    | same                                                                              |
+| OddEvenJump.neg          | Programs.OddEvenJump.neg     | same                                                                              |
+| OddEvenJump.cand         | Programs.OddEvenJump.cand    | same                                                                              |
+| OddEvenJump.keyLt        | Programs.OddEvenJump.keyLt   | same                                                                              |
+| OddEvenJump.candLex      | Programs.OddEvenJump.candLex | same                                                                              |
+| OddEvenJump.keyLtRan     | -                            | the jump is said by keyLt, so no proof of ours needs it                           |
+| OddEvenJump.ascTransport | -                            | our specification says it with star, and the program goes back along the jumps    |
+| OddEvenJump.jump         | Programs.OddEvenJump.jump    | the least candidate by keyLt, which is what candLex and lamEstLex say of rel's    |
+| OddEvenJump.final        | -                            | our specification says it with star, and the program goes back along the jumps    |
+| OddEvenJump.idx          | -                            | our specification says it with star, and the program goes back along the jumps    |
+| OddEvenJump.pass         | -                            | our specification says it with star, and the program goes back along the jumps    |
+| OddEvenJump.step         | -                            | our specification says it with star, and the program goes back along the jumps    |
+| OddEvenJump.good         | -                            | our specification says it with star, and the program goes back along the jumps    |
+| OddEvenJump.spec         | Programs.OddEvenJump.spec    | the same number, said with star; rel has a fold over the indices                  |
+| OddEvenJump.oej          | -                            | our specification says it with star, and the program goes back along the jumps    |
+| OddEvenJump.jumpNxt      | -                            | our specification says it with star, and the program goes back along the jumps    |
+| OddEvenJump.specOej      | -                            | our specification says it with star, and the program goes back along the jumps    |
+| OddEvenJump.a0           | Programs.OddEvenJump.a0      | same                                                                              |
+| OddEvenJump.spec0        | Programs.OddEvenJump.spec0   | same                                                                              |
+| OddEvenJump.prog0        | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a1           | Programs.OddEvenJump.a1      | same                                                                              |
+| OddEvenJump.spec1        | Programs.OddEvenJump.spec1   | same                                                                              |
+| OddEvenJump.prog1        | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a2           | Programs.OddEvenJump.a2      | same                                                                              |
+| OddEvenJump.spec2        | Programs.OddEvenJump.spec2   | same                                                                              |
+| OddEvenJump.prog2        | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a3           | Programs.OddEvenJump.a3      | same                                                                              |
+| OddEvenJump.spec3        | Programs.OddEvenJump.spec3   | same                                                                              |
+| OddEvenJump.prog3        | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a4           | Programs.OddEvenJump.a4      | same                                                                              |
+| OddEvenJump.spec4        | Programs.OddEvenJump.spec4   | same                                                                              |
+| OddEvenJump.prog4        | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a5           | Programs.OddEvenJump.a5      | same                                                                              |
+| OddEvenJump.spec5        | Programs.OddEvenJump.spec5   | same                                                                              |
+| OddEvenJump.prog5        | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a6           | Programs.OddEvenJump.a6      | same                                                                              |
+| OddEvenJump.spec6        | Programs.OddEvenJump.spec6   | same                                                                              |
+| OddEvenJump.prog6        | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a7           | Programs.OddEvenJump.a7      | same                                                                              |
+| OddEvenJump.spec7        | Programs.OddEvenJump.spec7   | same                                                                              |
+| OddEvenJump.prog7        | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a8           | Programs.OddEvenJump.a8      | same                                                                              |
+| OddEvenJump.spec8        | Programs.OddEvenJump.spec8   | same                                                                              |
+| OddEvenJump.prog8        | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a9           | Programs.OddEvenJump.a9      | same                                                                              |
+| OddEvenJump.spec9        | Programs.OddEvenJump.spec9   | same                                                                              |
+| OddEvenJump.prog9        | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a10          | Programs.OddEvenJump.a10     | same                                                                              |
+| OddEvenJump.spec10       | Programs.OddEvenJump.spec10  | same                                                                              |
+| OddEvenJump.prog10       | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.a11          | Programs.OddEvenJump.a11     | same                                                                              |
+| OddEvenJump.spec11       | Programs.OddEvenJump.spec11  | same                                                                              |
+| OddEvenJump.prog11       | -                            | the typed program of the same name meets the specification                        |
+| OddEvenJump.prog         | -                            | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                          | ours                    | how       |
-|----------------------------------------------------------------|-------------------------|-----------|
-| #guard (prog.spec0.map Tab.toList).toOption == some [((), 2)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog0.map Tab.toList).toOption == some [((), 2)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec1.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog1.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec2.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog2.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec3.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog3.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec4.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog4.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec5.map Tab.toList).toOption == some [((), 1)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog5.map Tab.toList).toOption == some [((), 1)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec6.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog6.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec7.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog7.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec8.map Tab.toList).toOption == some [((), 6)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog8.map Tab.toList).toOption == some [((), 6)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec9.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog9.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec10.map Tab.toList).toOption == some [((), 2)] | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog10.map Tab.toList).toOption == some [((), 2)] | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.spec11.map Tab.toList).toOption == some [((), 6)] | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.prog11.map Tab.toList).toOption == some [((), 6)] | greedy_demo/src/main.rt | asserted  |
+| guard                                                          | ours                    | how      |
+|----------------------------------------------------------------|-------------------------|----------|
+| #guard (prog.spec0.map Tab.toList).toOption == some [((), 2)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog0.map Tab.toList).toOption == some [((), 2)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec1.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog1.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec2.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog2.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec3.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog3.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec4.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog4.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec5.map Tab.toList).toOption == some [((), 1)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog5.map Tab.toList).toOption == some [((), 1)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec6.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog6.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec7.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog7.map Tab.toList).toOption == some [((), 3)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec8.map Tab.toList).toOption == some [((), 6)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog8.map Tab.toList).toOption == some [((), 6)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec9.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog9.map Tab.toList).toOption == some [((), 4)]  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec10.map Tab.toList).toOption == some [((), 2)] | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog10.map Tab.toList).toOption == some [((), 2)] | greedy_demo/src/main.rt | asserted |
+| #guard (prog.spec11.map Tab.toList).toOption == some [((), 6)] | greedy_demo/src/main.rt | asserted |
+| #guard (prog.prog11.map Tab.toList).toOption == some [((), 6)] | greedy_demo/src/main.rt | asserted |
 
 ## Rel.Programs.Paragraph
 
@@ -3278,60 +3278,60 @@ A theorem with open parameters is a law and no program, so no code is made for i
 |----------------|------|-----------------------------------------------------------------------------------|
 | Paragraph.prog | -    | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                    | ours                    | how       |
-|--------------------------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard (prog.lens.map Tab.toList).toOption == some [((), [1, 2, 1, 3])]                                                  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.widthX.map Tab.toList).toOption == some [((), 10)]                                                          | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.wastes.map (·.toList.map (·.2.2))).toOption == some [41, 25, 17, 16, 17, 1, 1, 0]                           | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.fits.map (·.toList.map fun r => r.2.1.map (·.1))).toOption == some [[[0], [1], [2], [3]], [[0], [1], [2, 3… | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.white1.map Tab.toList).toOption == some [((), 16)]                                                          | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.para.map (·.toList.map fun r => r.2.1.map (·.1))).toOption == some [[[0, 1], [2, 3]]]                       | greedy_demo/src/main.rt | asserted  |
-| #guard (do let a ← prog.s; let b ← prog.para; pure (a.toList == b.toList)) == .ok true                                   | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.steps.map (·.toList.map fun r => r.2.map fun p => p.1.map (·.1))).toOption == some [[[[0], [1], [2], [3]],… | greedy_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                    | how      |
+|--------------------------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard (prog.lens.map Tab.toList).toOption == some [((), [1, 2, 1, 3])]                                                  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.widthX.map Tab.toList).toOption == some [((), 10)]                                                          | greedy_demo/src/main.rt | asserted |
+| #guard (prog.wastes.map (·.toList.map (·.2.2))).toOption == some [41, 25, 17, 16, 17, 1, 1, 0]                           | greedy_demo/src/main.rt | asserted |
+| #guard (prog.fits.map (·.toList.map fun r => r.2.1.map (·.1))).toOption == some [[[0], [1], [2], [3]], [[0], [1], [2, 3… | greedy_demo/src/main.rt | asserted |
+| #guard (prog.white1.map Tab.toList).toOption == some [((), 16)]                                                          | greedy_demo/src/main.rt | asserted |
+| #guard (prog.para.map (·.toList.map fun r => r.2.1.map (·.1))).toOption == some [[[0, 1], [2, 3]]]                       | greedy_demo/src/main.rt | asserted |
+| #guard (do let a ← prog.s; let b ← prog.para; pure (a.toList == b.toList)) == .ok true                                   | greedy_demo/src/main.rt | asserted |
+| #guard (prog.steps.map (·.toList.map fun r => r.2.map fun p => p.1.map (·.1))).toOption == some [[[[0], [1], [2], [3]],… | greedy_demo/src/main.rt | asserted |
 
 ## Rel.Programs.PartyCalc
 
-| rel                       | ours                            | statement |
-|---------------------------|---------------------------------|-----------|
-| companyParty.E            | Programs.PartyCalc.E            | same      |
-| companyParty.E.U          | Programs.PartyCalc.E-U          | same      |
-| companyParty.N            | Programs.PartyCalc.N            | same      |
-| companyParty.N.U          | Programs.PartyCalc.N-U          | same      |
-| companyParty.boss         | Programs.PartyCalc.boss         | same      |
-| companyParty.rating       | Programs.PartyCalc.rating       | same      |
-| companyParty.under        | Programs.PartyCalc.under        | same      |
-| companyParty.kids         | Programs.PartyCalc.kids         | same      |
-| companyParty.cost         | Programs.PartyCalc.cost         | same      |
-| companyParty.R            | Programs.PartyCalc.R            | same      |
-| companyParty.choose       | Programs.PartyCalc.choose       | same      |
-| companyParty.incl         | Programs.PartyCalc.incl         | same      |
-| companyParty.exclude      | Programs.PartyCalc.exclude      | same      |
-| companyParty.S            | Programs.PartyCalc.S            | same      |
-| companyParty.fold         | Programs.PartyCalc.fold         | same      |
-| companyParty.party        | Programs.PartyCalc.party        | same      |
-| companyParty.best         | Programs.PartyCalc.best         | same      |
-| companyParty.exclude₁     | Programs.PartyCalc.exclude₁     | same      |
-| companyParty.gfold        | Programs.PartyCalc.gfold        | same      |
-| companyParty.tally        | Programs.PartyCalc.tally        | same      |
-| companyParty.c            | Programs.PartyCalc.c            | same      |
-| companyParty.win          | Programs.PartyCalc.win          | same      |
-| companyParty.guests       | Programs.PartyCalc.guests       | same      |
-| companyParty.partySetL    | Programs.PartyCalc.partySetL    | same      |
-| companyParty.partySetR    | Programs.PartyCalc.partySetR    | same      |
-| companyParty.bossSimple   | Programs.PartyCalc.bossSimple   | same      |
-| companyParty.partyDom     | Programs.PartyCalc.partyDom     | same      |
-| companyParty.gfoldBest    | Programs.PartyCalc.gfoldBest    | same      |
-| companyParty.guestsBest   | Programs.PartyCalc.guestsBest   | same      |
-| companyParty.cMaxL        | Programs.PartyCalc.cMaxL        | same      |
-| companyParty.cMaxR        | Programs.PartyCalc.cMaxR        | same      |
-| companyParty.ratingSimple | Programs.PartyCalc.ratingSimple | same      |
-| companyParty.bossIn       | Programs.PartyCalc.bossIn       | same      |
-| companyParty.partyLam     | Programs.PartyCalc.partyLam     | same      |
-| companyParty.partyCost    | Programs.PartyCalc.partyCost    | same      |
-| companyParty.guestsSet    | Programs.PartyCalc.guestsSet    | same      |
-| companyParty.root         | Programs.PartyCalc.root         | same      |
-| companyParty.rootBest     | Programs.PartyCalc.rootBest     | same      |
-| companyParty.rootCost     | Programs.PartyCalc.rootCost     | same      |
+| rel                       | ours                            | statement                                           |
+|---------------------------|---------------------------------|-----------------------------------------------------|
+| companyParty.E            | Programs.PartyCalc.E            | same                                                |
+| companyParty.E.U          | Programs.PartyCalc.E-U          | same                                                |
+| companyParty.N            | Programs.PartyCalc.N            | same                                                |
+| companyParty.N.U          | Programs.PartyCalc.N-U          | same                                                |
+| companyParty.boss         | Programs.PartyCalc.boss         | same                                                |
+| companyParty.rating       | Programs.PartyCalc.rating       | same                                                |
+| companyParty.under        | Programs.PartyCalc.under        | same                                                |
+| companyParty.kids         | Programs.PartyCalc.kids         | same                                                |
+| companyParty.cost         | Programs.PartyCalc.cost         | same                                                |
+| companyParty.R            | Programs.PartyCalc.R            | same                                                |
+| companyParty.choose       | Programs.PartyCalc.choose       | same                                                |
+| companyParty.incl         | Programs.PartyCalc.incl         | same                                                |
+| companyParty.exclude      | Programs.PartyCalc.exclude      | same                                                |
+| companyParty.S            | Programs.PartyCalc.S            | same                                                |
+| companyParty.fold         | Programs.PartyCalc.fold         | same                                                |
+| companyParty.party        | Programs.PartyCalc.folded       | the fold; our party is the specification            |
+| companyParty.best         | Programs.PartyCalc.folded-best  | the best of the fold; our best is the specification |
+| companyParty.exclude₁     | Programs.PartyCalc.exclude₁     | same                                                |
+| companyParty.gfold        | Programs.PartyCalc.gfold        | same                                                |
+| companyParty.tally        | Programs.PartyCalc.tally        | same                                                |
+| companyParty.c            | Programs.PartyCalc.c            | same                                                |
+| companyParty.win          | Programs.PartyCalc.win          | same                                                |
+| companyParty.guests       | Programs.PartyCalc.guests       | same                                                |
+| companyParty.partySetL    | Programs.PartyCalc.partySetL    | same                                                |
+| companyParty.partySetR    | Programs.PartyCalc.partySetR    | said by the name party                              |
+| companyParty.bossSimple   | Programs.PartyCalc.bossSimple   | same                                                |
+| companyParty.partyDom     | Programs.PartyCalc.partyDom     | same                                                |
+| companyParty.gfoldBest    | Programs.PartyCalc.gfoldBest    | same                                                |
+| companyParty.guestsBest   | Programs.PartyCalc.guestsBest   | same                                                |
+| companyParty.cMaxL        | Programs.PartyCalc.cMaxL        | same                                                |
+| companyParty.cMaxR        | Programs.PartyCalc.cMaxR        | same                                                |
+| companyParty.ratingSimple | Programs.PartyCalc.ratingSimple | same                                                |
+| companyParty.bossIn       | Programs.PartyCalc.bossIn       | same                                                |
+| companyParty.partyLam     | Programs.PartyCalc.partyLam     | same                                                |
+| companyParty.partyCost    | Programs.PartyCalc.partyCost    | same                                                |
+| companyParty.guestsSet    | Programs.PartyCalc.guestsSet    | same                                                |
+| companyParty.root         | Programs.PartyCalc.root         | same                                                |
+| companyParty.rootBest     | Programs.PartyCalc.rootBest     | same                                                |
+| companyParty.rootCost     | Programs.PartyCalc.rootCost     | same                                                |
 
 ## Rel.Programs.PartyCalc.Compile
 
@@ -3339,21 +3339,21 @@ A theorem with open parameters is a law and no program, so no code is made for i
 |-------------------|------|-----------------------------------------------------------------------------------|
 | companyParty.prog | -    | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                    | ours                    | how       |
-|--------------------------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard (prog.partySetL.map Tab.toList).toOption.isSome && prog.partySetL.map Tab.toList == prog.partySetR.map Tab.toList | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.bossSimple.map Tab.toList).toOption == some []                                                              | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.partyDom.map Tab.toList).toOption == some []                                                                | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.gfoldBest.map Tab.toList).toOption == some []                                                               | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.guestsBest.map Tab.toList).toOption == some []                                                              | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.cMaxL.map Tab.toList).toOption.isSome && prog.cMaxL.map Tab.toList == prog.cMaxR.map Tab.toList             | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.ratingSimple.map Tab.toList).toOption == some []                                                            | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.bossIn.map Tab.toList).toOption == some []                                                                  | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.partyLam.map Tab.toList).toOption == some []                                                                | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.partyCost.map Tab.toList).toOption == some []                                                               | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.guestsSet.map Tab.toList).toOption == some []                                                               | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.rootBest.map Tab.toList).toOption == some [(0, [0, 3, 4, 5])]                                               | greedy_demo/src/main.rt | asserted  |
-| #guard (prog.rootCost.map Tab.toList).toOption == some [(0, 17)]                                                         | greedy_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                    | how      |
+|--------------------------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard (prog.partySetL.map Tab.toList).toOption.isSome && prog.partySetL.map Tab.toList == prog.partySetR.map Tab.toList | greedy_demo/src/main.rt | asserted |
+| #guard (prog.bossSimple.map Tab.toList).toOption == some []                                                              | greedy_demo/src/main.rt | asserted |
+| #guard (prog.partyDom.map Tab.toList).toOption == some []                                                                | greedy_demo/src/main.rt | asserted |
+| #guard (prog.gfoldBest.map Tab.toList).toOption == some []                                                               | greedy_demo/src/main.rt | asserted |
+| #guard (prog.guestsBest.map Tab.toList).toOption == some []                                                              | greedy_demo/src/main.rt | asserted |
+| #guard (prog.cMaxL.map Tab.toList).toOption.isSome && prog.cMaxL.map Tab.toList == prog.cMaxR.map Tab.toList             | greedy_demo/src/main.rt | asserted |
+| #guard (prog.ratingSimple.map Tab.toList).toOption == some []                                                            | greedy_demo/src/main.rt | asserted |
+| #guard (prog.bossIn.map Tab.toList).toOption == some []                                                                  | greedy_demo/src/main.rt | asserted |
+| #guard (prog.partyLam.map Tab.toList).toOption == some []                                                                | greedy_demo/src/main.rt | asserted |
+| #guard (prog.partyCost.map Tab.toList).toOption == some []                                                               | greedy_demo/src/main.rt | asserted |
+| #guard (prog.guestsSet.map Tab.toList).toOption == some []                                                               | greedy_demo/src/main.rt | asserted |
+| #guard (prog.rootBest.map Tab.toList).toOption == some [(0, [0, 3, 4, 5])]                                               | greedy_demo/src/main.rt | asserted |
+| #guard (prog.rootCost.map Tab.toList).toOption == some [(0, 17)]                                                         | greedy_demo/src/main.rt | asserted |
 
 ## Rel.Programs.Prefix
 
@@ -3367,9 +3367,9 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | prefixCata.xC         | Programs.Prefix.xC         | same                                                                              |
 | prefixCata.prog       | -                          | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                     | ours                    | how       |
-|-------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard prog.xC.map Tab.toList == .ok [((), []), ((), [3]), ((), [3, 1]), ((), [3, 1, 2])] | prefix_demo/src/main.rt | asserted  |
+| guard                                                                                     | ours                    | how      |
+|-------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard prog.xC.map Tab.toList == .ok [((), []), ((), [3]), ((), [3, 1]), ((), [3, 1, 2])] | prefix_demo/src/main.rt | asserted |
 
 ## Rel.Programs.Prelude.Lean
 
@@ -3402,7 +3402,7 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.Prelude.iasc_simple    | Programs.Prelude.Iasc.iasc_simple | without rel's bound on dom c                               |
 | Rel.Prelude.iasc_inj       | Programs.Prelude.Iasc.iasc_inj    | without rel's bound on dom c                               |
 | Rel.Prelude.iasc_count_ran | Lang.Laws.Iasc.iasc_count_ran     | same                                                       |
-| Rel.Prelude.iasc_key       | Programs.Prelude.Iasc.iasc_key    | without rel's bound on dom c                               |
+| Rel.Prelude.iasc_key       | -                                 | no proof of ours uses it                                   |
 | Rel.Prelude.unenum         | Programs.Prelude.Words.unenum     | same                                                       |
 | Rel.Prelude.rank           | Programs.Prelude.Words.rank       | same                                                       |
 | Rel.Prelude.cat            | Programs.Prelude.Words.cat        | same                                                       |
@@ -3537,11 +3537,11 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | RemoveDupLetters.prog2      | Programs.RemoveDupLetters.prog2      | same                                                                              |
 | RemoveDupLetters.prog       | -                                    | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                    | ours                       | how       |
-|--------------------------------------------------------------------------|----------------------------|-----------|
-| #guard (prog.prog0.map Tab.toList).toOption == some [((), [0, 2, 3, 1])] | removedup_demo/src/main.rt | asserted  |
-| #guard (prog.prog1.map Tab.toList).toOption == some [((), [0, 1, 2])]    | removedup_demo/src/main.rt | asserted  |
-| #guard (prog.prog2.map Tab.toList).toOption == some [((), [0, 1, 2])]    | removedup_demo/src/main.rt | asserted  |
+| guard                                                                    | ours                       | how      |
+|--------------------------------------------------------------------------|----------------------------|----------|
+| #guard (prog.prog0.map Tab.toList).toOption == some [((), [0, 2, 3, 1])] | removedup_demo/src/main.rt | asserted |
+| #guard (prog.prog1.map Tab.toList).toOption == some [((), [0, 1, 2])]    | removedup_demo/src/main.rt | asserted |
+| #guard (prog.prog2.map Tab.toList).toOption == some [((), [0, 1, 2])]    | removedup_demo/src/main.rt | asserted |
 
 ## Rel.Programs.Selsort
 
@@ -3567,17 +3567,17 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | selsort.graphSpec | Programs.Selsort.graphSpec | same                                                                              |
 | selsort.prog      | -                          | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                              | ours                     | how       |
-|--------------------------------------------------------------------|--------------------------|-----------|
-| #guard prog.xSpec.map Tab.toList == .ok [((), [1, 2, 3])]          | selsort_demo/src/main.rt | asserted  |
-| #guard prog.ySpec.map Tab.toList == .ok [((), [1, 2, 2])]          | selsort_demo/src/main.rt | asserted  |
-| #guard prog.zSpec.map Tab.toList == .ok [((), [1, 2, 3, 4, 5])]    | selsort_demo/src/main.rt | asserted  |
-| #guard prog.eSpec.map Tab.toList == .ok [((), [])]                 | selsort_demo/src/main.rt | asserted  |
-| #guard prog.xX.map Tab.toList == .ok [((), [1, 2, 3])]             | selsort_demo/src/main.rt | asserted  |
-| #guard prog.yX.map Tab.toList == .ok [((), [1, 2, 2])]             | selsort_demo/src/main.rt | asserted  |
-| #guard prog.zX.map Tab.toList == .ok [((), [1, 2, 3, 4, 5])]       | selsort_demo/src/main.rt | asserted  |
-| #guard prog.eX.map Tab.toList == .ok [((), [])]                    | selsort_demo/src/main.rt | asserted  |
-| #guard prog.graphX.map Tab.toList == prog.graphSpec.map Tab.toList | selsort_demo/src/main.rt | asserted  |
+| guard                                                              | ours                     | how      |
+|--------------------------------------------------------------------|--------------------------|----------|
+| #guard prog.xSpec.map Tab.toList == .ok [((), [1, 2, 3])]          | selsort_demo/src/main.rt | asserted |
+| #guard prog.ySpec.map Tab.toList == .ok [((), [1, 2, 2])]          | selsort_demo/src/main.rt | asserted |
+| #guard prog.zSpec.map Tab.toList == .ok [((), [1, 2, 3, 4, 5])]    | selsort_demo/src/main.rt | asserted |
+| #guard prog.eSpec.map Tab.toList == .ok [((), [])]                 | selsort_demo/src/main.rt | asserted |
+| #guard prog.xX.map Tab.toList == .ok [((), [1, 2, 3])]             | selsort_demo/src/main.rt | asserted |
+| #guard prog.yX.map Tab.toList == .ok [((), [1, 2, 2])]             | selsort_demo/src/main.rt | asserted |
+| #guard prog.zX.map Tab.toList == .ok [((), [1, 2, 3, 4, 5])]       | selsort_demo/src/main.rt | asserted |
+| #guard prog.eX.map Tab.toList == .ok [((), [])]                    | selsort_demo/src/main.rt | asserted |
+| #guard prog.graphX.map Tab.toList == prog.graphSpec.map Tab.toList | selsort_demo/src/main.rt | asserted |
 
 ## Rel.Programs.SudokuAC
 
@@ -3602,10 +3602,10 @@ A theorem with open parameters is a law and no program, so no code is made for i
 |---------------|------|-----------------------------------------------------------------------------------|
 | sudokuac.prog | -    | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                      | ours                    | how       |
-|----------------------------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard match prog.g, prog.s with \| .ok a, .ok b => a.toList.all b.toList.contains \| _, _ => false                        | sudoku_demo/src/main.rt | asserted  |
-| #guard match prog.s, prog.sol with \| .ok a, .ok b => a.toList.all b.toList.contains && b.toList.all a.toList.contains \|… | sudoku_demo/src/main.rt | asserted  |
+| guard                                                                                                                      | ours                    | how      |
+|----------------------------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard match prog.g, prog.s with \| .ok a, .ok b => a.toList.all b.toList.contains \| _, _ => false                        | sudoku_demo/src/main.rt | asserted |
+| #guard match prog.s, prog.sol with \| .ok a, .ok b => a.toList.all b.toList.contains && b.toList.all a.toList.contains \|… | sudoku_demo/src/main.rt | asserted |
 
 ## Rel.Programs.SudokuPC
 
@@ -3671,11 +3671,11 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | tardy.schedCost | Programs.Tardy.schedCost | same                                                                              |
 | tardy.prog      | -                        | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                | ours                    | how       |
-|------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard prog.pens.map Tab.toList == .ok [(K.a, (0, 3)), (K.a, (1, 2)), (K.a, (2, 0)), (K.b, (0, -1))] | greedy_demo/src/main.rt | asserted  |
-| #guard prog.chosen.map Tab.toList == .ok [(K.a, ([0, 1], 2)), (K.b, ([], 0))]                        | greedy_demo/src/main.rt | asserted  |
-| #guard prog.schedCost.map Tab.toList == .ok [(K.a, 1), (K.b, 0)]                                     | greedy_demo/src/main.rt | asserted  |
+| guard                                                                                                | ours                    | how      |
+|------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard prog.pens.map Tab.toList == .ok [(K.a, (0, 3)), (K.a, (1, 2)), (K.a, (2, 0)), (K.b, (0, -1))] | greedy_demo/src/main.rt | asserted |
+| #guard prog.chosen.map Tab.toList == .ok [(K.a, ([0, 1], 2)), (K.b, ([], 0))]                        | greedy_demo/src/main.rt | asserted |
+| #guard prog.schedCost.map Tab.toList == .ok [(K.a, 1), (K.b, 0)]                                     | greedy_demo/src/main.rt | asserted |
 
 ## Rel.Programs.Tex
 
@@ -3735,14 +3735,14 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | tex.final      | Programs.Tex.final      | same                                                                              |
 | tex.prog       | -                       | made by rel_compile from the words of the module; ours is compiled by its package |
 
-| guard                                                                                                                    | ours                    | how       |
-|--------------------------------------------------------------------------------------------------------------------------|-------------------------|-----------|
-| #guard prog.exVal.map Tab.toList == .ok [(0, (125, 1000)), (1, (1, 10)), (2, (5, 10)), (3, (0, 1))]                      | greedy_demo/src/main.rt | asserted  |
-| #guard prog.exInterval.map Tab.toList == .ok [(0, ((16383, 16385), 13)), (1, ((13107, 13109), 13)), (2, ((65535, 65537)… | greedy_demo/src/main.rt | asserted  |
-| #guard (do let a ← prog.exT; pure ((a.toList : List (Int64 × (Unit ⊕ (Int64 × ((Int64 × Int64) × Int64))))) == [(0, Sum… | greedy_demo/src/main.rt | asserted  |
-| #guard prog.run.map Tab.toList == prog.spec.map Tab.toList                                                               | greedy_demo/src/main.rt | asserted  |
-| #guard prog.run.map Tab.toList == .ok [(0, [1, 2, 5]), (1, [1]), (2, [5]), (3, [])]                                      | greedy_demo/src/main.rt | asserted  |
-| #guard prog.final.map Tab.toList == .ok [(0, (-1000, 1000)), (1, (-2, 18)), (2, (-10, 10)), (3, (-1, 1))]                | greedy_demo/src/main.rt | asserted  |
+| guard                                                                                                                    | ours                    | how      |
+|--------------------------------------------------------------------------------------------------------------------------|-------------------------|----------|
+| #guard prog.exVal.map Tab.toList == .ok [(0, (125, 1000)), (1, (1, 10)), (2, (5, 10)), (3, (0, 1))]                      | greedy_demo/src/main.rt | asserted |
+| #guard prog.exInterval.map Tab.toList == .ok [(0, ((16383, 16385), 13)), (1, ((13107, 13109), 13)), (2, ((65535, 65537)… | greedy_demo/src/main.rt | asserted |
+| #guard (do let a ← prog.exT; pure ((a.toList : List (Int64 × (Unit ⊕ (Int64 × ((Int64 × Int64) × Int64))))) == [(0, Sum… | greedy_demo/src/main.rt | asserted |
+| #guard prog.run.map Tab.toList == prog.spec.map Tab.toList                                                               | greedy_demo/src/main.rt | asserted |
+| #guard prog.run.map Tab.toList == .ok [(0, [1, 2, 5]), (1, [1]), (2, [5]), (3, [])]                                      | greedy_demo/src/main.rt | asserted |
+| #guard prog.final.map Tab.toList == .ok [(0, (-1000, 1000)), (1, (-2, 18)), (2, (-10, 10)), (3, (-1, 1))]                | greedy_demo/src/main.rt | asserted |
 
 ## Rel.Programs.Wumpus
 
@@ -3794,132 +3794,132 @@ A theorem with open parameters is a law and no program, so no code is made for i
 
 | module                       | count | why                                                                                                                                 |
 |------------------------------|------:|-------------------------------------------------------------------------------------------------------------------------------------|
-| Rel.Lang.AllPrograms         |     0 | elaborator: attributes, linter and commands                                                                                         |
-| Rel.Lang.AtomOrderTest       |     0 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.CataOfDen           |     6 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.ConvSpec            |    35 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.DfnLaw              |    38 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.FamBody             |    20 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.FilterSound         |    19 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.GenKBits            |    89 | compiler: the kernel code of a term means the term                                                                                  |
-| Rel.Lang.GenKEst             |     2 | compiler: the kernel code of a term means the term                                                                                  |
-| Rel.Lang.GenKFix             |     3 | compiler: the kernel code of a term means the term                                                                                  |
-| Rel.Lang.GenKFold            |    42 | compiler: the kernel code of a term means the term                                                                                  |
-| Rel.Lang.GenKHylo            |     3 | compiler: the kernel code of a term means the term                                                                                  |
-| Rel.Lang.GenKSpec            |    55 | compiler: the kernel code of a term means the term                                                                                  |
-| Rel.Lang.GenSound            |   158 | compiler: the kernel code of a term means the term                                                                                  |
-| Rel.Lang.GenSoundTest        |     6 | compiler: tests of it                                                                                                               |
-| Rel.Lang.HomAttr             |     2 | elaborator: attributes, linter and commands                                                                                         |
-| Rel.Lang.JoinSound           |    12 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.Laws                |  1256 | doc/laws-of-tm.md                                                                                                                   |
-| Rel.Lang.LitDen              |    35 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.LoopMerge           |     7 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.ObjNotation         |    11 | notation: L, P, L⁺, N, Bag are objects of Run.Core                                                                                  |
-| Rel.Lang.Plan                |   104 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.PreludeBind         |    36 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeBridge       |     5 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeConcat       |     3 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeDfn          |     8 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeEnds         |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeHead         |     3 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeLoop         |     1 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeMerge        |     4 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeOplus        |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeOrd          |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludePositions    |    10 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeRows         |    22 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeSetify       |     3 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeSuffix       |     2 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeTails        |     8 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeTakeDrop     |    14 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.PreludeThinL        |     6 | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
-| Rel.Lang.RelAttr             |    30 | elaborator: attributes, linter and commands                                                                                         |
-| Rel.Lang.RelCompile          |   141 | elaborator: attributes, linter and commands                                                                                         |
-| Rel.Lang.RelDisk             |     2 | runtime: table directories on disk                                                                                                  |
-| Rel.Lang.RowDen              |    38 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.TabSound            |    46 | compiler: a rewrite or a row that it builds means its source                                                                        |
-| Rel.Lang.Table               |     1 | runtime: table directories on disk                                                                                                  |
-| Rel.Lang.TableIO             |    35 | runtime: table directories on disk                                                                                                  |
-| Rel.Lang.Test                |   850 | tests of the compiler: its rows and kernels; the guards of min and symDiv are asserted in words_demo                                |
-| Rel.Lang.TestArcs            |    17 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestAsc             |    36 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestAtomLit         |     6 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestCast            |    31 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestCompileObj      |    14 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestCompileObjErr   |    30 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestCompileRangeErr |     1 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestDateLit         |     7 | every day read by ymd is asserted in words_demo; the literals and the printing of a day are rel's front end                         |
-| Rel.Lang.TestDemand          |    30 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestFixCata         |     8 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestFixFold         |     6 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestFloatArith      |   130 | tests of the compiler; the guards of min, round, xexp and the words of one float are asserted in words_demo at f64                  |
-| Rel.Lang.TestFloatObj        |    19 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestFrame           |    16 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameApp        |    54 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameAppMain    |    26 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameCols       |    59 | tests of the compiler on frame words; the guards of xexp and round are asserted in words_demo, the words are in Programs.Frame*Calc |
-| Rel.Lang.TestFrameGroup      |    24 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameLift       |    23 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameNull       |    49 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFramePos        |    24 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameRand       |    21 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameSchema     |    46 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameStat       |     0 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameStatBig    |    10 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameStatDay    |     5 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameStatF32    |     4 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameStatFlt    |     8 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameStatFltMom |    14 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameStatMom    |    43 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameStatQuant  |    32 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameStatSum    |    18 | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
-| Rel.Lang.TestFrameText       |     7 | the guards of ymd are asserted in words_demo                                                                                        |
-| Rel.Lang.TestFrameTyped      |    59 | tests of the compiler on frame words; the guard of min is asserted in words_demo, the words are in Programs.Frame*Calc              |
-| Rel.Lang.TestFusedM          |    24 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestGenericLit      |     9 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestGenericN        |    56 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestGenericNum      |    66 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestGroups          |    10 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestHeld            |     5 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestHom             |     0 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestHylo            |    29 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestIOMain          |    20 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestLPlus           |     7 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestLiftDiv         |    26 | the divisions of one pair of relations are asserted in words_demo; the lifted ones test the compiler                                |
-| Rel.Lang.TestNullMaxMin      |    25 | the guards are asserted in words_demo                                                                                               |
-| Rel.Lang.TestNullband        |    10 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestPivotDisk       |    26 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestPositions       |    15 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestPreludeBare     |     0 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestPreludeBind     |     1 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestRelAttr         |    35 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestRelCompile      |    30 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestRelDisk         |    13 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestRelDiskMain     |     2 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestRelIO           |    27 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestRelInfix        |    10 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestRelModule       |     3 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestSchema          |    17 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestSchemaDisk      |     8 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestSchemaDiskText  |     5 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestSchemaText      |     7 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestSum             |    21 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestSums            |    18 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestSymDiv          |     7 | the guards are asserted in words_demo                                                                                               |
-| Rel.Lang.TestTable           |    14 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestTopProd         |    23 | tests of the compiler and its front end                                                                                             |
-| Rel.Lang.TestUnbounded       |    18 | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.AllPrograms         | 0     | elaborator: attributes, linter and commands                                                                                         |
+| Rel.Lang.AtomOrderTest       | 0     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.CataOfDen           | 6     | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.ConvSpec            | 35    | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.DfnLaw              | 38    | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.FamBody             | 20    | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.FilterSound         | 19    | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.GenKBits            | 89    | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenKEst             | 2     | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenKFix             | 3     | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenKFold            | 42    | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenKHylo            | 3     | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenKSpec            | 55    | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenSound            | 158   | compiler: the kernel code of a term means the term                                                                                  |
+| Rel.Lang.GenSoundTest        | 6     | compiler: tests of it                                                                                                               |
+| Rel.Lang.HomAttr             | 2     | elaborator: attributes, linter and commands                                                                                         |
+| Rel.Lang.JoinSound           | 12    | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.Laws                | 1256  | doc/laws-of-tm.md                                                                                                                   |
+| Rel.Lang.LitDen              | 35    | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.LoopMerge           | 7     | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.ObjNotation         | 11    | notation: L, P, L⁺, N, Bag are objects of Run.Core                                                                                  |
+| Rel.Lang.Plan                | 104   | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.PreludeBind         | 36    | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeBridge       | 5     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeConcat       | 3     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeDfn          | 8     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeEnds         | 2     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeHead         | 3     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeLoop         | 1     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeMerge        | 4     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeOplus        | 2     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeOrd          | 2     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludePositions    | 10    | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeRows         | 22    | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeSetify       | 3     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeSuffix       | 2     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeTails        | 8     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeTakeDrop     | 14    | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.PreludeThinL        | 6     | compiler: the text of a prelude word means the row that runs for it; ours is Programs.Prelude.Meant                                 |
+| Rel.Lang.RelAttr             | 30    | elaborator: attributes, linter and commands                                                                                         |
+| Rel.Lang.RelCompile          | 141   | elaborator: attributes, linter and commands                                                                                         |
+| Rel.Lang.RelDisk             | 2     | runtime: table directories on disk                                                                                                  |
+| Rel.Lang.RowDen              | 38    | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.TabSound            | 46    | compiler: a rewrite or a row that it builds means its source                                                                        |
+| Rel.Lang.Table               | 1     | runtime: table directories on disk                                                                                                  |
+| Rel.Lang.TableIO             | 35    | runtime: table directories on disk                                                                                                  |
+| Rel.Lang.Test                | 850   | tests of the compiler: its rows and kernels; the guards of min and symDiv are asserted in words_demo                                |
+| Rel.Lang.TestArcs            | 17    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestAsc             | 36    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestAtomLit         | 6     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestCast            | 31    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestCompileObj      | 14    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestCompileObjErr   | 30    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestCompileRangeErr | 1     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestDateLit         | 7     | every day read by ymd is asserted in words_demo; the literals and the printing of a day are rel's front end                         |
+| Rel.Lang.TestDemand          | 30    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestFixCata         | 8     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestFixFold         | 6     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestFloatArith      | 130   | tests of the compiler; the guards of min, round, xexp and the words of one float are asserted in words_demo at f64                  |
+| Rel.Lang.TestFloatObj        | 19    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestFrame           | 16    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameApp        | 54    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameAppMain    | 26    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameCols       | 59    | tests of the compiler on frame words; the guards of xexp and round are asserted in words_demo, the words are in Programs.Frame*Calc |
+| Rel.Lang.TestFrameGroup      | 24    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameLift       | 23    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameNull       | 49    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFramePos        | 24    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameRand       | 21    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameSchema     | 46    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStat       | 0     | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatBig    | 10    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatDay    | 5     | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatF32    | 4     | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatFlt    | 8     | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatFltMom | 14    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatMom    | 43    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatQuant  | 32    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameStatSum    | 18    | tests of the compiler on frame words; the words themselves are in Programs.Frame*Calc                                               |
+| Rel.Lang.TestFrameText       | 7     | the guards of ymd are asserted in words_demo                                                                                        |
+| Rel.Lang.TestFrameTyped      | 59    | tests of the compiler on frame words; the guard of min is asserted in words_demo, the words are in Programs.Frame*Calc              |
+| Rel.Lang.TestFusedM          | 24    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestGenericLit      | 9     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestGenericN        | 56    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestGenericNum      | 66    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestGroups          | 10    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestHeld            | 5     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestHom             | 0     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestHylo            | 29    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestIOMain          | 20    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestLPlus           | 7     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestLiftDiv         | 26    | the divisions of one pair of relations are asserted in words_demo; the lifted ones test the compiler                                |
+| Rel.Lang.TestNullMaxMin      | 25    | the guards are asserted in words_demo                                                                                               |
+| Rel.Lang.TestNullband        | 10    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestPivotDisk       | 26    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestPositions       | 15    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestPreludeBare     | 0     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestPreludeBind     | 1     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelAttr         | 35    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelCompile      | 30    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelDisk         | 13    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelDiskMain     | 2     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelIO           | 27    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelInfix        | 10    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestRelModule       | 3     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSchema          | 17    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSchemaDisk      | 8     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSchemaDiskText  | 5     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSchemaText      | 7     | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSum             | 21    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSums            | 18    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestSymDiv          | 7     | the guards are asserted in words_demo                                                                                               |
+| Rel.Lang.TestTable           | 14    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestTopProd         | 23    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestUnbounded       | 18    | tests of the compiler and its front end                                                                                             |
 
 ## Counts
 
-| what                                                         | count |
-|--------------------------------------------------------------|------:|
-| same                                                         |  1611 |
-| the statement differs                                        |   262 |
-| no counterpart                                               |   737 |
-| left out as a whole                                          |  4641 |
-| constructors, which Lean makes                               |    18 |
-| other declarations that Lean makes, with no place in a file  | 43653 |
-| all that the index has                                       | 50922 |
-| guards that we check                                         |   316 |
-| guards without a counterpart                                 |    23 |
+| what                                                        | count |
+|-------------------------------------------------------------|------:|
+| same                                                        | 1611  |
+| the statement differs                                       | 262   |
+| no counterpart                                              | 737   |
+| left out as a whole                                         | 4641  |
+| constructors, which Lean makes                              | 18    |
+| other declarations that Lean makes, with no place in a file | 43653 |
+| all that the index has                                      | 50922 |
+| guards that we check                                        | 316   |
+| guards without a counterpart                                | 23    |

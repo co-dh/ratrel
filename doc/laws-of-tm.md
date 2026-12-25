@@ -916,7 +916,7 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.Prog.lamFunEst      | Core.Allegory.Division.Shrink.shrink_of_simple  | at Q ⊔ 𝟙, with lamShrink                                                              |
 | Rel.Prog.compRanComp    | -                                               | no proof of ours uses it: the range of R ≫ T holds the targets of R for a reflexive T |
 | Rel.Prog.lamEstLex      | Lang.Laws.NextGreater.lamEstLex                 | asks for Decided, where rel uses classical logic                                      |
-| Rel.Prog.lamEstConj     | Lang.Laws.NextGreater.lamEstConj                | asks for Decided, where rel uses classical logic                                      |
+| Rel.Prog.lamEstConj     | -                                               | no proof of ours uses it                                                              |
 | Rel.Prog.IsRec          | Lang.Laws.NextGreater.IsRec                     | same                                                                                  |
 | Rel.Prog.FirstGt        | Lang.Laws.NextGreater.FirstGt                   | same                                                                                  |
 | Rel.Prog.NextGt         | Lang.Laws.NextGreater.NextGt                    | same                                                                                  |
@@ -1612,11 +1612,11 @@ A theorem with open parameters is a law and no program, so no code is made for i
 
 ## Counts
 
-| what                                                         | count |
-|--------------------------------------------------------------|------:|
-| same                                                         |   601 |
-| the statement differs                                        |   246 |
-| no counterpart                                               |   409 |
-| constructors, which Lean makes                               |     7 |
-| other declarations that Lean makes, with no place in a file  |   104 |
-| all that the index has                                       |  1367 |
+| what                                                        | count |
+|-------------------------------------------------------------|------:|
+| same                                                        | 601   |
+| the statement differs                                       | 246   |
+| no counterpart                                              | 409   |
+| constructors, which Lean makes                              | 7     |
+| other declarations that Lean makes, with no place in a file | 104   |
+| all that the index has                                      | 1367  |
