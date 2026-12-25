@@ -221,6 +221,9 @@ relcol answers a column or a reason (`relcol/src/failed.rt`). No refusal falls b
 
 `Memory` is also the answer where a column would pass the number of rows that the engine counts.
 
+Each row has its list's members to itself, so n rows that share a list of m members take n * m places: 10^6 rows beside a
+list of 1000 need 8 GB for the places alone. `gather` adds the lengths first and refuses before it allocates.
+
 `Missing` by the shape of the column. CASE is one of: a column of units, a column of numbers, a column of pairs whose
 sides have other shapes, a column of lists, a column of several shapes. The operators that can answer it:
 
