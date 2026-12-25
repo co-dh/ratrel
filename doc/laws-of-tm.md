@@ -1615,8 +1615,8 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | what                                                        | count |
 |-------------------------------------------------------------|------:|
 | same                                                        | 601   |
-| the statement differs                                       | 246   |
-| no counterpart                                              | 409   |
+| the statement differs                                       | 245   |
+| no counterpart                                              | 410   |
 | constructors, which Lean makes                              | 7     |
 | other declarations that Lean makes, with no place in a file | 104   |
 | all that the index has                                      | 1367  |

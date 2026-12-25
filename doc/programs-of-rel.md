@@ -4,47 +4,6 @@ Written by tools/port-table.sh from rel's index, antt's answer and the file of a
 In the third column, "same" is a statement equal up to notation. A clause says how ours differs, or why there is none.
 A theorem with open parameters is a law and no program, so no code is made for it.
 
-## Bench.Blocks
-
-| rel          | ours                  | statement                                                                         |
-|--------------|-----------------------|-----------------------------------------------------------------------------------|
-| blocks.X     | Programs.Blocks.X     | same                                                                              |
-| blocks.X.U   | Programs.Blocks.X-U   | same                                                                              |
-| blocks.N     | Programs.Blocks.N     | same                                                                              |
-| blocks.N.U   | Programs.Blocks.N-U   | same                                                                              |
-| blocks.St    | Programs.Blocks.St    | same                                                                              |
-| blocks.S₀    | Programs.Blocks.S₀    | same                                                                              |
-| blocks.G     | Programs.Blocks.G     | same                                                                              |
-| blocks.R     | Programs.Blocks.R     | same                                                                              |
-| blocks.M     | Programs.Blocks.M     | same                                                                              |
-| blocks.S'    | Programs.Blocks.S'    | same                                                                              |
-| blocks.h     | Programs.Blocks.h     | same                                                                              |
-| blocks.mem   | Programs.Blocks.mem   | same                                                                              |
-| blocks.c     | Programs.Blocks.c     | same                                                                              |
-| blocks.lead  | Programs.Blocks.lead  | same                                                                              |
-| blocks.t     | Programs.Blocks.t     | same                                                                              |
-| blocks.s₀    | Programs.Blocks.s₀    | same                                                                              |
-| blocks.r     | Programs.Blocks.r     | same                                                                              |
-| blocks.steps | Programs.Blocks.steps | same                                                                              |
-| blocks.Q     | Bench.Blocks.Q        | same                                                                              |
-| blocks.H     | Programs.Blocks.H     | same                                                                              |
-| blocks.C     | Programs.Blocks.C     | same                                                                              |
-| blocks.W     | Programs.Blocks.W     | same                                                                              |
-| blocks.δ     | Programs.Blocks.δ     | same                                                                              |
-| blocks.K     | Programs.Blocks.K     | same                                                                              |
-| blocks.prec  | Programs.Blocks.prec  | same                                                                              |
-| blocks.σ     | Programs.Blocks.σ     | same                                                                              |
-| blocks.nx    | Programs.Blocks.nx    | same                                                                              |
-| blocks.Z     | Programs.Blocks.Z     | same                                                                              |
-| blocks.ζ     | Programs.Blocks.ζ     | same                                                                              |
-| blocks.plan  | Bench.Blocks.plan     | same                                                                              |
-| blocks.prog  | -                     | made by rel_compile from the words of the module; ours is compiled by its package |
-
-| guard                                                                                      | ours                    | how      |
-|--------------------------------------------------------------------------------------------|-------------------------|----------|
-| #guard (prog.plan.map Tab.toList).toOption == some [(0, (2, 2)), (1, (1, 2)), (2, (0, 1))] | blocks_demo/src/main.rt | asserted |
-| #guard (prog.Q.map Tab.toList).toOption.map List.length == some 13                         | blocks_demo/src/main.rt | asserted |
-
 ## Bench.Chess
 
 | rel        | ours                | statement                                                                         |
@@ -148,19 +107,6 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | FuseComp.timeN    | -    | an IO harness that times the runtime of rel; ours is comp_prof |
 | FuseComp.pairsOf  | -    | an IO harness that times the runtime of rel; ours is comp_prof |
 | FuseComp.run      | -    | an IO harness that times the runtime of rel; ours is comp_prof |
-
-## Bench.Edit
-
-| rel        | ours             | statement                                                                         |
-|------------|------------------|-----------------------------------------------------------------------------------|
-| Edit.r₄    | Bench.Edit.r₄    | same                                                                              |
-| Edit.spec₂ | Bench.Edit.spec₂ | same                                                                              |
-| Edit.Dmle₂ | Bench.Edit.Dmle₂ | same                                                                              |
-| Edit.prog  | -                | made by rel_compile from the words of the module; ours is compiled by its package |
-
-| guard                            | ours | how                                   |
-|----------------------------------|------|---------------------------------------|
-| #guard_msgs in #rel_compile prog | -    | checks the messages of rel's compiler |
 
 ## Bench.FrameBench
 
@@ -399,17 +345,6 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | #guard_msgs in #rel_compile prog                                                                     | -                       | checks the messages of rel's compiler |
 | #guard (prog.nonpeer.map fun t => t.toList.length).toOption == some 4860                             | sudoku_demo/src/main.rt | asserted                              |
 | #guard match prog.s', prog.s with \| .ok a, .ok b => a.toList.all b.toList.contains \| _, _ => false | sudoku_demo/src/main.rt | asserted                              |
-
-## Bench.TestEdit
-
-| rel            | ours                 | statement |
-|----------------|----------------------|-----------|
-| TestEdit.pairs | Bench.TestEdit.pairs | same      |
-
-| guard                                                                                                                     | ours                  | how      |
-|---------------------------------------------------------------------------------------------------------------------------|-----------------------|----------|
-| #guard match prog.Dmle₂ with \| .ok t => pairs.all (fun p => (t.toList.filter (·.1 == p)).length == 1) && t.toList.all f… | edit_demo/src/main.rt | asserted |
-| #guard match prog.Dmle₂, prog.spec₂ with \| .ok m, .ok s => pairs.all (fun p => s.toList.any (·.1 == p)) && s.toList.all… | edit_demo/src/main.rt | asserted |
 
 ## Bench.Tick
 
@@ -949,7 +884,7 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.Prog.Row.uncat                                                   | Programs.Prelude.Words.cat                     | its converse                                                                                        |
 | Rel.Prog.Row.snoc                                                    | Lang.Hom.Row.snoc                              | same                                                                                                |
 | Rel.Prog.Row.unsnoc                                                  | Lang.Laws.Prog.unsnoc                          | same                                                                                                |
-| Rel.Prog.Row.uncons                                                  | Programs.Prelude.Typed.uncons                  | same                                                                                                |
+| Rel.Prog.Row.uncons                                                  | Programs.Prelude.uncons                        | same                                                                                                |
 | Rel.Prog.Row.concat                                                  | Programs.Prelude.Words.concat                  | same                                                                                                |
 | Rel.Prog.Row.star                                                    | Programs.Prelude.Words.star                    | same                                                                                                |
 | Rel.Prog.Row.est                                                     | Lang.Hom.Row.est                               | same                                                                                                |
@@ -1014,7 +949,7 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.Prog.Row.divide                                                  | Lang.Hom.Row.divide                            | same                                                                                                |
 | Rel.Prog.Row.exp                                                     | Lang.Hom.Row.exp                               | at f64 ⟶ f64; at f32 floatDen₁, floatDen₂                                                           |
 | Rel.Prog.Row.floor                                                   | Lang.Hom.Row.floor                             | same                                                                                                |
-| Rel.Prog.Row.le                                                      | Programs.Prelude.Typed.le                      | same                                                                                                |
+| Rel.Prog.Row.le                                                      | Programs.Prelude.le                            | same                                                                                                |
 | Rel.Prog.Row.log                                                     | Lang.Hom.Row.log                               | at f64 ⟶ f64; at f32 floatDen₁, floatDen₂                                                           |
 | Rel.Prog.Row.lt                                                      | Lang.Hom.Row.lt                                | same                                                                                                |
 | Rel.Prog.Row.max                                                     | Lang.Hom.Row.max                               | same                                                                                                |
@@ -1397,19 +1332,6 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | #guard match prog.xDetab with \| .ok t => t.toList.map (·.2) == [detabL [Ch.a, Ch.b, Ch.TB, Ch.c, Ch.BL, Ch.d]] \| .error… | detab_demo/src/main.rt | asserted |
 | #guard (shortest [Ch.a, Ch.a, Ch.a, Ch.BL, Ch.a]).length == 2                                                              | detab_demo/src/main.rt | asserted |
 | #guard [(prog.xEntab, detabL [Ch.a, Ch.b, Ch.TB, Ch.c, Ch.BL, Ch.d]), (prog.pEntab, [Ch.a, Ch.BL, Ch.BL, Ch.BL]), (prog…   | detab_demo/src/main.rt | asserted |
-
-## Rel.Lang.TestEdit
-
-| rel            | ours                | statement                                                      |
-|----------------|---------------------|----------------------------------------------------------------|
-| TestEdit.cost  | Lang.TestEdit.cost  | same                                                           |
-| TestEdit.chars | -                   | reads a Lean string as characters; ours are written as numbers |
-| TestEdit.pairs | Lang.TestEdit.pairs | same                                                           |
-
-| guard                                                                                                                     | ours                  | how      |
-|---------------------------------------------------------------------------------------------------------------------------|-----------------------|----------|
-| #guard match prog.Dmle₁ with \| .ok t => pairs.all (fun p => (t.toList.filter (·.1 == p)).length == 1) && t.toList.all f… | edit_demo/src/main.rt | asserted |
-| #guard match prog.Dmle₁, prog.spec₁ with \| .ok m, .ok s => pairs.all (fun p => s.toList.any (·.1 == p)) && s.toList.all… | edit_demo/src/main.rt | asserted |
 
 ## Rel.Lang.TestFrameBench
 
@@ -2294,38 +2216,38 @@ A theorem with open parameters is a law and no program, so no code is made for i
 
 ## Rel.Programs.Blocks
 
-| rel          | ours                  | statement |
-|--------------|-----------------------|-----------|
-| blocks.X     | Programs.Blocks.X     | same      |
-| blocks.X.U   | Programs.Blocks.X-U   | same      |
-| blocks.N     | Programs.Blocks.N     | same      |
-| blocks.N.U   | Programs.Blocks.N-U   | same      |
-| blocks.St    | Programs.Blocks.St    | same      |
-| blocks.S₀    | Programs.Blocks.S₀    | same      |
-| blocks.G     | Programs.Blocks.G     | same      |
-| blocks.R     | Programs.Blocks.R     | same      |
-| blocks.M     | Programs.Blocks.M     | same      |
-| blocks.S'    | Programs.Blocks.S'    | same      |
-| blocks.h     | Programs.Blocks.h     | same      |
-| blocks.mem   | Programs.Blocks.mem   | same      |
-| blocks.c     | Programs.Blocks.c     | same      |
-| blocks.lead  | Programs.Blocks.lead  | same      |
-| blocks.t     | Programs.Blocks.t     | same      |
-| blocks.s₀    | Programs.Blocks.s₀    | same      |
-| blocks.r     | Programs.Blocks.r     | same      |
-| blocks.steps | Programs.Blocks.steps | same      |
-| blocks.Q     | Programs.Blocks.Q     | same      |
-| blocks.H     | Programs.Blocks.H     | same      |
-| blocks.C     | Programs.Blocks.C     | same      |
-| blocks.W     | Programs.Blocks.W     | same      |
-| blocks.δ     | Programs.Blocks.δ     | same      |
-| blocks.K     | Programs.Blocks.K     | same      |
-| blocks.prec  | Programs.Blocks.prec  | same      |
-| blocks.σ     | Programs.Blocks.σ     | same      |
-| blocks.nx    | Programs.Blocks.nx    | same      |
-| blocks.Z     | Programs.Blocks.Z     | same      |
-| blocks.ζ     | Programs.Blocks.ζ     | same      |
-| blocks.plan  | Programs.Blocks.plan  | same      |
+| rel          | ours                 | statement                                                                                                    |
+|--------------|----------------------|--------------------------------------------------------------------------------------------------------------|
+| blocks.X     | Programs.Blocks.X    | same                                                                                                         |
+| blocks.X.U   | Programs.Blocks.X-U  | same                                                                                                         |
+| blocks.N     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.N.U   | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.St    | Programs.Blocks.St   | same                                                                                                         |
+| blocks.S₀    | Programs.Blocks.S₀   | same                                                                                                         |
+| blocks.G     | Programs.Blocks.G    | same                                                                                                         |
+| blocks.R     | Programs.Blocks.R    | same                                                                                                         |
+| blocks.M     | Programs.Blocks.M    | same                                                                                                         |
+| blocks.S'    | Programs.Blocks.S'   | same                                                                                                         |
+| blocks.h     | Programs.Blocks.h    | same                                                                                                         |
+| blocks.mem   | Programs.Blocks.mem  | same                                                                                                         |
+| blocks.c     | Programs.Blocks.c    | same                                                                                                         |
+| blocks.lead  | Programs.Blocks.lead | same                                                                                                         |
+| blocks.t     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.s₀    | Programs.Blocks.s₀   | the state itself, where rel has the test for it                                                              |
+| blocks.r     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.steps | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.Q     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.H     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.C     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.W     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.δ     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.K     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.prec  | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.σ     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.nx    | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.Z     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.ζ     | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
+| blocks.plan  | -                    | rel's way to a plan; the specification says a shortest list of moves, and the program searches breadth-first |
 
 ## Rel.Programs.Blocks.Compile
 
@@ -2616,52 +2538,6 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | #guard prog.zSpec.map Tab.toList == .ok [(0, .inr 5)]                                                                    | domino_demo/src/main.rt | asserted |
 | #guard (prog.ySafe.map fun t => t.toList.map Prod.fst) == .ok [0, 1]                                                     | domino_demo/src/main.rt | asserted |
 | #guard (do let a ← prog.smallSpec; let b ← prog.smallDomino; pure (a.toList == b.toList && a.toList.length == 80)) == .… | domino_demo/src/main.rt | asserted |
-
-## Rel.Programs.Edit
-
-| rel          | ours                  | statement |
-|--------------|-----------------------|-----------|
-| Edit.A       | Programs.Edit.A       | same      |
-| Edit.A.U     | Programs.Edit.A-U     | same      |
-| Edit.Op      | Programs.Edit.Op      | same      |
-| Edit.N       | Programs.Edit.N       | same      |
-| Edit.N.U     | Programs.Edit.N-U     | same      |
-| Edit.cpy     | Programs.Edit.cpy     | same      |
-| Edit.del     | Programs.Edit.del     | same      |
-| Edit.ins     | Programs.Edit.ins     | same      |
-| Edit.Ss      | Programs.Edit.Ss      | same      |
-| Edit.Es      | Programs.Edit.Es      | same      |
-| Edit.D       | Programs.Edit.D       | same      |
-| Edit.base    | Programs.Edit.base    | same      |
-| Edit.step    | Programs.Edit.step    | same      |
-| Edit.edit    | Programs.Edit.edit    | same      |
-| Edit.R       | Programs.Edit.R       | same      |
-| Edit.spec    | Programs.Edit.spec    | same      |
-| Edit.fstcol  | Programs.Edit.fstcol  | same      |
-| Edit.base'   | Programs.Edit.base'   | same      |
-| Edit.shorter | Programs.Edit.shorter | same      |
-| Edit.bmin    | Programs.Edit.bmin    | same      |
-| Edit.ne      | Programs.Edit.ne      | same      |
-| Edit.step'   | Programs.Edit.step'   | same      |
-| Edit.xus     | Programs.Edit.xus     | same      |
-| Edit.nextcol | Programs.Edit.nextcol | same      |
-| Edit.column  | Programs.Edit.column  | same      |
-| Edit.mle     | Programs.Edit.mle     | same      |
-| Edit.Dmle    | Programs.Edit.Dmle    | same      |
-| Edit.r₁      | Programs.Edit.r₁      | same      |
-| Edit.r₂      | Programs.Edit.r₂      | same      |
-| Edit.spec₁   | Programs.Edit.spec₁   | same      |
-| Edit.Dmle₁   | Programs.Edit.Dmle₁   | same      |
-
-## Rel.Programs.Edit.Compile
-
-| rel       | ours | statement                                                                         |
-|-----------|------|-----------------------------------------------------------------------------------|
-| Edit.prog | -    | made by rel_compile from the words of the module; ours is compiled by its package |
-
-| guard                                                   | ours | how                                   |
-|---------------------------------------------------------|------|---------------------------------------|
-| #guard_msgs in #rel_compile prog from Rel.Programs.Edit | -    | checks the messages of rel's compiler |
 
 ## Rel.Programs.FrameCalc
 
@@ -3237,40 +3113,40 @@ A theorem with open parameters is a law and no program, so no code is made for i
 
 ## Rel.Programs.Paragraph
 
-| rel                 | ours                         | statement |
-|---------------------|------------------------------|-----------|
-| Paragraph.Line      | Programs.Paragraph.Line      | same      |
-| Paragraph.Para      | Programs.Paragraph.Para      | same      |
-| Paragraph.start     | Programs.Paragraph.start     | same      |
-| Paragraph.new       | Programs.Paragraph.new       | same      |
-| Paragraph.glue      | Programs.Paragraph.glue      | same      |
-| Paragraph.head      | Programs.Paragraph.head      | same      |
-| Paragraph.spec      | Programs.Paragraph.spec      | same      |
-| Paragraph.step      | Programs.Paragraph.step      | same      |
-| Paragraph.paragraph | Programs.Paragraph.paragraph | same      |
-| Paragraph.Num       | Programs.Paragraph.Num       | same      |
-| Paragraph.Num.U     | Programs.Paragraph.Num-U     | same      |
-| Paragraph.Word      | Programs.Paragraph.Word      | same      |
-| Paragraph.X         | Programs.Paragraph.X         | same      |
-| Paragraph.len       | Programs.Paragraph.len       | same      |
-| Paragraph.zero      | Programs.Paragraph.zero      | same      |
-| Paragraph.one       | Programs.Paragraph.one       | same      |
-| Paragraph.w         | Programs.Paragraph.w         | same      |
-| Paragraph.width     | Programs.Paragraph.width     | same      |
-| Paragraph.white     | Programs.Paragraph.white     | same      |
-| Paragraph.waste     | Programs.Paragraph.waste     | same      |
-| Paragraph.ok        | Programs.Paragraph.ok        | same      |
-| Paragraph.R         | Programs.Paragraph.R         | same      |
-| Paragraph.Q         | Programs.Paragraph.Q         | same      |
-| Paragraph.s         | Programs.Paragraph.s         | same      |
-| Paragraph.para      | Programs.Paragraph.para      | same      |
-| Paragraph.lens      | Programs.Paragraph.lens      | same      |
-| Paragraph.widthX    | Programs.Paragraph.widthX    | same      |
-| Paragraph.paras     | Programs.Paragraph.paras     | same      |
-| Paragraph.wastes    | Programs.Paragraph.wastes    | same      |
-| Paragraph.fits      | Programs.Paragraph.fits      | same      |
-| Paragraph.steps     | Programs.Paragraph.steps     | same      |
-| Paragraph.white1    | Programs.Paragraph.white1    | same      |
+| rel                 | ours                               | statement                                                                                                |
+|---------------------|------------------------------------|----------------------------------------------------------------------------------------------------------|
+| Paragraph.Line      | Programs.Paragraph.Line            | same                                                                                                     |
+| Paragraph.Para      | Programs.Paragraph.Para            | same                                                                                                     |
+| Paragraph.start     | Programs.Aop.A8_5_Paragraph.start  | same                                                                                                     |
+| Paragraph.new       | Programs.Aop.A8_5_Paragraph.new    | same                                                                                                     |
+| Paragraph.glue      | Programs.Aop.A8_5_Paragraph.glue   | same                                                                                                     |
+| Paragraph.head      | Programs.Aop.A8_5_Paragraph.head   | same                                                                                                     |
+| Paragraph.spec      | Programs.Aop.A8_5_Paragraph.placed | the step of the fold; our specification is fill, that every line fits                                    |
+| Paragraph.step      | Programs.Aop.A8_5_Paragraph.step   | same                                                                                                     |
+| Paragraph.paragraph | -                                  | a step of rel's slower program; ours carries the widths and the wastes                                   |
+| Paragraph.Num       | Programs.Paragraph.Num             | same                                                                                                     |
+| Paragraph.Num.U     | Programs.Paragraph.Num-U           | same                                                                                                     |
+| Paragraph.Word      | Programs.Paragraph.Word            | same                                                                                                     |
+| Paragraph.X         | Programs.Paragraph.X               | same                                                                                                     |
+| Paragraph.len       | Programs.Paragraph.len             | same                                                                                                     |
+| Paragraph.zero      | Programs.Paragraph.zero            | same                                                                                                     |
+| Paragraph.one       | Programs.Paragraph.one             | same                                                                                                     |
+| Paragraph.w         | Programs.Paragraph.w               | same                                                                                                     |
+| Paragraph.width     | Programs.Paragraph.width           | same                                                                                                     |
+| Paragraph.white     | Programs.Paragraph.white           | same                                                                                                     |
+| Paragraph.waste     | Programs.Paragraph.waste           | same                                                                                                     |
+| Paragraph.ok        | Programs.Paragraph.Carried.ok      | same                                                                                                     |
+| Paragraph.R         | Programs.Paragraph.R               | same                                                                                                     |
+| Paragraph.Q         | -                                  | a step of rel's slower program; ours carries the widths and the wastes                                   |
+| Paragraph.s         | Programs.Paragraph.s               | the words of the paragraph are X's and every line fits; Carried.reached-is says that the fold gives them |
+| Paragraph.para      | Programs.Paragraph.Carried.para    | the one with the widths and the wastes carried, proved to meet s                                         |
+| Paragraph.lens      | Programs.Paragraph.lens            | same                                                                                                     |
+| Paragraph.widthX    | Programs.Paragraph.widthX          | same                                                                                                     |
+| Paragraph.paras     | -                                  | a step of rel's slower program; ours carries the widths and the wastes                                   |
+| Paragraph.wastes    | Programs.Paragraph.wastes          | of the paragraphs whose lines all fit                                                                    |
+| Paragraph.fits      | Programs.Paragraph.fits            | a test of one line; rel's lists the paragraphs whose first line fits                                     |
+| Paragraph.steps     | -                                  | a step of rel's slower program; ours carries the widths and the wastes                                   |
+| Paragraph.white1    | Programs.Paragraph.white1          | same                                                                                                     |
 
 ## Rel.Programs.Paragraph.Compile
 
@@ -3418,9 +3294,9 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.Prelude.sized          | Programs.Prelude.Words.sized      | same                                                       |
 | Rel.Prelude.split          | Programs.Prelude.Words.split      | same                                                       |
 | Rel.Prelude.rsplit         | Programs.Prelude.Words.rsplit     | same                                                       |
-| Rel.Prelude.take           | Programs.Prelude.Words.take       | the whole list where there are fewer                       |
+| Rel.Prelude.take           | Programs.Prelude.Words.take       | same                                                       |
 | Rel.Prelude.drop           | Programs.Prelude.Words.drop       | same                                                       |
-| Rel.Prelude.rtake          | Programs.Prelude.Words.rtake      | the whole list where there are fewer                       |
+| Rel.Prelude.rtake          | Programs.Prelude.Words.rtake      | same                                                       |
 | Rel.Prelude.rdrop          | Programs.Prelude.Words.rdrop      | same                                                       |
 | Rel.Prelude.inits          | Programs.Prelude.Words.inits      | same                                                       |
 | Rel.Prelude.setify         | Programs.Prelude.Words.setify     | same                                                       |
@@ -3794,6 +3670,9 @@ A theorem with open parameters is a law and no program, so no code is made for i
 
 | module                       | count | why                                                                                                                                 |
 |------------------------------|------:|-------------------------------------------------------------------------------------------------------------------------------------|
+| Bench.Blocks                 | 31    | rel's program with a larger bound; ours needs none, and blocks_demo runs it at both                                                 |
+| Bench.Edit                   | 4     | the program is `short`, tied to the one specification in Programs.Edit, and edit_demo checks it                                     |
+| Bench.TestEdit               | 1     | the program is `short`, tied to the one specification in Programs.Edit, and edit_demo checks it                                     |
 | Rel.Lang.AllPrograms         | 0     | elaborator: attributes, linter and commands                                                                                         |
 | Rel.Lang.AtomOrderTest       | 0     | tests of the compiler and its front end                                                                                             |
 | Rel.Lang.CataOfDen           | 6     | compiler: a rewrite or a row that it builds means its source                                                                        |
@@ -3850,6 +3729,7 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.Lang.TestCompileRangeErr | 1     | tests of the compiler and its front end                                                                                             |
 | Rel.Lang.TestDateLit         | 7     | every day read by ymd is asserted in words_demo; the literals and the printing of a day are rel's front end                         |
 | Rel.Lang.TestDemand          | 30    | tests of the compiler and its front end                                                                                             |
+| Rel.Lang.TestEdit            | 3     | the program is `short`, tied to the one specification in Programs.Edit, and edit_demo checks it                                     |
 | Rel.Lang.TestFixCata         | 8     | tests of the compiler and its front end                                                                                             |
 | Rel.Lang.TestFixFold         | 6     | tests of the compiler and its front end                                                                                             |
 | Rel.Lang.TestFloatArith      | 130   | tests of the compiler; the guards of min, round, xexp and the words of one float are asserted in words_demo at f64                  |
@@ -3909,17 +3789,18 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | Rel.Lang.TestTable           | 14    | tests of the compiler and its front end                                                                                             |
 | Rel.Lang.TestTopProd         | 23    | tests of the compiler and its front end                                                                                             |
 | Rel.Lang.TestUnbounded       | 18    | tests of the compiler and its front end                                                                                             |
+| Rel.Programs.Edit            | 32    | the program is `short`, tied to the one specification in Programs.Edit, and edit_demo checks it                                     |
 
 ## Counts
 
 | what                                                        | count |
 |-------------------------------------------------------------|------:|
-| same                                                        | 1611  |
-| the statement differs                                       | 262   |
-| no counterpart                                              | 737   |
-| left out as a whole                                         | 4641  |
+| same                                                        | 1491  |
+| the statement differs                                       | 271   |
+| no counterpart                                              | 777   |
+| left out as a whole                                         | 4712  |
 | constructors, which Lean makes                              | 18    |
 | other declarations that Lean makes, with no place in a file | 43653 |
 | all that the index has                                      | 50922 |
-| guards that we check                                        | 316   |
-| guards without a counterpart                                | 23    |
+| guards that we check                                        | 310   |
+| guards without a counterpart                                | 21    |
