@@ -570,6 +570,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - Replace a file by writing a new one and renaming it over the old, never by `cp` or a truncation in place, because a
   mapping sees the change: a read past the new end is SIGBUS, and bytes that a proof takes as constant differ. The
   contract assumes that nobody does this; no check finds it.
+- Read `takes_frame` in the generated `lib.rt` of a slow stage first: `Takes::Whole` means that the program opens and carries
+  every column. `relcol/specs/Needs.antt` had no case for `𝟙 - dom R`, so two filters by what a row is not carried all ten
+  columns of `part`, one of them lists, through each filter: 5.9 → 1.8 ms.
 - Test what can be wrong with a file before you map it, each with its own error, because the call answers only a
   negative number.
 - Unmap a file in runs below 256 KiB, because Rattle's runtime discards a longer run first and the proved model of Linux
