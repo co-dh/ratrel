@@ -1,6 +1,6 @@
 -- The AVX-512 code that leaves the running sums of a block's rows, and what it computes.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from Rattle.core.specs.Numbers.Int use signed, unsigned
 from Rattle.relk.specs.Cols use length-span, span
 from Rattle.relk.specs.Enc use total
@@ -10,9 +10,11 @@ from Rattle.relk.specs.Turns use back, prepare, unpack
 from Rattle.relk.specs.Words use back as word-back
 from RattleAssembly.Body use Body
 from RattleAssembly.Mnemonics use
-    add, at, cmp, imm, jb, jmp, label, machine_code, mov, r8, r9, rax, rcx, rdi, rdx, ret, rsi, rsp, sub, valignq, vmovdqu64, vpaddq,
-    vpbroadcastq, vpermb, vpmullq, vzeroupper, zmm0, zmm1, zmm10, zmm11, zmm6, zmm7, zmm9
-from RattleAssembly.State use size64
+    add, at, cmp, imm, jb, jmp, label, machine_code, mov, r8, r9, rax, rcx, rdi, rdx, ret, rsi, rsp, sub, valignq, vmovdqa64, vmovdqu64,
+    vmovq, vpaddq, vpaddw, vpbroadcastq, vpermb, vpermt2w, vpermw, vpmullq, vpmullw, vpsubw, vzeroupper, xmm10, zmm0, zmm1, zmm10,
+    zmm11, zmm12, zmm13, zmm14, zmm15, zmm16, zmm3, zmm6, zmm7, zmm9
+from RattleAssembly.State use Register, size16, size64
+from RattleAssembly.WideNotation use vpbroadcast_general
 from RattleIntegers.Integer use pos, ℤ
 from native.List use get_or, length
 from native.Nat use mod-lt
@@ -70,6 +72,91 @@ summing_up = machine_code (prepare size64 ++ [
     vzeroupper,
     ret
   ])
+
+-- In lane k of 16 bits, less the number of its word times 4: the lane m before it, of two vectors of 32 lanes of which the second is 0.
+abbrev pub before_by : (m : ℕ) → ℕ
+before_by m = 0x0003_0002_0001_0000 + (64 - m) * 0x0001_0001_0001_0001
+
+-- As `summing_up`, for rows of 16 bits: 32 lanes get those before them in five additions, and the row itself is taken off again.
+abbrev pub starting : Body
+starting = machine_code (prepare size16 ++ [
+    -- zmm10 is the sum so far in each lane, zmm9 names lane 31, and zmm11 is 0. zmm1 has the number of each word.
+    vpbroadcast_general size16 6 Register.rcx,
+    vpbroadcast_general size16 7 Register.r8,
+    vpbroadcast_general size16 10 Register.r9,
+    mov rax (imm 0x0004_0004_0004_0004),
+    vpbroadcastq zmm3 rax,
+    vpmullq zmm1 zmm1 zmm3,
+    mov rax (imm (before_by 1)),
+    vpbroadcastq zmm12 rax,
+    vpaddq zmm12 zmm1 zmm12,
+    mov rax (imm (before_by 2)),
+    vpbroadcastq zmm13 rax,
+    vpaddq zmm13 zmm1 zmm13,
+    mov rax (imm (before_by 4)),
+    vpbroadcastq zmm14 rax,
+    vpaddq zmm14 zmm1 zmm14,
+    mov rax (imm (before_by 8)),
+    vpbroadcastq zmm15 rax,
+    vpaddq zmm15 zmm1 zmm15,
+    mov rax (imm (before_by 16)),
+    vpbroadcastq zmm16 rax,
+    vpaddq zmm16 zmm1 zmm16,
+    mov rax (imm 31),
+    vpbroadcast_general size16 9 Register.rax,
+    mov rax (imm 0),
+    vpbroadcast_general size16 11 Register.rax,
+    mov rcx (at rsp 8),
+    -- r9 is how many rows are left.
+    mov r9 (at rsp 16),
+
+  label turns,
+    cmp r9 (imm 1),
+    jb finish,
+    cmp rsi (imm 64),
+    jb last,
+
+  label load ] ++ unpack ++ [
+    vpmullw zmm0 zmm0 zmm7,
+    vpaddw zmm0 zmm0 zmm6,
+    vmovdqa64 zmm3 zmm0,
+    vpermt2w zmm3 zmm12 zmm11,
+    vpaddw zmm1 zmm0 zmm3,
+    vmovdqa64 zmm3 zmm1,
+    vpermt2w zmm3 zmm13 zmm11,
+    vpaddw zmm1 zmm1 zmm3,
+    vmovdqa64 zmm3 zmm1,
+    vpermt2w zmm3 zmm14 zmm11,
+    vpaddw zmm1 zmm1 zmm3,
+    vmovdqa64 zmm3 zmm1,
+    vpermt2w zmm3 zmm15 zmm11,
+    vpaddw zmm1 zmm1 zmm3,
+    vmovdqa64 zmm3 zmm1,
+    vpermt2w zmm3 zmm16 zmm11,
+    vpaddw zmm1 zmm1 zmm3,
+    vpaddw zmm3 zmm1 zmm10,
+    vpsubw zmm3 zmm3 zmm0,
+    vmovdqu64 (at rcx 0) zmm3,
+    vpermw zmm1 zmm9 zmm1,
+    vpaddw zmm10 zmm10 zmm1,
+    add rdi rdx,
+    sub rsi rdx,
+    add rcx (imm 64),
+    sub r9 (imm 32),
+    jmp turns,
+
+  label last ] ++ back ++ [
+    jmp load,
+
+  label finish,
+    vmovq rax xmm10,
+    vzeroupper,
+    ret
+  ])
+
+-- `carry` plus the k rows before row k, in elements of m bits.
+abbrev pub starts_from : (m carry : ℕ) (row : ℕ → ℕ) (n : ℕ) → List ℕ
+starts_from m carry row n = span (λ k. (carry + total (span row 0 k)) % 2 ^ m) 0 n
 
 -- `carry` and the words up to each one.
 abbrev pub sums_from : (carry : ℕ) → List ℕ → List ℤ
