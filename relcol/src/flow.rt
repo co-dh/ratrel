@@ -1,0 +1,204 @@
+//! A chain past its tests, as a list of steps. The rows left of a block have a register for each column that the chain reads, and each
+//! step makes one more register from those before it: a constant, a function's answers, or what a table has for a key. A row that a
+//! step finds no number for loses its bit and is moved nowhere: only the registers that the end asks are packed, once.
+
+use crate::calc::rowed;
+use crate::squeeze512::squeeze;
+use core::marker::Model;
+use rel::Op;
+use relk::BLK;
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use ltb_ℤ, pos, ℤ };
+ghost { from native.Bool use eqb };
+ghost { from native.List use get_elem?, get_or, length, take };
+ghost { from std.Bool use Bool, cond, false, not, true, ◌&&◌ };
+ghost { from std.Option use Option, none, some };
+ghost { from std.Path use ◌≡◌ };
+
+/// The numbers of the rows left of a block, one after another.
+pub type Reg = [i64; 1024];
+
+/// What has a number for some keys. `N` is what a search keeps from one key to the next, such as the block that it is in: it makes a
+/// search faster and says nothing of the answer.
+pub trait Finds<N> {
+    ghost at: { Self → (x y : ℤ) → Option ℤ };
+    ghost good: { Self → N → Type 0 };
+
+    /// The number for `x` and `y`. What has a key of one number is asked with that one twice.
+    fn find(&self, x: i64, y: i64, near: &mut N) -> Option<i64>
+        requires { good self.now near.old }
+        ensures same { good self.now near.new }
+        ensures is { result ≡ at self.now x y };
+}
+
+/// The row `p` has no number: its bit goes.
+fn dropped(on: &mut [u64], p: usize)
+    requires { (length on.old ≡ 16) × (p < 1024) }
+    ensures same { length on.new ≡ 16 }
+    ensures bits { (q : ℕ) → specs.bit on.new q ≡ (specs.bit on.old q && not (eqb q p)) }
+{
+    on[p / 64] &= !(1u64 << (p % 64));
+}
+
+/// What `f` has for the numbers of two registers.
+fn asked<N, F: Finds<N>>(f: &F, near: &mut N, xs: &[i64], ys: &[i64], on: &mut [u64], out: &mut [i64])
+    requires good { F-Finds.good f.now near.old }
+    requires long { (length ys.now ≡ length xs.now) × (length xs.now ≤ 1024) }
+    requires room { (length on.old ≡ 16) × (length out.old ≡ 1024) }
+    ensures good { F-Finds.good f.now near.new }
+    ensures same { (length on.new ≡ 16) × (length out.new ≡ 1024) }
+    ensures rows {
+        (p : ℕ) → p < length xs.now
+          → specs.Answered (F-Finds.at f.now (specs.num xs.now p) (specs.num ys.now p)) (specs.bit on.old p) (specs.bit on.new p) (specs.num out.new p)
+    }
+    ensures behind { (p : ℕ) → length xs.now ≤ p → specs.bit on.new p ≡ specs.bit on.old p }
+{
+    let mut p = 0;
+    while p < xs.len() {
+        match f.find(xs[p], ys[p], near) {
+            Some(v) => out[p] = v,
+            None => {
+                out[p] = 0;
+                dropped(on, p);
+            }
+        }
+        p += 1;
+    }
+}
+
+/// A row stays where its first number is below its second.
+#[derive(Clone, Copy)]
+struct Below;
+
+impl Finds<()> for Below {
+    ghost at = { λ _ x y. cond (ltb_ℤ x y) (some (pos 0)) none };
+    ghost good = { λ _ _. ⊤ };
+
+    #[inline(always)]
+    fn find(&self, x: i64, y: i64, near: &mut ()) -> Option<i64> {
+        if x < y { Some(0) } else { None }
+    }
+}
+
+/// A row stays where its number lies from `lo` to `hi`.
+#[derive(Clone, Copy)]
+struct Lying {
+    lo: i64,
+    hi: i64,
+}
+
+impl Finds<()> for Lying {
+    ghost at = { λ s x _. cond (specs.lies s.lo s.hi x) (some (pos 0)) none };
+    ghost good = { λ _ _. ⊤ };
+
+    #[inline(always)]
+    fn find(&self, x: i64, y: i64, near: &mut ()) -> Option<i64> {
+        if self.lo <= x && x <= self.hi { Some(0) } else { None }
+    }
+}
+
+/// What makes the next register. `a` and `b` name registers before it: the columns come first, then a register for each step. A test
+/// has a register too, of no use.
+#[derive(Drop)]
+#[total]
+pub enum Step {
+    Const(i64),
+    Calc { k: Op, a: usize, b: usize },
+    Less { a: usize, b: usize },
+    Within { a: usize, lo: i64, hi: i64 },
+}
+
+impl Model for Step {
+    ghost Value = { specs.Making };
+    ghost Const = { λ v. specs.constant v };
+    ghost Calc = { λ k a b. specs.computed k a b };
+    ghost Less = { λ a b. specs.sought (λ x y. cond (ltb_ℤ x y) (some (pos 0)) none) a b };
+    ghost Within = { λ a lo hi. specs.sought (λ x _. cond (specs.lies lo hi x) (some (pos 0)) none) a a };
+}
+
+impl Step {
+    /// Whether the registers that it names are among the first `n`.
+    fn reads(&self, n: usize) -> bool
+        ensures { result ≡ true → specs.Reads self.now n }
+    {
+        match self {
+            Step::Const(_) => true,
+            Step::Calc { a, b, .. } => *a < n && *b < n,
+            Step::Less { a, b } => *a < n && *b < n,
+            Step::Within { a, .. } => *a < n,
+        }
+    }
+
+    /// The next register of the `z` rows, of which those with a bit in `on` are left. False where a number may be no `i64`.
+    fn next(&self, regs: &[Reg], z: usize, on: &mut [u64], out: &mut [i64]) -> bool
+        requires reads { specs.Reads self.now (length regs.now) }
+        requires few { z ≤ 1024 }
+        requires room { (length on.old ≡ 16) × (length out.old ≡ 1024) }
+        ensures same { (length on.new ≡ 16) × (length out.new ≡ 1024) }
+        ensures rows {
+            result ≡ true → (p : ℕ) → p < z
+              → specs.Answered (specs.gives self.now (specs.registers regs.now p)) (specs.bit on.old p) (specs.bit on.new p) (specs.num out.new p)
+        }
+        ensures behind { (p : ℕ) → z ≤ p → specs.bit on.new p ≡ specs.bit on.old p }
+    {
+        match self {
+            Step::Const(v) => {
+                let mut p = 0;
+                while p < z {
+                    out[p] = *v;
+                    p += 1;
+                }
+            }
+            Step::Calc { k, a, b } => return rowed(k, &regs[*a][..z], &regs[*b][..z], &mut out[..z]).is_some(),
+            Step::Less { a, b } => asked(&Below, &mut (), &regs[*a][..z], &regs[*b][..z], on, out),
+            Step::Within { a, lo, hi } => asked(&Lying { lo: *lo, hi: *hi }, &mut (), &regs[*a][..z], &regs[*a][..z], on, out),
+        }
+        true
+    }
+}
+
+/// The registers behind the first `c`, a step each. False where a number may be no `i64`.
+fn worked(steps: &[Step], c: usize, regs: &mut [Reg], z: usize, on: &mut [u64]) -> bool
+    requires long { length regs.old ≡ c + length steps.now }
+    requires reads { (i : ℕ) (s : _) → get_elem? steps.now i ≡ some s → specs.Reads s (c + i) }
+    requires few { (z ≤ 1024) × (length on.old ≡ 16) }
+    ensures same { (length regs.new ≡ length regs.old) × (length on.new ≡ 16) }
+    ensures rows {
+        result ≡ true → (p : ℕ) → p < z → (r : _) → r ≡ specs.made steps.now (some (specs.registers (take c regs.old) p))
+          → (specs.bit on.new p ≡ (specs.bit on.old p && specs.is-there r)) × ((l : _) → r ≡ some l → specs.registers regs.new p ≡ l)
+    }
+    ensures behind { (p : ℕ) → z ≤ p → specs.bit on.new p ≡ specs.bit on.old p }
+{
+    let mut i = 0;
+    while i < steps.len() {
+        let (have, rest) = regs.split_at_mut(c + i);
+        if !steps[i].next(have, z, on, &mut rest[0]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The registers `which` at the rows whose bits are set, packed side by side, and how many rows these are.
+fn thinned(regs: &[Reg], which: &[usize], z: usize, on: &[u64], ends: &mut [Reg]) -> usize
+    requires some { (0 < length which.now) × (length ends.old ≡ length which.now) }
+    requires named { (i r : ℕ) → get_elem? which.now i ≡ some r → r < length regs.now }
+    requires few { (z ≤ 1024) × (length on.now ≡ 16) }
+    requires behind { (p : ℕ) → z ≤ p → specs.bit on.now p ≡ false }
+    ensures same { length ends.new ≡ length ends.old }
+    ensures count { result ≡ length (specs.picks (specs.bit on.now) 0 z) }
+    ensures rows {
+        (i r q : ℕ) (x l : _) → get_elem? which.now i ≡ some r → get_elem? regs.now r ≡ some x → get_elem? ends.new i ≡ some l → q < result
+          → specs.num l q ≡ specs.num x (get_or (specs.picks (specs.bit on.now) 0 z) q 0)
+    }
+{
+    // The words that the rows reach. No more are read, and no more numbers are written.
+    let w = (z + 63) / 64;
+    let (mut m, mut i) = (0, 0);
+    while i < which.len() {
+        m = squeeze(&regs[which[i]][..64 * w], &on[..w], &mut ends[i][..64 * w]);
+        i += 1;
+    }
+    m
+}
