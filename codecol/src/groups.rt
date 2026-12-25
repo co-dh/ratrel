@@ -3,15 +3,17 @@
 
 use crate::folds::{Added, Count, Map};
 use crate::words::Call;
-use crate::{batch, no_any, no_core, doms, sourced, Both, By, Comp, Hull, Listed, Reads, Rows};
+use crate::{batch, doms, no_any, no_chain, no_core, no_grid, no_pairs, sourced, Both, By, Comp, Hull, Listed, Reads, Rows};
 use rel::{Obj, Op, Stat};
 use relcol::calc::repeated;
 use relcol::col::{copy, size, Col};
 use relcol::failed::{spare, Failed};
 use relcol::gaps::named;
+use relcol::grid::{same as unmoved, Grid, Side};
 use relcol::look::{ascends, groups};
 use relcol::matching::apart;
 use relcol::nums::{Nums, Stored};
+use std::sync::Arc;
 use relcol::prefix::{self, Fold};
 use relcol::runs::{is_steps, steps, Runs};
 use relcol::spreads::{by_key, Keys};
@@ -61,7 +63,7 @@ pub enum Sums {
 
 impl Sums {
     /// The columns that are added up in the common pass.
-    fn columns(&self, out: &mut Vec<Nums>)
+    pub fn columns(&self, out: &mut Vec<Nums>)
         ensures { out.new ≡ out.old ++ sums.summands self.now }
     {
         match self {
@@ -80,6 +82,26 @@ impl Sums {
             Sums::Of(_) => 1,
             Sums::Stat(..) => 3,
             Sums::Two(a, b) => a.count().saturating_add(b.count()),
+        }
+    }
+
+    /// The fold of the rows that a test keeps, where `zs` begins with the sums of its own columns, and how many these are.
+    pub fn made(&self, zs: &[Stored]) -> Option<(Col, usize)>
+        requires { length (sums.summands self.now) ≤ length zs.now }
+        ensures {
+            (at : cols.Col × ℕ) → result ≡ Some at
+              → (at.1 ≡ length (sums.summands self.now))
+                × ((ks : cols.Test) → sums.AllKept (sums.summands self.now) ks zs.now → sums.Comes self.now ks at.0)
+        }
+    {
+        match self {
+            Sums::Of(_) => Some((Col::Long(Nums::Stored(zs[0].share())), 1)),
+            Sums::Stat(..) => None,
+            Sums::Two(a, b) => {
+                let (x, i) = a.made(zs)?;
+                let (y, j) = b.made(&zs[i..])?;
+                Some((Col::Pair(Box::new(x), Box::new(y)), i + j))
+            }
         }
     }
 
@@ -143,7 +165,21 @@ pub trait Folds: Rows {
     fn sums(&self, ps: &Col, by: &By) -> Result<Option<Sums>, Failed>
         requires { cols.Fine ps.now × (cols.size ps.now < 4611686018427387904) }
         ensures { (s : _) → result ≡ Ok (Some s) → sums.Rowed s (cols.size ps.now) × sums.Means (term self.now) ps.now (cols.size ps.now) s };
+
+    /// What it adds up of the rows that a grid keeps, as columns of the whole table. None where it can't.
+    fn weighed(&self, g: Grid, by: &By) -> Result<Option<Sums>, Failed>
+        ensures {
+            (s : _) → result ≡ Ok (Some s) → sums.Rowed s (cols.tested g.keep) × sums.Weighs (term self.now) g.keep g.xs s
+        };
 }
+
+/// `weighed` of a fold that no pass over a grid makes.
+macro_rules! no_weighed { () => {
+    fn weighed(&self, _g: Grid, _by: &By) -> Result<Option<Sums>, Failed>
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    { Ok(None) }
+} }
 
 impl Folds for Count {
     type Kind = ();
@@ -158,6 +194,8 @@ impl Folds for Count {
             None => None,
         })
     }
+
+    no_weighed! {}
 }
 
 impl Folds for Added {
@@ -170,6 +208,10 @@ impl Folds for Added {
     {
         Ok(if let Col::Long(vs) = ps { Some(Sums::Of(vs.share())) } else { None })
     }
+
+    fn weighed(&self, g: Grid, _by: &By) -> Result<Option<Sums>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(if let Side::Due(d) = g.xs { Some(Sums::Of(Nums::Due(Arc::new(d)))) } else { None }) }
 }
 
 /// A fold after the prelude's `mapL`: `D` runs once on the rows, whatever the fold makes of its images.
@@ -185,6 +227,19 @@ impl<D: Rows, F: Folds> Folds for Comp<Map<D>, F> {
             return Ok(None);
         };
         if is_steps(&one) { self.1.sums(&vs, by) } else { Ok(None) }
+    }
+
+    fn weighed(&self, g: Grid, by: &By) -> Result<Option<Sums>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → D-Rows.chain-total_if call s g by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
+    {
+        let Some(h) = self.0.0.chain(g.share(), by)? else {
+            return Ok(None);
+        };
+        // The fold is of all rows, so none may go here.
+        if !unmoved(&h.keep, &g.keep) {
+            return Ok(None);
+        }
+        self.1.weighed(h, by)
     }
 }
 
@@ -204,6 +259,8 @@ impl Folds for Call {
             _ => None,
         })
     }
+
+    no_weighed! {}
 }
 
 /// Two folds side by side.
@@ -219,6 +276,18 @@ impl<F: Folds, G: Folds> Folds for Both<F, G> {
             return Ok(None);
         };
         let Some(b) = self.1.sums(ps, by)? else {
+            return Ok(None);
+        };
+        Ok(Some(Sums::Two(Box::new(a), Box::new(b))))
+    }
+
+    fn weighed(&self, g: Grid, by: &By) -> Result<Option<Sums>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → G-Folds.weighed-total_if call s g by) }
+    {
+        let Some(a) = self.0.weighed(g.share(), by)? else {
+            return Ok(None);
+        };
+        let Some(b) = self.1.weighed(g, by)? else {
             return Ok(None);
         };
         Ok(Some(Sums::Two(Box::new(a), Box::new(b))))
@@ -358,6 +427,8 @@ impl<C: Listed, K: Rows, B: Listed, D: Rows, G: Rows> Rows for Rolled<C, K, B, D
 
     no_any! {}
     no_core! {}
+    no_chain! {}
+    no_pairs! {}
 }
 
 impl<C: Listed, K: Rows, B: Listed, D: Rows, G: Listed> Listed for Rolled<C, K, B, D, G> {
@@ -388,6 +459,7 @@ impl<C: Listed, K: Rows, B: Listed, D: Rows, G: Listed> Listed for Rolled<C, K, 
     fn rights(&self, b: &Obj, by: &By) -> Result<Option<Col>, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (b : _) (by : _) → 2 < call.lock_limit → G-Listed.rights-total_if call s b by) }
     { self.general.rights(b, by) }
+    no_grid! {}
 }
 
 impl<Q: Rows, B: Listed, F: Folds, G: Rows> Totals<Q, B, F, G> {
@@ -524,6 +596,8 @@ impl<Q: Rows, B: Listed, F: Folds, G: Rows> Rows for Totals<Q, B, F, G> {
 
     no_any! {}
     no_core! {}
+    no_chain! {}
+    no_pairs! {}
 }
 
 impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Rows> Rows for Forked<P, Q, B, F, G> {
@@ -544,6 +618,8 @@ impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Rows> Rows for Forked<P, Q, B, 
 
     no_any! {}
     no_core! {}
+    no_chain! {}
+    no_pairs! {}
 }
 
 impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Listed> Listed for Forked<P, Q, B, F, G> {
@@ -569,4 +645,5 @@ impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Listed> Listed for Forked<P, Q,
     fn rights(&self, b: &Obj, by: &By) -> Result<Option<Col>, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (b : _) (by : _) → 2 < call.lock_limit → G-Listed.rights-total_if call s b by) }
     { self.general.rights(b, by) }
+    no_grid! {}
 }
