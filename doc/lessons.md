@@ -519,7 +519,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - Bound a block by its width (`Meta::top`), not by a stored maximum, because a proof can't rest on what a file says.
   That bound may be nearly twice the greatest row: before you leave a fast path because of it, read the block once.
 - When many rows of a block are wanted one by one, unpack it: reading the starts of runs from `r` broke even at 25 runs
-  a block, and sums of runs gained nothing where over 32 runs end in a block.
+  a block, and sums of runs gained nothing where over 32 runs end in a block. There, add the block's rows up once and take a
+  run's sum as a difference of two: for runs of four rows, TPC-H's query 18 went from 58 to 46 ms (one thread, scale 1).
 - Take a variance or a correlation from sums of the residuals: with rows `u + s r` and `v + t q` counted from each side's
   least number, `Σxy = n u v + u t Σq + v s Σr + s t Σrq`. Casting each row to a float and adding took 36 ms for 10^7
   prices, the residuals 2.4, and the result rounds once. Refuse by the metadata before reading a block.
