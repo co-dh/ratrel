@@ -528,6 +528,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   `valueCounts` of `distinct x`: `distinct` numbers its rows by where they came first, which costs a sort, a search and a second
   sort that the count throws away. Take the groups in their own order, `asc (ran (x ≫ a))`, where the answer is sorted
   anyway. TPC-H 16's grouping and sort: 8.9 → 3.5 ms.
+- Write the table whose order must last first in an `innerJoin`: the rows come in the order of the first table. With
+  the customers first, the orders of TPC-H's query 7 lay by customer, and the join with the lines had to sort both
+  sides. With the orders first, behind a `semiJoin` that leaves 121,324 of 1,500,000, the query takes 128 instead of
+  151 million cycles.
 - Where a column is known to be in order, ask what the next step throws away: `totals` found the groups of an ascending key and
   then sent the program to gather each key's rows by a search. The runs of the groups are the answer to that search.
 
