@@ -485,6 +485,14 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - **A tool that parses a term by its first `∷` loops for ever on a list.** `compile.sh` cut an entry inside the patterns of a `like`,
   the brackets no longer closed, and the search for the depth never ended. It looked like a slow equality of terms, which takes 0.3 s.
 
+- A program that ends in `fold ≫ f` missed the one pass by group, because the recogniser wants the fold last. Move `f` out of the
+  fold's way by a law for any `f` (`codecol/specs/Regroup.antt`), not by a kernel for each `f`: the average by size went
+  from 112 to 19 ms on one thread and from 69 to 7 on eight.
+- `⟨ π₁ │ s ≫ h ⟩ = ⟨ π₁ │ s ⟩ ≫ ⟨ π₁ │ π₂ ≫ h ⟩` holds of `run` on pairs only: off pairs the right side gives nothing where `h` may
+  fail on the left. State it after a `⟨ p │ q ⟩`.
+- A rewriting that `compile.sh` runs is computed in the program's proof too, where a table is a variable. Decide by patterns on
+  constructors: comparing a term with its rebuilt copy never ends at the table. The trial build doesn't show it, only the proved one.
+
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
 table, one thread, proved builds, unless a line says otherwise.
