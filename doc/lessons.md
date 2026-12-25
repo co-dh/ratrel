@@ -301,6 +301,11 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - `fix F` can be data in `Obj` and a type in AnTT (`Obj` and `PF` in one `mutual` block, elements `std.Mu.Mu`): use
   `initial F` of `Lang/Laws/Lambek`, which needs no `Decided`. One half of each `μ`/`ν` law asks `Decided`. `cata` is
   recursion on the tree, not a least fixed point.
+- A law about the rows of a table may fail for a relation with gaps or repeated numbers. Ask `Rows n x`, one row at each of
+  0 ... n - 1, and get it from `table-rows`: its premise `table (erase t) ≡ some (numbered 0 vs)` holds by `refl` for a
+  generated table, 1000 rows in 0.2 s.
+- rel's joins number their rows with an `i64`, so a law that does without the join needs `fits (pos (n * suc m))`: write it as
+  a premise with this reason, because rel has no answer for more rows.
 - `Bag A` is the ordered list of its members, so equal bags are equal; `lt_sorted_unique` gives equality of lists.
 
 ## Build and tools
@@ -589,6 +594,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   `gaps::named` marks the cells of the keys, asks for the others alone and says by a cut where each key's image stands.
   Time a proved kernel once more: my contract allowed a key beyond the cells to count as asked, which the kernel refuses, so
   everything went the slow way again (42 ms, not 8) with every proof done and every answer right.
+- Where a query counts the rows of a left join, count the matches of each left row (`matches`) and add them by the left key; the
+  join is never listed. B13 at 10^7 rows, one thread: 122-161 ms with the join, 10-14 ms without. `matched-join` proves it.
+  Keep `countJoin`'s own text beside it: as the sum of `matches` it lists every pair (10^5 rows: 137 ms, not 1.5), and
+  `matches` by `countJoin`'s text took 47 ms, not 10. Keys too far apart for cells still list all pairs.
 - Ask for one end of a list by `Λ ∋ ≫ est`, never by `Λ ∋ ≫ elems ≫ at 0` or `last`, because the second text makes the machine
   sort the list. `AOP/Ends.antt` proves them equal. The kernel reads the block with the best bound first, and then only the
   blocks whose bound is better than that: 1 block of 9766 for `price` (`describe`, 10^7 rows: 228 ms to 8.3 ms).
