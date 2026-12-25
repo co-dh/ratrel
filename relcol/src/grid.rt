@@ -1,0 +1,416 @@
+//! A relation on the rows of a stored table: what a chain of pieces is before a fold reads it. Its columns are read a block at a time
+//! by the fold, and the rows that a test drops are a mask, so nothing between two pieces is stored or counted.
+
+use crate::calc::works;
+use crate::col::{size, Col};
+use crate::kept::Kept;
+use crate::nums::{lined, Due, Nums, Stored};
+use core::marker::Model;
+use rel::{Obj, Op, QAtomicType, Value};
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Run.Has use has };
+ghost { from Rattle.rel.specs.Values use Val, members, nil };
+ghost { from Rattle.rel.specs.Words use apply };
+ghost { from native.List use length };
+ghost { from std.Bool use cond, false, true, ◌&&◌ };
+ghost { from std.List use List };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// What stands at each row.
+#[derive(Drop)]
+#[total]
+pub enum Side {
+    One,
+    Same(i64),
+    Due(Due),
+    /// The number of the row among those that the mask keeps.
+    Rank(Arc<Kept>),
+    Pair(Box<Side>, Box<Side>),
+}
+
+impl Model for Side {
+    ghost Value = { specs.Stand };
+    ghost One = { specs.stand-one };
+    ghost Same = { specs.stand-same };
+    ghost Due = { λ a. specs.stand-long (specs.evaluated a) };
+    ghost Rank = { λ k. specs.stand-rank k };
+    ghost Pair = { specs.stand-pair };
+}
+
+/// The rows that `keep` keeps, with what stands there.
+#[derive(Drop)]
+pub struct Grid {
+    pub xs: Side,
+    pub keep: Kept,
+    pub ghost fit: { specs.Stood keep xs },
+    /// So the number of a row is one of the language's.
+    pub ghost few: { specs.tested keep < 2 ^ 62 },
+}
+
+fn pair(a: Side, b: Side) -> Side
+    ensures { result ≡ specs.stand-pair a b }
+{
+    Side::Pair(Box::new(a), Box::new(b))
+}
+
+impl Side {
+    pub fn share(&self) -> Side
+        ensures { result ≡ self.now }
+    {
+        match self {
+            Side::One => Side::One,
+            Side::Same(v) => Side::Same(*v),
+            Side::Due(d) => Side::Due(d.share()),
+            Side::Rank(k) => Side::Rank(k.clone()),
+            Side::Pair(a, b) => pair(a.share(), b.share()),
+        }
+    }
+
+    /// The same number at every row of the table, as far as that is seen without reading one.
+    fn is(&self, xs: &Side) -> bool
+        ensures { result ≡ true → self.now ≡ xs.now }
+    {
+        match (self, xs) {
+            (Side::One, Side::One) => true,
+            (Side::Same(v), Side::Same(w)) => *v == *w,
+            (Side::Due(d), Side::Due(e)) => d.is(e),
+            (Side::Rank(k), Side::Rank(l)) => same(k, l),
+            (Side::Pair(a, b), Side::Pair(c, d)) => a.is(c) && b.is(d),
+            _ => false,
+        }
+    }
+
+    /// The rows of a stored column. A list or a sum of two shapes is one value a row too, which no block of numbers holds.
+    pub fn of(c: &Col) -> Option<Side>
+        requires { specs.Fine c.now }
+        ensures {
+            (x : specs.Stand) → result ≡ Some x
+              → specs.Stood (specs.every (specs.size c.now)) x × ((i : ℕ) → i < specs.size c.now → specs.stood-at x i ≡ specs.at c.now i)
+        }
+    {
+        Some(match c {
+            Col::One(_) => Side::One,
+            Col::Long(Nums::Stored(xs)) => Side::Due(Due::Leaf(xs.share())),
+            Col::Long(Nums::Due(d)) => Side::Due(d.share()),
+            Col::Pair(a, b) => pair(Side::of(a)?, Side::of(b)?),
+            _ => return None,
+        })
+    }
+
+    /// The constant.
+    pub fn constant(v: &Value) -> Option<Side>
+        ensures {
+            (x : specs.Stand) → result ≡ Some x → ((i : ℕ) → specs.stood-at x i ≡ v.now) × ((ks : specs.Test) → specs.Stood ks x)
+        }
+    {
+        Some(match v {
+            Value::One => Side::One,
+            Value::Int(k) => Side::Same(*k),
+            Value::Pair(a, b) => pair(Side::constant(a)?, Side::constant(b)?),
+            _ => return None,
+        })
+    }
+
+    /// What stands at row `i`, at every row.
+    fn at(&self, i: usize) -> Option<Side>
+        requires { (ks : specs.Test) × specs.Stood ks self.now × (i < specs.tested ks) }
+        ensures {
+            (x : specs.Stand) → result ≡ Some x
+              → ((j : ℕ) → specs.stood-at x j ≡ specs.stood-at self.now i) × ((ks : specs.Test) → specs.Stood ks x)
+        }
+    {
+        Some(match self {
+            Side::One => Side::One,
+            Side::Same(v) => Side::Same(*v),
+            Side::Due(d) => Side::Same(d.get(i)),
+            Side::Rank(_) => return None,
+            Side::Pair(a, b) => pair(a.at(i)?, b.at(i)?),
+        })
+    }
+
+    /// Whether each kept row has another value than those before it, and a greater one.
+    pub fn climbs(&self) -> bool
+        ensures { result ≡ true → (ks : specs.Test) → specs.Stood ks self.now → specs.Upward ks self.now }
+    {
+        match self {
+            // A line that passes the greatest `i64` goes on from the least.
+            Side::Due(Due::Leaf(Stored::Pos { from, down: false, n })) => lined(*from, false, 0, *n).is_some(),
+            Side::Rank(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether every value is one of the object.
+    fn within(&self, a: &Obj) -> bool
+        ensures {
+            result ≡ true → (ks : specs.Test) → specs.Stood ks self.now → specs.tested ks < 2 ^ 62
+              → (i : ℕ) → specs.keeps ks i ≡ true → has a.now (specs.stood-at self.now i) ≡ true
+        }
+    {
+        match (self, a) {
+            (Side::One, Obj::One) => true,
+            (Side::Same(_v), Obj::Atom(QAtomicType::I64)) => true,
+            (Side::Rank(_), Obj::Atom(QAtomicType::I64)) => true,
+            (Side::Due(d), Obj::Atom(QAtomicType::I64)) => {
+                d.fits();
+                true
+            }
+            (Side::Pair(x, y), Obj::Prod(a, b)) => x.within(a) && y.within(b),
+            _ => false,
+        }
+    }
+}
+
+/// Whether `a` counts its rows and what stands in `l` are such numbers, which rise.
+fn numbers(a: &Side, l: &Side) -> bool
+    ensures { result ≡ true → (xs : List ℤ) × (a.now ≡ specs.stand-long xs) × specs.Numbering xs l.now }
+{
+    let Side::Due(Due::Leaf(Stored::Pos { from: 0, down: false, n })) = a else { return false };
+    *n <= i64::MAX as usize
+        && match l {
+            Side::Due(Due::Leaf(Stored::Pos { from: 0, down: false, n: m })) => *m <= *n,
+            Side::Rank(k) => k.len() <= *n,
+            _ => false,
+        }
+}
+
+/// The same mask again.
+pub fn share(k: &Kept) -> Kept
+    ensures { result ≡ k.now }
+{
+    match k {
+        Kept::All(n) => Kept::All(*n),
+        Kept::Picked(p) => Kept::Picked(p.clone()),
+        Kept::Within { a, lo, hi } => Kept::Within { a: a.share(), lo: *lo, hi: *hi },
+        Kept::Member { a, least, set } => Kept::Member { a: a.share(), least: *least, set: set.clone() },
+        Kept::Both { p, q } => Kept::Both { p: Box::new(share(p)), q: Box::new(share(q)) },
+    }
+}
+
+/// Whether two masks ask the same tests in the same order.
+pub fn same(k: &Kept, l: &Kept) -> bool
+    ensures { result ≡ true → k.now ≡ l.now }
+{
+    match (k, l) {
+        (Kept::All(m), Kept::All(n)) => *m == *n,
+        (Kept::Picked(p), Kept::Picked(q)) => Arc::ptr_eq(p, q),
+        (Kept::Within { a, lo, hi }, Kept::Within { a: b, lo: from, hi: to }) => a.is(b) && *lo == *from && *hi == *to,
+        (Kept::Member { a, least, set }, Kept::Member { a: b, least: from, set: q }) => a.is(b) && *least == *from && Arc::ptr_eq(set, q),
+        (Kept::Both { p, q }, Kept::Both { p: r, q: s }) => same(p, r) && same(q, s),
+        _ => false,
+    }
+}
+
+/// `k` with the test of `l`, which is no pair of tests, put where `k` tests that column already.
+fn tighter(k: &mut Kept, l: &Kept) -> bool
+    requires { specs.tested l.now ≡ specs.tested k.old }
+    ensures both { result ≡ true → specs.Overlap k.old l.now k.new }
+    ensures none { result ≡ false → k.new ≡ k.old }
+{
+    match (k, l) {
+        (Kept::Within { a, lo, hi }, Kept::Within { a: b, lo: from, hi: to }) => {
+            if !a.is(b) {
+                return false;
+            }
+            (*lo, *hi) = ((*lo).max(*from), (*hi).min(*to));
+            true
+        }
+        (Kept::Picked(p), Kept::Picked(q)) => Arc::ptr_eq(p, q),
+        (Kept::Both { p, q }, l) => tighter(p, l) || tighter(q, l),
+        _ => false,
+    }
+}
+
+/// The rows that both keep. A program asks the same test many times, and a row is tested once.
+pub fn met(mut k: Kept, l: Kept) -> Kept
+    requires { specs.tested l ≡ specs.tested k }
+    ensures { specs.Overlap k l result }
+{
+    match l {
+        Kept::All(_) => k,
+        Kept::Both { p, q } => met(met(k, *p), *q),
+        l => {
+            if let Kept::All(_) = k {
+                return l;
+            }
+            if tighter(&mut k, &l) { k } else { Kept::Both { p: Box::new(k), q: Box::new(l) } }
+        }
+    }
+}
+
+impl Grid {
+    pub fn share(&self) -> Grid
+        ensures { (result.xs ≡ self.now.xs) × (result.keep ≡ self.now.keep) }
+    {
+        Grid { xs: self.xs.share(), keep: share(&self.keep) }
+    }
+
+    /// The pairs of a table.
+    pub fn of(c: &Col) -> Option<Grid>
+        requires { specs.Fine c.now }
+        ensures {
+            (h : _) → result ≡ Some h
+              → (h.keep ≡ specs.every (specs.size c.now)) × ((i : ℕ) → i < specs.size c.now → specs.stood-at h.xs i ≡ specs.at c.now i)
+        }
+    {
+        let n = size(c);
+        if n >= 4611686018427387904 {
+            return None;
+        }
+        Some(Grid { xs: Side::of(c)?, keep: Kept::All(n) })
+    }
+
+    pub fn outl(self) -> Option<Grid>
+        ensures { (h : _) → result ≡ Some h → specs.Leads (raw.run raw.outl) self.keep self.xs h.keep h.xs }
+    {
+        let Side::Pair(a, _) = self.xs else { return None };
+        Some(Grid { xs: *a, keep: self.keep })
+    }
+
+    pub fn outr(self) -> Option<Grid>
+        ensures { (h : _) → result ≡ Some h → specs.Leads (raw.run raw.outr) self.keep self.xs h.keep h.xs }
+    {
+        let Side::Pair(_, b) = self.xs else { return None };
+        Some(Grid { xs: *b, keep: self.keep })
+    }
+
+    /// Two images of each row, side by side.
+    pub fn beside(self, h: Grid) -> Grid
+        requires { specs.tested h.keep ≡ specs.tested self.keep }
+        ensures { (result.xs ≡ specs.stand-pair self.xs h.xs) × specs.Overlap self.keep h.keep result.keep }
+    {
+        Grid { xs: pair(self.xs, h.xs), keep: met(self.keep, h.keep) }
+    }
+
+    /// The rows whose first number is less than the second, or without the mark those where it is not.
+    pub fn compared(self, less: bool) -> Option<Grid>
+        ensures {
+            (h : _) → result ≡ Some h → specs.Leads (raw.run (cond less raw.lt raw.geq)) self.keep self.xs h.keep h.xs
+        }
+    {
+        let test = if let Side::Pair(x, y) = &self.xs {
+            match (&**x, &**y) {
+                (Side::Due(a), Side::Same(c)) => {
+                    a.fits();
+                    let (lo, hi) = if less { (i64::MIN, c.checked_sub(1)?) } else { (*c, i64::MAX) };
+                    Kept::Within { a: a.share(), lo, hi }
+                }
+                (Side::Same(c), Side::Due(a)) => {
+                    a.fits();
+                    let (lo, hi) = if less { (c.checked_add(1)?, i64::MAX) } else { (i64::MIN, *c) };
+                    Kept::Within { a: a.share(), lo, hi }
+                }
+                _ => return None,
+            }
+        } else {
+            return None;
+        };
+        Some(Grid { xs: self.xs, keep: met(self.keep, test) })
+    }
+
+    /// The word on the two numbers of each row, made when a block of it is read. None where a row may have no answer.
+    pub fn worked(self, k: &Op) -> Option<Grid>
+        ensures { (h : _) → result ≡ Some h → specs.Leads (apply k.now) self.keep self.xs h.keep h.xs }
+    {
+        let Side::Pair(x, y) = self.xs else { return None };
+        let (Side::Due(a), Side::Due(b)) = (*x, *y) else { return None };
+        if !works(k, &a, &b) {
+            return None;
+        }
+        Some(Grid { xs: Side::Due(Due::Of { k: k.clone(), a: Box::new(a), b: Box::new(b) }), keep: self.keep })
+    }
+
+    /// The pairs the other way round, where the left ends are values of the object.
+    pub fn swapped(self, a: &Obj) -> Option<Grid>
+        ensures {
+            (h : _) → result ≡ Some h → specs.lines h.keep h.xs ≡ raw.spread (raw.swap a.now) (specs.lines self.keep self.xs)
+        }
+    {
+        let Side::Pair(x, y) = self.xs else { return None };
+        if !x.within(a) {
+            return None;
+        }
+        Some(Grid { xs: Side::Pair(y, x), keep: self.keep })
+    }
+
+    /// The left ends, each once, beside themselves.
+    pub fn twins(self) -> Option<Grid>
+        ensures {
+            (h : _) → result ≡ Some h
+              → specs.lines h.keep h.xs
+                  ≡ raw.spread raw.twin (members (raw.gather (raw.spread raw.left (specs.lines self.keep self.xs)) nil))
+        }
+    {
+        let Side::Pair(x, _) = self.xs else { return None };
+        if !x.climbs() {
+            return None;
+        }
+        Some(Grid { xs: pair(x.share(), *x), keep: self.keep })
+    }
+
+    /// The left ends behind their numbers: those of the rows that the mask keeps, so no row is counted.
+    pub fn ranked(self, a: &Obj) -> Option<Grid>
+        ensures {
+            (h : _) → result ≡ Some h → specs.lines h.keep h.xs ≡ raw.graded a.now (specs.lines self.keep self.xs)
+        }
+    {
+        let Side::Pair(x, _) = self.xs else { return None };
+        if !x.climbs() || !x.within(a) {
+            return None;
+        }
+        Some(Grid { xs: pair(Side::Rank(Arc::new(share(&self.keep))), *x), keep: self.keep })
+    }
+
+    /// The images of what stands at each row of `self` in the table `h`.
+    pub fn looked(self, h: Grid) -> Option<Grid>
+        ensures {
+            (k : _) → result ≡ Some k
+              → specs.Leads (λ x. some (raw.spread (raw.look x) (specs.lines h.keep h.xs))) self.keep self.xs k.keep k.xs
+        }
+    {
+        let Side::Pair(l, r) = h.xs else { return None };
+        // A table of one row gives its right end wherever its left one stands.
+        if let Kept::All(1) = &h.keep {
+            let keep = match (&*l, &self.xs) {
+                (Side::One, Side::One) => self.keep,
+                (Side::Due(d), Side::Due(x)) => {
+                    let v = d.get(0);
+                    met(self.keep, Kept::Within { a: x.share(), lo: v, hi: v })
+                }
+                _ => return None,
+            };
+            return Some(Grid { xs: r.at(0)?, keep });
+        }
+        // A column that is looked up in the relation that it came from finds its own row.
+        if h.keep.len() == self.keep.len() && l.climbs() && l.is(&self.xs) {
+            return Some(Grid { xs: *r, keep: met(self.keep, h.keep) });
+        }
+        None
+    }
+
+    /// Whether the table `self` has a pair for what stands at each row of `g`, as far as the numbers of rows tell that.
+    pub fn holds(&self, g: &Grid) -> bool
+        ensures {
+            result ≡ true
+              → specs.Imaged (λ x. some (raw.spread (raw.look x) (specs.lines self.now.keep self.now.xs))) g.now.keep g.now.xs g.now.keep
+        }
+    {
+        if let (Kept::All(_), Side::Pair(a, _)) = (&self.keep, &self.xs) { numbers(a, &g.xs) } else { false }
+    }
+
+    /// Whether `self` lists the numbers of its rows beside themselves, and the left ends of `h` are such numbers, which rise: what `h`
+    /// gives at the numbers is then `h`.
+    pub fn covers(&self, h: &Grid) -> bool
+        ensures {
+            result ≡ true
+              → raw.each (raw.onward (λ x. some (raw.spread (raw.look x) (specs.lines h.now.keep h.now.xs)))) (specs.lines self.now.keep self.now.xs)
+                  ≡ some (specs.lines h.now.keep h.now.xs)
+        }
+    {
+        let (Kept::All(_), Side::Pair(a, b), Side::Pair(l, _)) = (&self.keep, &self.xs, &h.xs) else { return false };
+        a.is(b) && numbers(a, l)
+    }
+}
