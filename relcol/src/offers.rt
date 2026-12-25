@@ -1,7 +1,7 @@
 //! The value of two keys: the rows of each key of a set, one behind the other, and among those few the one with the second key.
 use crate::failed::Failed;
 use crate::kept::{Kept, Lent};
-use crate::left::{left, listed};
+use crate::left::left;
 use crate::nums::{Due, Nums, Stored};
 use crate::parts::{joined, Parts};
 use crate::ranks::Ranks;
@@ -11,7 +11,7 @@ use relk::pod;
 use relk::pod::NoRoom;
 use relk::pool::{COST_MATH, MAX_THREADS};
 use relk::BLK;
-ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use max, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
@@ -21,22 +21,28 @@ ghost { from std.Path use ◌≡◌ };
 /// The rows of a key are searched one by one, so none may have more.
 const RUN: usize = 64;
 
+/// The rows behind the last one, which mean nothing: so four rows from any row of a key on can be read at once.
+const SPARE: usize = 3;
+
 #[derive(Drop)]
 pub struct Offers {
     /// Where the rows of each first key start, by its row in the set.
     starts: Vec<u32>,
-    /// How far the second key and the value of each row lie past the least ones.
-    rows: Vec<(u32, u32)>,
+    /// How far the second key of each row lies past the least one, and in the high half how far the value does. Behind them are
+    /// `SPARE` more.
+    rows: Vec<u64>,
     second: i64,
     value: i64,
-    ghost inside: { (0 < length starts) × ((g : ℕ) → specs.start-of starts g ≤ length rows) },
+    ghost inside: { (0 < length starts) × ((g : ℕ) → specs.start-of starts g + 3 ≤ length rows) },
 }
 
-/// Of the rows whose first key is in the set: its number, and how far the second key and the value lie past the least ones.
+/// The rows of a table whose first key is in the set, as far as they are read.
 #[derive(Drop)]
 struct Held {
-    ranks: Vec<u32>,
-    rows: Vec<(u32, u32)>,
+    /// For each number up to that of the last row's first key: the first row whose key has no lesser one.
+    starts: Vec<u32>,
+    /// As in `Offers`.
+    rows: Vec<u64>,
 }
 
 #[derive(Drop)]
@@ -56,21 +62,121 @@ struct Holds<'a> {
     ghost same: { (length ks.now ≡ specs.tested keep.now) × (length ys.now ≡ length ks.now) × (length vs.now ≡ length ks.now) },
 }
 
+/// Whether the rows from `i` on before row `j` have other second keys than that one, and aren't too many to search.
+#[inline(always)]
+fn alone(rows: &[u64], i: usize, j: usize) -> bool
+    requires { (j < length rows.now) × (i < 2 ^ 32) }
+    ensures { result ≡ true → specs.Alone rows.now j i j }
+{
+    if i + RUN <= j {
+        return false;
+    }
+    let mut i = i;
+    while i < j {
+        if rows[i] % (1 << 32) == rows[j] % (1 << 32) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 impl Held {
-    /// The rows with these keys and values behind those that are held.
-    #[inline(always)]
-    fn put(&mut self, of: &Ranks, second: i64, value: i64, k: &[i64], y: &[i64], v: &[i64])
-        requires { (length y.now ≡ length k.now) × (length v.now ≡ length k.now) }
-        ensures ranks { self.new.ranks ≡ self.old.ranks ++ map (λ x. specs.rank-of of.now x % 2 ^ 32) k.now }
-        ensures rows { self.new.rows ≡ self.old.rows ++ zip_with (λ y v. (specs.past-32 second y, specs.past-32 value v)) y.now v.now }
+    /// How many rows have a first key with a lesser number than `g`.
+    fn before(&self, g: usize) -> usize
+        ensures { result ≡ get_or self.now.starts g (length self.now.rows) }
     {
+        if g < self.starts.len() { self.starts[g] as usize } else { self.rows.len() }
+    }
+
+    /// Starts for all numbers less than `n`: those that have none start behind the last row.
+    #[inline(always)]
+    fn fill(&mut self, n: usize)
+        requires { length self.old.rows < 2 ^ 32 }
+        ensures rows { self.new.rows ≡ self.old.rows }
+        ensures starts { length self.new.starts ≡ max (length self.old.starts) n }
+        ensures ranks { (rs : List ℕ) → specs.Grouped rs self.old → specs.Grouped rs self.new }
+    {
+        while self.starts.len() < n {
+            self.starts.push(self.rows.len() as u32);
+        }
+    }
+
+    /// A row behind the others whose first key has the number `r`. False where that is less than the last one, or where the key
+    /// has the same second key already or too many rows.
+    #[inline(always)]
+    fn add(&mut self, r: usize, row: u64) -> bool
+        requires { (r < 2 ^ 32) × (length self.old.rows < 2 ^ 32) }
+        ensures rows { result ≡ true → self.new.rows ≡ self.old.rows ++ [ row ] }
+        ensures ranks { result ≡ true → (rs : List ℕ) → specs.Grouped rs self.old → specs.Grouped (rs ++ [ r ]) self.new }
+    {
+        if r + 1 < self.starts.len() {
+            return false;
+        }
+        self.fill(r + 1);
+        let j = self.rows.len();
+        self.rows.push(row);
+        alone(&self.rows, self.starts[r] as usize, j)
+    }
+
+    /// The rows with these keys and values behind the others. False as in `add`.
+    #[inline(always)]
+    fn put(&mut self, of: &Ranks, second: i64, value: i64, k: &[i64], y: &[i64], v: &[i64]) -> bool
+        requires { (length y.now ≡ length k.now) × (length v.now ≡ length k.now) }
+        ensures rows {
+            result ≡ true → self.new.rows ≡ self.old.rows ++ zip_with (λ y v. specs.paired-row (specs.past-32 second y) (specs.past-32 value v)) y.now v.now
+        }
+        ensures ranks {
+            result ≡ true → (rs : List ℕ) → specs.Grouped rs self.old → specs.Grouped (rs ++ map (λ x. specs.rank-of of.now x % 2 ^ 32) k.now) self.new
+        }
+    {
+        if self.rows.len() + k.len() >= 1 << 32 {
+            return false;
+        }
         let mut i = 0;
         while i < k.len() {
-            self.ranks.push((of.row(k[i]) as u64 % (1 << 32)) as u32);
+            let r = (of.row(k[i]) as u64 % (1 << 32)) as usize;
             let (y, v) = (y[i].wrapping_sub(second).cast_unsigned(), v[i].wrapping_sub(value).cast_unsigned());
-            self.rows.push(((y % (1 << 32)) as u32, (v % (1 << 32)) as u32));
+            if !self.add(r, y % (1 << 32) + ((v % (1 << 32)) << 32)) {
+                return false;
+            }
             i += 1;
         }
+        true
+    }
+
+    /// The rows of `d` behind the others. False as in `add`.
+    fn append(&mut self, d: &Held) -> bool
+        ensures rows { result ≡ true → self.new.rows ≡ self.old.rows ++ d.now.rows }
+        ensures ranks {
+            result ≡ true → (rs qs : List ℕ) → specs.Grouped rs self.old → specs.Grouped qs d.now → specs.Grouped (rs ++ qs) self.new
+        }
+    {
+        let (n, g) = (self.rows.len(), self.starts.len());
+        if n + d.rows.len() >= 1 << 32 {
+            return false;
+        }
+        self.rows.extend_from_slice(&d.rows);
+        if g > 0 {
+            if d.before(g - 1) > 0 {
+                return false;
+            }
+            // The rows of the last key may go on in `d`.
+            let (i, to) = (self.starts[g - 1] as usize, d.before(g).min(d.rows.len()));
+            let mut j = 0;
+            while j < to {
+                if !alone(&self.rows, i, n + j) {
+                    return false;
+                }
+                j += 1;
+            }
+        }
+        let mut v = g;
+        while v < d.starts.len() {
+            self.starts.push(((n as u64 + d.starts[v] as u64) % (1 << 32)) as u32);
+            v += 1;
+        }
+        true
     }
 }
 
@@ -81,20 +187,24 @@ impl Parts<Held> for Holds<'_> {
     fn part(&self, from: usize, to: usize) -> Result<Option<Held>, NoRoom> {
         // The first part takes the rows of the others behind its own.
         let most = if from == 0 { self.ks.len() } else { to - from };
-        let mut c = Held { ranks: pod::room("offers", "the numbers of the keys", most)?, rows: pod::room("offers", "the rows", most)? };
+        let mut c = Held {
+            starts: pod::room("offers", "the starts of the keys", self.of.rows + 2)?,
+            rows: pod::room("offers", "the rows", most.saturating_add(SPARE))?,
+        };
         let keep = self.keep.seen();
         let (mut t, mut ws) = (Lent::new(), [0u64; 16]);
         let (mut ks, mut ys, mut vs) = ([0i64; 1024], [0i64; 1024], [0i64; 1024]);
-        let mut room = [0u16; 1024];
         let mut row = from;
         while row < to {
             let (b, nb) = (row / BLK, (to - row).min(BLK));
             if keep.marks(b, nb, &mut ws, &mut t) {
-                let at = listed(&ws, nb, &mut room);
-                let n = left(&self.k, b, nb, &ws, at, &mut ks, &mut t);
-                left(&self.y, b, nb, &ws, at, &mut ys, &mut t);
-                left(&self.v, b, nb, &ws, at, &mut vs, &mut t);
-                c.put(self.of, self.second, self.value, &ks[..n], &ys[..n], &vs[..n]);
+                // Unpacked whole, few as the rows are: read one by one, each waits for its own cache line of the packed columns.
+                let n = left(&self.k, b, nb, &ws, None, &mut ks, &mut t);
+                left(&self.y, b, nb, &ws, None, &mut ys, &mut t);
+                left(&self.v, b, nb, &ws, None, &mut vs, &mut t);
+                if !c.put(self.of, self.second, self.value, &ks[..n], &ys[..n], &vs[..n]) {
+                    return Ok(None);
+                }
             }
             row += nb;
         }
@@ -102,55 +212,8 @@ impl Parts<Held> for Holds<'_> {
     }
 
     fn join(&self, c: &mut Held, d: &Held) -> bool {
-        c.ranks.extend_from_slice(&d.ranks);
-        c.rows.extend_from_slice(&d.rows);
-        true
+        c.append(d)
     }
-}
-
-/// Where each number up to `most` starts among these. None where they don't rise, or where one is more.
-fn risen(rs: &[u32], most: usize) -> Result<Option<Vec<u32>>, NoRoom>
-    requires { (length rs.now < 2 ^ 32) × (most < 2 ^ 32) }
-    ensures { (st : List ℕ) → result ≡ Ok (Some st) → (length st ≡ most + 2) × specs.Risen rs.now (length rs.now) st }
-{
-    let mut st = pod::room("offers", "the starts of the keys", most + 2)?;
-    let mut p = 0;
-    while p < rs.len() {
-        let r = rs[p] as usize;
-        if r + 1 < st.len() || r > most {
-            return Ok(None);
-        }
-        while st.len() <= r {
-            st.push(p as u32);
-        }
-        p += 1;
-    }
-    while st.len() < most + 2 {
-        st.push(rs.len() as u32);
-    }
-    Ok(Some(st))
-}
-
-/// Whether no two rows of a key have the same second key, and none has too many rows to search.
-fn apart(starts: &[u32], ranks: &[u32], rows: &[(u32, u32)]) -> bool
-    requires { (length ranks.now ≡ length rows.now) × ((j : ℕ) → j < length rows.now → get_or ranks.now j 0 < length starts.now) }
-    ensures { result ≡ true → (j : ℕ) → j < length rows.now → specs.Alone rows.now j (specs.start-of starts.now (get_or ranks.now j 0)) j }
-{
-    let mut j = 0;
-    while j < rows.len() {
-        let mut i = starts[ranks[j] as usize] as usize;
-        if i + RUN <= j {
-            return false;
-        }
-        while i < j {
-            if rows[i].0 == rows[j].0 {
-                return false;
-            }
-            i += 1;
-        }
-        j += 1;
-    }
-    true
 }
 
 impl Offers {
@@ -174,12 +237,10 @@ impl Offers {
         let (Some(k), Some(y), Some(v)) = (dk.coc(), dy.coc(), dv.coc()) else { return Ok(None) };
         let keep = Kept::member(dk.share(), of.least, of.p.clone());
         let held = Holds { of, keep: &keep, ks, ys, vs, k, y, v, second, value };
-        let Some(c) = joined(&held, ks.len(), MAX_THREADS as usize, COST_MATH, threads)? else { return Ok(None) };
-        let Some(starts) = risen(&c.ranks, of.rows)? else { return Ok(None) };
-        if !apart(&starts, &c.ranks, &c.rows) {
-            return Ok(None);
-        }
-        let Held { rows, .. } = c;
+        let Some(mut c) = joined(&held, ks.len(), MAX_THREADS as usize, COST_MATH, threads)? else { return Ok(None) };
+        c.fill(of.rows + 2);
+        let Held { starts, mut rows } = c;
+        rows.extend_from_slice(&[0; SPARE]);
         Ok(Some(Offers { starts, rows, second, value }))
     }
 
@@ -195,8 +256,8 @@ impl Offers {
         let (mut i, z) = (self.starts[g] as usize, self.starts[g + 1] as usize);
         let w = y.wrapping_sub(self.second).cast_unsigned();
         while i < z {
-            if self.rows[i].0 as u64 == w {
-                return Some(self.value.wrapping_add(self.rows[i].1 as i64));
+            if self.rows[i] % (1 << 32) == w {
+                return Some(self.value.wrapping_add((self.rows[i] >> 32) as i64));
             }
             i += 1;
         }
