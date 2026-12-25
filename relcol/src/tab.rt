@@ -1,14 +1,18 @@
 //! What holds a table that programs share: rel's list, or columns as they lie.
 use crate::failed::Failed;
 use crate::col::{copy, size, Col};
+use crate::grid::Grid;
+use crate::rowwise;
 use crate::runs::Runs;
 use crate::tables::{column, row};
 use crate::takes::Takes;
+use crate::written::written;
 use core::marker::Model;
 use rel::{Table, Value};
 use std::sync::{Arc, KeyedOnce, Suits};
-ghost { from Rattle.rel.specs.Values use Val, members };
+ghost { from Rattle.rel.specs.Values use Val, listed, members };
 ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
 
 /// The list of a column's rows.
 #[derive(Drop)]
@@ -32,6 +36,32 @@ pub struct Shelf {
 impl Model for Shelf {
     ghost Value = { specs.Col };
     ghost Shelf = { λ c takes list. c };
+}
+
+impl Shelf {
+    fn of(c: Col, takes: Takes) -> Shelf
+        requires { specs.Fine c }
+        ensures { result ≡ c }
+    {
+        let list = KeyedOnce::new(&c);
+        Shelf { c, takes, list }
+    }
+
+    fn listed(&self) -> Arc<Value>
+        ensures { result ≡ specs.tabled self.now }
+    {
+        match self.list.get() {
+            Some(made) => made.0.clone(),
+            None => {
+                // The one list of all the rows is made node by node: a buffer for them might find no room, and rel takes no reason.
+                let all = Col::List(Runs::of(vec![0, size(&self.c)]), Box::new(copy(&self.c)));
+                match self.list.set(Listing(Arc::new(row(&all, 0)))) {
+                    Ok(made) => made.0.clone(),
+                    Err(spare) => spare.0,
+                }
+            }
+        }
+    }
 }
 
 /// The columns of a list's members.
@@ -71,16 +101,79 @@ impl Given {
     }
 }
 
+/// The columns of a grid's rows.
+#[derive(Drop)]
+struct Written(Arc<Shelf>);
+
+impl Suits<Grid> for Written {
+    ghost suits = { λ g it. specs.tabled it.field-0 ≡ listed (specs.lines g.keep g.xs) };
+}
+
+impl Suits<Grid> for Listing {
+    ghost suits = { λ g it. it.field-0 ≡ listed (specs.lines g.keep g.xs) };
+}
+
+/// A table that is still the grid it comes from, so that the program after it goes on in the same pass. Its rows are written once, for
+/// the first one who asks for them.
+#[derive(Drop)]
+pub struct Held {
+    g: Grid,
+    threads: u32,
+    rows: KeyedOnce<Grid, Written>,
+    /// Made without the columns: rel asks for the list where no pool may be waited for.
+    list: KeyedOnce<Grid, Listing>,
+    ghost its_own: { (rows ≡ g) × (list ≡ g) },
+    ghost fits: { specs.Writable g.keep g.xs },
+}
+
+impl Model for Held {
+    ghost Value = { Val };
+    ghost Held = { λ g threads rows list. listed (specs.lines g.keep g.xs) };
+}
+
+impl Held {
+    fn shelf(&self) -> Result<Arc<Shelf>, Failed>
+        ensures { (s : _) → result ≡ Ok s → specs.tabled s ≡ self.now }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if let Some(made) = self.rows.get() {
+            return Ok(made.0.clone());
+        }
+        let s = Shelf::of(written(&self.g, self.threads)?, Takes::Whole);
+        Ok(match self.rows.set(Written(Arc::new(s))) {
+            Ok(made) => made.0.clone(),
+            Err(spare) => spare.0,
+        })
+    }
+
+    fn listed(&self) -> Arc<Value>
+        ensures { result ≡ self.now }
+    {
+        if let Some(made) = self.rows.get() {
+            return made.0.listed();
+        }
+        match self.list.get() {
+            Some(made) => made.0.clone(),
+            None => match self.list.set(Listing(Arc::new(rowwise::listed(&self.g)))) {
+                Ok(made) => made.0.clone(),
+                Err(spare) => spare.0,
+            },
+        }
+    }
+}
+
 #[derive(Drop)]
 pub enum Tab {
     Listed(Arc<Given>),
     Columns(Arc<Shelf>),
+    Held(Arc<Held>),
 }
 
 impl Model for Tab {
     ghost Value = { Val };
     ghost Listed = { λ v. v };
     ghost Columns = { specs.tabled };
+    ghost Held = { λ v. v };
 }
 
 impl Tab {
@@ -94,9 +187,28 @@ impl Tab {
     pub fn opened(c: Col, takes: Takes) -> Tab
         requires { specs.Fine c }
         ensures { result ≡ specs.tabled c }
+    { Tab::Columns(Arc::new(Shelf::of(c, takes))) }
+
+    /// The rows of a grid, none of which is written yet.
+    pub fn held(g: Grid, threads: u32) -> Tab
+        requires { specs.Writable g.keep g.xs }
+        ensures { result ≡ listed (specs.lines g.keep g.xs) }
     {
-        let list = KeyedOnce::new(&c);
-        Tab::Columns(Arc::new(Shelf { c, takes, list }))
+        let (rows, list) = (KeyedOnce::new(&g), KeyedOnce::new(&g));
+        Tab::Held(Arc::new(Held { g, threads, rows, list }))
+    }
+
+    /// Its rows on those of the table that they come from, as long as nobody has asked for them.
+    pub fn as_grid(&self) -> Result<Option<Grid>, Failed>
+        ensures { (h : _) → result ≡ Ok (Some h) → members self.now ≡ specs.lines h.keep h.xs }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if let Tab::Held(h) = self {
+            if h.rows.get().is_none() {
+                return Ok(Some(h.g.share()));
+            }
+        }
+        Ok(Grid::of(&self.column()?))
     }
 
     /// Whether `takes` of each row was read.
@@ -104,6 +216,7 @@ impl Tab {
         match self {
             Tab::Listed(_) => true,
             Tab::Columns(s) => takes.within(&s.takes),
+            Tab::Held(_) => true,
         }
     }
 
@@ -115,6 +228,7 @@ impl Tab {
         match self {
             Tab::Listed(g) => g.column(),
             Tab::Columns(s) => Ok(copy(&s.c)),
+            Tab::Held(h) => Ok(copy(&h.shelf()?.c)),
         }
     }
 }
@@ -131,17 +245,8 @@ impl Table for Tab {
     fn listed(&self) -> Arc<Value> {
         match self {
             Tab::Listed(g) => g.v.clone(),
-            Tab::Columns(s) => match s.list.get() {
-                Some(made) => made.0.clone(),
-                None => {
-                    // The one list of all the rows is made node by node: a buffer for them might find no room, and rel takes no reason.
-                    let all = Col::List(Runs::of(vec![0, size(&s.c)]), Box::new(copy(&s.c)));
-                    match s.list.set(Listing(Arc::new(row(&all, 0)))) {
-                        Ok(made) => made.0.clone(),
-                        Err(spare) => spare.0,
-                    }
-                }
-            },
+            Tab::Columns(s) => s.listed(),
+            Tab::Held(h) => h.listed(),
         }
     }
 
@@ -149,6 +254,7 @@ impl Table for Tab {
         match self {
             Tab::Listed(g) => Tab::Listed(g.clone()),
             Tab::Columns(s) => Tab::Columns(s.clone()),
+            Tab::Held(h) => Tab::Held(h.clone()),
         }
     }
 }
