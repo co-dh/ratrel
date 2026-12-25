@@ -530,6 +530,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   (`col::pace`, `By::COST`), and `pool::hands` makes the threads follow from it. By rows alone it split only from 262,144 on,
   and fetches took 84 ms of the 22 TPC-H queries at 8 threads, nearly all on one (scale 1, timed in an unproved build).
   Rows that a filter left are priced by the rows they are picked from (`Nums::cost`): all those blocks are decoded.
+- A lookup gives a key that no row has the table's length as its place, and `inside` drops those rows as bits. Refusing such a
+  key sent the whole column to the serial path with 8-byte ends: `lj5`, whose right side misses keys, 801 → 483 ms over
+  10^7 rows on one thread, in an unproved build.
 - Every pass that reads a column adds `Nums::cost` to its own price. Query 6 keeps 114,000 rows of 6 million, fewer than
   the 262,144 from which a cheap pass splits, so one thread decoded all their blocks: 5.9 → 3.7 ms (scale 1, 8 threads).
 - `look::inside` and the repeated `picks::widened` of the same two sets look wasteful, but both together are worth about 12 ms
