@@ -16,7 +16,7 @@ use std::sync::Arc;
 ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌/◌, ◌<◌, ◌≤◌ };
 ghost { from Rattle.rel.specs.Values use fits };
 ghost { from RattleIntegers.Integer use ℤ };
-ghost { from native.List use get_or, length };
+ghost { from native.List use drop, get_or, length, take };
 ghost { from std.Bool use true };
 ghost { from std.List use List, [], map, ◌++◌, ◌∷◌ };
 ghost { from std.Logic use ◌⊎◌ };
@@ -64,6 +64,8 @@ pub enum Nums {
     /// The rows of the first that the second picks.
     At { xs: Stored, p: Arc<Picks>, ghost long: { length xs ≡ p.n } },
     Due(Arc<Due>),
+    /// The answers that the second picks: those of the other rows are never asked for.
+    DueAt { s: Arc<Due>, p: Arc<Picks>, ghost long: { length s.a ≡ p.n } },
     Turned(Arc<Turned>),
 }
 
@@ -72,6 +74,7 @@ impl Model for Nums {
     ghost Stored = { λ xs. xs };
     ghost At = { λ xs p. map (specs.num xs) (specs.places p) };
     ghost Due = { λ s. specs.worked s.k s.a s.b (length s.a) };
+    ghost DueAt = { λ s p. map (specs.num (specs.worked s.k s.a s.b (length s.a))) (specs.places p) };
     ghost Turned = { λ t. specs.turned t.ends (map (specs.num t.xs) (specs.places t.p)) };
 }
 
@@ -234,6 +237,62 @@ impl Due {
     {
         Calc { k: &self.k, a: self.a.blocks(), b: self.b.blocks() }
     }
+
+    pub fn get(&self, i: usize) -> i64
+        requires { i < length self.now.a }
+        ensures { result ≡ specs.num (specs.worked self.now.k self.now.a self.now.b (length self.now.a)) i }
+    {
+        word(&self.k, self.a.get(i), self.b.get(i)).unwrap()
+    }
+
+    /// Block `b`'s answers in the first places of `buf`. No row is without one.
+    pub fn fill(&self, b: usize, lo: usize, nb: usize, buf: &mut [i64])
+        requires { (lo ≡ b * 1024) × (lo < length self.now.a) × (nb ≡ min (length self.now.a - lo) 1024) × (nb ≤ length buf.old) }
+        ensures same { length buf.new ≡ length buf.old }
+        ensures rows { (j : ℕ) → j < nb → specs.num buf.new j ≡ specs.num (specs.worked self.now.k self.now.a self.now.b (length self.now.a)) (lo + j) }
+    {
+        self.calc().fill(b, lo, nb, buf).unwrap();
+    }
+}
+
+/// The rows that picks are of: a column, or answers that are made when they are read.
+#[derive(Clone, Copy)]
+#[total]
+pub enum Whole<'a> {
+    Stored(&'a Stored),
+    Due(&'a Due),
+}
+
+impl<'a> Model for Whole<'a> {
+    ghost Value = { List ℤ };
+    ghost Stored = { λ xs. xs.now };
+    ghost Due = { λ s. specs.worked s.now.k s.now.a s.now.b (length s.now.a) };
+}
+
+impl<'a> Whole<'a> {
+    pub fn get(&self, i: usize) -> i64
+        requires { i < length self.now }
+        ensures { result ≡ specs.num self.now i }
+    {
+        match self {
+            Whole::Stored(xs) => xs.get(i),
+            Whole::Due(s) => s.get(i),
+        }
+    }
+
+    /// Block `b`, in `buf` where it isn't a slice in memory.
+    pub fn block<'b>(&'b self, b: usize, lo: usize, nb: usize, buf: &'b mut [i64]) -> &'b [i64]
+        requires { (lo ≡ b * 1024) × (lo < length self.now) × (nb ≡ min (length self.now - lo) 1024) × (nb ≤ length buf.old) }
+        ensures { result.now ≡ take nb (drop lo self.now) }
+    {
+        match self {
+            Whole::Stored(xs) => xs.blocks().range(lo, nb, buf),
+            Whole::Due(s) => {
+                s.fill(b, lo, nb, buf);
+                &buf[..nb]
+            }
+        }
+    }
 }
 
 impl Nums {
@@ -256,6 +315,7 @@ impl Nums {
             Nums::Stored(xs) => Nums::Stored(xs.share()),
             Nums::At { xs, p } => Nums::At { xs: xs.share(), p: p.clone() },
             Nums::Due(s) => Nums::Due(s.clone()),
+            Nums::DueAt { s, p } => Nums::DueAt { s: s.clone(), p: p.clone() },
             Nums::Turned(t) => Nums::Turned(t.clone()),
         }
     }
@@ -265,7 +325,7 @@ impl Nums {
     {
         match self {
             Nums::Stored(xs) => xs.len(),
-            Nums::At { p, .. } => p.count,
+            Nums::At { p, .. } | Nums::DueAt { p, .. } => p.count,
             Nums::Due(s) => s.a.len(),
             Nums::Turned(t) => t.p.count,
         }
@@ -278,10 +338,8 @@ impl Nums {
         match self {
             Nums::Stored(xs) => xs.get(i),
             Nums::At { xs, p } => xs.get(p.place(i)),
-            Nums::Due(s) => {
-                let s: &Due = s;
-                word(&s.k, s.a.get(i), s.b.get(i)).unwrap()
-            }
+            Nums::Due(s) => s.get(i),
+            Nums::DueAt { s, p } => s.get(p.place(i)),
             Nums::Turned(t) => t.get(i),
         }
     }
@@ -301,7 +359,7 @@ impl Nums {
                 let (n, lo) = (self.len(), b * BLK);
                 self.over(lo, lo + ((n - lo).min(BLK) - 1))
             }
-            Nums::Turned(_) => None,
+            Nums::DueAt { .. } | Nums::Turned(_) => None,
         }
     }
 
@@ -340,7 +398,7 @@ impl Nums {
         ensures { (p : types.picks-Picks) → result ≡ Some p → length self.now ≡ length (specs.places p) }
     {
         match self {
-            Nums::At { p, .. } if p.n / 2 <= p.count => Some(p.clone()),
+            Nums::At { p, .. } | Nums::DueAt { p, .. } if p.n / 2 <= p.count => Some(p.clone()),
             _ => None,
         }
     }
@@ -355,6 +413,11 @@ impl Nums {
         if let Nums::At { xs, p: q } = self {
             if alike(q, p) {
                 return Ok(Some(Nums::Stored(xs.share())));
+            }
+        }
+        if let Nums::DueAt { s, p: q } = self {
+            if alike(q, p) {
+                return Ok(Some(Nums::Due(s.clone())));
             }
         }
         if p.full() {
@@ -379,7 +442,7 @@ impl Nums {
                 between(&s.k, ends(&s.a, b, nb)?, ends(&s.b, b, nb)?)
             }
             Nums::At { xs, p } => picked_ends(xs, p, b, nb),
-            Nums::Turned(_) => None,
+            Nums::DueAt { .. } | Nums::Turned(_) => None,
         }
     }
 
@@ -389,11 +452,23 @@ impl Nums {
     {
         match self {
             Nums::Stored(xs) | Nums::At { xs, .. } => xs.fits(),
-            Nums::Due(s) => {
+            Nums::Due(s) | Nums::DueAt { s, .. } => {
                 let _s: &Due = s;
             }
             Nums::Turned(t) => t.xs.fits(),
         }
+    }
+
+    /// The stored column that the rows are picked from, and the picks. None where the rows are no choice.
+    pub fn slots(&self, threads: u32) -> Result<Option<(Stored, Arc<Picks>)>, Failed>
+        ensures { (at : List ℤ × types.picks-Picks) → result ≡ Ok (Some at) → specs.Lying self.now at.0 at.1 }
+        total_if { 2 < this-call.lock_limit }
+    {
+        Ok(match self {
+            Nums::At { xs, p } => Some((xs.share(), p.clone())),
+            Nums::DueAt { s, p, .. } => Some((Nums::Due(s.clone()).stored(threads)?, p.clone())),
+            _ => None,
+        })
     }
 
     /// The column in a form whose metadata bounds its rows. A filter's rows stay in the column that they are picked from.
@@ -427,7 +502,7 @@ impl Nums {
     {
         match self {
             Nums::Stored(xs) | Nums::At { xs, .. } => constant(xs),
-            Nums::Due(s) => {
+            Nums::Due(s) | Nums::DueAt { s, .. } => {
                 let s: &Due = s;
                 word(&s.k, constant(&s.a)?, constant(&s.b)?)
             }
@@ -454,10 +529,9 @@ impl Producer<i64> for Nums {
     fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
         match self {
             Nums::Stored(xs) => return Some(xs.blocks().range(lo, nb, buf)),
-            Nums::At { xs, p } => kept(xs, p, b, nb, buf),
-            Nums::Due(s) => {
-                s.calc().fill(b, lo, nb, buf)?;
-            }
+            Nums::At { xs, p } => kept(&Whole::Stored(xs), p, b, nb, buf),
+            Nums::DueAt { s, p } => kept(&Whole::Due(s), p, b, nb, buf),
+            Nums::Due(s) => s.fill(b, lo, nb, buf),
             Nums::Turned(t) => t.fill(lo, &mut buf[..nb]),
         }
         Some(&buf[..nb])
