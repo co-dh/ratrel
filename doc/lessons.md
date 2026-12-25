@@ -371,6 +371,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   kept rows of each input costs more than the few answers nobody reads. It needs the blocks' ends to show that no row
   overflows, also the rows that the filter took out (`calc::calc`, `Nums::under`). TPC-H Q1 keeps 98.6% of its lines:
   60.3 → 55.5 ms.
+- A sum by key reads the numbers where they lie: put the filter's bits into the bits of each key once
+  (`tally::keyed`), and every sum passes over the rows that the filter took out. One gathered column in the chain
+  stops it for all: the masks alone gained nothing on TPC-H Q1 until the packed key kept its picks (`keys::packed_at`),
+  then 58.5 → 45.4 ms.
 - A key looked up in the rows that a filter leaves is the count of the kept rows before it: a bit test and one popcount
   beside a count for each word (`Starts::Before`), where the numbers of the kept rows and a start for each took 13 ms of
   tpch_q3's 67 (10^7 lines, one thread).
