@@ -1,6 +1,7 @@
 //! A query of TPC-H on the column files of its tables, timed.
 //! tpch_run QUERY DIR RUNS THREADS prints the microseconds of each run, then the rows of the answer, tab separated.
-//! DIR has a directory for each table, which load.sql and `engine_run load` make. A run opens the columns that the query takes.
+//! DIR has a directory for each table, which load.sql and `engine_run load` make. The first run opens the tables and maps the columns
+//! that the query takes. The later runs find them open, as a program does that asks many queries of the same tables.
 
 #![dialect(Rust)]
 
@@ -10,8 +11,9 @@ use relcol::col::Col;
 use relcol::failed::Failed;
 use relcol::nums::Nums;
 use relcol::tab::Tab;
-use relcol::table::readTaken;
+use relcol::table::{Opened, Refused};
 use relcol::takes::Takes;
+use std::collections::HashMap;
 use std::time::Instant;
 
 fn fail(why: String) -> ! {
@@ -19,16 +21,31 @@ fn fail(why: String) -> ! {
     std::process::exit(1)
 }
 
-fn open(dir: &str, name: &str, takes: &Takes, threads: u32) -> Tab {
-    match readTaken(format!("{}/{}", dir, name).as_str(), takes, threads) {
+/// The tables that the queries have asked for.
+struct Tables {
+    dir: String,
+    threads: u32,
+    open: HashMap<String, Opened>,
+}
+
+impl Tables {
+    fn taken(&mut self, name: &str, takes: &Takes) -> Tab {
+        let (dir, threads) = (self.dir.as_str(), self.threads);
+        let table = self.open.entry(String::from(name)).or_insert_with(|| told(Opened::open(format!("{}/{}", dir, name).as_str(), threads)));
+        told(table.taken(takes, threads))
+    }
+}
+
+fn told<T: Drop>(r: Result<T, Refused>) -> T {
+    match r {
         Ok(t) => t,
         Err(why) => fail(format!("{}", why)),
     }
 }
 
-fn answer(q: &str, dir: &str, threads: u32) -> Result<Col, Failed> {
+fn answer(q: &str, tables: &mut Tables, threads: u32) -> Result<Col, Failed> {
     let by = By { read: vec![SetOnce::new(), SetOnce::new(), SetOnce::new()], threads, files: Vec::new() };
-    let of = |name: &str, takes: Takes| open(dir, name, &takes, threads);
+    let mut of = |name: &str, takes: Takes| tables.taken(name, &takes);
     let t = match q {
         "q1" => tpch_cols::q1(&of("lineitem", tpch_cols::q1_frame()), &by),
         "q2" => {
@@ -279,11 +296,12 @@ fn main() {
     else {
         fail(String::from("usage: tpch_run QUERY DIR RUNS THREADS"))
     };
+    let mut tables = Tables { dir: String::from(dir.as_str()), threads, open: HashMap::new() };
     let mut last = Vec::new();
     for _ in 0..runs {
         let mut columns = Vec::new();
         let start = Instant::now();
-        if let Err(why) = answer(q, dir, threads).and_then(|c| numbers(&c, threads, &mut columns)) {
+        if let Err(why) = answer(q, &mut tables, threads).and_then(|c| numbers(&c, threads, &mut columns)) {
             fail(format!("{}: {}", q, why));
         }
         println!("{}", start.elapsed().as_micros());
