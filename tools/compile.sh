@@ -84,7 +84,7 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.codecol.specs.Narrow use narrow\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.codecol.specs.Narrow use narrow\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nuse Rattle.rel.specs.Typed as typed\nuse Rattle.%s.specs as specs\n' "$specs"
     for word in "${programs[@]}"; do
@@ -103,6 +103,9 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
         [[ $machine == code ]] || whole="(lists (typed.erase $program))"
         printf '\nabbrev pub listed-%s : %sSeq (Entry %s)%s\nlisted-%s = %s%spieces %s %s [%s] %s)\n' \
             "$name" "$type" "$kernels" "$closing" "$name" "${binders:+λ$binders. }" "$general" "$known" "$whole" "${values:+ $values }" "$program"
+        [[ $machine == code ]] || for i in "${!frames[@]}"; do
+            printf '\nabbrev pub takes-%s-%s : %sTakes%s\ntakes-%s-%s = λ%s. need (typed.erase %s) every %s\n' "$name" "$i" "$type" "$closing" "$name" "$i" "$binders" "$program" "$i"
+        done
     done
 } > "$work/listed/Lib.antt"
 
@@ -145,8 +148,10 @@ use relcol::failed::Failed;
 use relcol::hull::Hull;
 use relcol::runs::Runs;
 use relcol::tab::Tab;
+use relcol::takes::Takes;
 
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from RattleIntegers.Integer use pos };
 ghost { from std.List use List };
 ghost { from Rattle.rel.specs.Values use Val };
 ghost { use Rattle.relcol.specs as cols };
@@ -161,7 +166,7 @@ END
 
 {
     printf 'from RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\n\nfrom Rattle.core.specs.Lemmas.Auto use auto\n'
-    [[ $machine == code ]] || printf 'use Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as words\nuse Rattle.%s.specs as programs\nfrom Rattle.codecol.specs.Narrow use narrow-same\nfrom Rattle.rel.specs.Untyped use Gives\nuse Rattle.rel.specs.Typed as typed\nfrom Rattle.rel.specs.Values use members\nfrom Rattle.relcol.specs use Answers\nfrom std.Path use subst\n' "$crate" "$crate" "$specs"
+    [[ $machine == code ]] || printf 'use Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as words\nuse Rattle.%s.specs as programs\nfrom Rattle.codecol.specs.Narrow use narrow-same\nfrom Rattle.rel.specs.Untyped use Gives\nuse Rattle.rel.specs.Typed as typed\nfrom Rattle.rel.specs.Values use members\nfrom Rattle.relcol.specs use Answers\nuse Rattle.relcol.specs as cols\nfrom std.Path use ap₂, refl, subst, ◌∙◌\n' "$crate" "$crate" "$specs"
     printf '\npub ruleset default_tactic = (auto)\n'
 } > "$proofs"
 
@@ -361,9 +366,36 @@ program_code() { # N ENTRY
     ((${#frames[@]} == 0)) || printf '#[allow(non_snake_case)]\npub use %s::program as %s;\n' "$name$tail" "$name"
 }
 
+# The columns that the program takes of table I, by `need` of the program's word, where a table is its number.
+takes_codecol() { # N I
+    local takes marks= i a b made call proof n=0
+    local -A is=()
+    takes=$(printed "takes-$name-$2") takes="(${takes##*. })"
+    takes=${takes//nothing/Takes::Nothing} takes=${takes//every/Takes::Whole} takes=${takes//whole/Takes::Whole}
+    # From the inside out, as they are run. Only a finished part has no blank in it, and `is` has the proof of each.
+    while [[ $takes =~ \(sides\ ([^\ \(\)]+)\ ([^\ \(\)]+)\) ]]; do
+        a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]} n=$((n + 1)) made="Takes::of$n[$a,$b]" call=known.of
+        ((n == 1)) || call+=-$n
+        is[$made]="($call.ensures.value ∙ ap₂ cols.sides ${is[$a]:-refl} ${is[$b]:-refl})"
+        takes=${takes/"${BASH_REMATCH[0]}"/"$made"}
+    done
+    proof=${is[$takes]:-refl}
+    for ((; n > 0; n--)); do takes=${takes/"::of$n["/::of[}; done
+    takes=${takes//[/(} takes=${takes//]/)} takes=${takes//,/, }
+    for i in "${!frames[@]}"; do marks+=" (values.int (pos $i))"; done
+    printf '\n    /// What `%s` takes of the rows of its table %s.\n    pub fn takes_%s() -> Takes\n        ensures { result ≡ cols.need (specs.%s-w%s%s) cols.whole %s }\n    { %s }\n' "$name" "$(($2 + 1))" "${frames[$2]}" "$name" "$1" "$marks" "$2" "$takes"
+    printf '\npub %s-takes_%s-returns {𝓁} : needs.%s-takes_%s-returns-goal {𝓁}\n\nunfolding%s\n%s-takes_%s-returns known = %s\n' \
+        "$name$tail" "${frames[$2]}" "$name$tail" "${frames[$2]}" "$words_are" "$name$tail" "${frames[$2]}" "$proof" >> "$proofs"
+}
+
 program_codecol() { # N ENTRY
+    local i
+    for i in "${!frames[@]}"; do takes_codecol "$1" "$i"; done
     local rows="W$1(&held)" asked=run given_out=out trusted= call="run(&W$1(&held), by)"
-    local made="let on = On($again); let held = Run { $(new_cells)on };"
+    local made= it
+    for it in "${frames[@]}"; do made+="${made:+ && }$it.has(&takes_$it())"; done
+    [[ -z $made ]] || made="if !($made) { return Err(Failed::Missing { operator: \"$name\", case: \"a table that was opened without a column that it takes\" }); } "
+    made+="let on = On($again); let held = Run { $(new_cells)on };"
     if [[ -n $joined ]]; then
         asked='asof!asof' trusted=' trusted' within=" → cols.Trusted by.now.files$within" call="${bound/self.0/"&held"} asof!($2, by)"
         opened "$name$tail-program-asof!asof-requires" "(tt, tt, tt)" "$words_are"
@@ -377,6 +409,7 @@ program_codecol() { # N ENTRY
             "$name" "$taken" "$within" "$typed" "$made" "$rows"
     fi
     printf '}\n#[allow(non_snake_case)]\npub use %s::program as %s;\n' "$name$tail" "$name"
+    for i in "${frames[@]}"; do printf '#[allow(non_snake_case)]\npub use %s::takes_%s as %s_%s;\n' "$name$tail" "$i" "$name" "$i"; done
     # The pieces' word is by computation alone the term that `narrow` makes of the program. A tactic would search in both.
     local term=$typed same='subst (λ o. Gives o (members out))' side=1
     for it in "${frames[@]}"; do term=${term//"$it.now"/"known.args.$it.now"}; done
