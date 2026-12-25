@@ -479,14 +479,20 @@ for word in "${programs[@]}"; do
     # A `Forked` names its general form last, and both are one relation. Whoever runs that form asks the `Forked`, whose table costs
     # one pass.
     for n in "${!text[@]}"; do
-        [[ ${text[n]} =~ ^([^@]*)\(With\ \(With\ \(With\ \(Own\ Forked\)\ .*\(@([0-9]+)\)\)$ ]] || continue
-        before=${BASH_REMATCH[1]} it=${BASH_REMATCH[2]}
-        before=${before//[^()]/}
+        [[ ${text[n]} =~ ^([^@]*)\(With\ \(With\ \(With\ \(Own\ Forked\)\ .*\)$ ]] || continue
+        before=${BASH_REMATCH[1]//[^()]/}
         while [[ $before == *'()'* ]]; do before=${before//'()'/}; done
-        [[ -z $before && ${text[it]} == Shared* ]] || continue
+        [[ -z $before ]] || continue
+        # The last term in parentheses: from the end back to where as many open as close.
+        rest=${text[n]%)} general= opens=0 closes=1
+        while ((opens != closes)); do
+            general="(${rest##*'('}$general" rest=${rest%'('*} opens=${general//[^(]/} closes=${general//[^)]/}
+            opens=${#opens} closes=${#closes}
+        done
+        [[ ! $general =~ ^\(@([0-9]+)\)$ || ${text[BASH_REMATCH[1]]} == Shared* ]] || continue
         for m in "${!text[@]}"; do
-            ((m > n)) && [[ ${text[m]} == *"(@$it)"* ]] || continue
-            text[m]=${text[m]//"(@$it)"/"(@$n)"} text[n]="Shared ${text[n]#* }"
+            ((m > n)) && [[ ${text[m]} == *"$general"* ]] || continue
+            text[m]=${text[m]//"$general"/"(@$n)"} text[n]="Shared ${text[n]#* }"
         done
     done
     # A piece is open where a table reaches it. On columns every piece takes the run.
