@@ -4,6 +4,32 @@ Relation programs in Rattle, a port of rel from Lean: a program is a relation, a
 relations are proved in AnTT, and a compiled program's contract says that its answers are the relation's. Tables are held as
 compressed columns, on kernels whose code is proved too.
 
+## Why
+
+If an AI can write a fast C++ loop from a sentence, what is a data frame still for? Not for saving keystrokes. What
+is left, and matters more, is to say exactly what is calculated, in a form that a person can check.
+
+Take "the average order value per customer". Is a customer without orders 0, or absent? Does an order without an
+amount count? The sentence doesn't say. A generated loop of 80 lines has chosen already, and it raises no error
+if it chose wrong.  A relation says it in two or three lines, where the choice can be seen.
+
+So the three texts have different jobs:
+
+```
+natural language  ->  relation                ->  loop
+what is wanted        short, a person reviews it  fast, proved to give the relation's answers
+```
+
+A data frame library has no proof that its fast code means what the frame says, and a generated loop has no
+statement to be checked against. ratrel keeps both ends and proves that they agree. It doesn't matter then who
+wrote the loop: a person, a compiler or an AI.
+
+Proofs are still the expensive part: a loop takes minutes to write, and a proof of a new kernel often takes
+hours. That is why programs are put together from kernels that are proved once and used by every query. If proofs
+become cheap, a loop of its own for each query, proved against its relation, may be the better way.
+
+For a single analysis whose answer is easy to check, a generated loop without a proof is enough.
+
 ## Building
 
 ratrel needs branch `ratrel` of [co-dh/rattle](https://github.com/co-dh/rattle) beside it, as `../rattle`:
