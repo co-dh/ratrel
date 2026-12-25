@@ -698,6 +698,8 @@ table, one thread, proved builds, unless a line says otherwise.
   `engine_run` loads, writes and hashes in each repetition.
 - A benchmark refuses a task or a source that it doesn't know: `decode open 5 width 8 1000` ran a scan, and its time
   passed for that of opening a file.
+- Change a column's form together with its readers, and measure only then: bits for the two sides of a join alone took
+  `fr.lj5` from 338 to 392 ms (10^7 rows, 1 thread), and with the readers and the join on those bits it takes 64 ms.
 - Name the data beside a time, not only the program and the rows: `tpch_q3` on 10^7 made lines takes 21 ms on the ticks
   of `bench/engines` and 44 on mixed ones, because the lines of the kept orders lie in 199 of 9766 blocks there and in
   6595 here.
