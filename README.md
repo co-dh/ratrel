@@ -6,8 +6,17 @@ compressed columns, on kernels whose code is proved too.
 
 ## Building
 
-ratrel needs a checkout of the Rattle repository beside it, as `../rattle`, whose compiler is built from source first (hours; see
-`../rattle/rattle/README.md`). Bazel's version is pinned in `.bazelversion`.
+ratrel needs branch `ratrel` of [co-dh/rattle](https://github.com/co-dh/rattle) beside it, as `../rattle`:
+`MODULE.bazel` takes the module from `../rattle/rattle`. Branch `main` of anthropics/rattle is not enough. It lacks the
+library `mapped`, which reads a column file in place, the flag `kept_caches` that `.bazelrc` sets, and some AVX-512
+instructions.
+
+```
+git clone --branch ratrel https://github.com/co-dh/rattle.git ../rattle
+```
+
+Its compiler is built from source first (hours; see `../rattle/rattle/README.md`). Bazel's version is pinned in
+`.bazelversion`.
 
 ```
 bazel build //...

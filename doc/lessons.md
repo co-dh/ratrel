@@ -426,6 +426,8 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   to the step before it and half to the one after. Check a draft's gain against that sum: it was 28 ms where a table had 59.
 - Let the number of threads follow the work (`pool::hands`): each start costs the caller 19 us, so `k` threads take `k` starts and
   a `k`th of the work, least where `k * k` starts are the work. A filter of 0.2 ms gets 3 threads, not 8.
+- Before a step gets threads, count its calls and the length of the longest, not only its sum: 16.8 ms of `widened` over
+  the 22 queries of TPC-H are calls of 0.28 ms and less, which take 3 threads at most and save 8 ms, not 15.
 - Make a block's scratch only on the path that uses it, as an `Option<&mut _>`, because zeroing 7 KB for each block
   showed in a running sum: `cumSum` went from 12.58 to 11.84 ms without it (10^7 rows, one thread).
 - With scattered writes, keep each `&mut [T]` whole in a `Vec` and count in a `Vec<usize>` beside it
@@ -489,7 +491,7 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   proved for floats, where each step rounds (`FrameStatCalc/Near.antt`); a C loop over 2 * 10^8 cases tested it first.
 - `dom q` and then `q` on the same ranks ran the selection twice. `Order` keeps the rows of the ranks that it found, and
   that alone gained nothing: `kept::rank` made a new order for each ask. A breakpoint on the selection showed both calls,
-  and the stack of each named the piece that made the order. `stat.median` went from 80 to 10 ms, as fast as `stat.g50`.
+  and the stack of each named the piece that made the order. `median` went from 80 to 10 ms, as fast as `stat.g50`.
 - With few keys, compare each key once and let all the sums share its bits: `masked::sum_picked` adds a block up under them.
   TPC-H Q1 (4 keys, scale 1, one thread) went from 75.9 to 60.7 ms. At 8 threads it stayed at 22 ms, because one thread
   makes the bits. In `bench/masked` the sums by bits win at 8 keys and lose at 12, so `tally::keyed` stops at 8.
@@ -541,7 +543,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - Write the table whose order must last first in an `innerJoin`: the rows come in the order of the first table. With
   the customers first, the orders of TPC-H's query 7 lay by customer, and the join with the lines had to sort both
   sides. With the orders first, behind a `semiJoin` that leaves 121,324 of 1,500,000, the query takes 128 instead of
-  151 million cycles.
+  151 million cycles. The frame program `tpch_q3` still joins the customers first: 44 ms against 29 with
+  the orders first (10^7 made lines, one thread). The two texts agree only where no customer key repeats, because
+  `innerJoin` gives a line twice for a customer that is there twice.
 - Two columns in stored order need no sort to be joined: `walk.rt` starts each search where the last one ended, and only the side
   that is searched must ascend. The other may be out of order inside a block, as a foreign key packed with a number is. TPC-H 7:
   26.5 → 23.9 ms, 10: 26.1 → 23.0, 3: 18.0 → 15.6.
@@ -626,14 +630,19 @@ table, one thread, proved builds, unless a line says otherwise.
   are packed or unpacked. Set both sides to the same number of threads.
 - After a rebase, build the old side again from the new base in the same clone, because the gain of others counts as yours
   otherwise. With the disk cache it takes seconds.
-- Count how often a program calls the kernel (`gdb`, `rbreak`) and work out its gain before the proof: 3 sums in `stat.vr`
-  and 9 in `stat.cr` gave 14 and 69 ms from the prototype, and the proved build took 13 and 59.
+- Count how often a program calls the kernel (`gdb`, `rbreak`) and work out its gain before the proof: 3 sums in
+  `variance` and 9 in `correlation` gave 14 and 69 ms from the prototype, and the proved build took 13 and 59.
 - Compare `OWN_VERSION` of `relk_agg/src/own.rt` with byte 8 of the column files before you build a timing program,
   because a build refuses the files of another version.
 - Count only the query: `perf stat --delay=-1 --control=fifo:CTL,ACK` as `bench/engines/table.sh` does, because
   `engine_run` loads, writes and hashes in each repetition.
 - A benchmark refuses a task or a source that it doesn't know: `decode open 5 width 8 1000` ran a scan, and its time
   passed for that of opening a file.
+- Name the data beside a time, not only the program and the rows: `tpch_q3` on 10^7 made lines takes 21 ms on the ticks
+  of `bench/engines` and 44 on mixed ones, because the lines of the kept orders lie in 199 of 9766 blocks there and in
+  6595 here.
+- Count only the samples of the main thread when you compare 8 threads with one, because `perf` gives a thread that just
+  started too many.
 - Read cache misses and instructions beside cycles on a loaded machine: unchanged code differed by up to 25% in cycles
   between two runs, so only the sign over several interleaved runs says something.
 - Find who allocates a column with `gdb -batch -ex 'rbreak ^std::slice::impl-ToVec' -ex run -ex 'bt 6'` where `perf -g`
