@@ -20,7 +20,6 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | Prog.firstIn_iff, nextIn_iff, stackCons                          | Decided R                                  |
 | Prog.nextInLink                                                  | Decided R, Decided s                       |
 | Prog.lamEstLex                                                   | c, P, Q, R decided                         |
-| Prog.lamEstConj                                                  | g, P, Q, Q' decided                        |
 | Prog.greedySnocContext, greedyConsContext                        | Decided C (rel's P), Decided (Λ H ≫ est R) |
 | Prelude.iasc_count                                               | Decided (dom c)                            |
 | Paragraph.paraDom                                                | Decided (dom ok)                           |
@@ -44,7 +43,7 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | Prog.geqTrans, geqAntisym, geqTotal         | at every object, not only long                    |
 | Detab.succRange, Prelude.maxMono, maxMonoGe | no lower bound on the range: long has no null     |
 | Prelude.maxIdem                             | no range at all                                   |
-| Prelude.iasc_simple, iasc_inj, iasc_key     | no simple column and no bound on its domain asked |
+| Prelude.iasc_simple, iasc_inj               | no simple column and no bound on its domain asked |
 | Obj.fin_of_flat                             | the list is given, not only known to exist        |
 
 ## Represented differently
@@ -61,7 +60,7 @@ only when the set there can be listed, and a relation enters `mu` only when it c
 | Lang.powerRel, pDen                                   | the power relator                                         | mapP at elements                                                      |
 | RemoveDup.Lt                                          | List.Lex on keys that end in a top                        | recursion, a proper prefix after                                      |
 | RemoveDup before_*, cand_*, least_*                   | theorems with their hypotheses                            | module parameters                                                     |
-| Lang.ins_pw                                           | one theorem                                               | one theorem that also makes the list and says what is in it            |
+| Lang.ins_pw                                           | one theorem                                               | one theorem that also makes the list and says what is in it           |
 | Prelude.maxIff                                        | m = max and m ≠ null                                      | m = max                                                               |
 | Prog.lplusTypeFunctor, lamLplusDom                    | lplusRelator.map R                                        | toList ≫ mapL R ≫ toNonEmpty                                          |
 | Lang.bagify_perm, ListFix.transDen, Detab.hCorefl     | an equation or iff of relations                           | the same at elements, or as ≤ 𝟙                                       |

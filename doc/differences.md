@@ -37,12 +37,9 @@ gets both from choice; we use none.
 
 ## Weaker in one hypothesis, stronger in another
 
-| name                     | ours adds                                                   | ours does without                           |
-|--------------------------|-------------------------------------------------------------|---------------------------------------------|
-| Aop.Tardy.tardyLawsLong  | Decided (Λ (bagify °) ≫ est (R cost (leq (range lo hi) °))) | -9223372036854775808 < lo: long has no null |
-| OddEvenJump.ascTransport | Decided c                                                   | dom c ≤ I.U                                 |
-| OddEvenJump.jumpNxt      | Decided c                                                   | dom c ≤ I.U                                 |
-| OddEvenJump.specOej      | Decided a                                                   | dom a ≤ I.U and dom (a ≫ neg) ≤ I.U         |
+| name                    | ours adds                                                   | ours does without                           |
+|-------------------------|-------------------------------------------------------------|---------------------------------------------|
+| Aop.Tardy.tardyLawsLong | Decided (Λ (bagify °) ≫ est (R cost (leq (range lo hi) °))) | -9223372036854775808 < lo: long has no null |
 
 ## Defects
 
@@ -57,7 +54,7 @@ gets both from choice; we use none.
 
 ## Answers for names of rel with no counterpart of the same name
 
-1010 obligations have no declaration of the same name: 490 name another declaration of ours, 520 give a reason. Each
+1036 obligations have no declaration of the same name: 492 name another declaration of ours, 544 give a reason. Each
 named answer was read against rel's statement. Reasons with one cause were judged as a group; each that says "only" or
 "nothing uses it" was checked against rel's use sites from the index. The table has the answers found wrong or missing.
 
