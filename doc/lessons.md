@@ -665,6 +665,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - Of a block thinned to at most a tenth of its rows read each row alone, one load at its bit offset. Listed once a block
   for five columns, that took Q9's loop from 212 to 199 ms on one thread and from 27.8 to 26.3 on eight (SF10). The
   C++ it was compared with before had the needless whole unpack too, and so could not show it.
+- Ask for the lines of a later block (4096 bytes on) in front of such single reads, because they touch too few lines for
+  the processor to foresee the next ones: Q9's loop went from 24.5 to 21.5 ms on 8 threads, 184 to 162 on one.
+- Read what the patching tool says before you time its binary: "no room" meant that two equal programs were compared.
 
 ### Column files
 - Take of two equivalent forms the one whose value needs no second number: a list column keeps the ends after the first
