@@ -1564,48 +1564,114 @@ fn nulled(c: Enc, path: &str, threads: u32) -> Result<Stored, Refused>
     kept(&out, threads).map_err(|why| Refused::Failed(String::from(path), why))
 }
 
-/// The columns of `S`, whose object is `a`. Of a file that `takes` leaves out only the header is read, for its rows.
+/// What the file `f` holds. Of one that no program takes only the header is read, for its rows.
 #[partial]
 #[unconfined]
-fn columns(S: &Schema, a: &Obj, dir: &str, takes: &Takes, threads: u32) -> Result<Col, Refused>
-    ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c × specs.Has a.now c }
-{
-    let rows = if holds(format!("{}/{}", dir, cutRows).as_str())? { Some(readRows(dir, threads)?) } else { None };
-    let files = files(S, dir, takes);
-    let mut leaves = Vec::with_capacity(files.len());
-    let mut zeros = Vec::new();
-    for f in &files {
-        let path = f.path();
-        if f.blank {
-            let n = if f.members { 0 } else { own::head_at(path.as_str()).map_err(|why| TableErr::File { path: path.clone(), why })?.1 as usize };
-            leaves.push(if f.holds.is_some() { Leaf::Column(zeros_of(&mut zeros, n, threads).map_err(|why| Refused::Failed(path, why))?) } else { Leaf::One(n) });
-            continue;
-        }
-        leaves.push(match f.holds {
-            Some(t) => {
-                let c = read_enc(t as u8, f.nul, rows.is_some(), path.as_str())?;
-                Leaf::Column(if f.nul { nulled(c, path.as_str(), threads)? } else { Stored::For(Arc::new(c)) })
-            }
-            None => match own::head_at(path.as_str()) {
-                Ok((None, n)) => Leaf::One(n as usize),
-                Ok((Some(t), _)) => {
-                    return Err(Refused::Said(format!("{}: a column of Rel.QAtomicType.{}, read as a side of `1`", path, named(t))));
-                }
-                Err(why) => return Err(Refused::File(TableErr::File { path, why })),
-            },
-        });
+fn first(f: &File, cut: bool, threads: u32) -> Result<Leaf, Refused> {
+    let path = f.path();
+    if let (Some(t), false) = (f.holds, f.blank) {
+        let c = read_enc(t as u8, f.nul, cut, path.as_str())?;
+        return Ok(Leaf::Column(if f.nul { nulled(c, path.as_str(), threads)? } else { Stored::For(Arc::new(c)) }));
     }
-    let c = match assemble(a, leaves.as_slice(), threads) {
-        Ok(c) => c,
-        Err(why) => return Err(told(why, dir, files.as_slice())),
-    };
-    let Some(ns) = &rows else {
-        return Ok(c);
-    };
-    match joined(&c, ns.as_slice(), threads) {
-        Ok(Some(x)) => Ok(x),
-        Ok(None) => Err(Refused::Said(format!("{}/{}: the segments don't take the {} slots of the columns", dir, cutRows, size(&c)))),
-        Err(why) => Err(Refused::Failed(String::from(dir), why)),
+    match own::head_at(path.as_str()) {
+        Ok((Some(t), _)) if f.holds.is_none() => {
+            Err(Refused::Said(format!("{}: a column of Rel.QAtomicType.{}, read as a side of `1`", path, named(t))))
+        }
+        Ok((_, n)) => Ok(Leaf::One(n as usize)),
+        Err(why) => Err(Refused::File(TableErr::File { path, why })),
+    }
+}
+
+/// The table directory `dir`, opened for the programs that ask it one after another: its schema is read once, and a column's file
+/// is mapped when a program first takes it and stays mapped. After a write to the directory, open it again.
+#[derive(Drop)]
+pub struct Opened {
+    S: Schema,
+    a: Obj,
+    dir: String,
+    /// The rows of each segment of a cut table.
+    rows: Option<Vec<usize>>,
+    /// What is known of each of the `files`: of a column that no program has taken yet at most its count.
+    known: Vec<Option<Leaf>>,
+    zeros: Vec<Stored>,
+}
+
+impl Opened {
+    #[partial]
+    #[unconfined]
+    pub fn open(dir: &str, threads: u32) -> Result<Opened, Refused> {
+        // the disk's own schema, so `declared` has nothing to compare it with
+        let S = readSchema(dir, threads)?;
+        let a = S.obj().ok_or_else(|| Refused::Said(format!("{}: {}", dir, noColumn)))?;
+        Opened::of(S, a, dir, threads)
+    }
+
+    /// The table of schema `S`, whose object is `a`.
+    #[partial]
+    #[unconfined]
+    fn of(S: Schema, a: Obj, dir: &str, threads: u32) -> Result<Opened, Refused>
+        ensures { (o : _) → result ≡ Ok o → o.a ≡ a }
+    {
+        let rows = if holds(format!("{}/{}", dir, cutRows).as_str())? { Some(readRows(dir, threads)?) } else { None };
+        let known = files(&S, dir, &Takes::Whole).iter().map(|_| None).collect();
+        Ok(Opened { S, a, dir: String::from(dir), rows, known, zeros: Vec::new() })
+    }
+
+    /// The table, its key the places of its rows, for a program that takes only `takes` of a row: the other columns are blank, and
+    /// by `Needs.opened-same` the program has the same answer. A program that takes more refuses the table.
+    #[partial]
+    #[unconfined]
+    pub fn taken(&mut self, takes: &Takes, threads: u32) -> Result<Tab, Refused>
+        ensures { (v : Val) → result ≡ Ok v → (g : specs.Col) × (c : specs.Col) × specs.Counted g c × (v ≡ specs.tabled c) }
+    {
+        match frame(Box::new(self.columns(takes, threads)?)) {
+            Ok(t) => Ok(Tab::opened(t, takes.clone())),
+            Err(why) => Err(Refused::Said(format!("{}: the numbers of its rows: {}", self.dir, why))),
+        }
+    }
+
+    /// Its columns, those that `takes` leaves out blank.
+    #[partial]
+    #[unconfined]
+    fn columns(&mut self, takes: &Takes, threads: u32) -> Result<Col, Refused>
+        ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c × specs.Has self.old.a c }
+    {
+        let files = files(&self.S, self.dir.as_str(), takes);
+        let mut leaves = Vec::with_capacity(files.len());
+        for (f, known) in files.iter().zip(self.known.iter_mut()) {
+            let enough = match &*known {
+                Some(Leaf::Column(_)) => true,
+                Some(Leaf::One(_)) => f.blank || f.holds.is_none(),
+                None => f.blank && f.members,
+            };
+            if !enough {
+                *known = Some(first(f, self.rows.is_some(), threads)?);
+            }
+            let n = match &*known {
+                _ if f.blank && f.members => 0,
+                Some(Leaf::Column(xs)) => xs.len(),
+                Some(Leaf::One(n)) => *n,
+                None => 0,
+            };
+            leaves.push(match (&*known, f.holds) {
+                (Some(Leaf::Column(xs)), _) if !f.blank => Leaf::Column(xs.share()),
+                (_, Some(_)) => Leaf::Column(zeros_of(&mut self.zeros, n, threads).map_err(|why| Refused::Failed(f.path(), why))?),
+                (_, None) => Leaf::One(n),
+            });
+        }
+        let dir = self.dir.as_str();
+        let c = match assemble(&self.a, leaves.as_slice(), threads) {
+            Ok(c) => c,
+            Err(why) => return Err(told(why, dir, files.as_slice())),
+        };
+        let Some(ns) = &self.rows else {
+            return Ok(c);
+        };
+        match joined(&c, ns.as_slice(), threads) {
+            Ok(Some(x)) => Ok(x),
+            Ok(None) => Err(Refused::Said(format!("{}/{}: the segments don't take the {} slots of the columns", dir, cutRows, size(&c)))),
+            Err(why) => Err(Refused::Failed(String::from(dir), why)),
+        }
     }
 }
 
@@ -1616,23 +1682,7 @@ pub fn readSide(S: &Schema, dir: &str, threads: u32) -> Result<Col, Refused>
     ensures { (c : specs.Col) → result ≡ Ok c → specs.Fine c }
 {
     let a = declared(S, dir, threads)?;
-    columns(S, &a, dir, &Takes::Whole, threads)
-}
-
-/// The table of `dir`, its key the places of its rows, for a program that takes only `takes` of a row: the other columns are blank, and
-/// by `Needs.opened-same` the program has the same answer. A program that takes more refuses the table.
-#[partial]
-#[unconfined]
-pub fn readTaken(dir: &str, takes: &Takes, threads: u32) -> Result<Tab, Refused>
-    ensures { (v : Val) → result ≡ Ok v → (g : specs.Col) × (c : specs.Col) × specs.Counted g c × (v ≡ specs.tabled c) }
-{
-    // the disk's own schema, so `declared` has nothing to compare it with
-    let S = readSchema(dir, threads)?;
-    let a = S.obj().ok_or_else(|| Refused::Said(format!("{}: {}", dir, noColumn)))?;
-    match frame(Box::new(columns(&S, &a, dir, takes, threads)?)) {
-        Ok(t) => Ok(Tab::opened(t, takes.clone())),
-        Err(why) => Err(Refused::Said(format!("{}: the numbers of its rows: {}", dir, why))),
-    }
+    Opened::of(S.clone(), a, dir, threads)?.columns(&Takes::Whole, threads)
 }
 
 /// The same side for a program, which fixes the object: in rel the schema gives the type, and here the two have to agree.
@@ -1645,7 +1695,7 @@ fn sideOf<A: Described>(S: &Schema, dir: &str, threads: u32) -> Result<Col, Refu
     if !same_obj(&a, &want) {
         return Err(Refused::Said(format!("{}: a side of {}, read as one of {}", dir, render(&a, false), render(&want, false))));
     }
-    columns(S, &want, dir, &Takes::Whole, threads)
+    Opened::of(S.clone(), want, dir, threads)?.columns(&Takes::Whole, threads)
 }
 
 /// The table of schema `S` in `dir`, its key the places of its rows. The columns are the files': no row is gone through again.

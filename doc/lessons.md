@@ -680,6 +680,9 @@ table, one thread, proved builds, unless a line says otherwise.
   negative number.
 - Read a file's header with a read, not through a map of the file, because the unmap costs by the file's size, whatever
   was read of it: the 22 queries of TPC-H mapped 8 GB for headers of 72 bytes.
+- Keep a table open between the queries that ask it (`table::Opened`), and time its first run apart: a query that maps its columns
+  itself pays for their pages and their unmap each time. Without Q18, which stayed at about 0.8 s, TPC-H went from 2116 to
+  1743 ms at scale 10 and from 232 to 198 at scale 1 (sums of the best runs, 8 threads); the first run is as slow as before.
 - Unmap a file in runs below 256 KiB, because Rattle's runtime discards a longer run first and the proved model of Linux
   takes file pages back only in shorter ones.
 - Never store a computed column for one reader: storing makes it once and then encodes it, 100 to 600 ns a block of 1024 rows
