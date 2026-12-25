@@ -512,6 +512,8 @@ table, one thread, proved builds, unless a line says otherwise.
   scale; the sum of n rows is `n * base + scale * sum of r`.
 - Work in the narrowest lane that holds the width, because the lane decides the time: a range test took 13 ns in lanes
   of 8 bits and 85 in lanes of 64 (prototype).
+- Before a table is made of a join's few keys, ask base and width which blocks of the long side can hold one: the 57 orders that
+  TPC-H's query 18 keeps then cost no pass over `lineitem`, 11 of its 70 ms (unproved trial, one thread, scale 1).
 - Decide overflow for the block from base, scale and width, not in each row, because the test costs more than the sum:
   `time + size`, which had a test a row, went from 672 to 192 ns, `price + size` without one from 290 to 205.
 - Bound a block by its width (`Meta::top`), not by a stored maximum, because a proof can't rest on what a file says.
