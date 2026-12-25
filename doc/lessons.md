@@ -22,6 +22,13 @@ could meet, and correct one that turns out wrong.
   contract sees its key, and so says what it holds, where it sees nothing of a `OnceCell`.
 - An answer that may be missing is an `Option` with `ensures { (at : _) → result ≡ Some at → … }`, because `None`
   claims nothing and the caller falls back to the function that is proved for all.
+- Write the contracts of a draft before you extend it, also where all its answers are right: the 22 queries of TPC-H passed
+  a chain that summed an image at two rows twice, where a set has it once, that lost an image of a key with two rows, and
+  that took the ranks under two filters for one column. Keep a small program for each.
+- A law about rows that a test keeps asks only of these rows (`maps-picks`, `folds-tally`), because a block that keeps no
+  row is not read, so nothing is known about its rows.
+- A kernel's word in `codecol/specs/Terms.antt` takes its type argument first (`{F : Type 0} → Tm → F → Tm → Tm`), because
+  `Own Chained` needs a type in `Type 0`. A trial of codecol doesn't show it, only one of a compiled program does.
 - A helper's `requires` carries the row equality its loop reads, not a summary of it, because a loop invariant can't
   recover it. A method called in a loop needs its `requires` from facts in scope, not from another `ensures`.
 - State facts about rows that a probe loop needs as a `requires` of insert and find, and derive it from the table spec
@@ -732,6 +739,8 @@ table, one thread, proved builds, unless a line says otherwise.
   and every `proved = False` binary run the Rattle bodies.
 - An unproved program is timed with `-O3 --whole-program` (`tools/unproved.bzl` sets it): at the default level a hash join
   ran 1.7-2.2 times slower, because nothing is inlined across crates.
+- Time an unproved draft against a proved program only after the code of its `asm fn`s is patched in from one proved build whose
+  symbols match, because the draft runs their bodies.
 - Time against the Rust crate built with `-C target-cpu=native`: the generic build is 2 to 4 times slower where blocks
   are packed or unpacked. Set both sides to the same number of threads.
 - After a rebase, build the old side again from the new base in the same clone, because the gain of others counts as yours
