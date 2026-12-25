@@ -1,0 +1,86 @@
+//! The sums by key with masks and row by row: tally_bench REPS THREADS KEYS SUMS WHEN, where the three files are columns of longs. The
+//! keys are KEYS modulo N, for some N, and the rows those where WHEN is below some limits. For each limit and N it prints, tab
+//! separated, the rows, N, and the least microseconds of REPS runs of the masks, of a sum under them and of a sum by each row's key.
+//! Where N is beyond the limit of `keyed` there are no masks, and both sums are by each row's key.
+//! The two sums are compared.
+
+#![dialect(Rust)]
+
+use relcol::nums::{Nums, Stored};
+use relcol::picks::{chosen, placed};
+use relcol::tally::{keyed, tallied};
+use relcol::calc::{kept, repeated};
+use relk_agg::own::QT_I64;
+use relk_agg::table::read_enc;
+use std::fmt::Display;
+use std::sync::Arc;
+use std::time::Instant;
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+fn done<T: Drop, E: Display>(what: &str, made: Result<T, E>) -> T
+    ensures { made ≡ Ok result }
+{
+    match made {
+        Ok(x) => x,
+        Err(why) => fail(format!("{}: {}", what, why)),
+    }
+}
+
+fn column(path: &str) -> Stored { Stored::For(Arc::new(done(path, read_enc(QT_I64, false, false, path)))) }
+
+/// The least microseconds of the masks, and of a sum with them, or by row where `sums` is 0.
+fn timed(reps: usize, ks: &Nums, vs: &Nums, n: usize, sums: usize, threads: u32) -> (u128, u128, Vec<i64>) {
+    let mut names = Vec::new();
+    for x in 0..n {
+        names.push(x as i64);
+    }
+    let qs = done("the keys", kept(&names, threads));
+    let (mut masks, mut sum) = (u128::MAX, u128::MAX);
+    let mut out = Vec::new();
+    if vs.len() != ks.len() || ks.len() >= 1 << 62 || n >= 1 << 32 {
+        fail(format!("{} keys and {} numbers", ks.len(), vs.len()));
+    }
+    for _ in 0..reps {
+        let t = Instant::now();
+        let by = done("the masks", keyed(ks, 0, n, sums, threads));
+        masks = masks.min(t.elapsed().as_micros());
+        let t = Instant::now();
+        let Some(all) = done("the sums", tallied(ks, &by, vs, &qs, 0, n, threads)) else { fail(format!("no sums for {} keys", n)) };
+        sum = sum.min(t.elapsed().as_micros());
+        out = done("the sums", all.whole(threads)).to_vec();
+    }
+    (masks, sum, out)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let reps: usize = args[1].parse().unwrap();
+    let threads: u32 = args[2].parse().unwrap();
+    let (keys, sums, when) = (column(args[3].as_str()), column(args[4].as_str()), column(args[5].as_str()));
+    let nums = done("the keys", keys.whole(threads));
+    for limit in [i64::MAX, 10471, 9500, 9150] {
+        for n in [2usize, 3, 4, 6, 8, 11, 468, 100000] {
+            let mut some = Vec::new();
+            for &x in nums.iter() {
+                some.push(x.rem_euclid(n as i64));
+            }
+            let ks = done("the keys", kept(&some, threads));
+            let to = done("the limit", repeated(limit, when.len(), threads));
+            let (_, p) = done("the filter", chosen(true, &Nums::Stored(when.share()), &to, threads));
+            if p.n != ks.len() || p.n != sums.len() {
+                fail(format!("{} keys, {} numbers and {} rows", ks.len(), sums.len(), p.n));
+            }
+            let (ks, vs) = (placed(&ks, p.clone()), placed(&sums, p.clone()));
+            let (made, under, a) = timed(reps, &ks, &vs, n, 1000, threads);
+            let (_, rows, b) = timed(reps, &ks, &vs, n, 0, threads);
+            if a != b {
+                fail(format!("{} keys: {:?} by mask, {:?} by row", n, a, b));
+            }
+            println!("{}\t{}\t{}\t{}\t{}", ks.len(), n, made, under, rows);
+        }
+    }
+}

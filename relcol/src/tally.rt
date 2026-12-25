@@ -5,7 +5,7 @@ use crate::failed::Failed;
 use crate::grade::bounds;
 use crate::nums::{Nums, Stored};
 use crate::parts::{joined, Parts};
-use crate::picks::{equal, none, Picks};
+use crate::picks::{holding, none, Picks};
 use crate::through::{through, By};
 use masked::sum_picked;
 use relk::coc::NUL_FLAG;
@@ -56,39 +56,38 @@ fn added(ks: &[i64], vs: &[i64], lo: i64, at: &mut [i64], on: &mut [bool]) -> bo
     true
 }
 
-/// The sum of the numbers of a block's picked rows. None where none is picked.
-fn under(p: &Picks, b: usize, vs: &[i64]) -> Option<i64>
-    requires { (length vs.now ≡ 1024) × (1024 * b < p.now.n) }
-    ensures off { result ≡ None → (j : ℕ) → j < 1024 → specs.live p.now (1024 * b + j) ≡ false }
+/// The sum of the numbers of a block's rows whose bits are set. None where none is.
+fn under(words: &[u64], b: usize, vs: &[i64]) -> Option<i64>
+    requires { (length vs.now ≡ 1024) × (16 * b ≤ length words.now) }
+    ensures off { result ≡ None → (j : ℕ) → j < 1024 → specs.bit words.now (1024 * b + j) ≡ false }
     ensures sum {
         (s : _) → result ≡ Some s → specs.reach (specs.num vs.now) 0 1024 < 2 ^ 63
-          → s ≡ specs.tally (λ j. specs.live p.now (1024 * b + j)) (specs.num vs.now) 0 1024
+          → s ≡ specs.tally (λ j. specs.bit words.now (1024 * b + j)) (specs.num vs.now) 0 1024
     }
-    ensures some { (s : _) → result ≡ Some s → (j : ℕ) × (j < 1024) × (specs.live p.now (1024 * b + j) ≡ true) }
+    ensures some { (s : _) → result ≡ Some s → (j : ℕ) × (j < 1024) × (specs.bit words.now (1024 * b + j) ≡ true) }
 {
     let mut w = [0u64; 16];
-    let words = p.n.div_ceil(64);
     let mut j = 0;
     while j < 16 {
         // The last block may have fewer words.
-        w[j] = if 16 * b + j < words { p.word(16 * b + j) } else { 0 };
+        w[j] = if 16 * b + j < words.len() { words[16 * b + j] } else { 0 };
         j += 1;
     }
     if none(&w) { None } else { Some(sum_picked(vs, &w).cast_signed()) }
 }
 
 /// As `added`, from the rows of each key: the numbers of block `b` are added up under the bits of one key after the other.
-fn swept(masks: &[Arc<Picks>], b: usize, vs: &[i64], at: &mut [i64], on: &mut [bool])
+fn swept(masks: &[Vec<u64>], b: usize, vs: &[i64], at: &mut [i64], on: &mut [bool])
     requires { (length vs.now ≡ 1024) × (length at.old ≡ length masks.now) × (length on.old ≡ length masks.now) }
-    requires rows { (x : ℕ) (p : _) → get_elem? masks.now x ≡ some p → 1024 * b < p.n }
+    requires rows { (x : ℕ) (w : _) → get_elem? masks.now x ≡ some w → 16 * b ≤ length w }
     ensures same { (length at.new ≡ length at.old) × (length on.new ≡ length on.old) }
     ensures sums {
-        (x : ℕ) (p : _) → get_elem? masks.now x ≡ some p → magnitude (specs.num at.old x) + specs.reach (specs.num vs.now) 0 1024 < 2 ^ 63
-          → specs.num at.new x ≡ specs.num at.old x +ℤ specs.tally (λ j. specs.live p (1024 * b + j)) (specs.num vs.now) 0 1024
+        (x : ℕ) (w : _) → get_elem? masks.now x ≡ some w → magnitude (specs.num at.old x) + specs.reach (specs.num vs.now) 0 1024 < 2 ^ 63
+          → specs.num at.new x ≡ specs.num at.old x +ℤ specs.tally (λ j. specs.bit w (1024 * b + j)) (specs.num vs.now) 0 1024
     }
     ensures marks {
-        (x : ℕ) (p : _) → get_elem? masks.now x ≡ some p → get_or on.new x false ≡ true
-          → (get_or on.old x false ≡ true) ⊎ ((j : ℕ) × (j < 1024) × (specs.live p (1024 * b + j) ≡ true))
+        (x : ℕ) (w : _) → get_elem? masks.now x ≡ some w → get_or on.new x false ≡ true
+          → (get_or on.old x false ≡ true) ⊎ ((j : ℕ) × (j < 1024) × (specs.bit w (1024 * b + j) ≡ true))
     }
 {
     let mut x = 0;
@@ -139,8 +138,8 @@ fn grown(room: u64, top: u64, nb: usize) -> Option<u64>
 enum Cut<'a> {
     /// That of its key: cell 0 is that of `lo`.
     Lone(&'a Nums, i64),
-    /// Each whose mask picks the row. The keys aren't read.
-    Masks(&'a [Arc<Picks>]),
+    /// Each whose mask has the row's bit set. The keys aren't read.
+    Masks(&'a [Vec<u64>]),
 }
 
 /// `m` rows and `n` cells.
@@ -297,32 +296,31 @@ impl By for Cell<'_> {
 #[derive(Drop)]
 pub struct Keyed {
     under: Arc<Picks>,
-    by: Vec<Arc<Picks>>,
+    by: Vec<Vec<u64>>,
 }
 
-/// The rows of each of the `n` keys from `lo` on, which the `sums` over the same keys share. None where the keys are more than 8:
-/// a pass of `bench/masked` over 6 M numbers of `l_quantity` took 4.4 ms by the masks of 8 keys and 5.4 ms by each row's cell,
-/// but 4.2 and 3.1 ms for 12 keys.
-/// One thread makes the masks and all share the sums. One sum of 6 M rows took 4.7 ms with the masks of 6 keys and 5.0 ms
-/// without, but 5.5 and 5.0 ms for 8 keys, and on 8 threads 3.8 and 3.2 ms for 4 keys: so 6 keys for each sum and thread.
+/// The rows of each of the `n` keys from `lo` on, which the `sums` over the same keys share. None where the masks cost more than
+/// they save. By `bench/tally`, on 6 M rows and one thread, a mask takes 0.34 ms and a sum 0.42 ms for each key under the masks, but
+/// 3.1 ms for all keys by each row's key, and 5 to 7 ms where a filter has to gather the numbers first: about 7 and 12 keys to a sum.
+/// All of it is work that the threads share, so their number doesn't matter.
 pub fn keyed(ks: &Nums, lo: i64, n: usize, sums: usize, threads: u32) -> Result<Keyed, NoRoom>
     requires { lo +ℤ pos n ≤ℤ pos (2 ^ 63) }
     ensures { (m : _) → result ≡ Ok m → specs.KeyRows ks.now lo n m }
     total_if { 2 < this-call.lock_limit }
 {
     // The keys that a filter left are compared as they are stored.
-    let (xs, under) = match ks {
-        Nums::At { xs, p } => (Nums::Stored(xs.share()), p.clone()),
-        _ => (ks.share(), Arc::new(Picks::all(ks.len()))),
+    let (xs, under, most) = match ks {
+        Nums::At { xs, p } => (Nums::Stored(xs.share()), p.clone(), 12),
+        _ => (ks.share(), Arc::new(Picks::all(ks.len())), 7),
     };
     prove! { specs.Lying ks.now xs under };
     let mut by = Vec::new();
-    if n > 8 || n.saturating_mul(threads as usize) > sums.saturating_mul(6) {
+    if n.saturating_mul(sums.saturating_add(1)) > sums.saturating_mul(most) || n as u64 > i64::MAX.abs_diff(lo) {
         return Ok(Keyed { under, by });
     }
     let mut x = 0;
     while x < n {
-        by.push(Arc::new(equal(lo + x as i64, &xs, &under, threads)?));
+        by.push(holding(lo + x as i64, &xs, &under, threads)?);
         x += 1;
     }
     Ok(Keyed { under, by })
