@@ -367,6 +367,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   the packing of two keys, a key's words and the test for ascending rows read the rows through the filter (`&Nums` as a
   `Producer`, `Nums::close`), and only the result is packed. Store the kept rows only for what reads them more than once
   or out of order, such as a sort of several passes.
+- Where a filter leaves most rows, compute on the rows as they were stored and pick from the answers: gathering the
+  kept rows of each input costs more than the few answers nobody reads. It needs the blocks' ends to show that no row
+  overflows, also the rows that the filter took out (`calc::calc`, `Nums::under`). TPC-H Q1 keeps 98.6% of its lines:
+  60.3 → 55.5 ms.
 - A key looked up in the rows that a filter leaves is the count of the kept rows before it: a bit test and one popcount
   beside a count for each word (`Starts::Before`), where the numbers of the kept rows and a start for each took 13 ms of
   tpch_q3's 67 (10^7 lines, one thread).
