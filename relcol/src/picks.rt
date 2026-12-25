@@ -1,4 +1,5 @@
 //! Some of the rows of a column, a bit for each, and the comparisons that choose them.
+use crate::bits::{made, Marker};
 use crate::calc::repeated;
 use crate::failed::Failed;
 use crate::grade::around;
@@ -11,7 +12,6 @@ use relk::enc::Producer;
 use relk::codec::{blk_cmp, mask_blk, mask_fill};
 use relk::cocops::{GE, LT};
 use relk::pod::{self, Elt, NoRoom};
-use relk::pool::{hands, run_map, Fill, COST_ARITH};
 use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
@@ -631,24 +631,19 @@ impl Filter<'_> {
     }
 }
 
-impl Fill<u64> for Filter<'_> {
-    ghost len = { λ s. ceil s.among.now.n 6 };
-    ghost units = { λ s. ceil s.among.now.n 10 };
-    ghost start = { λ _ k. k * 16 };
-    ghost ready = { λ _. ⊤ };
-    ghost done = { λ s i w. Answers (specs.passes s.less s.c.a.now s.c.v s.c.b.now s.among.now) s.among.now.n i w };
+impl Marker for Filter<'_> {
+    /// The rows of the two columns, where the second holds the number if there is one, and the lanes of the residuals.
+    type Room = ([i64; BLK], [i64; BLK], [u8; 8192]);
+    ghost rows = { λ s. s.among.now.n };
+    ghost keeps = { λ s. specs.passes s.less s.c.a.now s.c.v s.c.b.now s.among.now };
+    ghost fit = { λ s t. (v : ℤ) → s.c.v ≡ Some v → (j : ℕ) → j < 1024 → specs.num t.1 j ≡ v };
 
-    fn fill(&self, lo: usize, hi: usize, out: &mut [u64]) {
-        let (mut l, mut r, mut scratch) = ([0i64; BLK], [self.c.v.unwrap_or(0); BLK], [0u8; 8192]);
-        let mut k = lo;
-        while k < hi {
-            let nb = (self.among.n - k * BLK).min(BLK);
-            let (at, m) = ((k - lo) * 16, nb.div_ceil(64));
-            let mut ws = [0u64; 16];
-            self.marks(k, nb, &mut ws[..m], &mut l, &mut r, &mut scratch);
-            out[at..at + m].copy_from_slice(&ws[..m]);
-            k += 1;
-        }
+    fn room(&self) -> Self::Room {
+        ([0; BLK], [self.c.v.unwrap_or(0); BLK], [0; 8192])
+    }
+
+    fn block(&self, k: usize, nb: usize, out: &mut [u64], t: &mut Self::Room) {
+        self.marks(k, nb, &mut out[..nb.div_ceil(64)], &mut t.0, &mut t.1, &mut t.2);
     }
 }
 
@@ -693,10 +688,7 @@ pub fn compared(less: bool, a: &Nums, v: Option<i64>, b: &Nums, among: &Picks, t
     if among.full() && surely(less, &f.c) {
         return Ok(Picks::all(n));
     }
-    let mut words = pod::words("picks", "the bits of the rows", n.div_ceil(64))?;
-    let blocks = n.div_ceil(BLK);
-    run_map(hands(threads, f.busy(blocks), COST_ARITH, 8 * BLK), &mut words, blocks, 16, COST_ARITH, 8 * BLK, &f);
-    Picks::of(n, words)
+    Picks::of(n, made(&f, n, f.busy(n.div_ceil(BLK)), threads)?)
 }
 
 /// The rows that two filters of the same rows keep.
@@ -707,30 +699,28 @@ struct Both<'a> {
     ghost same: { high.among.now.n ≡ low.among.now.n },
 }
 
-impl Fill<u64> for Both<'_> {
-    ghost len = { λ s. ceil s.low.among.now.n 6 };
-    ghost units = { λ s. ceil s.low.among.now.n 10 };
-    ghost start = { λ _ k. k * 16 };
-    ghost ready = { λ _. ⊤ };
-    ghost done = {
-        λ s i w. Answers (λ j. specs.passes s.low.less s.low.c.a.now s.low.c.v s.low.c.b.now s.low.among.now j
-          && specs.passes s.high.less s.high.c.a.now s.high.c.v s.high.c.b.now s.high.among.now j) s.low.among.now.n i w
+impl Marker for Both<'_> {
+    /// As a `Filter`'s, and the number of `high`.
+    type Room = ([i64; BLK], [i64; BLK], [i64; BLK], [u8; 8192]);
+    ghost rows = { λ s. s.low.among.now.n };
+    ghost keeps = {
+        λ s j. specs.passes s.low.less s.low.c.a.now s.low.c.v s.low.c.b.now s.low.among.now j
+          && specs.passes s.high.less s.high.c.a.now s.high.c.v s.high.c.b.now s.high.among.now j
+    };
+    ghost fit = {
+        λ s t. ((v : ℤ) → s.low.c.v ≡ Some v → (j : ℕ) → j < 1024 → specs.num t.1 j ≡ v)
+          × ((v : ℤ) → s.high.c.v ≡ Some v → (j : ℕ) → j < 1024 → specs.num t.2 j ≡ v)
     };
 
-    fn fill(&self, lo: usize, hi: usize, out: &mut [u64]) {
-        let (mut l, mut scratch) = ([0i64; BLK], [0u8; 8192]);
-        let (mut r, mut q) = ([self.low.c.v.unwrap_or(0); BLK], [self.high.c.v.unwrap_or(0); BLK]);
-        let mut k = lo;
-        while k < hi {
-            let nb = (self.low.among.n - k * BLK).min(BLK);
-            let (at, m) = ((k - lo) * 16, nb.div_ceil(64));
-            let (mut ws, mut us) = ([0u64; 16], [0u64; 16]);
-            self.low.marks(k, nb, &mut ws[..m], &mut l, &mut r, &mut scratch);
-            self.high.marks(k, nb, &mut us[..m], &mut l, &mut q, &mut scratch);
-            meet(&mut ws[..m], &us[..m]);
-            out[at..at + m].copy_from_slice(&ws[..m]);
-            k += 1;
-        }
+    fn room(&self) -> Self::Room {
+        ([0; BLK], [self.low.c.v.unwrap_or(0); BLK], [self.high.c.v.unwrap_or(0); BLK], [0; 8192])
+    }
+
+    fn block(&self, k: usize, nb: usize, out: &mut [u64], t: &mut Self::Room) {
+        let (m, mut us) = (nb.div_ceil(64), [0u64; 16]);
+        self.low.marks(k, nb, &mut out[..m], &mut t.0, &mut t.1, &mut t.3);
+        self.high.marks(k, nb, &mut us[..m], &mut t.0, &mut t.2, &mut t.3);
+        meet(&mut out[..m], &us[..m]);
     }
 }
 
@@ -748,10 +738,7 @@ pub fn holding(n: i64, xs: &Nums, among: &Picks, threads: u32) -> Result<Vec<u64
         low: Filter { less: false, c: Reads { a: xs, v: Some(n), b: xs }, among },
         high: Filter { less: true, c: Reads { a: xs, v: Some(n + 1), b: xs }, among },
     };
-    let mut words = pod::words("picks", "the bits of the rows", among.n.div_ceil(64))?;
-    let blocks = among.n.div_ceil(BLK);
-    run_map(hands(threads, f.low.busy(blocks), COST_ARITH, 8 * BLK), &mut words, blocks, 16, COST_ARITH, 8 * BLK, &f);
-    Ok(words)
+    made(&f, among.n, f.low.busy(among.n.div_ceil(BLK)), threads)
 }
 
 /// The rows of `among` that hold `n`.

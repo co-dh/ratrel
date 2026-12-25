@@ -1,0 +1,78 @@
+//! A bit for each row that is kept, made by the blocks: the one pass over them for everything that says which rows it keeps.
+use relk::pod::{self, NoRoom};
+use relk::pool::{hands, run_map, Fill, COST_ARITH};
+use relk::BLK;
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌ };
+ghost { from Rattle.relk.specs use Answers, ceil };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use Bool };
+ghost { from std.Logic use ◌⊎◌ };
+
+/// What says which rows it keeps, a block at a time.
+pub trait Marker: Sync {
+    /// What the blocks of one thread are read in.
+    type Room: Drop;
+    ghost rows: { Self → ℕ };
+    ghost keeps: { Self → ℕ → Bool };
+    /// What a block finds in the room, and leaves there.
+    ghost fit: { Self → Self-Room → Type 0 };
+
+    fn room(&self) -> Self::Room
+        ensures { fit self.now result };
+
+    /// Block `k`'s bits, in blank words.
+    fn block(&self, k: usize, nb: usize, out: &mut [u64], t: &mut Self::Room)
+        requires rows { (0 < nb) × (nb ≡ min (rows self.now - 1024 * k) 1024) }
+        requires blank { (length out.old ≡ 16) × ((v : ℕ) → v < 16 → get_or out.old v 0 ≡ 0) }
+        requires fit { fit self.now t.old }
+        ensures length { length out.new ≡ 16 }
+        ensures bits { (v : ℕ) → v < ceil nb 6 → Answers (λ j. keeps self.now (1024 * k + j)) nb v (get_or out.new v 0) }
+        ensures fit { fit self.now t.new };
+}
+
+#[derive(Drop)]
+struct Words<'a, M> {
+    of: &'a M,
+    n: usize,
+}
+
+impl<M: Marker> Fill<u64> for Words<'_, M> {
+    ghost len = { λ s. ceil s.n 6 };
+    ghost units = { λ s. ceil s.n 10 };
+    ghost start = { λ _ k. k * 16 };
+    ghost ready = { λ s. s.n ≡ M-Marker.rows s.of.now };
+    ghost done = { λ s i w. Answers (M-Marker.keeps s.of.now) s.n i w };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [u64]) {
+        let mut t = self.of.room();
+        let mut k = lo;
+        while k < hi {
+            let nb = (self.n - k * BLK).min(BLK);
+            let (at, m) = ((k - lo) * 16, nb.div_ceil(64));
+            let mut ws = [0u64; 16];
+            self.of.block(k, nb, &mut ws, &mut t);
+            out[at..at + m].copy_from_slice(&ws[..m]);
+            k += 1;
+        }
+    }
+}
+
+/// The bits of the `n` rows. The threads follow from `busy`, about how many blocks are read.
+pub fn made<M: Marker + Drop>(of: &M, n: usize, busy: usize, threads: u32) -> Result<Vec<u64>, NoRoom>
+    requires { n ≡ M-Marker.rows of.now }
+    ensures { (ws : _) → result ≡ Ok ws → specs.BitsOf n ws × ((i : ℕ) → i < n → specs.bit ws i ≡ M-Marker.keeps of.now i) }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (m : _) → M-Marker.room-total_if call m)
+          × ((call : _) (m : _) (k nb : ℕ) (out : _) (t : _) → M-Marker.block-total_if call m k nb out t) × ((call : _) (t : _) → M-Room-Drop.drop-total_if call t)
+    }
+    panics_only_if {
+        ((call : _) × (m : _) × M-Marker.room-allows call m panic)
+        ⊎ ((call : _) × (m : _) × (k : _) × (nb : _) × (out : _) × (t : _) × M-Marker.block-allows call m k nb out t panic)
+        ⊎ ((call : _) × (t : _) × M-Room-Drop.drop-allows call t panic)
+    }
+{
+    let mut words = pod::words("bits", "the bits of the rows", n.div_ceil(64))?;
+    let blocks = n.div_ceil(BLK);
+    run_map(hands(threads, busy, COST_ARITH, 8 * BLK), &mut words, blocks, 16, COST_ARITH, 8 * BLK, &Words { of, n });
+    Ok(words)
+}
