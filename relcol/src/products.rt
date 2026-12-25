@@ -1,0 +1,276 @@
+//! The covariance and the correlation of the pairs of floats in each list: one pass over the two columns finds the sums of the rows and of
+//! their products. No column of products is made.
+use crate::calc::{calc, made};
+use crate::cast::answered;
+use crate::col::Col;
+use crate::failed::Failed;
+use crate::floats::widen_rank;
+use crate::nums::{Nums, Stored};
+use crate::reals::{numbers, real};
+use crate::reduce::bare;
+use crate::runs::Runs;
+use crate::totals::{holder, next, Rows, NO_SUM};
+use rel::{added, chunk, fits, floats_of, rank, real_rank, unary_rank, Format, Op, QAtomicType, Unary, Verb};
+use relk::enc::Producer;
+use relk::pod;
+use relk::pool::{run_map, Fill, COST_ARITH};
+use relk::BLK;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌ };
+ghost { use Rattle.core.specs.Numbers.F64.Plain as plain };
+ghost { use Rattle.rel.specs.Kernel.Op as verbs };
+ghost { use Rattle.rel.specs.Kernel.Total as totals };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use ranked };
+ghost { from RattleIntegers.Integer use pos, ℤ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use true };
+ghost { from std.List use List };
+ghost { from std.Option use some };
+
+/// The sums of the rows of a chunk: of x, y, x * y, x * x and y * y.
+type Five = [f64; 5];
+
+/// Where a block of each column and of their products is made.
+#[derive(Drop)]
+struct Space {
+    tile: [i64; BLK],
+    a: [f64; BLK],
+    b: [f64; BLK],
+    z: [f64; BLK],
+}
+
+/// The floats of the rows from `at` on.
+fn floated(rows: &mut Rows, at: usize, tile: &mut [i64], x: &mut [f64])
+    requires { (0 < length x.old) × (length x.old ≤ 1024) × (at + length x.old ≤ length rows.old.xs.now) × (length tile.old ≡ 1024) }
+    ensures floats { (j : ℕ) → j < length x.old → totals.float-at x.new j ≡ verbs.fval (specs.num rows.old.xs.now (at + j)) }
+    ensures same { rows.new.xs ≡ rows.old.xs }
+{
+    let r = rows.run(at, x.len(), tile);
+    if !numbers(Format::Binary64, r, x) {
+        floats_of(r, x);
+    }
+}
+
+fn product(x: &[f64], y: &[f64], z: &mut [f64]) -> f64
+    requires { (length x.now ≡ length z.old) × (length y.now ≡ length z.old) }
+    ensures sum { totals.OneFloat result (totals.chunk (totals.float-at z.new) (length z.new)) }
+    ensures rows {
+        (j : ℕ) → j < length z.old → totals.OneFloat (totals.float-at z.new j) (verbs.fverb verbs.mul (totals.float-at x.now j) (totals.float-at y.now j))
+    }
+{
+    real(Verb::Mul, x, y, z);
+    chunk(z)
+}
+
+/// The sums of the `nb` rows from `at` on.
+fn five(x: &mut Rows, y: &mut Rows, same: bool, at: usize, nb: usize, w: &mut Space) -> Five
+    requires inside { (0 < nb) × (nb ≤ 1024) × (at + nb ≤ length x.old.xs.now) × (length y.old.xs.now ≡ length x.old.xs.now) }
+    requires same { same ≡ true → x.old.xs.now ≡ y.old.xs.now }
+    requires x { specs.Finites (specs.num x.old.xs.now) at nb }
+    requires y { specs.Finites (specs.num y.old.xs.now) at nb }
+    ensures sums { (m : ℕ) → m < 5 → specs.Block-sum (specs.summand x.old.xs.now y.old.xs.now m) at nb (totals.float-at result m) }
+    ensures kept { (x.new.xs ≡ x.old.xs) × (y.new.xs ≡ y.old.xs) }
+{
+    floated(x, at, &mut w.tile, &mut w.a[..nb]);
+    let p = chunk(&w.a[..nb]);
+    if same {
+        let s = product(&w.a[..nb], &w.a[..nb], &mut w.z[..nb]);
+        return [p, p, s, s, s];
+    }
+    floated(y, at, &mut w.tile, &mut w.b[..nb]);
+    let q = chunk(&w.b[..nb]);
+    let s = product(&w.a[..nb], &w.b[..nb], &mut w.z[..nb]);
+    let u = product(&w.a[..nb], &w.a[..nb], &mut w.z[..nb]);
+    let v = product(&w.b[..nb], &w.b[..nb], &mut w.z[..nb]);
+    [p, q, s, u, v]
+}
+
+/// The sums of the chunks of all lists, at the places that `totals` gives them.
+#[derive(Drop)]
+struct Chunks<'a> {
+    ends: &'a [usize],
+    x: &'a Nums,
+    y: &'a Nums,
+}
+
+impl Fill<Five> for Chunks<'_> {
+    ghost len = { λ s. length s.ends.now - 1 + length s.x.now / 1024 };
+    ghost units = { λ s. length s.ends.now - 1 + length s.x.now / 1024 };
+    ghost start = { λ _ j. j };
+    ghost ready = {
+        λ s. specs.Cuts s.ends.now (length s.x.now) × (1 < length s.ends.now) × (length s.y.now ≡ length s.x.now)
+          × specs.Finites (specs.num s.x.now) 0 (length s.x.now) × specs.Finites (specs.num s.y.now) 0 (length s.x.now)
+    };
+    ghost done = {
+        λ s j x. (i c m : ℕ) → suc i < length s.ends.now → specs.place s.ends.now i + c ≡ j → m < 5
+          → specs.Tile (specs.summand s.x.now s.y.now m) (get_or s.ends.now i 0) (get_or s.ends.now (suc i) 0) c (totals.float-at x m)
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Five]) {
+        let same = self.x.is(self.y);
+        let (mut x, mut y) = (Rows::of(self.x), Rows::of(self.y));
+        let mut w = Space { tile: [0; BLK], a: [0.0; BLK], b: [0.0; BLK], z: [0.0; BLK] };
+        let mut i = holder(self.ends, lo);
+        let mut j = lo;
+        while j < hi {
+            i = next(self.ends, i, j);
+            let c = j - (i + self.ends[i] / BLK);
+            let rows = self.ends[i + 1] - self.ends[i];
+            if c < rows.div_ceil(BLK) {
+                out[j - lo] = five(&mut x, &mut y, same, self.ends[i] + c * BLK, (rows - c * BLK).min(BLK), &mut w);
+            }
+            j += 1;
+        }
+    }
+}
+
+/// The rank of a sum that is a number. An infinite one is refused: the terms may be infinite too, and such a float has no image under
+/// the casts of `avg`.
+fn settled(sum: f64) -> Option<i64>
+    ensures { (r : ℤ) → result ≡ Some r → (plain.is_finite sum ≡ true) × (verbs.rank sum ≡ some r) × (ranked r ≡ true) }
+{
+    if !sum.is_finite() {
+        return None;
+    }
+    let r = rank(sum)?;
+    if fits(QAtomicType::F64, r) { Some(r) } else { None }
+}
+
+/// The mean of `n` rows from their sum.
+fn mean(sum: i64, n: i64) -> Option<i64>
+    ensures { result ≡ specs.mean-rank sum n }
+{
+    real_rank(Format::Binary64, Verb::Divide, sum, widen_rank(n)?)
+}
+
+/// The mean of the products less the product of the means.
+fn covariance(xy: i64, x: i64, y: i64, n: i64) -> Option<i64>
+    ensures { result ≡ specs.covariance-rank xy x y n }
+{
+    let p = mean(xy, n)?;
+    let level = real_rank(Format::Binary64, Verb::Mul, mean(x, n)?, mean(y, n)?)?;
+    real_rank(Format::Binary64, Verb::Sub, p, level)
+}
+
+fn deviation(xx: i64, x: i64, n: i64) -> Option<i64>
+    ensures { result ≡ specs.deviation-rank xx x n }
+{
+    unary_rank(Format::Binary64, Unary::Sqrt, covariance(xx, x, x, n)?)
+}
+
+/// The covariance, or with the mark the correlation, from the ranks of the five sums.
+fn statistic(squares: bool, x: i64, y: i64, xy: i64, xx: i64, yy: i64, n: i64) -> Option<i64>
+    ensures { result ≡ specs.varied-rank squares x y xy xx yy n }
+{
+    let c = covariance(xy, x, y, n)?;
+    if !squares {
+        return Some(c);
+    }
+    let level = real_rank(Format::Binary64, Verb::Mul, deviation(xx, x, n)?, deviation(yy, y, n)?)?;
+    real_rank(Format::Binary64, Verb::Divide, c, level)
+}
+
+#[derive(Drop)]
+struct Answers<'a> {
+    squares: bool,
+    ends: &'a [usize],
+    parts: &'a [Five],
+    x: &'a Nums,
+    y: &'a Nums,
+    ghost cuts: { specs.Cuts ends.now (length x.now) },
+    ghost few: { length x.now < 4611686018427387904 },
+    ghost tiled: { specs.Tiles-of x.now y.now ends.now parts.now },
+}
+
+impl Answers<'_> {
+    /// The five sums of list `i`, from those of its chunks.
+    fn sums(&self, i: usize) -> Five
+        requires { suc i < length self.now.ends.now }
+        ensures {
+            (m : ℕ) → m < 5
+              → specs.List-sum (specs.summand self.now.x.now self.now.y.now m) (get_or self.now.ends.now i 0) (specs.width self.now.ends.now i) (totals.float-at result m)
+        }
+    {
+        let (from, to) = (self.ends[i], self.ends[i + 1]);
+        let k = i + from / BLK;
+        let mut s = [0.0; 5];
+        let mut at = from;
+        while at < to {
+            let p = &self.parts[k + (at - from) / BLK];
+            s = [added(s[0], p[0]), added(s[1], p[1]), added(s[2], p[2]), added(s[3], p[3]), added(s[4], p[4])];
+            at += (to - at).min(BLK);
+        }
+        s
+    }
+
+    fn row(&self, i: usize) -> Option<i64>
+        requires { suc i < length self.now.ends.now }
+        ensures {
+            (v : ℤ) → result ≡ Some v
+              → (v ≡ specs.varied-row self.now.squares self.now.ends.now self.now.x.now self.now.y.now i)
+                × specs.Summed-row self.now.ends.now self.now.x.now self.now.y.now i
+        }
+    {
+        let s = self.sums(i);
+        let n = (self.ends[i + 1] - self.ends[i]) as i64;
+        let (x, y, xy) = (settled(s[0])?, settled(s[1])?, settled(s[2])?);
+        let (xx, yy) = (settled(s[3])?, settled(s[4])?);
+        Some(statistic(self.squares, x, y, xy, xx, yy, n).unwrap_or(NO_SUM))
+    }
+}
+
+impl Producer<i64> for Answers<'_> {
+    ghost rows = { λ s. specs.varied-rows s.squares s.ends.now s.x.now s.y.now };
+    ghost refused = { λ _. ⊤ };
+    ghost held = {
+        λ s b. (i : ℕ) → i < length s.ends.now - 1 → b * 1024 ≤ i → i < b * 1024 + 1024 → specs.Summed-row s.ends.now s.x.now s.y.now i
+    };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut j = 0;
+        while j < nb {
+            buf[j] = self.row(lo + j)?;
+            j += 1;
+        }
+        Some(&buf[..nb])
+    }
+}
+
+/// The column, where each float is one that a cast to its own type keeps.
+fn cast(a: &Nums, threads: u32) -> Result<Nums, Failed>
+    ensures { (c : List ℤ) → result ≡ Ok c → (c ≡ a.now) × specs.Finites (specs.num c) 0 (length c) }
+    total_if { 2 < this-call.lock_limit }
+{
+    Ok(Nums::Stored(calc(&Op::Cast(QAtomicType::F64, QAtomicType::F64), a, a, threads)?.stored(threads)?))
+}
+
+/// The covariance of the pairs of each list, or with the mark their correlation. None where the lists hold no pairs of numbers.
+pub fn covaried(squares: bool, xs: &Col, threads: u32) -> Result<Option<(Runs, Col)>, Failed>
+    requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
+    ensures { (at : List ℕ × specs.Col) → result ≡ Ok (Some at) → specs.Answers (raw.run (specs.varying squares)) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    if bare(xs) {
+        return Ok(None);
+    }
+    let Col::List(ends, m) = xs else {
+        return Ok(None);
+    };
+    let Col::Pair(a, b) = &**m else {
+        return Ok(None);
+    };
+    let (Col::Long(a), Col::Long(b)) = (&**a, &**b) else {
+        return Ok(None);
+    };
+    let ends = ends.whole()?;
+    if ends.len() < 2 || a.len() >= 4611686018427387904 {
+        return Ok(None);
+    }
+    let x = cast(a, threads)?;
+    let y = if a.is(b) { x.share() } else { cast(b, threads)? };
+    let n = ends.len() - 1 + x.len() / BLK;
+    let mut parts = pod::vec_of("covariance", "the sums of the chunks", n, [0.0; 5])?;
+    run_map(threads, &mut parts, n, 1, 4 * COST_ARITH, 16 * BLK, &Chunks { ends: &ends, x: &x, y: &y });
+    let c = made(&Answers { squares, ends: &ends, parts: &parts, x: &x, y: &y }, ends.len() - 1, threads)?;
+    Ok(Some(answered(Nums::Stored(c), NO_SUM + 1, threads)?))
+}

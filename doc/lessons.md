@@ -680,6 +680,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - Compute on the slots of a picked column and leave out the answers of the gaps, instead of copying the picked rows: with
   each symbol padded to a block, `stored()` cost most of a variance by symbol, which went from 55 to 10 ms. Runs that take
   the gaps as lists of their own keep the kernel and its proof as they were.
+- Give a formula over sums one pass that keeps all its sums, instead of a column for each product: a correlation of two float
+  columns ranked, packed and decoded its products about ten times, and went from 116 to 11 ms (10^7 rows, one thread, loaded
+  machine), where decoding the two columns takes about 6.5. In the same lanes as `Total` the answer keeps its last bit.
 
 ## Measuring
 - Time an `asm fn` only in a proved `rattle_binary` (`bench/decode`, `bench/engines`), because `unproved.sh`, its demos
