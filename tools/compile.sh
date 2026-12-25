@@ -419,7 +419,10 @@ for word in "${programs[@]}"; do
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
     for i in "${!entries[@]}"; do
-        entry=${entries[i]%% ∷*}
+        entry=${entries[i]}
+        # Rust and AnTT both read `[1, 2]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
+        while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[${BASH_REMATCH[1]// ∷ /, }]"}; done
+        entry=${entry%% ∷*}
         n=${entry#* } n=${n%% *}
         ((n == ${#entries[@]} - 1 - i)) || { echo "$specs.$name: piece $n stands in the wrong place" >&2; exit 1; }
         entries[i]=$entry
