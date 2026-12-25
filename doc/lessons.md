@@ -350,6 +350,11 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - Derive what the query must read and in what order before trimming a profile, because a program can be quadratic with
   every kernel linear: `tk` counted the whole table once for each row, 14.5 s for 10^4 rows, and 13 ms when a repeated
   row ran once (`relcol/src/shared.rt`).
+- Order a query's text by what each test leaves: count the rows after each step first (DuckDB on the same tables), start with
+  the table whose test keeps the smallest share, and let its keys filter the next table. Count, group and look up names
+  last, over the keys that are left. tpch_q21 counted the suppliers of all 1.5 million orders where 72,110 matter: found
+  first, they took it from 288 to 56 ms (one thread, scale 1) with no change to a kernel. Its profile named `fresh::bits`
+  at 24%, which was only the kernel that did the needless work.
 - A kernel fills `out: &mut [T]`, because a new 80 MB `Vec` costs more in page faults than filling it. After a parallel
   scatter, hand each chunk its own `&mut` pieces of the output instead of joining temporary buffers.
 - Read a filtered or picked column in place, block by block, and don't decode it whole: at 10^7 rows (three queries, 1
