@@ -675,6 +675,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - `like` over 72.8 M characters in 1.5 M rows takes 10.8 ms: unpacking 7 bits to bytes is about 21%, the search for
   three rare bytes of a pattern 19%, and the scalar code, mostly for each row, 53%. Next is a walk over the hits, not a
   faster kernel.
+- Ask the metadata whether a block has one value before a pass reads its keys: `fresh::News` skips a block whose word is that
+  of the row before it, and the first pass by symbol went from about 12 to 2 ms (10^7 rows, 468 symbols, one thread).
+- Compute on the slots of a picked column and leave out the answers of the gaps, instead of copying the picked rows: with
+  each symbol padded to a block, `stored()` cost most of a variance by symbol, which went from 55 to 10 ms. Runs that take
+  the gaps as lists of their own keep the kernel and its proof as they were.
 
 ## Measuring
 - Time an `asm fn` only in a proved `rattle_binary` (`bench/decode`, `bench/engines`), because `unproved.sh`, its demos
