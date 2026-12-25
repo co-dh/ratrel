@@ -538,6 +538,8 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - A test that carries a state from row to row still splits where a part can answer under the assumption that the rows before
   it passed, and the join discharges it: `fresh` marks first rows if the keys ascend up to the part, looks one block back,
   and TPC-H's query 18 went from 28.3 to 17.4 ms on eight threads (scale 1).
+- Take the price of a row from a proved build where assembly does the work: an unproved one runs the reference bodies, and
+  said 4 ns for reading and sifting a row of (sym, price) that takes 0.9.
 - Let a fold by group say which groups have an answer: one row has no sample variance, and 562 of the 2770 sizes are one row. A fold
   that gave up at the first of them never ran on real data.
 - Count the distinct values of a group as the size of its set, `agg (kind ≫ (x ≫ a) ° ≫ x ≫ c) (length 𝟙)`, not as

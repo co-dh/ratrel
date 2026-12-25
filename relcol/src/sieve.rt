@@ -1,10 +1,11 @@
 //! The words of a layout's rows without most of the repeats, so that a sort has few more words than it leaves.
-use crate::failed::Failed;
+use crate::parts::{joined, Parts};
 use crate::words::{codes, turns, Lay};
 use relk_sort::join::home;
-use relk::pod;
+use relk::pod::{self, NoRoom};
+use relk::pool::hands;
 use relk::BLK;
-ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { from native.Bits use test_bit };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use false };
@@ -40,24 +41,25 @@ fn sift(ws: &[u64], news: &[u64; 16], slots: &mut [u64], out: &mut Vec<u64>)
     out.extend_from_slice(&few[..m]);
 }
 
-/// The words of the rows in their order, without most of those that were there before. None where there is no room.
-pub fn sieve(l: &Lay, n: usize) -> Result<Vec<u64>, Failed>
+/// The words of the rows from `from` to `to` in their order, without most of those that were there before.
+fn sifted(l: &Lay, from: usize, to: usize) -> Result<Vec<u64>, NoRoom>
     requires well { specs.Well l.now }
     requires bits { specs.bits l.now ≤ 64 }
-    requires size { n ≡ specs.size (specs.laid l.now) }
-    ensures { (w : List ℕ) → result ≡ Ok w → specs.Sieved (specs.code l.now) n w }
+    requires rows { (from ≤ to) × (to ≤ specs.size (specs.laid l.now)) }
+    ensures { (w : List ℕ) → result ≡ Ok w → specs.Sieved (λ i. specs.code l.now (from + i)) (to - from) w }
 {
     // A slot that no word has filled holds one that belongs in another.
     let mut slots = vec![0u64; 65536];
     slots[0] = 1;
-    let mut out = pod::room::<u64>("relcol", "the words of a set", n)?;
-    let mut lo = 0;
-    while lo < n {
+    let mut out = pod::room::<u64>("relcol", "the words of a set", to - from)?;
+    let mut lo = from;
+    while lo < to {
         let mut words = [0u64; BLK];
-        let nb = (n - lo).min(BLK);
+        let nb = (to - lo).min(BLK);
         codes(l, 0, lo, &mut words[..nb]);
         // Where few words were there before, the search for them costs more than the sort of them.
-        if lo >= 65536 && out.len() > lo / 4 * 3 {
+        let had = lo - from;
+        if had >= 65536 && out.len() > had / 4 * 3 {
             out.extend_from_slice(&words[..nb]);
         } else {
             let mut news = [0u64; 16];
@@ -68,4 +70,46 @@ pub fn sieve(l: &Lay, n: usize) -> Result<Vec<u64>, Failed>
         lo += nb;
     }
     Ok(out)
+}
+
+/// What a row costs to read and to look for in the slots, 1 ns, in the bytes that `pool::worth` counts.
+const COST: u32 = 220;
+
+/// The rows of a layout, each part sifted through slots of its own: a word may then stay once for each part.
+#[derive(Clone, Copy)]
+struct Rows<'a> {
+    l: &'a Lay,
+    n: usize,
+    ghost well: { specs.Well l.now × (specs.bits l.now ≤ 64) },
+    ghost size: { n ≡ specs.size (specs.laid l.now) },
+}
+
+impl Parts<Vec<u64>> for Rows<'_> {
+    ghost rows = { λ s. s.n };
+    ghost sums = { λ s from m w. specs.Sieved (λ i. specs.code s.l.now (from + i)) m w };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<u64>>, NoRoom> {
+        Ok(Some(sifted(self.l, from, to)?))
+    }
+
+    fn join(&self, c: &mut Vec<u64>, d: &Vec<u64>) -> bool {
+        c.extend_from_slice(d);
+        true
+    }
+}
+
+/// The words of the rows in their order, without most of those that were there before. An error where there is no room.
+pub fn sieve(l: &Lay, n: usize, threads: u32) -> Result<Vec<u64>, NoRoom>
+    requires well { specs.Well l.now }
+    requires bits { specs.bits l.now ≤ 64 }
+    requires size { n ≡ specs.size (specs.laid l.now) }
+    ensures { (w : List ℕ) → result ≡ Ok w → specs.Sieved (specs.code l.now) n w }
+    total_if { 2 < this-call.lock_limit }
+{
+    if n < 4611686018427387904 {
+        if let Some(words) = joined(&Rows { l, n }, n, n, COST, hands(threads, n, COST, 1))? {
+            return Ok(words);
+        }
+    }
+    sifted(l, 0, n)
 }
