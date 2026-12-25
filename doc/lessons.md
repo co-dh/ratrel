@@ -530,6 +530,8 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   (`col::pace`, `By::COST`), and `pool::hands` makes the threads follow from it. By rows alone it split only from 262,144 on,
   and fetches took 84 ms of the 22 TPC-H queries at 8 threads, nearly all on one (scale 1, timed in an unproved build).
   Rows that a filter left are priced by the rows they are picked from (`Nums::cost`): all those blocks are decoded.
+- Where both sides of a meet give each row one number, two comparisons of whole blocks say which rows are equal. A loop that
+  asks each row for its member took 46 of 168 ms, and the bits need no list of ends (10^7 rows, one thread, unproved build).
 - A lookup gives a key that no row has the table's length as its place, and `inside` drops those rows as bits. Refusing such a
   key sent the whole column to the serial path with 8-byte ends: `lj5`, whose right side misses keys, 801 → 483 ms over
   10^7 rows on one thread, in an unproved build.
