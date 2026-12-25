@@ -10,10 +10,11 @@ use relk::enc::Producer;
 use relk::codec::{blk_cmp, mask_blk, mask_fill};
 use relk::cocops::{GE, LT};
 use relk::pod::{self, Elt, NoRoom};
+use relk::pool::{hands, run_map, Fill, COST_ARITH};
 use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
-ghost { from Rattle.relk.specs use Masked, ceil };
+ghost { from Rattle.relk.specs use Answers, Masked, ceil };
 ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
 ghost { from native.Bits use test_bit };
 ghost { from native.List use get_or, length };
@@ -485,6 +486,23 @@ struct Reads<'a> {
     b: &'a Nums,
 }
 
+/// The answer of all rows of block `k`, where its ends tell it.
+fn told(less: bool, c: &Reads, k: usize, nb: usize) -> Option<bool>
+    requires { (0 < nb) × (nb ≡ min (length c.now.a.now - 1024 * k) 1024) × (length c.now.b.now ≡ length c.now.a.now) }
+    ensures {
+        (answer : Bool) → result ≡ Some answer → (j : ℕ) → j < nb
+          → specs.than less (specs.num c.now.a.now (1024 * k + j)) (specs.against c.now.v c.now.b.now (1024 * k + j)) ≡ answer
+    }
+{
+    let other = match c.v {
+        Some(v) => Some((v, v)),
+        None => c.b.ends(k, nb),
+    };
+    let ((al, ah), (bl, bh)) = (c.a.ends(k, nb)?, other?);
+    let by = blk_cmp(if less { LT } else { GE }, al, ah, bl, bh);
+    if by < 0 { None } else { Some(by == 1) }
+}
+
 /// Block `k`'s answers: by its ends, or else by its residuals, or else by its values. `r` holds `v`, where there is one.
 fn decided(less: bool, c: &Reads, k: usize, lo: usize, nb: usize, out: &mut [u64], l: &mut [i64], r: &mut [i64], scratch: &mut [u8])
     requires at { lo ≡ k * 1024 }
@@ -497,25 +515,17 @@ fn decided(less: bool, c: &Reads, k: usize, lo: usize, nb: usize, out: &mut [u64
     }
     ensures number { (v : ℤ) → c.now.v ≡ Some v → r.new ≡ r.old }
 {
-    let op = if less { LT } else { GE };
-    let other = match c.v {
-        Some(v) => Some((v, v)),
-        None => c.b.ends(k, nb),
-    };
-    if let (Some((al, ah)), Some((bl, bh))) = (c.a.ends(k, nb), other) {
-        let by = blk_cmp(op, al, ah, bl, bh);
-        if by == 0 {
-            return;
+    if let Some(all) = told(less, c, k, nb) {
+        if all {
+            mask_fill(out, nb);
         }
-        if by == 1 {
-            return mask_fill(out, nb);
-        }
+        return;
     }
     if let (Nums::Stored(Stored::For(e)), Some(v)) = (c.a, c.v) {
         if !e.u {
             let x = e.coc();
             if let Some(top) = x.meta.top(k) {
-                return mask_blk(&x, k, nb, op, v, top, out, scratch);
+                return mask_blk(&x, k, nb, if less { LT } else { GE }, v, top, out, scratch);
             }
         }
     }
@@ -553,66 +563,126 @@ fn meet(out: &mut [u64], ws: &[u64])
     }
 }
 
+/// The blocks that `Filter::busy` asks for a column.
+const PROBES: usize = 16;
+
+/// The rows of `among` that `compared` keeps.
+#[derive(Drop)]
+struct Filter<'a> {
+    less: bool,
+    c: Reads<'a>,
+    among: &'a Picks,
+    ghost rows: { (length c.a.now ≡ among.now.n) × (length c.b.now ≡ among.now.n) },
+}
+
+impl Filter<'_> {
+    /// Block `k`'s bits. `r` holds the number, where there is one.
+    fn marks(&self, k: usize, nb: usize, out: &mut [u64], l: &mut [i64], r: &mut [i64], scratch: &mut [u8])
+        requires rows { (0 < nb) × (nb ≡ min (self.now.among.now.n - 1024 * k) 1024) }
+        requires room { (length out.old ≡ ceil nb 6) × (length l.old ≡ 1024) × (length r.old ≡ 1024) × (length scratch.old ≡ 8192) }
+        requires zeroed { (j : ℕ) → j < ceil nb 6 → get_or out.old j 0 ≡ 0 }
+        requires number { (v : ℤ) → self.now.c.v ≡ Some v → (j : ℕ) → j < 1024 → specs.num r.old j ≡ v }
+        ensures bits { (length out.new ≡ length out.old) × ((v : ℕ) → v < ceil nb 6 → Answers (λ j. specs.passes self.now.less self.now.c.a.now self.now.c.v self.now.c.b.now self.now.among.now (1024 * k + j)) nb v (get_or out.new v 0)) }
+        ensures number { (v : ℤ) → self.now.c.v ≡ Some v → r.new ≡ r.old }
+    {
+        if self.among.full() {
+            return decided(self.less, &self.c, k, k * BLK, nb, out, l, r, scratch);
+        }
+        let ws = &self.among.words[k * 16..k * 16 + out.len()];
+        if !none(ws) {
+            decided(self.less, &self.c, k, k * BLK, nb, out, l, r, scratch);
+            meet(out, ws);
+        }
+    }
+
+    /// About how many blocks are read: those that hold rows of `among`, and whose ends don't answer. It only chooses the threads.
+    fn busy(&self, blocks: usize) -> usize
+        requires { blocks ≡ ceil self.now.among.now.n 10 }
+    {
+        let mut some = 0usize;
+        for i in 0..PROBES {
+            let k = i.wrapping_mul(blocks.div_ceil(PROBES));
+            if k < blocks {
+                let nb = (self.among.n - k * BLK).min(BLK);
+                let blank = !self.among.full() && none(&self.among.words[k * 16..k * 16 + nb.div_ceil(64)]);
+                some = some.wrapping_add((!blank && told(self.less, &self.c, k, nb).is_none()) as usize);
+            }
+        }
+        (blocks / PROBES).saturating_mul(some)
+    }
+}
+
+impl Fill<u64> for Filter<'_> {
+    ghost len = { λ s. ceil s.among.now.n 6 };
+    ghost units = { λ s. ceil s.among.now.n 10 };
+    ghost start = { λ _ k. k * 16 };
+    ghost ready = { λ _. ⊤ };
+    ghost done = { λ s i w. Answers (specs.passes s.less s.c.a.now s.c.v s.c.b.now s.among.now) s.among.now.n i w };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [u64]) {
+        let (mut l, mut r, mut scratch) = ([0i64; BLK], [self.c.v.unwrap_or(0); BLK], [0u8; 8192]);
+        let mut k = lo;
+        while k < hi {
+            let nb = (self.among.n - k * BLK).min(BLK);
+            let (at, m) = ((k - lo) * 16, nb.div_ceil(64));
+            let mut ws = [0u64; 16];
+            self.marks(k, nb, &mut ws[..m], &mut l, &mut r, &mut scratch);
+            out[at..at + m].copy_from_slice(&ws[..m]);
+            k += 1;
+        }
+    }
+}
+
 /// The rows of `among` where `a < b`, or without `less` where it isn't. `v`, where given, stands for each row of `b`.
-pub fn compared(less: bool, a: &Nums, v: Option<i64>, b: &Nums, among: &Picks) -> Result<Picks, NoRoom>
+pub fn compared(less: bool, a: &Nums, v: Option<i64>, b: &Nums, among: &Picks, threads: u32) -> Result<Picks, NoRoom>
     requires { (length a.now ≡ among.now.n) × (length b.now ≡ among.now.n) }
     ensures {
         (out : _) → result ≡ Ok out → (out.n ≡ among.now.n) × ((i : ℕ) → i < among.now.n
           → specs.pick out i ≡ (specs.pick among.now i && specs.than less (specs.num a.now i) (specs.against v b.now i)))
     }
+    total_if { 2 < this-call.lock_limit }
 {
-    let n = among.n;
+    let (n, f) = (among.n, Filter { less, c: Reads { a, v, b }, among });
     let mut words = pod::words("picks", "the bits of the rows", n.div_ceil(64))?;
-    let (mut l, mut r, mut scratch) = ([0i64; BLK], [v.unwrap_or(0); BLK], [0u8; 8192]);
-    let c = Reads { a, v, b };
-    let mut k = 0;
-    while k < n.div_ceil(BLK) {
-        let lo = k * BLK;
-        let nb = (n - lo).min(BLK);
-        let (at, m) = (k * 16, nb.div_ceil(64));
-        if among.full() {
-            decided(less, &c, k, lo, nb, &mut words[at..at + m], &mut l, &mut r, &mut scratch);
-        } else if !none(&among.words[at..at + m]) {
-            decided(less, &c, k, lo, nb, &mut words[at..at + m], &mut l, &mut r, &mut scratch);
-            meet(&mut words[at..at + m], &among.words[at..at + m]);
-        }
-        k += 1;
-    }
+    let blocks = n.div_ceil(BLK);
+    run_map(hands(threads, f.busy(blocks), COST_ARITH, 8 * BLK), &mut words, blocks, 16, COST_ARITH, 8 * BLK, &f);
     Picks::of(n, words)
 }
 
 /// The rows of `among` that hold `n`: a range of one number, so a block whose ends leave it out is not read.
-pub fn equal(n: i64, xs: &Nums, among: &Picks) -> Result<Picks, NoRoom>
+pub fn equal(n: i64, xs: &Nums, among: &Picks, threads: u32) -> Result<Picks, NoRoom>
     requires { length xs.now ≡ among.now.n }
     ensures {
         (out : _) → result ≡ Ok out → (out.n ≡ among.now.n) × ((i : ℕ) → i < among.now.n
           → specs.pick out i ≡ (specs.pick among.now i && (specs.than false (specs.num xs.now i) n && specs.than true (specs.num xs.now i) (n +ℤ pos 1))))
     }
+    total_if { 2 < this-call.lock_limit }
 {
     xs.fits();
-    let low = compared(false, xs, Some(n), xs, among)?;
+    let low = compared(false, xs, Some(n), xs, among, threads)?;
     // No number is above the last.
-    if n == i64::MAX { Ok(low) } else { compared(true, xs, Some(n + 1), xs, &low) }
+    if n == i64::MAX { Ok(low) } else { compared(true, xs, Some(n + 1), xs, &low, threads) }
 }
 
 /// `compared`, with a number for a column that holds only one.
-fn among(less: bool, a: &Nums, b: &Nums, p: &Picks) -> Result<Picks, NoRoom>
+fn among(less: bool, a: &Nums, b: &Nums, p: &Picks, threads: u32) -> Result<Picks, NoRoom>
     requires { (length a.now ≡ p.now.n) × (length b.now ≡ p.now.n) }
     ensures {
         (out : _) → result ≡ Ok out → (out.n ≡ p.now.n) × ((i : ℕ) → i < p.now.n
           → specs.pick out i ≡ (specs.pick p.now i && specs.than less (specs.num a.now i) (specs.num b.now i)))
     }
+    total_if { 2 < this-call.lock_limit }
 {
     let v = b.constant();
     if v.is_none() {
         // v < x is that x < v + 1 isn't so.
         if let Some(v) = a.constant() {
             if v < i64::MAX {
-                return compared(!less, b, Some(v + 1), b, p);
+                return compared(!less, b, Some(v + 1), b, p, threads);
             }
         }
     }
-    compared(less, a, v, b, p)
+    compared(less, a, v, b, p, threads)
 }
 
 /// The rows where `a < b`, or without `less` where it isn't: those there were, and those that stay.
@@ -625,28 +695,28 @@ pub fn chosen(less: bool, a: &Nums, b: &Nums, threads: u32) -> Result<(Arc<Picks
     match (a, b) {
         (Nums::At { xs: c, p }, Nums::At { xs: d, p: q }) => {
             if p.same(q) {
-                return Ok((p.clone(), Arc::new(among(less, &Nums::Stored(c.share()), &Nums::Stored(d.share()), p)?)));
+                return Ok((p.clone(), Arc::new(among(less, &Nums::Stored(c.share()), &Nums::Stored(d.share()), p, threads)?)));
             }
         }
         // One number stands beside every row of the whole column too, so no row has to be moved.
         (Nums::At { xs: c, p }, d) => {
             if let Some(v) = d.constant() {
                 let c = Nums::Stored(c.share());
-                return Ok((p.clone(), Arc::new(compared(less, &c, Some(v), &c, p)?)));
+                return Ok((p.clone(), Arc::new(compared(less, &c, Some(v), &c, p, threads)?)));
             }
         }
         (d, Nums::At { xs: c, p }) => {
             if let Some(v) = d.constant() {
                 if v < i64::MAX {
                     let c = Nums::Stored(c.share());
-                    return Ok((p.clone(), Arc::new(compared(!less, &c, Some(v + 1), &c, p)?)));
+                    return Ok((p.clone(), Arc::new(compared(!less, &c, Some(v + 1), &c, p, threads)?)));
                 }
             }
         }
         _ => {}
     }
     let all = Picks::all(a.len());
-    let r = among(less, a, b, &all)?;
+    let r = among(less, a, b, &all, threads)?;
     Ok((Arc::new(all), Arc::new(r)))
 }
 
