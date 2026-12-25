@@ -2,8 +2,9 @@
 //! for what the pass can't do, and a proof that both have the same images: the word is the program's.
 
 use crate::folds::{Added, Count, Map};
+use crate::words::Call;
 use crate::{batch, no_any, no_core, Both, By, Comp, Hull, Listed, Reads, Rows};
-use rel::Obj;
+use rel::{Obj, Op};
 use relcol::calc::repeated;
 use relcol::col::{size, Col};
 use relcol::failed::{spare, Failed};
@@ -13,6 +14,7 @@ use relcol::nums::{Nums, Stored};
 use relcol::picks::Picks;
 use relcol::prefix;
 use relcol::runs::{is_steps, steps, Runs};
+use relcol::spreads::{by_key, Keys};
 use relcol::tables::{beside, swapped};
 use relcol::tally;
 use std::sync::Arc;
@@ -80,26 +82,26 @@ pub trait Folds: Drop {
     ghost term: { Self → Tm };
 
     /// What the fold makes of the rows of each key of `qs`, with a cell for each key from `lo` on.
-    /// `masks` are the rows of each key, or none. None where it can't.
-    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+    /// `masks` are the rows of each key, or none. None where it can't. A key may have no answer, as one row has no variance.
+    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<(Runs, Col)>, Failed>
         requires { cols.Fine ps.now × (cols.size ps.now ≡ length ks.now) × (length ks.now < 4611686018427387904) × (lo +ℤ pos cells ≤ℤ pos (2 ^ 63)) × cols.KeyRows ks.now lo cells masks.now }
-        ensures { (c : cols.Col) → result ≡ Ok (Some c) → cols.InCells (term self.now) ps.now ks.now qs.now c };
+        ensures { (at : List ℕ × cols.Col) → result ≡ Ok (Some at) → cols.InCells (term self.now) ps.now ks.now qs.now at.0 at.1 };
 
     /// How many sums it makes, by which `tally::keyed` chooses its way. No answer rests on it.
     fn sums(&self) -> usize;
 }
 
 /// `Folds::folded` of the sum of a number of each row.
-fn celled<W: Weighs>(w: &W, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+fn celled<W: Weighs>(w: &W, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<(Runs, Col)>, Failed>
     requires { cols.Fine ps.now × (cols.size ps.now ≡ length ks.now) × (length ks.now < 4611686018427387904) × (lo +ℤ pos cells ≤ℤ pos (2 ^ 63)) × cols.KeyRows ks.now lo cells masks.now }
-    ensures { (c : cols.Col) → result ≡ Ok (Some c) → cols.InCells (W-Weighs.fold w.now) ps.now ks.now qs.now c }
+    ensures { (at : List ℕ × cols.Col) → result ≡ Ok (Some at) → cols.InCells (W-Weighs.fold w.now) ps.now ks.now qs.now at.0 at.1 }
     total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (ps : _) (by : _) → 2 < call.lock_limit → W-Weighs.weights-total_if call s ps by) }
 {
     let Some(vs) = w.weights(ps, by)? else {
         return Ok(None);
     };
     match tally::tallied(ks, masks, &vs, qs, lo, cells, by.threads)? {
-        Some(zs) => Ok(Some(Col::Long(Nums::Stored(zs)))),
+        Some(zs) => Ok(Some((steps(qs.len()), Col::Long(Nums::Stored(zs))))),
         None => Ok(None),
     }
 }
@@ -110,7 +112,7 @@ impl Folds for Count {
     fn sums(&self) -> usize { 1 }
     ghost term = { λ _. cols.lengthening };
 
-    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<(Runs, Col)>, Failed>
         total_if { 2 < this-call.lock_limit }
     { celled(self, ps, ks, masks, qs, lo, cells, by) }
 }
@@ -121,7 +123,7 @@ impl Folds for Added {
     fn sums(&self) -> usize { 1 }
     ghost term = { λ _. raw.foldl (raw.lit (values.int (pos 0))) raw.plus };
 
-    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<(Runs, Col)>, Failed>
         total_if { 2 < this-call.lock_limit }
     { celled(self, ps, ks, masks, qs, lo, cells, by) }
 }
@@ -135,7 +137,7 @@ impl<D: Rows, F: Folds> Folds for Comp<Map<D>, F> {
     { self.1.sums() }
     ghost term = { λ p. raw.comp (raw.foldr (raw.lit values.nil) (cols.mapping (D-Rows.word p.field-0.field-0))) (F-Folds.term p.field-1) };
 
-    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<(Runs, Col)>, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) × ((call : _) (s : _) (ps : _) (ks : _) (masks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → F-Folds.folded-total_if call s ps ks masks qs lo cells by) }
     {
         let Some((one, vs)) = spare(batch(&self.0.0, ps, by))? else {
@@ -148,6 +150,26 @@ impl<D: Rows, F: Folds> Folds for Comp<Map<D>, F> {
     }
 }
 
+/// A statistic, by the sums that it is made of.
+impl Folds for Call {
+    type Kind = ();
+
+    fn sums(&self) -> usize { 3 }
+    ghost term = { λ p. raw.op p.field-0 };
+
+    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<(Runs, Col)>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    {
+        let (Op::Stat(k), Col::Pair(a, b)) = (&self.0, ps) else {
+            return Ok(None);
+        };
+        let (Col::Long(a), Col::Long(b)) = (&**a, &**b) else {
+            return Ok(None);
+        };
+        by_key(*k, a, b, Keys { ks, masks, qs, lo, cells }, by.threads)
+    }
+}
+
 /// Two folds side by side.
 impl<F: Folds, G: Folds> Folds for Both<F, G> {
     type Kind = ();
@@ -157,16 +179,19 @@ impl<F: Folds, G: Folds> Folds for Both<F, G> {
     { self.0.sums().saturating_add(self.1.sums()) }
     ghost term = { λ p. raw.pair (F-Folds.term p.field-0) (G-Folds.term p.field-1) };
 
-    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<(Runs, Col)>, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (ps : _) (ks : _) (masks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → F-Folds.folded-total_if call s ps ks masks qs lo cells by) × ((call : _) (s : _) (ps : _) (ks : _) (masks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → G-Folds.folded-total_if call s ps ks masks qs lo cells by) }
     {
-        let Some(a) = self.0.folded(ps, ks, masks, qs, lo, cells, by)? else {
+        let Some((one, a)) = self.0.folded(ps, ks, masks, qs, lo, cells, by)? else {
             return Ok(None);
         };
-        let Some(b) = self.1.folded(ps, ks, masks, qs, lo, cells, by)? else {
+        let Some((two, b)) = self.1.folded(ps, ks, masks, qs, lo, cells, by)? else {
             return Ok(None);
         };
-        Ok(Some(Col::Pair(Box::new(a), Box::new(b))))
+        if !is_steps(&one) || !is_steps(&two) {
+            return Ok(None);
+        }
+        Ok(Some((one, Col::Pair(Box::new(a), Box::new(b)))))
     }
 }
 
@@ -323,9 +348,7 @@ fn totals<Q: Rows, B: Listed, F: Folds>(t: &Tally<Q, B, F>, xs: &Col, by: &By) -
                 return Ok(None);
             };
             let masks = tally::keyed(&ks, lo, cells, t.sum.sums(), by.threads)?;
-            if let Some(c) = t.sum.folded(&p, &ks, &masks, &qs.stored(by.threads)?, lo, cells, by)? {
-                return Ok(Some((steps(size(xs)), c)));
-            }
+            return t.sum.folded(&p, &ks, &masks, &qs.stored(by.threads)?, lo, cells, by);
         }
     }
     Ok(None)
