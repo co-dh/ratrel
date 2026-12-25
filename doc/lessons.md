@@ -524,6 +524,11 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   kernel gave up and left the rows to the slow path. A bound on n * range, read off the metadata, says that the true sum
   fits, so a cell needs no test, no room and no mark, and one pass multiplies and adds with no column of products between.
   Variance by size over 3 * 10^7 rows: 386 → 91 ms on one thread, 234 → 26 on eight; over 10^7 rows as before.
+- A fetch by row number tells `calc::offered` or `fetched` what a row costs, 2 ns near the last one and 12 more for a miss
+  (`col::pace`, `By::COST`), and `pool::hands` makes the threads follow from it. By rows alone it split only from 262,144 on,
+  and fetches took 84 ms of the 22 TPC-H queries at 8 threads, nearly all on one (scale 1, timed in an unproved build).
+- `look::inside` and the repeated `picks::widened` of the same two sets look wasteful, but both together are worth about 12 ms
+  of 636 over the 22 TPC-H queries on one thread, so they stay as they are.
 - To add up rows in parts, implement `Parts` (`relcol/src/parts.rt`): it cuts the rows, gives a thread to each part and joins the parts,
   for any type of cells. A kernel proves what one part holds and that two parts join.
 - Let a fold by group say which groups have an answer: one row has no sample variance, and 562 of the 2770 sizes are one row. A fold
