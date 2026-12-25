@@ -19,7 +19,7 @@ use relk::sink::Enc;
 use relk::{DEFAULT_LG, MAX_LG, MIN_LG};
 use std::fmt;
 use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -348,22 +348,27 @@ pub struct OwnHead {
     pub kind: u8,
 }
 
-/// `m` = the whole file, at least `OWN_HEAD` bytes.
-pub fn head(m: &[u8]) -> Result<OwnHead, Fail>
+/// The most bytes a header and its part table take.
+const OWN_TOP: usize = OWN_HEAD + 16 * OWN_MAXPARTS;
+
+/// `m` = the first bytes of a file of `size` bytes, `OWN_TOP` of them or the whole file.
+pub fn head(m: &[u8], size: usize) -> Result<OwnHead, Fail>
+    requires first { length m.now ≤ size }
     ensures parts {
         (h : types.own-OwnHead) → result ≡ Ok h
           → (h.np ≤ 3) × (¬ (h.kind ≡ 5) → h.np ≡ 3) × (length h.off ≡ 3) × (length h.len ≡ 3)
-              × ((k : ℕ) → k < h.np → specs.Held (length m.now) (get_or h.off k 0) (get_or h.len k 0))
+              × ((k : ℕ) → k < h.np → specs.Held size (get_or h.off k 0) (get_or h.len k 0))
     }
     ensures back {
         (h : types.own-OwnHead) → result ≡ Ok h
-          → (code kind n : ℕ) → (ps : List (List ℕ)) → m.now ≡ specs.ownImage code kind n ps → n < 2 ^ 64
+          → (code kind n : ℕ) → (ps : List (List ℕ)) → (rest : List ℕ) → size ≡ length m.now + length rest
+          → m.now ++ rest ≡ specs.ownImage code kind n ps → n < 2 ^ 64
           → (h.code ≡ code) × (h.kind ≡ kind) × (h.n ≡ n) × (h.np ≡ length ps)
               × ((k : ℕ) → k < length ps → specs.OwnPlace h.off h.len (map length ps) (24 + 16 * length ps) k)
     }
 {
-    let size = m.len();
-    if size < OWN_HEAD {
+    let got = m.len();
+    if got < OWN_HEAD {
         return Err(Fail::Short { size });
     }
     if m[0] != b'q' || m[1] != b'l' || m[2] != b'e' || m[3] != b'a' || m[4] != b'n' || m[5] != b'c' || m[6] != b'o' || m[7] != b'l' {
@@ -378,7 +383,7 @@ pub fn head(m: &[u8]) -> Result<OwnHead, Fail>
         return Err(Fail::Kinds { kind, np });
     }
     let hdr = OWN_HEAD + 16 * np;
-    if hdr > size {
+    if hdr > got {
         return Err(Fail::PartTable { end: hdr, size });
     }
     let mut h = OwnHead { n: u64::load(m, 16), np, off: [0; 3], len: [0; 3], code: m[9], kind };
@@ -846,11 +851,19 @@ pub fn own_write_one(path: &str, n: u64) -> Result<(), Fail> {
 #[partial]
 #[unconfined]
 pub fn open(path: &str) -> Result<Arc<MappedFile>, Fail> {
-    // asked before the open, which would wait for a fifo's writer
-    if !std::fs::metadata(path)?.is_file() {
+    regular(path)?;
+    Ok(Arc::new(MappedFile::open(&File::open(path)?)?))
+}
+
+/// The bytes of the regular file at `path`. Asked before the open, which would wait for a fifo's writer.
+#[partial]
+#[unconfined]
+fn regular(path: &str) -> Result<usize, Fail> {
+    let m = std::fs::metadata(path)?;
+    if !m.is_file() {
         return Err(Fail::Special);
     }
-    Ok(Arc::new(MappedFile::open(&File::open(path)?)?))
+    Ok(m.len() as usize)
 }
 
 /// The column file `all` at the atom type `t`, checked: `head`, `check_coc`, then `fit`. What `image` wrote is read as it was,
@@ -863,7 +876,7 @@ pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool, cut: bool) -> Result<Mapp
     ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → relk.nulAt (specs.ownCol v) b ≡ false }
 {
     let m = Part::whole(all)?;
-    let h = head(m.bytes)?;
+    let h = head(m.bytes, m.bytes.len())?;
     let kind = column_kind(cut);
     if h.kind != kind {
         // a side of `1` has no part to check; `fit` names its code first, then its kind
@@ -916,22 +929,28 @@ pub fn map_with(h: &OwnHead, m: Part, pk: Piece<u8>, steps: Part) -> Result<Mapp
     Ok(Mapped { n: h.n as usize, lg, step, base, maxv, off, bsum, width, pack: pk })
 }
 
-/// `side` of the file at `path`.
+/// `side` of the file at `path`. Only the header is read: a map of the file costs an unmap of all its pages.
 #[partial]
 #[unconfined]
 pub fn head_at(path: &str) -> Result<(Option<u8>, u64), Fail> {
-    side(Part::whole(&open(path)?)?.bytes)
+    let size = regular(path)?;
+    let mut top = [0u8; OWN_TOP];
+    let n = size.min(OWN_TOP);
+    File::open(path)?.read_exact(&mut top[..n])?;
+    side(&top[..n], size)
 }
 
-/// The side the file `m` holds by its header, `None` a side of `1` (kind 5) and `Some` the constructor index of a column's
-/// atom, with the count. The parts are not checked.
-pub fn side(m: &[u8]) -> Result<(Option<u8>, u64), Fail>
+/// The side that a file of `size` bytes holds by its header, `m` as for `head`: `None` a side of `1` (kind 5) and `Some`
+/// the constructor index of a column's atom, with the count. The parts are not checked.
+pub fn side(m: &[u8], size: usize) -> Result<(Option<u8>, u64), Fail>
+    requires first { length m.now ≤ size }
     ensures count {
         (r : Option ℕ × ℕ) → result ≡ Ok r
-          → (code kind n : ℕ) → (ps : List (List ℕ)) → m.now ≡ specs.ownImage code kind n ps → n < 2 ^ 64 → r.1 ≡ n
+          → (code kind n : ℕ) → (ps : List (List ℕ)) → (rest : List ℕ) → size ≡ length m.now + length rest
+          → m.now ++ rest ≡ specs.ownImage code kind n ps → n < 2 ^ 64 → r.1 ≡ n
     }
 {
-    let h = head(m)?;
+    let h = head(m, size)?;
     if h.kind == 5 {
         return Ok((None, h.n));
     }

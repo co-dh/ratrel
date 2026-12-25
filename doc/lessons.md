@@ -609,6 +609,8 @@ table, one thread, proved builds, unless a line says otherwise.
   columns of `part`, one of them lists, through each filter: 5.9 → 1.8 ms.
 - Test what can be wrong with a file before you map it, each with its own error, because the call answers only a
   negative number.
+- Read a file's header with a read, not through a map of the file, because the unmap costs by the file's size, whatever
+  was read of it: the 22 queries of TPC-H mapped 8 GB for headers of 72 bytes.
 - Unmap a file in runs below 256 KiB, because Rattle's runtime discards a longer run first and the proved model of Linux
   takes file pages back only in shorter ones.
 - Take a column's view (`Enc::coc`) once for a loop and not in each block, because it looks at all seven parts, each in a
