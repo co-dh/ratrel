@@ -1,0 +1,140 @@
+//! One pass over the blocks of a table for a whole chain: for each block the words of the rows that are kept, then the block of the
+//! column, then the sum under the words. A block that keeps no row is not read.
+
+use crate::kept::{Kept, Lent};
+use crate::nums::Due;
+use crate::parts::{joined, Parts};
+use crate::picks::none;
+use crate::tally::{grown, widest};
+use masked::sum_picked;
+use relk::codec::mask_fill;
+use relk::pod::NoRoom;
+use relk::pool::MAX_THREADS;
+use relk::BLK;
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.List use length };
+ghost { from native.Bool use ltb };
+ghost { from std.Bool use Bool, false, true, ◌&&◌ };
+ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.Path use ◌≡◌ };
+
+/// What some rows add up to, whether there was one, and a number that no sum of some of them is beyond.
+#[derive(Clone, Copy)]
+pub struct Total {
+    pub sum: i64,
+    pub any: bool,
+    pub room: u64,
+}
+
+/// The rows of `of` that `keep` keeps.
+#[derive(Clone, Copy)]
+struct Summed<'a> {
+    keep: &'a Kept,
+    of: &'a Due,
+    ghost same: { length (specs.evaluated of.now) ≡ specs.tested keep.now },
+}
+
+impl Summed<'_> {
+    /// `c` and the rows of block `b`, which starts at `row`, whose bits are set in `ws`. None where the sum may pass an `i64`.
+    fn added(&self, c: Total, b: usize, row: usize, nb: usize, ws: &[u64], t: &mut Lent) -> Option<Total>
+        requires at { (row ≡ b * 1024) × (0 < nb) × (nb ≡ min (specs.tested self.now.keep.now - row) 1024) × (length ws.now ≡ 16) }
+        requires bits { (j : ℕ) → nb ≤ j → specs.bit ws.now j ≡ false }
+        requires some { (j : ℕ) × (j < nb) × (specs.bit ws.now j ≡ true) }
+        ensures {
+            (d : _) → result ≡ Some d → (from w : ℕ) → from + w ≡ row
+              → ((j : ℕ) → j < nb → specs.bit ws.now j ≡ specs.keeps self.now.keep.now (row + j))
+              → specs.Totalled self.now.keep.now (specs.evaluated self.now.of.now) from w c
+              → specs.Totalled self.now.keep.now (specs.evaluated self.now.of.now) from (w + nb) d
+        }
+    {
+        // A row read by itself opens its column again, which costs more than its share of a block: the block is unpacked once.
+        self.of.fill(b, row, nb, &mut t.rows);
+        let told = match self.of.ends(b, nb) {
+            Some((lo, hi)) => grown(c.room, lo.unsigned_abs().max(hi.unsigned_abs()), nb),
+            None => None,
+        };
+        // The ends of a product are the products of ends, far above its rows: the rows are read before the sum is given up.
+        let room = match told {
+            Some(room) => room,
+            None => grown(c.room, widest(&t.rows[..nb]), nb)?,
+        };
+        Some(Total { sum: c.sum.wrapping_add(sum_picked(&t.rows, ws).cast_signed()), any: true, room })
+    }
+
+    /// The kept rows `from .. to`, which start with a block or are none. None where their sum may pass an `i64`.
+    fn total(&self, from: usize, to: usize) -> Option<Total>
+        requires {
+            (from ≤ to) × (to ≤ specs.tested self.now.keep.now) × (((b : ℕ) × (from ≡ b * 1024)) ⊎ (from ≡ to))
+              × (((b : ℕ) × (to ≡ b * 1024)) ⊎ (to ≡ specs.tested self.now.keep.now))
+        }
+        ensures { (c : _) → result ≡ Some c → specs.Totalled self.now.keep.now (specs.evaluated self.now.of.now) from (to - from) c }
+    {
+        let keep = self.keep.seen();
+        let mut t = Lent::new();
+        let mut ws = [0u64; 16];
+        let mut c = Total { sum: 0, any: false, room: 0 };
+        let mut row = from;
+        while row < to {
+            let (b, nb) = (row / BLK, (to - row).min(BLK));
+            let some = match keep.block(b, nb, &mut ws, &mut t) {
+                Some(false) => false,
+                Some(true) => {
+                    ws.fill(0);
+                    mask_fill(&mut ws, nb);
+                    true
+                }
+                None => !none(&ws),
+            };
+            prove! {
+                (length ws ≡ 16)
+                  × (some ≡ true → ((j : ℕ) → j < 1024 → specs.bit ws j ≡ (ltb j nb && specs.keeps self.now.keep.now (row + j)))
+                    × ((j : ℕ) × (j < nb) × (specs.bit ws j ≡ true)))
+                  × (some ≡ false → (j : ℕ) → j < nb → specs.keeps self.now.keep.now (row + j) ≡ false)
+            };
+            if some {
+                c = self.added(c, b, row, nb, &ws, &mut t)?;
+            }
+            row += nb;
+        }
+        Some(c)
+    }
+}
+
+impl Parts<Total> for Summed<'_> {
+    ghost rows = { λ s. specs.tested s.keep.now };
+    ghost sums = { λ s r w c. specs.Totalled s.keep.now (specs.evaluated s.of.now) r w c };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Total>, NoRoom> {
+        Ok(self.total(from, to))
+    }
+
+    fn join(&self, c: &mut Total, d: &Total) -> bool {
+        match grown(c.room, d.room, 1) {
+            Some(room) => {
+                *c = Total { sum: c.sum.wrapping_add(d.sum), any: c.any || d.any, room };
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// The sum of the rows of `of` that `keep` keeps and whether it keeps one, in one pass over the blocks of both. None where the sum
+/// may pass an `i64`.
+pub fn summed(keep: &Kept, of: &Due, threads: u32) -> Result<Option<(i64, bool)>, NoRoom>
+    requires { (length (specs.evaluated of.now) ≡ specs.tested keep.now) × (specs.tested keep.now < 4611686018427387904) }
+    ensures sum {
+        (s : ℤ) (any : Bool) → result ≡ Ok (Some (s, any))
+          → s ≡ specs.tally (specs.keeps keep.now) (specs.num (specs.evaluated of.now)) 0 (specs.tested keep.now)
+    }
+    ensures some {
+        (s : ℤ) → result ≡ Ok (Some (s, true)) → (j : ℕ) × (j < specs.tested keep.now) × (specs.keeps keep.now j ≡ true)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    match joined(&Summed { keep, of }, of.len(), MAX_THREADS as usize, of.cost(), threads)? {
+        Some(c) => Ok(Some((c.sum, c.any))),
+        None => Ok(None),
+    }
+}

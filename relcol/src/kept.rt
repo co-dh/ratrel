@@ -1,0 +1,257 @@
+//! The rows that a chain keeps, as a mask made by blocks: block `b` is 16 words, made from block `b` of the columns that the tests
+//! read, when a reader of that block asks for them. No pass makes the marks of all rows, and nothing stores them.
+
+use crate::nums::Due;
+use crate::picks::{meet, none, Picks};
+use core::marker::Model;
+use relk::coc::Coc;
+use relk::codec::{mask_fill, res_mask_cmp};
+use relk::BLK;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌*ℤ◌, ◌≤ℤ◌ };
+ghost { from native.Bool use leb, ltb };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use Bool, false, true, ◌&&◌ };
+ghost { from std.Path use ◌≡◌ };
+
+/// What the readers of one thread's blocks write in: the rows of a block, and the lanes of its residuals.
+#[derive(Drop)]
+pub struct Lent {
+    pub rows: [i64; 1024],
+    pub lanes: [u8; 8192],
+}
+
+impl Lent {
+    pub fn new() -> Lent {
+        Lent { rows: [0; BLK], lanes: [0; 8192] }
+    }
+}
+
+/// The rows that a test keeps.
+#[derive(Drop)]
+#[total]
+pub enum Kept {
+    /// All of so many rows.
+    All(usize),
+    /// The rows that an earlier chain picked.
+    Picked(Arc<Picks>),
+    /// The rows where `a` lies from `lo` to `hi`. A column under a function has an answer in every row, so a test reads any.
+    Within { a: Due, lo: i64, hi: i64 },
+    /// The rows that both keep.
+    Both {
+        p: Box<Kept>,
+        q: Box<Kept>,
+        ghost same: { specs.tested q ≡ specs.tested p },
+    },
+}
+
+impl Model for Kept {
+    ghost Value = { specs.Test };
+    ghost All = { specs.every };
+    ghost Picked = { λ p. specs.marked (specs.side-of p) };
+    ghost Within = { λ a lo hi. specs.ranged (specs.evaluated a) lo hi };
+    ghost Both = { λ p q. specs.twice p q };
+}
+
+/// `Kept` as one part reads it. A stored column is opened from seven pieces, which costs as much as the test of a block, so a
+/// part opens each once and not for every block.
+#[derive(Drop)]
+#[total]
+pub enum Seen<'a> {
+    All(usize),
+    Picked(&'a Picks),
+    /// `c` is `a` where that is a stored column, whose blocks are tested as they lie.
+    Within {
+        a: &'a Due,
+        c: Option<Coc<'a>>,
+        lo: i64,
+        hi: i64,
+        ghost packed: { (x : _) → c ≡ Some x → specs.Packed (specs.evaluated a.now) x },
+    },
+    Both {
+        p: Box<Seen<'a>>,
+        q: Box<Seen<'a>>,
+        ghost same: { specs.tested q ≡ specs.tested p },
+    },
+}
+
+impl<'a> Model for Seen<'a> {
+    ghost Value = { specs.Test };
+    ghost All = { specs.every };
+    ghost Picked = { λ p. specs.marked (specs.side-of p.now) };
+    ghost Within = { λ a c lo hi. specs.ranged (specs.evaluated a.now) lo hi };
+    ghost Both = { λ p q. specs.twice p q };
+}
+
+/// The residuals `r` with `lo ≤ base + step * r ≤ hi`, from the least to the greatest, where there is one.
+fn window(base: i64, step: u64, lo: i64, hi: i64) -> Option<(u64, u64)>
+    requires { 0 < step }
+    ensures some {
+        (from to : ℕ) → result ≡ Some (from, to) → (r : ℕ)
+          → specs.lies lo hi (base +ℤ pos (step * r)) ≡ (leb from r && leb r to)
+    }
+    ensures none { result ≡ None → (r : ℕ) → specs.lies lo hi (base +ℤ pos (step * r)) ≡ false }
+{
+    if hi < base {
+        return None;
+    }
+    // The difference of two `i64` is a `u64`.
+    let to = hi.wrapping_sub(base).cast_unsigned() / step;
+    let from = if lo <= base { 0 } else { (lo.wrapping_sub(base).cast_unsigned() - 1) / step + 1 };
+    if from > to { None } else { Some((from, to)) }
+}
+
+/// A bit in the zeroed `out` for each of block `b`'s rows of `a` that lies from `lo` to `hi`, and none behind its rows.
+fn within(a: &Due, c: &Option<Coc>, lo: i64, hi: i64, b: usize, nb: usize, out: &mut [u64], t: &mut Lent)
+    requires rows { (0 < nb) × (nb ≡ min (length (specs.evaluated a.now) - 1024 * b) 1024) }
+    requires packed { (x : _) → c.now ≡ Some x → specs.Packed (specs.evaluated a.now) x }
+    requires room { length out.old ≡ 16 }
+    requires zeroed { (k : ℕ) → k < 16 → get_or out.old k 0 ≡ 0 }
+    ensures same { length out.new ≡ 16 }
+    ensures bits {
+        (j : ℕ) → j < 1024
+          → specs.bit out.new j ≡ (ltb j nb && specs.lies lo hi (specs.num (specs.evaluated a.now) (1024 * b + j)))
+    }
+{
+    // The residuals of a packed block are tested as they lie, in their narrowest lane: the test of a row is a window of them.
+    if let Some(c) = c {
+        if c.meta.top(b).is_some() {
+            if let Some((from, to)) = window(c.meta.base[b], c.meta.step[b], lo, hi) {
+                let (at, w) = (c.meta.off[b] as usize, c.meta.w(b));
+                res_mask_cmp(&c.pack[at..at + c.meta.blk() * w as usize / 8], nb, w, from, to, false, out, &mut t.lanes);
+            }
+            return;
+        }
+    }
+    // Every row has a number that fits: `len` gives one.
+    let _n = a.len();
+    a.fill(b, b * BLK, nb, &mut t.rows);
+    let mut j = 0;
+    while j < nb {
+        if lo <= t.rows[j] && t.rows[j] <= hi {
+            out[j / 64] |= 1u64 << (j % 64);
+        }
+        j += 1;
+    }
+}
+
+impl Kept {
+    /// The number of rows.
+    pub fn len(&self) -> usize
+        ensures { result ≡ specs.tested self.now }
+    {
+        match self {
+            Kept::All(n) => *n,
+            Kept::Picked(p) => p.n,
+            Kept::Within { a, .. } => a.len(),
+            Kept::Both { p, .. } => p.len(),
+        }
+    }
+
+    /// What a part reads the rows through.
+    pub fn seen(&self) -> Seen<'_>
+        ensures { result ≡ self.now }
+    {
+        match self {
+            Kept::All(n) => Seen::All(*n),
+            Kept::Picked(p) => Seen::Picked(&**p),
+            Kept::Within { a, lo, hi } => Seen::Within { a, c: a.coc(), lo: *lo, hi: *hi },
+            Kept::Both { p, q } => Seen::Both { p: Box::new(p.seen()), q: Box::new(q.seen()) },
+        }
+    }
+}
+
+impl<'a> Seen<'a> {
+    /// What is known of all rows of block `b` with none read: by the two numbers that a block of a column lies between, or by
+    /// the words of the picked rows. A reader that is told false skips the block in every column of the chain.
+    pub fn told(&self, b: usize, nb: usize) -> Option<bool>
+        requires { (0 < nb) × (nb ≤ 1024) × (1024 * b + nb ≤ specs.tested self.now) }
+        ensures { (all : Bool) → result ≡ Some all → (j : ℕ) → j < nb → specs.keeps self.now (1024 * b + j) ≡ all }
+    {
+        match self {
+            Seen::All(_) => Some(true),
+            Seen::Picked(p) => {
+                if p.full() {
+                    Some(true)
+                } else if none(&p.words[b * 16..b * 16 + nb.div_ceil(64)]) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            Seen::Within { a, c, lo, hi } => {
+                let (least, most) = match c {
+                    Some(c) => (c.meta.base[b], c.meta.top(b)?),
+                    None => a.ends(b, nb)?,
+                };
+                if most < *lo || *hi < least {
+                    Some(false)
+                } else if *lo <= least && most <= *hi {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
+            Seen::Both { p, q } => {
+                let first = p.told(b, nb);
+                if let Some(false) = first {
+                    return first;
+                }
+                match (first, q.told(b, nb)) {
+                    (_, Some(false)) => Some(false),
+                    (Some(true), Some(true)) => Some(true),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// A bit in `out` for each row of block `b` that is kept, and none behind its rows.
+    pub fn words(&self, b: usize, nb: usize, out: &mut [u64], t: &mut Lent)
+        requires rows { (0 < nb) × (nb ≡ min (specs.tested self.now - 1024 * b) 1024) }
+        requires room { length out.old ≡ 16 }
+        ensures same { length out.new ≡ 16 }
+        ensures bits { (j : ℕ) → j < 1024 → specs.bit out.new j ≡ (ltb j nb && specs.keeps self.now (1024 * b + j)) }
+    {
+        out.fill(0);
+        match self {
+            Seen::All(_) => mask_fill(out, nb),
+            Seen::Picked(p) => {
+                if p.full() {
+                    mask_fill(out, nb);
+                } else {
+                    let m = nb.div_ceil(64);
+                    out[..m].copy_from_slice(&p.words[b * 16..b * 16 + m]);
+                }
+            }
+            Seen::Within { a, c, lo, hi } => within(a, c, *lo, *hi, b, nb, out, t),
+            Seen::Both { p, q } => {
+                p.words(b, nb, out, t);
+                // A block that the first test empties is not read for the second.
+                if !none(out) {
+                    let mut us = [0u64; 16];
+                    q.words(b, nb, &mut us, t);
+                    meet(out, &us);
+                }
+            }
+        }
+    }
+
+    /// Block `b` of the mask: what `told` says of all its rows, or else the bits of `words`.
+    pub fn block(&self, b: usize, nb: usize, out: &mut [u64], t: &mut Lent) -> Option<bool>
+        requires rows { (0 < nb) × (nb ≡ min (specs.tested self.now - 1024 * b) 1024) }
+        requires room { length out.old ≡ 16 }
+        ensures same { length out.new ≡ 16 }
+        ensures all { (all : Bool) → result ≡ Some all → (j : ℕ) → j < nb → specs.keeps self.now (1024 * b + j) ≡ all }
+        ensures bits {
+            result ≡ None → (j : ℕ) → j < 1024 → specs.bit out.new j ≡ (ltb j nb && specs.keeps self.now (1024 * b + j))
+        }
+    {
+        let all = self.told(b, nb);
+        if all.is_none() {
+            self.words(b, nb, out, t);
+        }
+        all
+    }
+}
