@@ -1,7 +1,7 @@
 //! A column of numbers: in one of the forms that relk reads, or a verb's answers that are made when they are read. Its value is the
 //! list of its rows, so no clause of a caller speaks of the form.
 use relk::pool::COST_ARITH;
-use crate::calc::{between, fetched, repeated, rows, word, Calc};
+use crate::calc::{between, fetched, reach, repeated, rows, same, word, Calc};
 use crate::failed::Failed;
 use crate::look::level;
 use crate::picks::{alike, constant, ends, flat_from, kept, picked_ends, Picks};
@@ -9,6 +9,7 @@ use crate::turned::Turned;
 use core::marker::Model;
 use rel::Op;
 use relk::blocks::{Blocks, Src};
+use relk::coc::Coc;
 use relk::enc::Producer;
 use relk::pod::{Elt, NoRoom};
 use relk::sink::Enc;
@@ -48,14 +49,19 @@ impl Model for Stored {
     ghost Pos = { λ from down n. specs.lined from down n };
 }
 
-/// A function of two columns whose every row has an answer, so a reader that skips rows skips no failure.
+/// Stored columns under functions whose every row has an answer, so a reader that skips rows skips no failure. The answers of an
+/// inner function are made a block at a time by the reader of the outer one, and are never stored.
 #[derive(Drop)]
-pub struct Due {
-    pub k: Op,
-    pub a: Stored,
-    pub b: Stored,
-    ghost same: { length b ≡ length a },
-    ghost works: { (i : ℕ) → i < length a → specs.Works k a b i },
+#[total]
+pub enum Due {
+    Leaf(Stored),
+    Of {
+        k: Op,
+        a: Box<Due>,
+        b: Box<Due>,
+        ghost same: { length (specs.evaluated b) ≡ length (specs.evaluated a) },
+        ghost works: { (i : ℕ) → i < length (specs.evaluated a) → specs.Works k (specs.evaluated a) (specs.evaluated b) i },
+    },
 }
 
 #[derive(Drop)]
@@ -66,7 +72,7 @@ pub enum Nums {
     At { xs: Stored, p: Arc<Picks>, ghost long: { length xs ≡ p.n } },
     Due(Arc<Due>),
     /// The answers that the second picks: those of the other rows are never asked for.
-    DueAt { s: Arc<Due>, p: Arc<Picks>, ghost long: { length s.a ≡ p.n } },
+    DueAt { s: Arc<Due>, p: Arc<Picks>, ghost long: { length (specs.evaluated s) ≡ p.n } },
     Turned(Arc<Turned>),
 }
 
@@ -74,8 +80,8 @@ impl Model for Nums {
     ghost Value = { List ℤ };
     ghost Stored = { λ xs. xs };
     ghost At = { λ xs p. map (specs.num xs) (specs.places p) };
-    ghost Due = { λ s. specs.worked s.k s.a s.b (length s.a) };
-    ghost DueAt = { λ s p. map (specs.num (specs.worked s.k s.a s.b (length s.a))) (specs.places p) };
+    ghost Due = { specs.evaluated };
+    ghost DueAt = { λ s p. map (specs.num (specs.evaluated s)) (specs.places p) };
     ghost Turned = { λ t. specs.turned t.ends (map (specs.num t.xs) (specs.places t.p)) };
 }
 
@@ -231,28 +237,141 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// What a row of answers may cost its readers, as `hands` counts it, before a function of them reads them stored. Two readers of one
+/// part each make it, so without an end a chain of such parts would double its work at every link.
+const DEAR: u32 = 40;
+
 impl Due {
-    /// The answers, a block at a time.
-    pub fn calc<'a>(&'a self) -> Calc<'a>
-        ensures { (result.k.now ≡ self.now.k) × (specs.elements result.a ≡ self.now.a) × (specs.elements result.b ≡ self.now.b) }
+    /// Whether the two are the same functions of the same stores, so that one block of answers serves both. False says nothing of the
+    /// numbers.
+    pub fn is(&self, xs: &Due) -> bool
+        ensures { result ≡ true → specs.evaluated self.now ≡ specs.evaluated xs.now }
     {
-        Calc { k: &self.k, a: self.a.blocks(), b: self.b.blocks() }
+        match (self, xs) {
+            (Due::Leaf(x), Due::Leaf(y)) => x.is(y),
+            (Due::Of { k, a, b }, Due::Of { k: j, a: c, b: d }) => same(k, j) && a.is(c) && b.is(d),
+            _ => false,
+        }
+    }
+
+    pub fn len(&self) -> usize
+        ensures { result ≡ length (specs.evaluated self.now) }
+    {
+        match self {
+            Due::Leaf(xs) => xs.len(),
+            Due::Of { a, .. } => a.len(),
+        }
+    }
+
+    /// The same answers. It costs a count for each stored column.
+    pub fn share(&self) -> Due
+        ensures { specs.evaluated result ≡ specs.evaluated self.now }
+    {
+        match self {
+            Due::Leaf(xs) => Due::Leaf(xs.share()),
+            Due::Of { k, a, b } => Due::Of { k: k.clone(), a: Box::new(a.share()), b: Box::new(b.share()) },
+        }
     }
 
     pub fn get(&self, i: usize) -> i64
-        requires { i < length self.now.a }
-        ensures { result ≡ specs.num (specs.worked self.now.k self.now.a self.now.b (length self.now.a)) i }
+        requires { i < length (specs.evaluated self.now) }
+        ensures { result ≡ specs.num (specs.evaluated self.now) i }
     {
-        word(&self.k, self.a.get(i), self.b.get(i)).unwrap()
+        match self {
+            Due::Leaf(xs) => xs.get(i),
+            Due::Of { k, a, b } => word(k, a.get(i), b.get(i)).unwrap(),
+        }
     }
 
-    /// Block `b`'s answers in the first places of `buf`. No row is without one.
+    /// Block `b` in the first places of `buf`. No row is without an answer.
     pub fn fill(&self, b: usize, lo: usize, nb: usize, buf: &mut [i64])
-        requires { (lo ≡ b * 1024) × (lo < length self.now.a) × (nb ≡ min (length self.now.a - lo) 1024) × (nb ≤ length buf.old) }
+        requires {
+            (lo ≡ b * 1024) × (lo < length (specs.evaluated self.now)) × (nb ≡ min (length (specs.evaluated self.now) - lo) 1024)
+              × (nb ≤ length buf.old)
+        }
         ensures same { length buf.new ≡ length buf.old }
-        ensures rows { (j : ℕ) → j < nb → specs.num buf.new j ≡ specs.num (specs.worked self.now.k self.now.a self.now.b (length self.now.a)) (lo + j) }
+        ensures rows { (j : ℕ) → j < nb → specs.num buf.new j ≡ specs.num (specs.evaluated self.now) (lo + j) }
     {
-        self.calc().fill(b, lo, nb, buf).unwrap();
+        match self {
+            Due::Leaf(xs) => xs.blocks().fill(lo, nb, buf),
+            Due::Of { k, a, b: c } => Calc { k, a, b: c }.fill(b, lo, nb, buf).unwrap(),
+        }
+    }
+
+    /// The packed blocks, where this is a column that has them.
+    pub fn coc(&self) -> Option<Coc>
+        ensures { (c : _) → result ≡ Some c → specs.Packed (specs.evaluated self.now) c }
+    {
+        if let Due::Leaf(Stored::For(c)) = self { Some(c.coc()) } else { None }
+    }
+
+    /// `Nums::level` of the answers.
+    pub fn level(&self, b: usize) -> Option<i64>
+        requires { b * 1024 < length (specs.evaluated self.now) }
+        ensures {
+            (v : ℤ) → result ≡ Some v → (i : ℕ) → i < length (specs.evaluated self.now) → i / 1024 ≡ b
+              → specs.num (specs.evaluated self.now) i ≡ v
+        }
+    {
+        match self {
+            Due::Leaf(xs) => xs.level(b),
+            Due::Of { k, a, b: c } => word(k, a.level(b)?, c.level(b)?),
+        }
+    }
+
+    /// `Nums::ends` of the answers.
+    pub fn ends(&self, b: usize, nb: usize) -> Option<(i64, i64)>
+        requires { (0 < nb) × (nb ≤ 1024) × (1024 * b + nb ≤ length (specs.evaluated self.now)) }
+        ensures {
+            (lo hi : ℤ) → result ≡ Some (lo, hi) → (j : ℕ) → j < nb
+              → (lo ≤ℤ specs.num (specs.evaluated self.now) (1024 * b + j)) × (specs.num (specs.evaluated self.now) (1024 * b + j) ≤ℤ hi)
+        }
+    {
+        match self {
+            Due::Leaf(xs) => ends(xs, b, nb),
+            Due::Of { k, a, b: c } => between(k, a.ends(b, nb)?, c.ends(b, nb)?),
+        }
+    }
+
+    /// Two numbers that every row lies between, where the metadata tells them.
+    pub fn span(&self) -> Option<(i64, i64)>
+        ensures { (r : ℤ × ℤ) → result ≡ Some r → (i : ℕ) → i < length (specs.evaluated self.now) → specs.Ranged r (specs.num (specs.evaluated self.now) i) }
+    {
+        match self {
+            Due::Leaf(xs) => {
+                let (lo, hi) = reach(&xs.blocks())?;
+                Some((lo as i64, hi as i64))
+            }
+            Due::Of { k, a, b } => between(k, a.span()?, b.span()?),
+        }
+    }
+
+    /// `Nums::constant` of the answers.
+    pub fn constant(&self) -> Option<i64>
+        ensures { (v : ℤ) → result ≡ Some v → (i : ℕ) → i < length (specs.evaluated self.now) → specs.num (specs.evaluated self.now) i ≡ v }
+    {
+        match self {
+            Due::Leaf(xs) => constant(xs),
+            Due::Of { k, a, b } => word(k, a.constant()?, b.constant()?),
+        }
+    }
+
+    pub fn cost(&self) -> u32 {
+        match self {
+            Due::Leaf(_) => COST_ARITH,
+            Due::Of { a, b, .. } => COST_ARITH.saturating_add(a.cost()).saturating_add(b.cost()),
+        }
+    }
+
+    /// Every row is an `i64`, which the value alone doesn't say.
+    pub fn fits(&self)
+        ensures { (i : ℕ) → i < length (specs.evaluated self.now) → fits (specs.num (specs.evaluated self.now) i) ≡ true }
+    {
+        match self {
+            Due::Leaf(xs) => xs.fits(),
+            // The match reads a part, because only then does the proof have the invariant that every row has an answer.
+            Due::Of { a: _a, .. } => (),
+        }
     }
 }
 
@@ -267,7 +386,7 @@ pub enum Whole<'a> {
 impl<'a> Model for Whole<'a> {
     ghost Value = { List ℤ };
     ghost Stored = { λ xs. xs.now };
-    ghost Due = { λ s. specs.worked s.now.k s.now.a s.now.b (length s.now.a) };
+    ghost Due = { λ s. specs.evaluated s.now };
 }
 
 impl<'a> Whole<'a> {
@@ -297,13 +416,15 @@ impl<'a> Whole<'a> {
 }
 
 impl Nums {
-    /// Whether the two are one store, read at the same rows. False says nothing of the numbers.
+    /// Whether the two are one store or the same functions of the same stores, read at the same rows. False says nothing of the numbers.
     pub fn is(&self, xs: &Nums) -> bool
         ensures { result ≡ true → self.now ≡ xs.now }
     {
         match (self, xs) {
             (Nums::Stored(a), Nums::Stored(b)) => a.is(b),
             (Nums::At { xs: a, p }, Nums::At { xs: b, p: q }) => a.is(b) && alike(p, q),
+            (Nums::Due(a), Nums::Due(b)) => a.is(b),
+            (Nums::DueAt { s: a, p }, Nums::DueAt { s: b, p: q }) => a.is(b) && alike(p, q),
             _ => false,
         }
     }
@@ -327,7 +448,7 @@ impl Nums {
         match self {
             Nums::Stored(xs) => xs.len(),
             Nums::At { p, .. } | Nums::DueAt { p, .. } => p.count,
-            Nums::Due(s) => s.a.len(),
+            Nums::Due(s) => s.len(),
             Nums::Turned(t) => t.p.count,
         }
     }
@@ -352,10 +473,7 @@ impl Nums {
     {
         match self {
             Nums::Stored(xs) => xs.level(b),
-            Nums::Due(s) => {
-                let s: &Due = s;
-                word(&s.k, s.a.level(b)?, s.b.level(b)?)
-            }
+            Nums::Due(s) => s.level(b),
             Nums::At { .. } => {
                 let (n, lo) = (self.len(), b * BLK);
                 self.over(lo, lo + ((n - lo).min(BLK) - 1))
@@ -438,10 +556,7 @@ impl Nums {
     {
         match self {
             Nums::Stored(xs) => ends(xs, b, nb),
-            Nums::Due(s) => {
-                let s: &Due = s;
-                between(&s.k, ends(&s.a, b, nb)?, ends(&s.b, b, nb)?)
-            }
+            Nums::Due(s) => s.ends(b, nb),
             Nums::At { xs, p } => picked_ends(xs, p, b, nb),
             Nums::DueAt { .. } | Nums::Turned(_) => None,
         }
@@ -453,9 +568,7 @@ impl Nums {
     {
         match self {
             Nums::Stored(xs) | Nums::At { xs, .. } => xs.fits(),
-            Nums::Due(s) | Nums::DueAt { s, .. } => {
-                let _s: &Due = s;
-            }
+            Nums::Due(s) | Nums::DueAt { s, .. } => s.fits(),
             Nums::Turned(t) => t.xs.fits(),
         }
     }
@@ -496,10 +609,33 @@ impl Nums {
         fetched(self, self.len(), self.cost(), threads)
     }
 
+    /// The column as a part of a function of it, which is due itself: only what is dear to make, or no column by blocks, is stored.
+    pub fn part(&self, threads: u32) -> Result<Due, Failed>
+        ensures { (out : _) → result ≡ Ok out → specs.evaluated out ≡ self.now }
+        ensures room { result ≡ Err types.Overflow → ⊥ }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match self {
+            Nums::Due(s) if s.cost() < DEAR => Ok(s.share()),
+            _ => Ok(Due::Leaf(self.stored(threads)?)),
+        }
+    }
+
+    /// The column that a part is.
+    pub fn of(s: Due) -> Nums
+        ensures { result ≡ specs.evaluated s }
+    {
+        match s {
+            Due::Leaf(xs) => Nums::Stored(xs),
+            s => Nums::Due(Arc::new(s)),
+        }
+    }
+
     /// What a row costs to read, as `hands` counts it: one that a filter left costs the decoding of the block that it is picked from.
     pub fn cost(&self) -> u32 {
         match self {
             Nums::At { p, .. } | Nums::DueAt { p, .. } => COST_ARITH + 6 * (p.n / p.count.max(1)).min(56) as u32,
+            Nums::Due(s) => s.cost(),
             _ => COST_ARITH,
         }
     }
@@ -511,10 +647,7 @@ impl Nums {
     {
         match self {
             Nums::Stored(xs) | Nums::At { xs, .. } => constant(xs),
-            Nums::Due(s) | Nums::DueAt { s, .. } => {
-                let s: &Due = s;
-                word(&s.k, constant(&s.a)?, constant(&s.b)?)
-            }
+            Nums::Due(s) | Nums::DueAt { s, .. } => s.constant(),
             Nums::Turned(t) => constant(&t.xs),
         }
     }

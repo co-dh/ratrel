@@ -1,5 +1,5 @@
 //! ns for a block of 1024 rows of the verbs on two compressed columns: calc_bench PREFIX, where PREFIX.time, PREFIX.price and
-//! PREFIX.size are rows as i64. "one dense" takes the second column as an array, which is the way of a pair that isn't packed.
+//! PREFIX.size are rows as i64. "held" calculates from the two blocks unpacked, which is the way of a side that is itself calculated.
 
 #![dialect(Rust)]
 
@@ -7,7 +7,7 @@ use rel::{Op, Verb};
 use relcol::calc::{kept, Calc};
 use relcol::col::Col;
 use relcol::folds::sums;
-use relcol::nums::{Nums, Stored};
+use relcol::nums::{Due, Nums, Stored};
 use relcol::prefix;
 use relcol::runs::{steps, Runs};
 use relk::blocks::Blocks;
@@ -49,12 +49,29 @@ fn packed(xs: &[i64]) -> Stored {
     }
 }
 
+/// Block `b` of the answer, from its two blocks unpacked if `held`.
+#[unconfined]
+fn one(s: &Calc<'_>, b: usize, held: bool, buf: &mut [i64; 1024]) {
+    assert!(b < s.a.len() / 1024 && s.a.len() == s.b.len());
+    let out = if held {
+        let (mut l, mut r) = ([0i64; 1024], [0i64; 1024]);
+        s.a.fill(b, b * 1024, 1024, &mut l);
+        s.b.fill(b, b * 1024, 1024, &mut r);
+        s.on(b, b * 1024, &l, &r, buf)
+    } else {
+        s.fill(b, b * 1024, 1024, buf)
+    };
+    if out.is_none() {
+        fail(format!("block {} has a row without an answer", b));
+    }
+}
+
 /// The least time of a block over 2000 passes, and the sum of the answers. All of them are added up behind the timed passes, which
 /// read one of each block.
 #[unconfined]
-fn time(k: &Op, a: Blocks<'_, i64>, b: Blocks<'_, i64>) -> (f64, i64) {
-    let n = a.g.n;
-    assert!(n == b.g.n);
+fn time(k: &Op, a: &Due, b: &Due, held: bool) -> (f64, i64) {
+    let n = a.len();
+    assert!(n == b.len());
     let s = Calc { k, a, b };
     let mut buf = [0i64; 1024];
     let mut best = u128::MAX;
@@ -62,17 +79,13 @@ fn time(k: &Op, a: Blocks<'_, i64>, b: Blocks<'_, i64>) -> (f64, i64) {
     for _ in 0..2000 {
         let t = Instant::now();
         for b in 0..n / 1024 {
-            if s.fill(b, b * 1024, 1024, &mut buf).is_none() {
-                fail(format!("block {} has a row without an answer", b));
-            }
+            one(&s, b, held, &mut buf);
             sum = sum.wrapping_add(buf[0]);
         }
         best = best.min(t.elapsed().as_nanos());
     }
     for b in 0..n / 1024 {
-        if s.fill(b, b * 1024, 1024, &mut buf).is_none() {
-            fail(format!("block {} has a row without an answer", b));
-        }
+        one(&s, b, held, &mut buf);
         for &x in buf.iter() {
             sum = sum.wrapping_add(x);
         }
@@ -327,10 +340,10 @@ fn main() {
         println!("running sums of {:<6} {:>7.1}   {}", name, ns, last);
     }
     for (name, verb, xs, ys) in cases.iter() {
-        let (a, b) = (packed(xs.as_slice()), packed(ys.as_slice()));
+        let (a, b) = (Due::Leaf(packed(xs.as_slice())), Due::Leaf(packed(ys.as_slice())));
         let k = Op::Verb(*verb);
-        let (now, s) = time(&k, a.blocks(), b.blocks());
-        let (before, t) = time(&k, a.blocks(), Blocks::dense(ys.as_slice()));
-        println!("{:<20} packed {:>7.1}   one dense {:>7.1}   {}", name, now, before, if s == t { "same" } else { "DIFFERENT" });
+        let (now, s) = time(&k, &a, &b, false);
+        let (before, t) = time(&k, &a, &b, true);
+        println!("{:<20} packed {:>7.1}   held {:>7.1}   {}", name, now, before, if s == t { "same" } else { "DIFFERENT" });
     }
 }
