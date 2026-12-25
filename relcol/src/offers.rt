@@ -1,6 +1,7 @@
 //! The value of two keys: the rows of each key of a set, one behind the other, and among those few the one with the second key.
+use crate::climb::Held as Near;
 use crate::failed::Failed;
-use crate::flow::Finds;
+use crate::flow::{taken, Finds, Here};
 use crate::kept::{Kept, Lent};
 use crate::left::left;
 use crate::nums::{Due, Nums, Stored};
@@ -11,13 +12,16 @@ use crate::words::ranged;
 use relk::coc::Coc;
 use relk::pod;
 use relk::pod::NoRoom;
-use relk::pool::{COST_MATH, MAX_THREADS};
+use relk::pool::{hands, run_map, Fill, COST_MATH, MAX_THREADS};
 use relk::BLK;
-ghost { from Prim.Native.Nat use max, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use max, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.rel.specs.Untyped use follow };
 ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
 ghost { from std.List use List, map, zip_with, ◌++◌ };
+ghost { from std.Option use some };
 ghost { from std.Path use ◌≡◌ };
 
 /// The rows of a key are searched one by one, so none may have more.
@@ -28,8 +32,8 @@ const SPARE: usize = 3;
 
 #[derive(Drop)]
 pub struct Offers {
-    /// Where the rows of each first key start, by its row in the set.
-    starts: Vec<u32>,
+    /// Where the rows of each first key start, by its row in the set. The tables of all columns share it.
+    starts: Arc<Vec<u32>>,
     /// How far the second key of each row lies past the least one, and in the high half how far the value does. Behind them are
     /// `SPARE` more.
     rows: Vec<u64>,
@@ -53,15 +57,15 @@ struct Holds<'a> {
     keep: &'a Kept,
     ks: &'a Stored,
     ys: &'a Stored,
-    vs: &'a Stored,
-    /// The three as packed blocks.
+    vs: &'a Due,
+    /// The three as packed blocks. The numbers of the rows have none.
     k: Coc<'a>,
     y: Coc<'a>,
-    v: Coc<'a>,
+    v: Option<Coc<'a>>,
     second: i64,
     value: i64,
-    ghost packed: { specs.Packed ks.now k × specs.Packed ys.now y × specs.Packed vs.now v },
-    ghost same: { (length ks.now ≡ specs.tested keep.now) × (length ys.now ≡ length ks.now) × (length vs.now ≡ length ks.now) },
+    ghost packed: { specs.Packed ks.now k × specs.Packed ys.now y × ((x : _) → v ≡ Some x → specs.Packed (specs.evaluated vs.now) x) },
+    ghost same: { (length ks.now ≡ specs.tested keep.now) × (length ys.now ≡ length ks.now) × (length (specs.evaluated vs.now) ≡ length ks.now) },
 }
 
 /// Whether the rows from `i` on before row `j` have other second keys than that one, and aren't too many to search.
@@ -184,7 +188,7 @@ impl Held {
 
 impl Parts<Held> for Holds<'_> {
     ghost rows = { λ s. length s.ks.now };
-    ghost sums = { λ s. specs.Holding (specs.keeps s.keep.now) s.of.now s.ks.now s.ys.now s.vs.now s.second s.value };
+    ghost sums = { λ s. specs.Holding (specs.keeps s.keep.now) s.of.now s.ks.now s.ys.now (specs.evaluated s.vs.now) s.second s.value };
 
     fn part(&self, from: usize, to: usize) -> Result<Option<Held>, NoRoom> {
         // The first part takes the rows of the others behind its own.
@@ -203,7 +207,7 @@ impl Parts<Held> for Holds<'_> {
                 // Unpacked whole, few as the rows are: read one by one, each waits for its own cache line of the packed columns.
                 let n = left(&self.k, b, nb, &ws, None, &mut ks, &mut t);
                 left(&self.y, b, nb, &ws, None, &mut ys, &mut t);
-                left(&self.v, b, nb, &ws, None, &mut vs, &mut t);
+                taken(self.vs, &self.v, &Here { n: self.ks.len(), b, nb, ws: &ws, at: None, all: false }, &mut vs, &mut t);
                 if !c.put(self.of, self.second, self.value, &ks[..n], &ys[..n], &vs[..n]) {
                     return Ok(None);
                 }
@@ -236,14 +240,60 @@ impl Offers {
         let Some((_, second, _)) = ranged(&Nums::Stored(ys.share()), 1 << 32, threads)? else { return Ok(None) };
         let Some((_, value, _)) = ranged(&Nums::Stored(vs.share()), 1 << 32, threads)? else { return Ok(None) };
         let (dk, dy, dv) = (Due::Leaf(ks.share()), Due::Leaf(ys.share()), Due::Leaf(vs.share()));
-        let (Some(k), Some(y), Some(v)) = (dk.coc(), dy.coc(), dv.coc()) else { return Ok(None) };
+        let (Some(k), Some(y)) = (dk.coc(), dy.coc()) else { return Ok(None) };
         let keep = Kept::member(dk.share(), of.least, of.p.clone());
-        let held = Holds { of, keep: &keep, ks, ys, vs, k, y, v, second, value };
+        let held = Holds { of, keep: &keep, ks, ys, vs: &dv, k, y, v: dv.coc(), second, value };
         let Some(mut c) = joined(&held, ks.len(), MAX_THREADS as usize, COST_MATH, threads)? else { return Ok(None) };
         c.fill(of.rows + 2);
         let Held { starts, mut rows } = c;
         rows.extend_from_slice(&[0; SPARE]);
-        Ok(Some(Offers { starts, rows, second, value }))
+        Ok(Some(Offers { starts: Arc::new(starts), rows, second, value }))
+    }
+
+    /// Where the values are rows of `vs`: the table of what it has there. The keys stay where they are, so no row is tested or
+    /// counted again. None where the numbers lie more than 32 bits apart.
+    pub fn at(&self, vs: &Stored, threads: u32) -> Result<Option<Offers>, Failed>
+        ensures {
+            (out : _) → result ≡ Ok (Some out)
+              → (g y : ℤ) → ((r : ℤ) → specs.offer self.now g y ≡ some r → specs.is-there (specs.fetched vs.now r) ≡ true)
+              → specs.offer out g y ≡ follow (specs.offer self.now g y) (specs.fetched vs.now)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let Some((_, value, _)) = ranged(&Nums::Stored(vs.share()), 1 << 32, threads)? else { return Ok(None) };
+        let Some(held) = Near::of(vs) else { return Ok(None) };
+        let n = self.rows.len();
+        let mut rows = pod::words("offers", "the rows", n)?;
+        run_map(hands(threads, n, COST_MATH, 1), &mut rows, n, 1, COST_MATH, 1, &Gives { of: self, held, value });
+        Ok(Some(Offers { starts: self.starts.clone(), rows, second: self.second, value }))
+    }
+}
+
+/// The rows of a table with what a column has at them in place of its rows.
+#[derive(Drop)]
+struct Gives<'a> {
+    of: &'a Offers,
+    held: Near<'a>,
+    value: i64,
+}
+
+impl Fill<u64> for Gives<'_> {
+    ghost len = { λ s. length s.of.now.rows };
+    ghost units = { λ s. length s.of.now.rows };
+    ghost start = { λ _ k. k * 1 };
+    ghost ready = { λ _. ⊤ };
+    ghost done = { λ s i w. w ≡ specs.regiven s.held.of.now s.of.now.value s.value (get_or s.of.now.rows i 0) };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [u64]) {
+        let mut held = self.held.again();
+        let mut i = lo;
+        while i < hi {
+            let row = self.of.rows[i];
+            // A row that no key finds has any value.
+            let v = held.get(self.of.value.wrapping_add((row >> 32) as i64)).unwrap_or(0);
+            out[i - lo] = row % (1 << 32) + ((v.wrapping_sub(self.value).cast_unsigned() % (1 << 32)) << 32);
+            i += 1;
+        }
     }
 }
 

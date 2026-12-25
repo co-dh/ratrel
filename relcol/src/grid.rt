@@ -1,18 +1,30 @@
 //! A relation on the rows of a stored table: what a chain of pieces is before a fold reads it. Its columns are read a block at a time
 //! by the fold, and the rows that a test drops are a mask, so nothing between two pieces is stored or counted.
 
-use crate::calc::works;
-use crate::col::{size, Col};
+use crate::calc::{between, sure, works};
+use crate::col::{copy, size, Col};
+use crate::direct::{self, Direct};
+use crate::failed::Failed;
+use crate::grade::strict;
 use crate::kept::Kept;
+use crate::maker::rises;
 use crate::nums::{lined, Due, Nums, Stored};
+use crate::offers::Offers;
+use crate::picks::Picks;
+use crate::ranks::{near, ranked, Ranks};
+use crate::runs::Runs;
 use core::marker::Model;
 use rel::{Obj, Op, QAtomicType, Value};
+use relk::pod::NoRoom;
 use std::sync::Arc;
-ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌ };
+ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌^◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { use Rattle.rel.specs.Kernel.Op as verbs };
 ghost { from Rattle.rel.specs.Run.Has use has };
-ghost { from Rattle.rel.specs.Values use Val, members, nil };
-ghost { from Rattle.rel.specs.Words use apply };
+ghost { from Rattle.rel.specs.Values use Val, fits, int, members, nil };
+ghost { use Rattle.rel.specs.Words as words };
+ghost { from Rattle.rel.specs.Words use apply, said };
+ghost { from RattleIntegers.Integer use pos, ℤ };
 ghost { from native.List use length };
 ghost { from std.Bool use cond, false, true, ◌&&◌ };
 ghost { from std.List use List };
@@ -29,6 +41,33 @@ pub enum Side {
     /// The number of the row among those that the mask keeps.
     Rank(Arc<Kept>),
     Pair(Box<Side>, Box<Side>),
+    /// The word on two numbers of which one is looked up, so that no column has them.
+    Of { k: Op, a: Box<Side>, b: Box<Side> },
+    /// What a table has at the row that is found. No other row has the key.
+    At {
+        f: Arc<Found>,
+        y: Box<Side>,
+        ghost sole: { specs.Lone f },
+        ghost fit: { specs.Stood f.of y },
+    },
+    /// A column that is no numbers, such as a text. A grid carries it along, so that a table that has one is a grid all the same.
+    Other(Arc<Col>),
+}
+/// Rows of a source that look for a row of a table by a key.
+#[derive(Drop)]
+#[total]
+pub struct Found {
+    /// The key at a row of the source, and at one of the table.
+    pub xs: Key,
+    pub ks: Key,
+    /// The rows that the table has. Tests of its own columns only: what another table says of a row is made a set first.
+    pub of: Kept,
+    pub table: Made,
+    pub ghost fit: { specs.Stood of ks },
+    pub ghost few: { specs.tested of < 2 ^ 62 },
+    pub ghost made: { specs.Gives-rows ks of table },
+}
+
 }
 
 impl Model for Side {
@@ -38,6 +77,9 @@ impl Model for Side {
     ghost Due = { λ a. specs.stand-long (specs.evaluated a) };
     ghost Rank = { λ k. specs.stand-rank k };
     ghost Pair = { specs.stand-pair };
+    ghost Of = { λ k a b. specs.stand-of k a b };
+    ghost At = { λ f y. specs.found-at f y };
+    ghost Other = { λ c. specs.stand-col c };
 }
 
 /// The rows that `keep` keeps, with what stands there.
@@ -66,19 +108,25 @@ impl Side {
             Side::Due(d) => Side::Due(d.share()),
             Side::Rank(k) => Side::Rank(k.clone()),
             Side::Pair(a, b) => pair(a.share(), b.share()),
+            Side::Of { k, a, b } => Side::Of { k: k.clone(), a: Box::new(a.share()), b: Box::new(b.share()) },
+            Side::At { f, y } => Side::At { f: f.clone(), y: Box::new(y.share()) },
+            Side::Other(c) => Side::Other(c.clone()),
         }
     }
 
     /// The same number at every row of the table, as far as that is seen without reading one.
-    fn is(&self, xs: &Side) -> bool
+    pub fn is(&self, xs: &Side) -> bool
         ensures { result ≡ true → self.now ≡ xs.now }
     {
         match (self, xs) {
             (Side::One, Side::One) => true,
             (Side::Same(v), Side::Same(w)) => *v == *w,
             (Side::Due(d), Side::Due(e)) => d.is(e),
-            (Side::Rank(k), Side::Rank(l)) => same(k, l),
+            (Side::Rank(k), Side::Rank(l)) => k.is(l),
             (Side::Pair(a, b), Side::Pair(c, d)) => a.is(c) && b.is(d),
+            (Side::Of { k, a, b }, Side::Of { k: l, a: c, b: d }) => crate::calc::same(k, l) && a.is(c) && b.is(d),
+            (Side::At { f, y }, Side::At { f: g, y: z }) => f.is(g) && y.is(z),
+            (Side::Other(c), Side::Other(d)) => Arc::ptr_eq(c, d),
             _ => false,
         }
     }
@@ -126,8 +174,8 @@ impl Side {
             Side::One => Side::One,
             Side::Same(v) => Side::Same(*v),
             Side::Due(d) => Side::Same(d.get(i)),
-            Side::Rank(_) => return None,
             Side::Pair(a, b) => pair(a.at(i)?, b.at(i)?),
+            _ => return None,
         })
     }
 
@@ -164,6 +212,73 @@ impl Side {
     }
 }
 
+/// What the table has at the row that is found, in the shape of `y`: a value that all its rows have is not looked up.
+fn over(y: Side, f: &Arc<Found>) -> Side
+    requires { specs.Stood f.now.of y × specs.Lone f.now }
+    ensures {
+        (ks : specs.Test) → specs.Stood ks (specs.found-at f.now y)
+          → specs.Stood ks result × ((i : ℕ) → specs.keeps ks i ≡ true → specs.stood-at result i ≡ specs.stood-at (specs.found-at f.now y) i)
+    }
+{
+    match y {
+        Side::One => Side::One,
+        Side::Same(v) => Side::Same(v),
+        Side::Pair(a, b) => pair(over(*a, f), over(*b, f)),
+        y => Side::At { f: f.clone(), y: Box::new(y) },
+    }
+}
+
+/// A set, from its least number on, that has the first keys of the rows that `of` keeps and of no other row. None where none is seen.
+fn firsts(k: &Stored, of: &Kept, threads: u32) -> Result<Option<(i64, Arc<Picks>)>, Failed>
+    requires { (length k.now ≡ specs.tested of.now) × (specs.tested of.now < 2 ^ 62) }
+    ensures {
+        (least : ℤ) (set : _) → result ≡ Ok (Some (least, set))
+          → ((i : ℕ) → specs.keeps of.now i ≡ specs.keeps (specs.member k.now least (specs.side-of set)) i) × (least +ℤ pos set.n ≤ℤ pos (2 ^ 63))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    match of {
+        Kept::Member { a: Due::Leaf(b), least, set } if k.is(b) => Ok(Some((*least, set.clone()))),
+        Kept::All(_) => {
+            let Some(r) = ranked(&Nums::Stored(k.share()), k.len(), threads)? else { return Ok(None) };
+            Ok(Some((r.least, r.p)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// What gives the row of a key, for the rows that `of` keeps. None where two of them have the same key, or where nothing makes it:
+/// for two numbers the rows must be those whose first one is in a set.
+fn made(ks: &Key, of: &Kept, threads: u32) -> Result<Option<Made>, Failed>
+    requires { specs.Stood of.now ks.now × (specs.tested of.now < 2 ^ 62) }
+    ensures { (m : _) → result ≡ Ok (Some m) → specs.Gives-rows ks.now of.now m × ¬ (m ≡ specs.to-none) }
+    total_if { 2 < this-call.lock_limit }
+{
+    match (ks, of) {
+        (Key::One(Due::Leaf(k)), _) => {
+            if strict(k, false, threads) {
+                return Ok(Some(Made::Rising));
+            }
+            let p = of.picks(threads)?;
+            let rows = Nums::At { xs: Stored::Pos { from: 0, down: false, n: k.len() }, p: p.clone() };
+            let Some(t) = Direct::of(&Nums::At { xs: k.share(), p }, &rows, threads)? else { return Ok(None) };
+            Ok(Some(Made::Direct(Arc::new(t))))
+        }
+        (Key::Two(a, Due::Leaf(y)), _) => {
+            let Due::Leaf(k) = a else { return Ok(None) };
+            let Some((least, set)) = firsts(k, of, threads)? else { return Ok(None) };
+            if set.n >= 9223372036854775808 {
+                return Ok(None);
+            }
+            let r = Ranks::of(least, set.count, set, true)?;
+            let rows = Stored::Pos { from: 0, down: false, n: k.len() };
+            let Some(t) = Offers::of(&r, k, y, &rows, threads)? else { return Ok(None) };
+            Ok(Some(Made::Offers { set: Arc::new(r), t: Arc::new(t) }))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Whether `a` counts its rows and what stands in `l` are such numbers, which rise.
 fn numbers(a: &Side, l: &Side) -> bool
     ensures { result ≡ true → (xs : List ℤ) × (a.now ≡ specs.stand-long xs) × specs.Numbering xs l.now }
@@ -190,6 +305,11 @@ pub fn share(k: &Kept) -> Kept
     }
 }
 
+/// Whether two sets have the same members. A program that names a table twice makes its set twice.
+fn alike(p: &Arc<Picks>, q: &Arc<Picks>) -> bool
+    ensures { result ≡ true → specs.side-of p.now ≡ specs.side-of q.now }
+{ Arc::ptr_eq(p, q) || p.same(q) }
+
 /// Whether two masks ask the same tests in the same order.
 pub fn same(k: &Kept, l: &Kept) -> bool
     ensures { result ≡ true → k.now ≡ l.now }
@@ -198,7 +318,7 @@ pub fn same(k: &Kept, l: &Kept) -> bool
         (Kept::All(m), Kept::All(n)) => *m == *n,
         (Kept::Picked(p), Kept::Picked(q)) => Arc::ptr_eq(p, q),
         (Kept::Within { a, lo, hi }, Kept::Within { a: b, lo: from, hi: to }) => a.is(b) && *lo == *from && *hi == *to,
-        (Kept::Member { a, least, set }, Kept::Member { a: b, least: from, set: q }) => a.is(b) && *least == *from && Arc::ptr_eq(set, q),
+        (Kept::Member { a, least, set }, Kept::Member { a: b, least: from, set: q }) => a.is(b) && *least == *from && alike(set, q),
         (Kept::Both { p, q }, Kept::Both { p: r, q: s }) => same(p, r) && same(q, s),
         _ => false,
     }
@@ -240,6 +360,26 @@ pub fn met(mut k: Kept, l: Kept) -> Kept
         }
     }
 }
+
+    /// The rows of a table by a key that no two of them share. None where that is not so, or where nothing finds it out.
+    pub fn of(xs: Key, ks: Key, of: Kept, threads: u32) -> Result<Option<Found>, Failed>
+        requires { specs.Stood of ks × (specs.tested of < 2 ^ 62) }
+        ensures { (f : _) → result ≡ Ok (Some f) → (f ≡ record { xs = xs; ks = ks; of = of }) × specs.Lone f }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let Some(table) = made(&ks, &of, threads)? else { return Ok(None) };
+        Ok(Some(Found { xs, ks, of, table }))
+    }
+
+    /// What gives the row of a key.
+    pub fn made(&self) -> &Made
+        ensures { specs.Gives-rows self.now.ks self.now.of result.now }
+    { &self.table }
+
+    /// The same rows of the same table. Another filter makes it another table.
+    pub fn is(&self, f: &Found) -> bool
+        ensures { result ≡ true → self.now ≡ f.now }
+    { self.xs.is(&f.xs) && self.ks.is(&f.ks) && same(&self.of, &f.of) }
 
 impl Grid {
     pub fn share(&self) -> Grid
