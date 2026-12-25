@@ -193,19 +193,50 @@ impl Side {
         }
     }
 
-    /// The rows of a stored column. A list or a sum of two shapes is one value a row too, which no block of numbers holds.
-    pub fn of(c: &Col) -> Option<Side>
+    /// The numbers of the rows as a key, where columns have them.
+    fn key(&self) -> Option<Key>
+        ensures { (k : specs.Stand) → result ≡ Some k → k ≡ self.now }
+    {
+        match self {
+            Side::Due(a) => Some(Key::One(a.share())),
+            Side::Pair(a, b) => {
+                let (Side::Due(a), Side::Due(b)) = (&**a, &**b) else { return None };
+                Some(Key::Two(a.share(), b.share()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The rows of a column.
+    pub fn of(c: &Col) -> Side
         requires { specs.Fine c.now }
         ensures {
-            (x : specs.Stand) → result ≡ Some x
-              → specs.Stood (specs.every (specs.size c.now)) x × ((i : ℕ) → i < specs.size c.now → specs.stood-at x i ≡ specs.at c.now i)
+            specs.Stood (specs.every (specs.size c.now)) result × ((i : ℕ) → i < specs.size c.now → specs.stood-at result i ≡ specs.at c.now i)
         }
     {
-        Some(match c {
+        match c {
             Col::One(_) => Side::One,
             Col::Long(Nums::Stored(xs)) => Side::Due(Due::Leaf(xs.share())),
             Col::Long(Nums::Due(d)) => Side::Due(d.share()),
-            Col::Pair(a, b) => pair(Side::of(a)?, Side::of(b)?),
+            Col::Pair(a, b) => pair(Side::of(a), Side::of(b)),
+            c => Side::Other(Arc::new(copy(c))),
+        }
+    }
+
+    /// The columns that stand there, where nothing is left to calculate or to look up.
+    fn whole(&self, n: usize) -> Option<Col>
+        requires { specs.Stood (specs.every n) self.now }
+        ensures {
+            (c : specs.Col) → result ≡ Some c
+              → specs.Fine c × (specs.size c ≡ n) × ((i : ℕ) → i < n → specs.at c i ≡ specs.stood-at self.now i)
+        }
+    {
+        Some(match self {
+            Side::One => Col::One(n),
+            Side::Due(Due::Leaf(xs)) => Col::Long(Nums::Stored(xs.share())),
+            Side::Due(d) => Col::Long(Nums::Due(Arc::new(d.share()))),
+            Side::Pair(a, b) => Col::Pair(Box::new(a.whole(n)?), Box::new(b.whole(n)?)),
+            Side::Other(c) => copy(c),
             _ => return None,
         })
     }
@@ -284,6 +315,35 @@ impl Side {
             x => x.span().is_some(),
         }
     }
+
+    /// Whether what stands here could be looked up at the left end `l` of a table if only that were a key. No answer rests on it.
+    fn lacks(&self, l: &Side) -> bool {
+        match self {
+            Side::At { y, .. } => y.lacks(l),
+            x => x.key().is_some() && l.key().is_none() && !l.is(x),
+        }
+    }
+
+    /// Whether a table is asked for what stands there.
+    fn asks(&self) -> bool {
+        match self {
+            Side::At { .. } => true,
+            Side::Pair(a, b) => a.asks() || b.asks(),
+            Side::Of { a, b, .. } => a.asks() || b.asks(),
+            _ => false,
+        }
+    }
+
+    /// Whether a step of a pass answers each lookup in it, at its own rows or at `found` ones. No answer rests on it.
+    fn steps(&self, found: bool) -> bool {
+        match self {
+            Side::At { f, y } => f.steps(found) && y.steps(true),
+            Side::Pair(a, b) => a.steps(found) && b.steps(found),
+            Side::Of { a, b, .. } => a.steps(found) && b.steps(found),
+            _ => true,
+        }
+    }
+
     /// Whether it numbers the rows that are left, from 0 on.
     pub fn counts(&self, keep: &Mask) -> bool
         requires { specs.Stood keep.now self.now }
@@ -574,6 +634,20 @@ impl Found {
         ensures { specs.Stood self.now.of self.now.ks × (specs.tested self.now.of < 2 ^ 62) × specs.Everywhere self.now.xs }
     { self.xs.stands() }
 
+    /// Whether a step of a pass finds the row of a key, for the rows of the table that is passed or for `found` ones. No answer rests on it.
+    fn steps(&self, found: bool) -> bool {
+        match (&self.table, &self.xs, &self.ks) {
+            (Made::Unknown, Key::One(_), Key::One(Due::Leaf(_))) => true,
+            // A key is sought in turn where both sides rise, and else in a table that has a place for each number between the ends.
+            (Made::Rising, Key::One(a), Key::One(Due::Leaf(k))) => {
+                (!found && rises(a)) || matches!(Due::Leaf(k.share()).span(), Some((lo, hi)) if direct::near(lo, hi, k.len()))
+            }
+            (Made::Direct(_), _, _) => true,
+            (Made::Offers { .. }, _, _) => true,
+            _ => false,
+        }
+    }
+
     /// Which of `n` rows find one, as a test of a column's numbers: the keys are made a set. None where they are none of a stored column,
     /// or lie too far apart for a set.
     pub fn members(&self, n: usize, threads: u32) -> Result<Option<Kept>, Failed>
@@ -648,6 +722,29 @@ impl Mask {
             }
         }
     }
+
+    /// Whether a step of a pass answers each lookup. No answer rests on it.
+    fn steps(&self) -> bool {
+        match self {
+            Mask::Own(_) => true,
+            Mask::Finding { p, f } => f.steps(false) && p.steps(),
+        }
+    }
+
+    /// Whether `made` can have a table of the rows that `settled` gives, told before either makes one. No answer rests on it.
+    fn leads(&self, ks: &Key) -> bool {
+        let Key::Two(a, _) = ks else { return true };
+        match self {
+            Mask::Own(Kept::All(_)) => true,
+            Mask::Own(Kept::Member { a: b, .. }) => a.is(b),
+            Mask::Finding { p, f } => {
+                let (Mask::Own(Kept::All(_)), Key::One(b)) = (&**p, &f.xs) else { return false };
+                a.is(b)
+            }
+            _ => false,
+        }
+    }
+
     /// The rows by tests of the table's own columns only: the keys that a lookup finds are made a set. None where they are none of a
     /// stored column.
     fn settled(&self, threads: u32) -> Result<Option<Kept>, Failed>
@@ -714,6 +811,12 @@ impl Grid {
         Grid { xs: self.xs.share(), keep: self.keep.share() }
     }
 
+    /// Whether rows were tested or looked up on the way to it, so that a table of its rows costs more than they are worth to the next
+    /// chain, and a pass has a step for each lookup, so that it can write them after all. No answer rests on it.
+    pub fn waits(&self) -> bool {
+        (!matches!(self.keep, Mask::Own(Kept::All(_))) || self.xs.asks()) && self.keep.steps() && self.xs.steps(false)
+    }
+
     /// The pairs of a table.
     pub fn of(c: &Col) -> Option<Grid>
         requires { specs.Fine c.now }
@@ -726,7 +829,32 @@ impl Grid {
         if n >= 4611686018427387904 {
             return None;
         }
-        Some(Grid { xs: Side::of(c)?, keep: Mask::Own(Kept::All(n)) })
+        Some(Grid { xs: Side::of(c), keep: Mask::Own(Kept::All(n)) })
+    }
+
+    /// Whether the rows of `g` could be looked up in this table if only its left ends were a key. No answer rests on it.
+    pub fn lacks(&self, g: &Grid) -> bool { if let Side::Pair(l, _) = &self.xs { g.xs.lacks(l) } else { false } }
+
+    /// The rows as columns, where all are left and columns have them already. None is read.
+    pub fn whole(&self) -> Option<Col>
+        ensures {
+            (c : specs.Col) → result ≡ Some c
+              → specs.Fine c × (self.now.keep ≡ specs.every (specs.size c))
+                × ((i : ℕ) → i < specs.size c → specs.at c i ≡ specs.stood-at self.now.xs i)
+        }
+    { if let Mask::Own(Kept::All(n)) = &self.keep { self.xs.whole(*n) } else { None } }
+
+    /// The rows that have an image as well, as the ends of their runs of images tell. None where these are of rows picked from others.
+    pub fn marked(self, ends: &Runs) -> Result<Option<Grid>, NoRoom>
+        requires { length ends.now ≡ suc (specs.tested self.keep) }
+        ensures {
+            (h : _) → result ≡ Ok (Some h)
+              → (h.xs ≡ self.xs) × (specs.tested h.keep ≡ specs.tested self.keep)
+                × ((i : ℕ) → i < specs.tested self.keep → specs.keeps h.keep i ≡ (specs.keeps self.keep i && specs.filled (specs.width ends.now i)))
+        }
+    {
+        let (p, r) = ends.picked()?;
+        Ok(if p.count == p.n { Some(Grid { xs: self.xs, keep: self.keep.with(Kept::Picked(r)) }) } else { None })
     }
 
     pub fn outl(self) -> Option<Grid>
@@ -836,14 +964,32 @@ impl Grid {
         Some(Grid { xs: pair(Side::Rank(Arc::new(self.keep.share())), *x), keep: self.keep })
     }
 
-    /// The images of what stands at each row of `self` in the table `h`.
-    pub fn looked(self, h: Grid) -> Option<Grid>
+    /// The images of what stands at each row of `self` in the table `h`. None where one may have more than one.
+    pub fn looked(self, h: Grid, threads: u32) -> Result<Option<Grid>, Failed>
         ensures {
-            (k : _) → result ≡ Some k
+            (k : _) → result ≡ Ok (Some k)
               → specs.Leads (λ x. some (raw.spread (raw.look x) (specs.lines h.keep h.xs))) self.keep self.xs k.keep k.xs
         }
+        total_if { 2 < this-call.lock_limit }
     {
-        let Side::Pair(l, r) = h.xs else { return None };
+        // What stands at a found row is looked up at all rows of its table.
+        if let Side::At { f, y } = &self.xs {
+            f.fits();
+            let table = Grid { xs: y.share(), keep: Mask::Own(share(&f.of)) };
+            let Some(k) = table.looked(h, threads)? else { return Ok(None) };
+            if let Mask::Own(of) = &k.keep {
+                if same(of, &f.of) {
+                    return Ok(Some(Grid { xs: over(k.xs, f), keep: self.keep }));
+                }
+            }
+            // Where some are lost, the rows of `self` look for theirs among the others.
+            let Some(of) = k.keep.settled(threads)? else { return Ok(None) };
+            let Some(g) = Found::of(f.xs.share(), f.ks.share(), of, threads)? else { return Ok(None) };
+            let g = Arc::new(g);
+            let keep = self.keep.has(&g);
+            return Ok(Some(Grid { xs: over(k.xs, &g), keep }));
+        }
+        let Side::Pair(l, r) = h.xs else { return Ok(None) };
         // A table of one row gives its right end wherever its left one stands.
         if let Mask::Own(Kept::All(1)) = &h.keep {
             let keep = match (&*l, &self.xs) {
@@ -852,15 +998,47 @@ impl Grid {
                     let v = d.get(0);
                     self.keep.with(Kept::Within { a: x.share(), lo: v, hi: v })
                 }
-                _ => return None,
+                _ => return Ok(None),
             };
-            return Some(Grid { xs: r.at(0)?, keep });
+            let Some(xs) = r.at(0) else { return Ok(None) };
+            return Ok(Some(Grid { xs, keep }));
         }
         // A column that is looked up in the relation that it came from finds its own row.
         if h.keep.len() == self.keep.len() && l.climbs() && l.is(&self.xs) {
-            return Some(Grid { xs: *r, keep: self.keep.met(h.keep) });
+            // A row that has a number among those that the relation keeps is one of them.
+            let within = if let Side::Rank(k) = &self.xs { k.is(&h.keep) } else { false };
+            return Ok(Some(Grid { xs: *r, keep: if within { self.keep } else { self.keep.met(h.keep) } }));
         }
-        None
+        let (Some(xs), Some(ks)) = (self.xs.key(), l.key()) else { return Ok(None) };
+        if !h.keep.leads(&ks) {
+            return Ok(None);
+        }
+        let Some(of) = h.keep.settled(threads)? else { return Ok(None) };
+        let Some(f) = Found::of(xs, ks, of, threads)? else { return Ok(None) };
+        let f = Arc::new(f);
+        let keep = self.keep.has(&f);
+        Ok(Some(Grid { xs: over(*r, &f), keep }))
+    }
+
+    /// The rows of `self` for whose key the table `h` has a pair, or many.
+    pub fn among(self, h: &Grid, threads: u32) -> Result<Option<Grid>, Failed>
+        ensures {
+            (k : _) → result ≡ Ok (Some k)
+              → (k.xs ≡ self.xs)
+                × specs.Imaged (λ x. some (raw.spread (raw.look x) (specs.lines h.now.keep h.now.xs))) self.keep self.xs k.keep
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let Side::Pair(l, _) = &h.xs else { return Ok(None) };
+        let (Some(xs), Some(ks)) = (self.xs.key(), l.key()) else { return Ok(None) };
+        // Its table is a set, made by the pass that asks it. Without one each row would look through all keys.
+        let (Key::One(_), Key::One(k)) = (&xs, &ks) else { return Ok(None) };
+        if !matches!(k.span(), Some((lo, hi)) if near(lo, hi, self.keep.len())) {
+            return Ok(None);
+        }
+        let Some(of) = h.keep.settled(threads)? else { return Ok(None) };
+        let f = Arc::new(Found { xs, ks, of, table: Made::Unknown });
+        Ok(Some(Grid { xs: self.xs, keep: self.keep.has(&f) }))
     }
 
     /// Whether the table `self` has a pair for what stands at each row of `g`, as far as the numbers of rows tell that.
