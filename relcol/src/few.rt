@@ -1,0 +1,58 @@
+//! The rows of a large column that a few numbers are found in, taken out before the column is looked up: of the others only a bit is
+//! written.
+use crate::col::Col;
+use crate::failed::Failed;
+use crate::nums::{Nums, Stored};
+use crate::picks::{narrowed, places_of, taken, Picks};
+use crate::places::Places;
+use crate::runs::Runs;
+use crate::sets;
+use crate::sought::dense;
+use relk::pod::NoRoom;
+use relk::BLK;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌ };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.List use get_or, length };
+ghost { from std.List use List, map };
+
+/// So many rows of the column for each number that is sought. Of l_orderkey, which climbs, 375,000 keys took 23 ms where all rows took
+/// 30, and 750,000 took 34 to 46 against 36 to 38 (TPC-H, scale 1, one thread).
+const KEYS: usize = 16;
+
+/// So many rows of the column for each that is left. A test that finds more stops early. Of l_suppkey, 1 row of 4 took 14 ms against
+/// 23 for a look at all rows, 1 of 3 (stopped) 25 against 23, 1 of 2 (stopped) 35 against 32, and all rows 32 against 32.
+const LEFT: usize = 4;
+
+/// The rows of `ks` that may be equal to one of `xs`, and their numbers. None where they aren't few, or no sort is saved.
+pub fn sifted(ks: &Nums, xs: &Nums, threads: u32) -> Result<Option<(Arc<Picks>, Nums)>, Failed>
+    requires { length ks.now + length xs.now < 9223372036854775808 }
+    ensures { (out : _) → result ≡ Ok (Some out) → specs.MayHold ks.now xs.now out.0 × (out.1 ≡ map (specs.num ks.now) (specs.places out.0)) }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Nums::Stored(Stored::Pos { .. }) | Nums::At { xs: Stored::Pos { .. }, .. } = ks {
+        return Ok(None);
+    }
+    let n = ks.len();
+    if n <= BLK || n >= 4611686018427387904 || xs.len() > n / KEYS {
+        return Ok(None);
+    }
+    let Some(Runs::Picked { p, r }) = dense(&Col::Long(xs.share()), ks, LEFT, threads)? else {
+        return Ok(None);
+    };
+    Ok(Some((narrowed(&p, &r)?, taken(ks, &p, &r, threads)?)))
+}
+
+/// What was found among the rows of `q` alone, by the numbers of the rows in the whole column.
+pub fn back(q: &Arc<Picks>, at: (Runs, Places)) -> Result<(Runs, Places), NoRoom>
+    requires { (c : ℕ) → c < length at.1 → get_or at.1 c 0 < length (specs.places q.now) }
+    ensures {
+        (out : List ℕ × List ℕ) → result ≡ Ok out → (ks xs : List ℤ) → specs.MayHold ks xs q.now
+          → specs.Looked (map (specs.num ks) (specs.places q.now)) xs at.0 at.1 (length xs) → specs.Looked ks xs out.0 out.1 (length xs)
+    }
+{
+    let (ends, ix) = at;
+    let ix = ix.whole()?;
+    let out = sets::taken(&Places::Each(places_of(q)?), &ix, ix.len())?;
+    Ok((ends, Places::Each(out)))
+}
