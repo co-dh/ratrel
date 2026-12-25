@@ -107,6 +107,8 @@ pub(crate) trait Told: Producer<i64> {
 pub(crate) enum Rows<'a> {
     All(&'a [i64]),
     Few { lanes: Lanes<'a>, base: i64, step: u64 },
+    /// The sums of the rows before each one, and of all.
+    Upto(&'a [i64]),
 }
 
 impl Rows<'_> {
@@ -116,6 +118,7 @@ impl Rows<'_> {
         match self {
             Rows::All(x) => x.len(),
             Rows::Few { lanes, .. } => lanes.len(),
+            Rows::Upto(sums) => sums.len().saturating_sub(1),
         }
     }
 
@@ -130,6 +133,7 @@ impl Rows<'_> {
                 let bases = base.cast_unsigned().wrapping_mul((hi - lo) as u64);
                 bases.wrapping_add(step.wrapping_mul(lanes.sum(lo, hi))).cast_signed()
             }
+            Rows::Upto(sums) => if lo < hi { sums[hi].wrapping_sub(sums[lo]) } else { 0 },
         }
     }
 }
@@ -142,12 +146,31 @@ fn few(ends: &[usize], at: usize, row: usize) -> bool {
     ends.len().saturating_sub(at) <= FEW || ends[at + FEW] >= row
 }
 
+/// The rows `x`, by their sums unless few runs end in them: a short run then costs two reads, and no loop of its own.
+fn summed<'a>(x: &'a [i64], few: bool, sums: &'a mut [i64]) -> Rows<'a>
+    requires { length x.now < length sums.old }
+    ensures { specs.seen result ≡ x.now }
+{
+    if few {
+        return Rows::All(x);
+    }
+    let mut s = 0i64;
+    sums[0] = 0;
+    let mut i = 0;
+    while i < x.len() {
+        s = s.wrapping_add(x[i]);
+        sums[i + 1] = s;
+        i += 1;
+    }
+    Rows::Upto(&sums[..x.len() + 1])
+}
+
 /// Block `b`, and two numbers around its rows and 0. Its residuals do where few runs end in it and its bounds are told.
-fn rows_of<'s, P: Told>(p: &'s P, b: usize, lo: usize, nb: usize, told: Option<(Option<i64>, i64, i64)>, few: bool, buf: &'s mut [i64], room: &'s mut Room) -> Option<(Rows<'s>, i64, i64)>
+fn rows_of<'s, P: Told>(p: &'s P, b: usize, lo: usize, nb: usize, told: Option<(Option<i64>, i64, i64)>, few: bool, buf: &'s mut [i64], room: &'s mut Room, sums: &'s mut [i64]) -> Option<(Rows<'s>, i64, i64)>
     requires at { lo ≡ b * 1024 }
     requires inside { lo < length (P-Producer.rows p.now) }
     requires count { nb ≡ min (length (P-Producer.rows p.now) - lo) 1024 }
-    requires space { length buf.old ≡ 1024 }
+    requires space { (length buf.old ≡ 1024) × (length sums.old ≡ 1025) }
     requires known { (sum : _) (least most : ℤ) → told ≡ Some (sum, least, most) → specs.Known (P-Producer.rows p.now) b least most }
     ensures {
         (x : _) (least most : ℤ) → result ≡ Some (x, least, most)
@@ -168,11 +191,11 @@ fn rows_of<'s, P: Told>(p: &'s P, b: usize, lo: usize, nb: usize, told: Option<(
                 return Some((x, least, most));
             }
         }
-        return Some((Rows::All(p.block(b, lo, nb, buf)?), least, most));
+        return Some((summed(p.block(b, lo, nb, buf)?, few, sums), least, most));
     }
     let x = p.block(b, lo, nb, buf)?;
     let (least, most) = around(x);
-    Some((Rows::All(x), least, most))
+    Some((summed(x, few, sums), least, most))
 }
 
 impl Told for Nums {
@@ -523,6 +546,7 @@ fn swept1<P: Told>(ends: &[usize], p: &P, from: usize, to: usize, r: usize, out:
 {
     let n = ends[ends.len() - 1];
     let mut buf = [0i64; BLK];
+    let mut sums = [0i64; BLK + 1];
     let mut room = Room::new();
     let mut head = 0;
     let mut k = 0;
@@ -539,7 +563,7 @@ fn swept1<P: Told>(ends: &[usize], p: &P, from: usize, to: usize, r: usize, out:
             least = lesser(least, low);
             most = greater(most, high);
         } else {
-            let (x, low, high) = rows_of(p, b, lo, nb, told, few(ends, r + k, lo + nb), buf.as_mut_slice(), &mut room)?;
+            let (x, low, high) = rows_of(p, b, lo, nb, told, few(ends, r + k, lo + nb), buf.as_mut_slice(), &mut room, sums.as_mut_slice())?;
             least = lesser(least, low);
             most = greater(most, high);
             (k, s) = pieces(ends, x, lo, r, &mut head, out, k, s);
