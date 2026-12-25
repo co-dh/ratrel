@@ -214,6 +214,65 @@ impl Asked {
         Ok(true)
     }
 
+    /// The register of the row of its table that a lookup finds, among the rows that the table's own tests keep. None where nothing
+    /// gives the row of a key.
+    fn row(&mut self, i: usize) -> Result<Option<usize>, Failed>
+        requires { i < length self.old.looks }
+        ensures {
+            (n t : ℕ) (f : _) (at : _) → result ≡ Ok (Some t) → specs.Look-of self.old.looks i f at → specs.Steps-right n self.old
+              → specs.More self.old.steps self.new.steps × specs.Steps-right n self.new × (t < length self.new.steps)
+                × specs.Look-of self.new.looks i f at × (length self.new.looks ≡ length self.old.looks)
+                × specs.Row-of n self.new.steps f at t
+                × ((of : _) → specs.Stood of f.xs → specs.Found-reached n self.old.steps self.new.steps f of at)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if let Some(r) = self.looks[i].row {
+            return Ok(Some(r));
+        }
+        let (f, at) = (self.looks[i].f.clone(), self.looks[i].at);
+        let r = match f.made() {
+            Made::Unknown => return Ok(None),
+            Made::Direct(t) => {
+                let Key::One(a) = &f.xs else { return Ok(None) };
+                let k = self.due(a, at);
+                self.step(Step::Direct(t.clone(), k))
+            }
+            Made::Offers { set, t, .. } => {
+                let Key::Two(a, b) = &f.xs else { return Ok(None) };
+                a.fits();
+                b.fits();
+                let k = self.due(a, at);
+                let l = self.due(b, at);
+                let g = self.step(Step::Rank(set.clone(), k));
+                self.step(Step::Offer(t.clone(), g, l))
+            }
+            // The key is sought among all rows of the table, so its own tests are asked at the row.
+            Made::Rising => {
+                let (Key::One(a), Key::One(Due::Leaf(ks))) = (&f.xs, &f.ks) else { return Ok(None) };
+                let k = self.due(a, at);
+                let r = if let Stored::Pos { from, down: false, n } = ks {
+                    if *n >= 9223372036854775808 {
+                        return Ok(None);
+                    }
+                    self.step(Step::Place { from: *from, n: *n, a: k })
+                } else if at.is_none() && rises(a) {
+                    self.step(Step::Climb(ks.share(), k))
+                } else {
+                    let rows = Nums::Stored(Stored::Pos { from: 0, down: false, n: ks.len() });
+                    let Some(t) = Direct::of(&Nums::Stored(ks.share()), &rows, self.threads)? else { return Ok(None) };
+                    self.step(Step::Direct(Arc::new(t), k))
+                };
+                if !self.tests(&f.of, r)? {
+                    return Ok(None);
+                }
+                r
+            }
+        };
+        self.looks[i].row = Some(r);
+        self.looks[i].asked = true;
+        Ok(Some(r))
+    }
 
     /// The register of a stored column at the row that a lookup by two keys finds, from the table of that column: no row is asked.
     fn offered(&mut self, i: usize, y: &Side) -> Result<Option<usize>, Failed>
@@ -238,3 +297,154 @@ impl Asked {
         self.looks[i].asked = true;
         Ok(Some(self.step(Step::Offer(Arc::new(o), g, l))))
     }
+
+    /// The key column of a lookup by one number whose answers are made a table. None where its rows are found already, or where
+    /// the table is big and is asked for keys that rise, so that its blocks are read in turn.
+    fn small(&self, i: usize) -> Option<Stored>
+        requires { i < length self.now.looks }
+        ensures { (ks : _) (f : _) (at : _) → result ≡ Some ks → specs.Look-of self.now.looks i f at → f.ks ≡ specs.stand-long ks }
+    {
+        let w = &self.looks[i];
+        let (Key::One(a), Key::One(Due::Leaf(ks))) = (&w.f.xs, &w.f.ks) else { return None };
+        if w.row.is_some() {
+            return None;
+        }
+        match w.f.made() {
+            Made::Direct(_) => Some(ks.share()),
+            Made::Rising => if w.at.is_none() && w.f.of.len() > BIG && rises(a) { None } else { Some(ks.share()) },
+            _ => None,
+        }
+    }
+
+    /// The register of what stands in `x`, at the rows of the chain or at those whose numbers stand in a register. None where no
+    /// step makes it.
+    fn side(&mut self, x: &Side, at: Option<usize>) -> Result<Option<usize>, Failed>
+        ensures {
+            (n q : ℕ) → result ≡ Ok (Some q) → specs.Steps-right n self.old → specs.Is-before at (length self.old.steps)
+              → specs.More self.old.steps self.new.steps × specs.Steps-right n self.new × specs.Registered n self.new.steps x.now at q
+                × ((of : _) → specs.Stood of x.now → specs.Reached n self.old.steps self.new.steps of at)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        if let Some(r) = self.known(x, at) {
+            return Ok(Some(r));
+        }
+        let r = match x {
+            Side::Same(v) => self.step(Step::Const(*v)),
+            Side::Due(d) => return Ok(Some(self.due(d, at))),
+            Side::Of { k, a, b } => {
+                // A word that may have no answer at a row has no step: the pass would end at its block.
+                let (Some(p), Some(q)) = (a.span(), b.span()) else { return Ok(None) };
+                if answered(k, p, q).is_none() {
+                    return Ok(None);
+                }
+                let Some(a) = self.side(a, at)? else { return Ok(None) };
+                let Some(b) = self.side(b, at)? else { return Ok(None) };
+                self.step(Step::Calc { k: k.clone(), a, b })
+            }
+            Side::At { f, y } => {
+                f.fits();
+                let i = self.look(f, at);
+                if let Some(r) = self.offered(i, y)? {
+                    r
+                } else {
+                    // What stands in `y` at each row of the table, by the row's key, from a pass over the table.
+                    let mut made = None;
+                    if let (Some(ks), Key::One(a)) = (self.small(i), &f.xs) {
+                        let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), threads: self.threads };
+                        let k = m.due(&Due::Leaf(ks), None);
+                        if let Some(v) = m.side(y, None)? {
+                            let Asked { steps, .. } = m;
+                            if let Some(t) = direct(steps, &f.of, k, v, self.threads)? {
+                                let k = self.due(a, at);
+                                self.looks[i].asked = true;
+                                made = Some(self.step(Step::Direct(Arc::new(t), k)));
+                            }
+                        }
+                    }
+                    match made {
+                        Some(r) => r,
+                        None => {
+                            let Some(row) = self.row(i)? else { return Ok(None) };
+                            let Some(r) = self.side(y, Some(row))? else { return Ok(None) };
+                            r
+                        }
+                    }
+                }
+            }
+            _ => return Ok(None),
+        };
+        self.seen.push(Seen { at, x: x.share(), r });
+        Ok(Some(r))
+    }
+
+    /// The tests of the table's own columns, after a step for each lookup of the mask that none asks yet. Where a lookup by two keys
+    /// has few first keys, the rows with one of them are a test of the table too, so that only they are read.
+    fn masked(&mut self, keep: &Mask) -> Result<Option<Kept>, Failed>
+        ensures rows {
+            (k : _) → result ≡ Ok (Some k)
+              → (specs.tested k ≡ specs.tested keep.now) × ((j : ℕ) → specs.keeps keep.now j ≡ true → specs.keeps k j ≡ true)
+        }
+        ensures made {
+            (k : _) (n : ℕ) → result ≡ Ok (Some k) → specs.Steps-right n self.old
+              → specs.More self.old.steps self.new.steps × specs.Steps-right n self.new
+                × ((j : ℕ) (r : List ℤ) → j < n → specs.made self.new.steps j (Some []) ≡ Some r → specs.keeps k j ≡ true
+                  → specs.keeps keep.now j ≡ true)
+                × specs.Reached n self.old.steps self.new.steps keep.now None
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match keep {
+            Mask::Own(k) => Ok(Some(share(k))),
+            Mask::Finding { p, f } => {
+                let Some(own) = self.masked(p)? else { return Ok(None) };
+                // Many rows may have the key, so all that such a lookup gives is a test of the key.
+                if let Made::Unknown = f.made() {
+                    let n = keep.len();
+                    if n >= 4611686018427387904 {
+                        return Ok(None);
+                    }
+                    f.fits();
+                    let Some(k) = f.members(n, self.threads)? else { return Ok(None) };
+                    return Ok(Some(met(own, k)));
+                }
+                let i = self.look(f, None);
+                if !self.looks[i].asked {
+                    let Some(_) = self.row(i)? else { return Ok(None) };
+                }
+                if let (Made::Offers { set, .. }, Key::Two(a, _)) = (f.made(), &f.xs) {
+                    if set.rows < set.p.n / 2 && set.least as i128 + set.p.n as i128 <= 9223372036854775808 {
+                        return Ok(Some(met(own, Kept::member(a.share(), set.least, set.p.clone()))));
+                    }
+                }
+                Ok(Some(own))
+            }
+        }
+    }
+}
+
+/// The chain that asks what stands in each of `outs` at the rows that `keep` keeps. None where no step makes one of them, or
+/// nothing gives the row of a key that the mask looks up.
+pub fn flowed(keep: &Mask, outs: &[Side], threads: u32) -> Result<Option<Flow>, Failed>
+    requires { specs.All-stood keep.now outs.now }
+    ensures {
+        (f : _) → result ≡ Ok (Some f)
+          → (specs.tested f.keep ≡ specs.tested keep.now)
+            × ((j : ℕ) → j < specs.tested keep.now → specs.arrives f.keep f.steps j ≡ specs.keeps keep.now j)
+            × (length f.outs ≡ length outs.now)
+            × specs.Matched-with
+                (λ x xs. (j : ℕ) → j < specs.tested keep.now → specs.keeps keep.now j ≡ true → specs.stood-at x j ≡ int (specs.num xs j))
+                outs.now (specs.asked-of f.steps f.outs (specs.tested f.keep))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), threads };
+    let mut regs = Vec::new();
+    while regs.len() < outs.len() {
+        let Some(r) = m.side(&outs[regs.len()], None)? else { return Ok(None) };
+        regs.push(r);
+    }
+    let Some(own) = m.masked(keep)? else { return Ok(None) };
+    let Asked { steps, .. } = m;
+    Ok(Flow::of(own, steps, regs))
+}
