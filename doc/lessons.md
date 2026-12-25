@@ -542,6 +542,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   and TPC-H's query 18 went from 28.3 to 17.4 ms on eight threads (scale 1).
 - Take the price of a row from a proved build where assembly does the work: an unproved one runs the reference bodies, and
   said 4 ns for reading and sifting a row of (sym, price) that takes 0.9.
+- A search in texts is priced by its characters, not by its rows: `like` over the order comments of query 13 took 12 ms
+  on one thread. A dictionary would save 1.2% (1,482,071 of 1,500,000 differ). Given a range of rows, `like` became a
+  `Parts` with no new loop, and the query went from 24.2 to 15.8 ms on eight threads (scale 1).
 - Let a fold by group say which groups have an answer: one row has no sample variance, and 562 of the 2770 sizes are one row. A fold
   that gave up at the first of them never ran on real data.
 - Count the distinct values of a group as the size of its set, `agg (kind ≫ (x ≫ a) ° ≫ x ≫ c) (length 𝟙)`, not as

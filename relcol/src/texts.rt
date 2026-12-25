@@ -4,15 +4,19 @@ use crate::col::{size, Col};
 use crate::failed::{full, missing, Failed};
 use crate::nodes::stay;
 use crate::nums::{Nums, Stored};
+use crate::parts::{joined, Parts};
 use crate::picks::{marked, Picks};
 use crate::reduce::bare;
 use crate::runs::Runs;
 use like::{like, Refused};
 use rel::likes;
-use relk::pod;
+use relk::blocks::Blocks;
+use relk::pod::{self, NoRoom};
+use relk::pool::COST_ARITH;
 use std::sync::Arc;
-ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌ };
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌≤◌ };
 ghost { from Rattle.core.specs.Numbers.Int use unsigned };
+ghost { use Rattle.like.specs as places };
 ghost { use Rattle.rel.specs.Kernel.Like as patterns };
 ghost { use Rattle.rel.specs.Words as words };
 ghost { from native.List use get_or, length };
@@ -41,9 +45,40 @@ fn tops(ends: &Runs, threads: u32) -> Result<Stored, Failed>
     Ok(kept(&out, threads)?)
 }
 
+/// Whether each text has the patterns, a part of the texts on each thread. None where a character has more than a byte.
+#[derive(Clone, Copy)]
+struct Likes<'a> {
+    ps: &'a [Vec<u8>],
+    ends: &'a Blocks<'a, i64>,
+    text: &'a Blocks<'a, i64>,
+    ghost cut: { places.Cut ends.now text.now },
+}
+
+impl Parts<Vec<bool>> for Likes<'_> {
+    ghost rows = { λ s. s.ends.now.g.n };
+    ghost sums = {
+        λ s from m mask. (length mask ≡ m)
+          × ((i : ℕ) → i < m → (get_or mask i false ≡ true) ↔ patterns.Like s.ps.now (places.text s.ends.now s.text.now (from + i)))
+    };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<bool>>, NoRoom> {
+        match like(self.ends, self.text, self.ps, from, to) {
+            Ok(mask) => Ok(Some(mask)),
+            Err(Refused::Memory(why)) => Err(why),
+            Err(Refused::Wide) => Ok(None),
+        }
+    }
+
+    fn join(&self, c: &mut Vec<bool>, d: &Vec<bool>) -> bool {
+        c.extend_from_slice(d);
+        true
+    }
+}
+
 /// Whether each text has the patterns.
 fn marks(ps: &[Vec<u8>], ends: &Runs, text: &Nums, threads: u32) -> Result<Vec<bool>, Failed>
-    requires { specs.Cuts ends.now (length text.now) }
+    requires cuts { specs.Cuts ends.now (length text.now) }
+    requires few { length ends.now ≤ 4611686018427387904 }
     ensures {
         (out : _) → result ≡ Ok out
           → (suc (length out) ≡ length ends.now)
@@ -55,11 +90,14 @@ fn marks(ps: &[Vec<u8>], ends: &Runs, text: &Nums, threads: u32) -> Result<Vec<b
         return Err(full("like", "the characters of the texts", text.len()));
     }
     let (ends, text) = (tops(ends, threads)?, text.stored(threads)?);
-    match like(&ends.blocks(), &text.blocks(), ps) {
-        Ok(mask) => Ok(mask),
-        Err(Refused::Memory(why)) => Err(Failed::Memory(why)),
-        Err(Refused::Wide) => Err(Failed::Missing { operator: "like", case: "texts with a character of more than a byte" }),
-    }
+    let (ends, text) = (ends.blocks(), text.blocks());
+    let n = ends.g.n;
+    // Unpacking a character and looking at it takes 0.17 ns, an addition 0.15.
+    let cost = (text.g.n / n.max(1)).min(1 << 20) as u32 * COST_ARITH;
+    let Some(mask) = joined(&Likes { ps, ends: &ends, text: &text }, n, n, cost, threads)? else {
+        return Err(Failed::Missing { operator: "like", case: "texts with a character of more than a byte" });
+    };
+    Ok(mask)
 }
 
 /// The rows whose text has the patterns, each with the one unit.
