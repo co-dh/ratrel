@@ -98,7 +98,7 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
         done
         whole=false program="(specs.$name$tables)"
         # On columns `ready` of the program runs in its place: `ready-same` says that their images and pairs are the same.
-        [[ $machine == code ]] || program="(ready (typed.erase (specs.$name$standing)) $program)"
+        [[ $machine == code ]] || program="(ready (specs.$name$standing) $program)"
         [[ " ${tabled[*]} " != *" $name "* ]] || whole=true
         [[ $machine == code ]] || whole="(lists (typed.erase $program))"
         printf '\nabbrev pub listed-%s : %sSeq (Entry %s)%s\nlisted-%s = %s%spieces %s %s [%s] %s)\n' \
@@ -166,7 +166,7 @@ END
 
 {
     printf 'from RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\n\nfrom Rattle.core.specs.Lemmas.Auto use auto\n'
-    [[ $machine == code ]] || printf 'use Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as words\nuse Rattle.%s.specs as programs\nfrom Rattle.codecol.specs.Regroup use ready-same\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Untyped use Gives\nuse Rattle.rel.specs.Typed as typed\nfrom Rattle.rel.specs.Values use members\nfrom Rattle.relcol.specs use Answers\nuse Rattle.relcol.specs as cols\nfrom std.Path use ap₂, refl, subst, ◌∙◌\n' "$crate" "$crate" "$specs"
+    [[ $machine == code ]] || printf 'use Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as words\nuse Rattle.%s.specs as programs\nfrom Rattle.codecol.specs.Regroup use ready-same\nfrom std.List use [], ◌∷◌\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Untyped use Gives\nuse Rattle.rel.specs.Typed as typed\nfrom Rattle.rel.specs.Values use members\nfrom Rattle.relcol.specs use Answers\nuse Rattle.relcol.specs as cols\nfrom std.Path use ap₂, refl, subst, ◌∙◌\n' "$crate" "$crate" "$specs"
     printf '\npub ruleset default_tactic = (auto)\n'
 } > "$proofs"
 
@@ -412,12 +412,12 @@ program_codecol() { # N ENTRY
     for i in "${frames[@]}"; do printf '#[allow(non_snake_case)]\npub use %s::takes_%s as %s_%s;\n' "$name$tail" "$i" "$name" "$i"; done
     # The pieces' word is by computation alone the term that `ready` makes of the program. A tactic would search in both.
     # `ready` compares numbers where it asks whether a fold is `length`.
-    local term=$typed same='subst (λ o. Gives o (members out))' side=1 standing=
+    local term=$typed same='subst (λ o. Gives o (members out))' side=1 standing= held=
     for it in "${!frames[@]}"; do standing+=" (stand $it)"; done
-    for it in "${frames[@]}"; do term=${term//"$it.now"/"known.args.$it.now"}; done
+    for it in "${frames[@]}"; do term=${term//"$it.now"/"known.args.$it.now"} held+="${held:+, }known.args.$it.now"; done
     [[ $2 == Tabled* ]] || same='subst (λ f. Answers f known.args.xs.now at.0 at.1)' side=0
-    printf '\npub %s-program-returns {𝓁} : needs.%s-program-returns-goal {𝓁}\n\nunfolding native.Decide.ℕ_discrete%s\n%s-program-returns known = λ %s is%s%s. %s (ready-same (typed.erase (programs.%s%s)) %s refl).%s (%sknown.%s.ensures.value %s is%s)\n' \
-        "$name$tail" "$name$tail" "$words_are" "$name$tail" "$given_out" "$trusted" "${frames[*]/#/ ok-}" "$same" "$name" "$standing" "$term" "$side" "${copies:+rw ($copies) at }" "$asked" "$given_out" "$trusted" >> "$proofs"
+    printf '\npub %s-program-returns {𝓁} : needs.%s-program-returns-goal {𝓁}\n\nunfolding native.Decide.ℕ_discrete%s\n%s-program-returns known = λ %s is%s%s. %s (ready-same %s (programs.%s%s) %s refl refl).%s (%sknown.%s.ensures.value %s is%s)\n' \
+        "$name$tail" "$name$tail" "$words_are" "$name$tail" "$given_out" "$trusted" "${frames[*]/#/ ok-}" "$same" "[${held:+ $held }]" "$name" "$standing" "$term" "$side" "${copies:+rw ($copies) at }" "$asked" "$given_out" "$trusted" >> "$proofs"
 }
 
 for word in "${programs[@]}"; do
