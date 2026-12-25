@@ -1,0 +1,90 @@
+//! The fold of the last `w` rows at each row of a segment.
+//!
+//! A window of `a + b` rows is one of `a` rows, `b` rows back, joined with one of `b` rows. So the windows of `w` rows come from those
+//! of one row by the binary digits of `w`: double, and add one row where the digit is 1. It needs no inverse of the join, no carry
+//! from block to block, and each step is one loop over lanes.
+
+use crate::{homes, Home, Keep};
+use relk::coc::Coc;
+use relk::enc::Producer;
+use relk::pod::NoRoom;
+use relk::sink::{Enc, Sink, SinkErr};
+use relk::BLK;
+
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from Rattle.segments.specs.Rolling use Windows, both as joined_word, neutral as no_rows };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.List use length };
+ghost { from std.Option use Option };
+
+/// The rows of the block before and of the block itself.
+const TWO: usize = 2 * BLK;
+
+/// The word of a window without rows: `both` with it changes no number that a column can hold.
+fn neutral(op: Keep) -> i64
+    ensures { result ≡ no_rows op }
+{
+    match op {
+        Keep::Sum => 0,
+        Keep::Least => i64::MAX,
+        Keep::Last | Keep::Greatest => i64::MIN,
+    }
+}
+
+/// The word of a window whose rows are those of `a` and then those of `b`.
+#[inline(always)]
+fn both(op: Keep, a: i64, b: i64) -> i64
+    ensures { result ≡ joined_word op a b }
+{
+    match op {
+        Keep::Last => if b == i64::MIN { a } else { b },
+        Keep::Sum => a.wrapping_add(b),
+        Keep::Least => if b < a { b } else { a },
+        Keep::Greatest => if a < b { b } else { a },
+    }
+}
+
+/// The windows of `xs`, `back` rows back, joined with those of `ys`, from row `from` on.
+fn step(op: Keep, from: usize, back: usize, xs: &[i64], ys: &[i64], out: &mut [i64])
+    requires back { back ≤ from }
+    requires xs { length xs.now ≡ length out.old }
+    requires ys { length ys.now ≡ length out.old }
+    ensures length { length out.new ≡ length out.old }
+    ensures joined {
+        (g : ℕ → Option ℤ) (a : ℕ) → a + back ≤ 1024 → a + back ≤ suc from → Windows op g a (from - back) xs.now → Windows op g back from ys.now
+          → Windows op g (a + back) from out.new
+    }
+{
+    let mut i = from;
+    while i < out.len() {
+        out[i] = both(op, xs[i - back], ys[i]);
+        i += 1;
+    }
+}
+
+/// The windows of `w` rows at the later half of `rows` into that of `out`.
+pub fn windows(op: Keep, w: usize, rows: &[i64], out: &mut [i64])
+    requires some { 0 < w }
+    requires few { w ≤ 1024 }
+    requires rows { length rows.now ≡ 2048 }
+    requires room { length out.old ≡ 2048 }
+    ensures length { length out.new ≡ 2048 }
+    ensures windows { (g : ℕ → Option ℤ) → Windows op g 1 0 rows.now → Windows op g w 1024 out.new }
+{
+    let mut half = [0i64; TWO];
+    let mut left: usize = 10;
+    while w >> left == 0 {
+        left -= 1;
+    }
+    out.copy_from_slice(rows);
+    while left > 0 {
+        left -= 1;
+        let (have, next) = (w >> (left + 1), w >> left);
+        step(op, BLK + 2 * have - w, have, out, out, half.as_mut_slice());
+        if next % 2 == 1 {
+            step(op, BLK + next - w, 2 * have, rows, half.as_slice(), out);
+        } else {
+            out.copy_from_slice(half.as_slice());
+        }
+    }
+}
