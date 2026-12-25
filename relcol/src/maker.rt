@@ -1,3 +1,57 @@
+//! The steps of a chain that make what stands at the rows of a grid: a column is read, a word is worked out on two registers, and
+//! what a table has for a key is asked of the table that the lookup has made.
+
+use crate::arrived::arrived;
+use crate::calc::kept;
+use crate::direct::Direct;
+use crate::failed::Failed;
+use crate::flow::{Flow, Step};
+use crate::grid::{answered, met, share, Found, Key, Made, Mask, Side};
+use crate::kept::Kept;
+use crate::nums::{Due, Nums, Stored};
+use crate::picks::Picks;
+use crate::ranks::Ranks;
+use relk::BLK;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from Rattle.rel.specs.Values use int };
+ghost { from RattleIntegers.Integer use pos, ℤ };
+ghost { from native.List use get_elem?, length };
+ghost { from std.Bool use true };
+ghost { from std.List use List };
+
+
+/// The rows from which on a table is read where its rows are found, if the keys that ask it rise: below, its answers are made a table.
+const BIG: usize = 262144;
+
+/// A side that has a register, at the rows of the chain or at those whose numbers stand in the register `at`.
+#[derive(Drop)]
+struct Seen {
+    at: Option<usize>,
+    x: Side,
+    r: usize,
+}
+
+/// A lookup that rows ask: those of the chain, or those whose numbers stand in the register `at`.
+#[derive(Drop)]
+struct Look {
+    at: Option<usize>,
+    f: Arc<Found>,
+    /// The register of the row that is found.
+    row: Option<usize>,
+    /// Whether a step has no number where the lookup finds no row.
+    asked: bool,
+}
+
+/// The steps so far, with the sides and the lookups that they have made.
+#[derive(Drop)]
+struct Asked {
+    steps: Vec<Step>,
+    seen: Vec<Seen>,
+    looks: Vec<Look>,
+    threads: u32,
+}
+
 /// Whether no block of a column starts below the end of the one before, as far as the metadata tells: its numbers are then likely
 /// to rise. Only the choice of a step rests on it, and a step that climbs sees at each block whether they do.
 pub fn rises(d: &Due) -> bool {
@@ -17,3 +71,170 @@ pub fn rises(d: &Due) -> bool {
     }
     true
 }
+
+/// The set as what gives a key its row among the keys. None where it has too many numbers for a row to be an `i64`.
+fn set_of(least: i64, p: &Arc<Picks>) -> Result<Option<Arc<Ranks>>, Failed>
+    ensures {
+        (s : _) → result ≡ Ok (Some s) → (s.least ≡ least) × (s.rows ≡ p.now.count) × (s.p ≡ p.now) × (s.rising ≡ true)
+          × (s.rows ≡ length (specs.places s.p)) × (s.p.n < 9223372036854775808)
+    }
+{
+    if p.n >= 9223372036854775808 || p.count >= 9223372036854775808 {
+        return Ok(None);
+    }
+    Ok(Some(Arc::new(Ranks::of(least, p.count, p.clone(), true)?)))
+}
+
+/// What the register `v` of a chain over the rows that `of` keeps has for each number of the register `k`. None where the chain
+/// ends early, two rows have the same key, or the keys lie too far apart.
+fn direct(steps: Vec<Step>, of: &Kept, k: usize, v: usize, threads: u32) -> Result<Option<Direct>, Failed>
+    requires { specs.tested of.now < 4611686018427387904 }
+    ensures {
+        (t : _) → result ≡ Ok (Some t)
+          → ((j : ℕ) (r : List ℤ) → specs.keeps of.now j ≡ true → specs.made steps j (Some []) ≡ Some r
+              → specs.direct t.least t.to (specs.num r k) ≡ Some (specs.num r v))
+            × ((x y : ℤ) → specs.direct t.least t.to x ≡ Some y
+              → (j : ℕ) × (r : List ℤ) × (specs.keeps of.now j ≡ true) × (specs.made steps j (Some []) ≡ Some r) × (specs.num r k ≡ x))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut outs = Vec::new();
+    outs.push(k);
+    outs.push(v);
+    let Some(f) = Flow::of(share(of), steps, outs) else { return Ok(None) };
+    let Some(cs) = arrived(&f, threads)? else { return Ok(None) };
+    Direct::of(&Nums::Stored(kept(&cs[0], threads)?), &Nums::Stored(kept(&cs[1], threads)?), threads)
+}
+
+impl Asked {
+    fn step(&mut self, s: Step) -> usize
+        ensures {
+            (self.new.steps ≡ self.old.steps ++ (s ∷ [])) × (self.new.seen ≡ self.old.seen) × (self.new.looks ≡ self.old.looks)
+              × (result ≡ length self.old.steps)
+        }
+    {
+        self.steps.push(s);
+        self.steps.len() - 1
+    }
+
+    /// The register of a side that is made already.
+    fn known(&self, x: &Side, at: Option<usize>) -> Option<usize>
+        ensures { (q : ℕ) → result ≡ Some q → specs.Seen-as self.now.seen at x.now q }
+    {
+        let mut i = 0;
+        while i < self.seen.len() {
+            if self.seen[i].at == at && self.seen[i].x.is(x) {
+                return Some(self.seen[i].r);
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// The register of a column: at the rows of the chain, or at the rows whose numbers stand in a register.
+    fn due(&mut self, d: &Due, at: Option<usize>) -> usize
+        ensures looks { self.new.looks ≡ self.old.looks }
+        ensures made {
+            (n : ℕ) → specs.Steps-right n self.old → specs.Is-before at (length self.old.steps)
+              → specs.More self.old.steps self.new.steps × specs.Steps-right n self.new
+                × specs.Registered n self.new.steps (specs.stand-long (specs.evaluated d.now)) at result
+                × ((of : _) → specs.Stood of (specs.stand-long (specs.evaluated d.now)) → specs.Reached n self.old.steps self.new.steps of at)
+        }
+    {
+        let x = Side::Due(d.share());
+        if let Some(r) = self.known(&x, at) {
+            return r;
+        }
+        // A row is a place of the column, which the length says of every row below it.
+        d.len();
+        let s = match at {
+            None => Step::Of(d.share()),
+            Some(r) => {
+                // The rows that a climb finds rise, so a block stays unpacked for the next ones.
+                let near = if r < self.steps.len() { if let Step::Climb(_, _) = &self.steps[r] { true } else { false } } else { false };
+                Step::Fetch(d.share(), r, near)
+            }
+        };
+        let r = self.step(s);
+        self.seen.push(Seen { at, x, r });
+        r
+    }
+
+    /// The place of a lookup in `looks`.
+    fn look(&mut self, f: &Arc<Found>, at: Option<usize>) -> usize
+        ensures {
+            (self.new.steps ≡ self.old.steps) × (self.new.seen ≡ self.old.seen) × specs.Look-of self.new.looks result f.now at
+              × ((n : ℕ) → specs.Steps-right n self.old → specs.Is-before at (length self.old.steps) → specs.Steps-right n self.new)
+        }
+    {
+        let mut i = 0;
+        while i < self.looks.len() {
+            if self.looks[i].at == at && self.looks[i].f.is(f) {
+                return i;
+            }
+            i += 1;
+        }
+        self.looks.push(Look { at, f: f.clone(), row: None, asked: false });
+        i
+    }
+
+    /// Steps that have a number for the row in register `r` only where the table's own tests keep it. False where a test has none.
+    fn tests(&mut self, of: &Kept, r: usize) -> Result<bool, Failed>
+        ensures looks { self.new.looks ≡ self.old.looks }
+        ensures made {
+            (n : ℕ) → result ≡ Ok true → specs.Steps-right n self.old → r < length self.old.steps
+              → specs.More self.old.steps self.new.steps × specs.Steps-right n self.new
+                × ((j : ℕ) (rs : List ℤ) (u : ℕ) → j < n → specs.made self.new.steps j (Some []) ≡ Some rs → specs.num rs r ≡ pos u
+                  → u < specs.tested of.now → specs.keeps of.now u ≡ true)
+                × specs.Reached n self.old.steps self.new.steps of.now (Some r)
+        }
+    {
+        match of {
+            Kept::All(_) => {}
+            Kept::Picked(p) => {
+                let Some(set) = set_of(0, p)? else { return Ok(false) };
+                self.step(Step::Rank(set, r));
+            }
+            Kept::Within { a, lo, hi } => {
+                let a = self.due(a, Some(r));
+                self.step(Step::Within { a, lo: *lo, hi: *hi });
+            }
+            Kept::Member { a, least, set } => {
+                let Some(set) = set_of(*least, set)? else { return Ok(false) };
+                let a = self.due(a, Some(r));
+                self.step(Step::Rank(set, a));
+            }
+            Kept::Both { p, q } => {
+                if !self.tests(p, r)? {
+                    return Ok(false);
+                }
+                return self.tests(q, r);
+            }
+        }
+        Ok(true)
+    }
+
+
+    /// The register of a stored column at the row that a lookup by two keys finds, from the table of that column: no row is asked.
+    fn offered(&mut self, i: usize, y: &Side) -> Result<Option<usize>, Failed>
+        requires { (i < length self.old.looks) × ((f : _) (at : _) → specs.Look-of self.old.looks i f at → specs.Stood f.of y.now) }
+        ensures none { result ≡ Ok None → self.new ≡ self.old }
+        ensures made {
+            (n q : ℕ) (f : _) (at : _) → result ≡ Ok (Some q) → specs.Look-of self.old.looks i f at → specs.Steps-right n self.old
+              → specs.More self.old.steps self.new.steps × specs.Steps-right n self.new × specs.Look-of self.new.looks i f at
+                × specs.Registered n self.new.steps (specs.found-at f y.now) at q
+                × ((of : _) → specs.Stood of (specs.found-at f y.now) → specs.Reached n self.old.steps self.new.steps of at)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let (f, at) = (self.looks[i].f.clone(), self.looks[i].at);
+        let (Made::Offers { set, t, .. }, Key::Two(a, b), Side::Due(Due::Leaf(vs))) = (f.made(), &f.xs, y) else { return Ok(None) };
+        let Some(o) = t.at(vs, self.threads)? else { return Ok(None) };
+        a.fits();
+        b.fits();
+        let k = self.due(a, at);
+        let l = self.due(b, at);
+        let g = self.step(Step::Rank(set.clone(), k));
+        self.looks[i].asked = true;
+        Ok(Some(self.step(Step::Offer(Arc::new(o), g, l))))
+    }
