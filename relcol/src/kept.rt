@@ -1,6 +1,8 @@
 //! The rows that a chain keeps, as a mask made by blocks: block `b` is 16 words, made from block `b` of the columns that the tests
 //! read, when a reader of that block asks for them. No pass makes the marks of all rows, and nothing stores them.
 
+use crate::bitset::looked;
+use crate::left::among;
 use crate::nums::Due;
 use crate::picks::{meet, none, Picks};
 use core::marker::Model;
@@ -15,16 +17,17 @@ ghost { from native.List use get_or, length };
 ghost { from std.Bool use Bool, false, true, ◌&&◌ };
 ghost { from std.Path use ◌≡◌ };
 
-/// What the readers of one thread's blocks write in: the rows of a block, and the lanes of its residuals.
+/// What the readers of one thread's blocks write in: the rows of a block, the lanes of its residuals, and its rows in 4 bytes each.
 #[derive(Drop)]
 pub struct Lent {
     pub rows: [i64; 1024],
     pub lanes: [u8; 8192],
+    pub wide: [u32; 1024],
 }
 
 impl Lent {
     pub fn new() -> Lent {
-        Lent { rows: [0; BLK], lanes: [0; 8192] }
+        Lent { rows: [0; BLK], lanes: [0; 8192], wide: [0; BLK] }
     }
 }
 
@@ -38,6 +41,13 @@ pub enum Kept {
     Picked(Arc<Picks>),
     /// The rows where `a` lies from `lo` to `hi`. A column under a function has an answer in every row, so a test reads any.
     Within { a: Due, lo: i64, hi: i64 },
+    /// The rows where `a` is a key of `set`, which says of each number from `least` on whether it is one. `Kept::member` makes it.
+    Member {
+        a: Due,
+        least: i64,
+        set: Arc<Picks>,
+        ghost apart: { (specs.full set ≡ false) × (least +ℤ pos set.n ≤ℤ pos (2 ^ 63)) },
+    },
     /// The rows that both keep.
     Both {
         p: Box<Kept>,
@@ -51,6 +61,7 @@ impl Model for Kept {
     ghost All = { specs.every };
     ghost Picked = { λ p. specs.marked (specs.side-of p) };
     ghost Within = { λ a lo hi. specs.ranged (specs.evaluated a) lo hi };
+    ghost Member = { λ a least set. specs.member (specs.evaluated a) least (specs.side-of set) };
     ghost Both = { λ p q. specs.twice p q };
 }
 
@@ -69,6 +80,14 @@ pub enum Seen<'a> {
         hi: i64,
         ghost packed: { (x : _) → c ≡ Some x → specs.Packed (specs.evaluated a.now) x },
     },
+    Member {
+        a: &'a Due,
+        c: Option<Coc<'a>>,
+        least: i64,
+        set: &'a Picks,
+        ghost packed: { (x : _) → c ≡ Some x → specs.Packed (specs.evaluated a.now) x },
+        ghost apart: { (specs.full set.now ≡ false) × (least +ℤ pos set.now.n ≤ℤ pos (2 ^ 63)) },
+    },
     Both {
         p: Box<Seen<'a>>,
         q: Box<Seen<'a>>,
@@ -81,6 +100,7 @@ impl<'a> Model for Seen<'a> {
     ghost All = { specs.every };
     ghost Picked = { λ p. specs.marked (specs.side-of p.now) };
     ghost Within = { λ a c lo hi. specs.ranged (specs.evaluated a.now) lo hi };
+    ghost Member = { λ a c least set. specs.member (specs.evaluated a.now) least (specs.side-of set.now) };
     ghost Both = { λ p q. specs.twice p q };
 }
 
@@ -136,7 +156,58 @@ fn within(a: &Due, c: &Option<Coc>, lo: i64, hi: i64, b: usize, nb: usize, out: 
     }
 }
 
+/// Two numbers that those of block `b` lie between, where they are known with none read.
+fn ends(a: &Due, c: &Option<Coc>, b: usize, nb: usize) -> Option<(i64, i64)>
+    requires rows { (0 < nb) × (nb ≤ 1024) × (1024 * b + nb ≤ length (specs.evaluated a.now)) }
+    requires packed { (x : _) → c.now ≡ Some x → specs.Packed (specs.evaluated a.now) x }
+    ensures {
+        (lo hi : ℤ) → result ≡ Some (lo, hi) → (j : ℕ) → j < nb
+          → (lo ≤ℤ specs.num (specs.evaluated a.now) (1024 * b + j)) × (specs.num (specs.evaluated a.now) (1024 * b + j) ≤ℤ hi)
+    }
+{
+    match c {
+        Some(c) => Some((c.meta.base[b], c.meta.top(b)?)),
+        None => a.ends(b, nb),
+    }
+}
+
+/// A bit in `out` for each of block `b`'s rows of `a` that is a key: bit `k` of `marks` says whether `least + k` is one.
+fn member(a: &Due, c: &Option<Coc>, least: i64, marks: &[u64], b: usize, nb: usize, out: &mut [u64], t: &mut Lent)
+    requires rows { (0 < nb) × (nb ≡ min (length (specs.evaluated a.now) - 1024 * b) 1024) }
+    requires packed { (x : _) → c.now ≡ Some x → specs.Packed (specs.evaluated a.now) x }
+    requires room { length out.old ≡ 16 }
+    ensures same { length out.new ≡ 16 }
+    ensures bits {
+        (j : ℕ) → j < 1024 → specs.bit out.new j
+          ≡ (ltb j nb && specs.bit marks.now (specs.beyond least (specs.num (specs.evaluated a.now) (1024 * b + j))))
+    }
+{
+    if let Some(c) = c {
+        return among(c, b, nb, least, marks, out, t);
+    }
+    // Every row has a number that fits: `len` gives one.
+    let _n = a.len();
+    a.fill(b, b * BLK, nb, &mut t.rows);
+    looked(&t.rows[..nb], least, marks, out);
+}
+
 impl Kept {
+    /// The rows of `a` whose number is a key. A set of all numbers from `least` on may hold no words, and is a range.
+    pub fn member(a: Due, least: i64, set: Arc<Picks>) -> Kept
+        requires { least +ℤ pos set.n ≤ℤ pos (2 ^ 63) }
+        ensures rows { specs.tested result ≡ length (specs.evaluated a) }
+        ensures keys { (i : ℕ) → specs.keeps result i ≡ specs.keeps (specs.member (specs.evaluated a) least (specs.side-of set)) i }
+    {
+        if !set.full() {
+            return Kept::Member { a, least, set };
+        }
+        a.fits();
+        match set.n.checked_sub(1) {
+            Some(more) => Kept::Within { a, lo: least, hi: least.wrapping_add((more as u64).cast_signed()) },
+            None => Kept::Within { a, lo: 1, hi: 0 },
+        }
+    }
+
     /// The number of rows.
     pub fn len(&self) -> usize
         ensures { result ≡ specs.tested self.now }
@@ -145,6 +216,7 @@ impl Kept {
             Kept::All(n) => *n,
             Kept::Picked(p) => p.n,
             Kept::Within { a, .. } => a.len(),
+            Kept::Member { a, .. } => a.len(),
             Kept::Both { p, .. } => p.len(),
         }
     }
@@ -157,6 +229,7 @@ impl Kept {
             Kept::All(n) => Seen::All(*n),
             Kept::Picked(p) => Seen::Picked(&**p),
             Kept::Within { a, lo, hi } => Seen::Within { a, c: a.coc(), lo: *lo, hi: *hi },
+            Kept::Member { a, least, set } => Seen::Member { a, c: a.coc(), least: *least, set: &**set },
             Kept::Both { p, q } => Seen::Both { p: Box::new(p.seen()), q: Box::new(q.seen()) },
         }
     }
@@ -181,10 +254,7 @@ impl<'a> Seen<'a> {
                 }
             }
             Seen::Within { a, c, lo, hi } => {
-                let (least, most) = match c {
-                    Some(c) => (c.meta.base[b], c.meta.top(b)?),
-                    None => a.ends(b, nb)?,
-                };
+                let (least, most) = ends(a, c, b, nb)?;
                 if most < *lo || *hi < least {
                     Some(false)
                 } else if *lo <= least && most <= *hi {
@@ -192,6 +262,12 @@ impl<'a> Seen<'a> {
                 } else {
                     None
                 }
+            }
+            Seen::Member { a, c, least, set } => {
+                let (low, high) = ends(a, c, b, nb)?;
+                // Where `low` isn't below `least` their difference is a `u64`.
+                let past = *least <= low && set.n as u64 <= low.wrapping_sub(*least).cast_unsigned();
+                if high < *least || past { Some(false) } else { None }
             }
             Seen::Both { p, q } => {
                 let first = p.told(b, nb);
@@ -226,6 +302,7 @@ impl<'a> Seen<'a> {
                 }
             }
             Seen::Within { a, c, lo, hi } => within(a, c, *lo, *hi, b, nb, out, t),
+            Seen::Member { a, c, least, set } => member(a, c, *least, &set.words, b, nb, out, t),
             Seen::Both { p, q } => {
                 p.words(b, nb, out, t);
                 // A block that the first test empties is not read for the second.
