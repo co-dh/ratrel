@@ -2541,52 +2541,52 @@ A theorem with open parameters is a law and no program, so no code is made for i
 
 ## Rel.Programs.FrameCalc
 
-| rel                      | ours                              | statement |
-|--------------------------|-----------------------------------|-----------|
-| FrameCalc.agg            | Programs.FrameCalc.agg            | same      |
-| FrameCalc.summarize      | Programs.FrameCalc.summarize      | same      |
-| FrameCalc.count          | Programs.FrameCalc.count          | same      |
-| FrameCalc.countSum       | Programs.FrameCalc.countSum       | same      |
-| FrameCalc.over           | Programs.FrameCalc.over           | same      |
-| FrameCalc.cut            | Programs.FrameCalc.cut            | same      |
-| FrameCalc.rows           | Programs.FrameCalc.rows           | same      |
-| FrameCalc.Take           | Programs.FrameCalc.Take           | same      |
-| FrameCalc.Drop           | Programs.FrameCalc.Drop           | same      |
-| FrameCalc.RTake          | Programs.FrameCalc.RTake          | same      |
-| FrameCalc.RDrop          | Programs.FrameCalc.RDrop          | same      |
-| FrameCalc.range          | Programs.FrameCalc.range          | same      |
-| FrameCalc.filterBy       | Programs.FrameCalc.filterBy       | same      |
-| FrameCalc.atMost         | Programs.FrameCalc.atMost         | same      |
-| FrameCalc.above          | Programs.FrameCalc.above          | same      |
-| FrameCalc.atLeast        | Programs.FrameCalc.atLeast        | same      |
-| FrameCalc.win            | Programs.FrameCalc.win            | same      |
-| FrameCalc.rolling        | Programs.FrameCalc.rolling        | same      |
-| FrameCalc.cumAgg         | Programs.FrameCalc.cumAgg         | same      |
-| FrameCalc.sumsBy         | Programs.FrameCalc.sumsBy         | same      |
-| FrameCalc.cumSum         | Programs.FrameCalc.cumSum         | same      |
-| FrameCalc.counts         | Programs.FrameCalc.counts         | same      |
-| FrameCalc.tot            | Programs.FrameCalc.tot            | same      |
-| FrameCalc.filterJust     | Programs.FrameCalc.filterJust     | same      |
-| FrameCalc.filterNothing  | Programs.FrameCalc.filterNothing  | same      |
-| FrameCalc.shift          | Programs.FrameCalc.shift          | same      |
-| FrameCalc.diff           | Programs.FrameCalc.diff           | same      |
-| FrameCalc.next           | Programs.FrameCalc.next           | same      |
-| FrameCalc.firstOrNothing | Programs.FrameCalc.firstOrNothing | same      |
-| FrameCalc.lastOrNothing  | Programs.FrameCalc.lastOrNothing  | same      |
-| FrameCalc.nulls          | Programs.FrameCalc.nulls          | same      |
-| FrameCalc.fills          | Programs.FrameCalc.fills          | same      |
-| FrameCalc.hstack         | Programs.FrameCalc.hstack         | same      |
-| FrameCalc.applyWhere     | Programs.FrameCalc.applyWhere     | same      |
-| FrameCalc.lift           | Programs.FrameCalc.lift           | same      |
-| FrameCalc.lift2          | Programs.FrameCalc.lift2          | same      |
-| FrameCalc.apply          | Programs.FrameCalc.apply          | same      |
-| FrameCalc.bind           | Programs.FrameCalc.bind           | same      |
-| FrameCalc.nullLift       | Programs.FrameCalc.nullLift       | same      |
-| FrameCalc.nullLift2      | Programs.FrameCalc.nullLift2      | same      |
-| FrameCalc.match          | Programs.FrameCalc.match          | same      |
-| FrameCalc.contains       | Programs.FrameCalc.contains       | same      |
-| FrameCalc.splitOn        | Programs.FrameCalc.splitOn        | same      |
-| FrameCalc.matchAll       | Programs.FrameCalc.matchAll       | same      |
+| rel                      | ours                              | statement                                                                                                                                   |
+|--------------------------|-----------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------|
+| FrameCalc.agg            | Programs.FrameCalc.agg            | same                                                                                                                                        |
+| FrameCalc.summarize      | Programs.FrameCalc.summarize      | same                                                                                                                                        |
+| FrameCalc.count          | Programs.FrameCalc.count          | same                                                                                                                                        |
+| FrameCalc.countSum       | Programs.FrameCalc.countSum       | same                                                                                                                                        |
+| FrameCalc.over           | Programs.FrameCalc.over           | same                                                                                                                                        |
+| FrameCalc.cut            | Programs.FrameCalc.cut            | same                                                                                                                                        |
+| FrameCalc.rows           | Programs.FrameCalc.rows           | same                                                                                                                                        |
+| FrameCalc.Take           | Programs.FrameCalc.Take           | same                                                                                                                                        |
+| FrameCalc.Drop           | Programs.FrameCalc.Drop           | same                                                                                                                                        |
+| FrameCalc.RTake          | Programs.FrameCalc.RTake          | same                                                                                                                                        |
+| FrameCalc.RDrop          | Programs.FrameCalc.RDrop          | same                                                                                                                                        |
+| FrameCalc.range          | Programs.FrameCalc.range          | same                                                                                                                                        |
+| FrameCalc.filterBy       | Programs.FrameCalc.filterBy       | same                                                                                                                                        |
+| FrameCalc.atMost         | Programs.FrameCalc.atMost         | same                                                                                                                                        |
+| FrameCalc.above          | Programs.FrameCalc.above          | same                                                                                                                                        |
+| FrameCalc.atLeast        | Programs.FrameCalc.atLeast        | same                                                                                                                                        |
+| FrameCalc.win            | Programs.FrameCalc.win            | same                                                                                                                                        |
+| FrameCalc.rolling        | Programs.FrameCalc.rolling        | same                                                                                                                                        |
+| FrameCalc.cumAgg         | Programs.FrameCalc.cumAgg         | same                                                                                                                                        |
+| FrameCalc.sumsBy         | Programs.FrameCalc.sumsBy         | same                                                                                                                                        |
+| FrameCalc.cumSum         | Programs.FrameCalc.cumSum         | same                                                                                                                                        |
+| FrameCalc.counts         | Programs.FrameCalc.counts         | same                                                                                                                                        |
+| FrameCalc.tot            | Programs.FrameCalc.tot            | same                                                                                                                                        |
+| FrameCalc.filterJust     | Programs.FrameCalc.filterJust     | same                                                                                                                                        |
+| FrameCalc.filterNothing  | Programs.FrameCalc.filterNothing  | same                                                                                                                                        |
+| FrameCalc.shift          | Programs.FrameCalc.shift          | same                                                                                                                                        |
+| FrameCalc.diff           | Programs.FrameCalc.diff           | same                                                                                                                                        |
+| FrameCalc.next           | Programs.FrameCalc.next           | same                                                                                                                                        |
+| FrameCalc.firstOrNothing | Programs.FrameCalc.firstOrNothing | same                                                                                                                                        |
+| FrameCalc.lastOrNothing  | Programs.FrameCalc.lastOrNothing  | same                                                                                                                                        |
+| FrameCalc.nulls          | Programs.FrameCalc.nulls          | same                                                                                                                                        |
+| FrameCalc.fills          | Programs.FrameCalc.fills          | same                                                                                                                                        |
+| FrameCalc.hstack         | Programs.FrameCalc.hstack         | same                                                                                                                                        |
+| FrameCalc.applyWhere     | Programs.FrameCalc.applyWhere     | same                                                                                                                                        |
+| FrameCalc.lift           | Programs.FrameCalc.lift           | same                                                                                                                                        |
+| FrameCalc.lift2          | Programs.FrameCalc.lift2          | same                                                                                                                                        |
+| FrameCalc.apply          | Programs.FrameCalc.apply          | same                                                                                                                                        |
+| FrameCalc.bind           | Programs.FrameCalc.bind           | same                                                                                                                                        |
+| FrameCalc.nullLift       | Programs.FrameCalc.nullLift       | same                                                                                                                                        |
+| FrameCalc.nullLift2      | Programs.FrameCalc.nullLift2      | same                                                                                                                                        |
+| FrameCalc.match          | Programs.FrameCalc.match          | same                                                                                                                                        |
+| FrameCalc.contains       | Programs.FrameCalc.contains       | same                                                                                                                                        |
+| FrameCalc.splitOn        | Programs.FrameCalc.splitOn        | the least list of pieces that gives the text back; rel's fold is Programs.FrameCalc.Split.splitFold, equal where the separator is not empty |
+| FrameCalc.matchAll       | Programs.FrameCalc.matchAll       | same                                                                                                                                        |
 
 ## Rel.Programs.FrameCalc.Compile
 
@@ -3795,8 +3795,8 @@ A theorem with open parameters is a law and no program, so no code is made for i
 
 | what                                                        | count |
 |-------------------------------------------------------------|------:|
-| same                                                        | 1491  |
-| the statement differs                                       | 271   |
+| same                                                        | 1490  |
+| the statement differs                                       | 272   |
 | no counterpart                                              | 777   |
 | left out as a whole                                         | 4712  |
 | constructors, which Lean makes                              | 18    |

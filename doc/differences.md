@@ -74,6 +74,18 @@ answers found wrong or missing.
 | 727 names that only A7-A10 of Aop use                                      | 390 of them had no answer in any file                                   | fixed: Aop-library.txt                                          |
 | Aop.partySet, Aop.cMax                                                     | the declarations are missing                                            | fixed                                                           |
 
+## splitOn by its meaning
+
+"a,b" at "," is ["a", "b"], as "a," then "b," is "a,b" and the separator once more. `splitOn s` says that: the least
+list of pieces whose members, each with the separator after it, give the text with the separator after it.
+
+- rel's `splitOn` is a left fold that cuts the last piece where it ends in the separator. Here that fold is
+  `splitFold`, the program. `split-is` in rel_laws/specs/Programs/FrameCalc/Split.antt proves the two equal for every
+  separator that is one list and not empty.
+- They differ at the empty separator. For "ab", rel's fold cuts after each letter: ["a", "b", ""]. The specification
+  has no answer, as any number of empty pieces can stand between two letters and an infinite set has no list. A program
+  with an empty separator still compiles and gives what the fold gives, but no theorem covers it.
+
 ## The as-of join by its meaning
 
 `Programs.FrameJoinCalc.asof` is not in rel. rel's `aj`, which we have unchanged, counts the right rows of a key up to each
