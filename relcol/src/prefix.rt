@@ -13,7 +13,7 @@ use crate::nums::{Nums, Stored};
 use crate::picks::{self, Picks};
 use crate::runs::{is_steps, Runs};
 use crate::tables::has;
-use rel::Obj;
+use rel::{real_rank, Format, Obj, Verb};
 use relk::enc::Producer;
 use relk::ends512::ends_sum;
 use relk::narrow::Room;
@@ -72,6 +72,13 @@ fn narrow(op: Keep, vs: &Stored, b: usize) -> bool
             true
         }
     }
+}
+
+/// What a program makes of the rows of a key: a kernel's operation on integers, or a left fold that adds floats.
+#[derive(Clone, Copy)]
+pub enum Fold {
+    Kept(Keep),
+    Reals,
 }
 
 /// What `op` makes of a number so far and the next one.
@@ -637,15 +644,15 @@ pub fn rolled(inner: &Runs, xs: &Col, k: &Col, p: &Col, gk: &Col, v: &Col, op: K
     Ok(None)
 }
 
-/// Adds the numbers `v` of the next rows to the cells of their keys `k`, which are the keys from `lo` on, and what a cell then
-/// has to `out`. False where a key has no cell, or an `i64` doesn't hold a sum.
-fn step(k: &[i64], v: &[i64], lo: i64, all: &mut [i64], out: &mut Vec<i64>) -> bool
+/// Adds the numbers `v` of the next rows, floats by their ranks if `real`, to the cells of their keys `k`, which are the keys from
+/// `lo` on, and what a cell then has to `out`. False where a key has no cell, an `i64` doesn't hold a sum, or it is a NaN.
+fn step(real: bool, k: &[i64], v: &[i64], lo: i64, all: &mut [i64], out: &mut Vec<i64>) -> bool
     requires { (length v.now ≡ length k.now) × (lo +ℤ pos (length all.old) ≤ℤ pos (2 ^ 63)) }
     ensures same { length all.new ≡ length all.old }
     ensures sums {
         result ≡ true → (ks vs : List ℤ) (r : ℕ)
           → ((j : ℕ) → j < length k.now → (specs.num k.now j ≡ specs.num ks (r + j)) × (specs.num v.now j ≡ specs.num vs (r + j)))
-          → specs.Walked ks vs lo r all.old out.old → specs.Walked ks vs lo (r + length k.now) all.new out.new
+          → specs.Walked real ks vs lo r all.old out.old → specs.Walked real ks vs lo (r + length k.now) all.new out.new
     }
 {
     let mut j = 0;
@@ -654,7 +661,8 @@ fn step(k: &[i64], v: &[i64], lo: i64, all: &mut [i64], out: &mut Vec<i64>) -> b
         if c >= all.len() {
             return false;
         }
-        let Some(s) = all[c].checked_add(v[j]) else { return false };
+        let next = if real { real_rank(Format::Binary64, Verb::Add, all[c], v[j]) } else { all[c].checked_add(v[j]) };
+        let Some(s) = next else { return false };
         all[c] = s;
         out.push(s);
         j += 1;
@@ -663,10 +671,10 @@ fn step(k: &[i64], v: &[i64], lo: i64, all: &mut [i64], out: &mut Vec<i64>) -> b
 }
 
 /// The sum up to each row of the rows with its key, which may lie in any order: one pass, on one thread. The keys from `lo` on
-/// have `n` cells. None where a key has no cell, or an `i64` doesn't hold a sum.
-fn stepped(ks: &Stored, vs: &Stored, lo: i64, n: usize, threads: u32) -> Result<Option<Stored>, Failed>
+/// have `n` cells. None where a key has no cell, an `i64` doesn't hold a sum, or it is a NaN.
+fn stepped(real: bool, ks: &Stored, vs: &Stored, lo: i64, n: usize, threads: u32) -> Result<Option<Stored>, Failed>
     requires { (length vs.now ≡ length ks.now) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) }
-    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → (length zs ≡ length ks.now) × ((i : ℕ) → i < length ks.now → specs.So-far ks.now vs.now zs i) }
+    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → (length zs ≡ length ks.now) × ((i : ℕ) → i < length ks.now → specs.So-far real ks.now vs.now zs i) }
     total_if { 2 < this-call.lock_limit }
 {
     let m = ks.len();
@@ -678,7 +686,7 @@ fn stepped(ks: &Stored, vs: &Stored, lo: i64, n: usize, threads: u32) -> Result<
         let nb = (m - row).min(BLK);
         let k = read(ks, row, nb, r0.as_mut_slice());
         let v = read(vs, row, nb, r1.as_mut_slice());
-        if !step(k, v, lo, all.as_mut_slice(), &mut out) {
+        if !step(real, k, v, lo, all.as_mut_slice(), &mut out) {
             return Ok(None);
         }
         row += nb;
@@ -717,13 +725,13 @@ pub fn mixed(c: &Col) -> bool
     false
 }
 
-/// The running sums of a table whose rows `xs` lie in the order of their places and not of their keys: `c` gives the numbers `v`
-/// at them, one for each, and `lefts` has its left ends. None where it is another table.
-pub fn unsorted(a: &Obj, inner: &Runs, xs: &Col, v: &Col, lefts: &Col, threads: u32) -> Result<Option<Col>, Failed>
+/// The running sums of a table whose rows `xs` lie in the order of their places, whatever that of their keys: `c` gives the numbers
+/// `v` at them, one for each and floats if `real`, and `lefts` has its left ends. None where it is another table.
+pub fn unsorted(real: bool, a: &Obj, inner: &Runs, xs: &Col, v: &Col, lefts: &Col, threads: u32) -> Result<Option<Col>, Failed>
     requires { specs.Fine xs.now × (length inner.now ≡ suc (specs.size xs.now)) }
     ensures {
         (zs : specs.Col) → result ≡ Ok (Some zs) → (c : raw.Tm) → specs.Answers (raw.run c) xs.now inner.now v.now → specs.Sources (raw.table c) lefts.now
-          → specs.Answers (raw.run (specs.summing c a.now (raw.comp (raw.dom c) raw.outl) c)) xs.now inner.now zs
+          → specs.Answers (raw.run (specs.scanning real c a.now (raw.comp (raw.dom c) raw.outl) c)) xs.now inner.now zs
     }
     total_if { 2 < this-call.lock_limit }
 {
@@ -735,6 +743,6 @@ pub fn unsorted(a: &Obj, inner: &Runs, xs: &Col, v: &Col, lefts: &Col, threads: 
         return Ok(None);
     }
     let Some((lo, n)) = span(&ks, m) else { return Ok(None) };
-    let Some(zs) = stepped(&ks, &vs.stored(threads)?, lo, n, threads)? else { return Ok(None) };
+    let Some(zs) = stepped(real, &ks, &vs.stored(threads)?, lo, n, threads)? else { return Ok(None) };
     Ok(Some(Col::Long(Nums::Stored(zs))))
 }
