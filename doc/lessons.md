@@ -507,8 +507,8 @@ table, one thread, proved builds, unless a line says otherwise.
 ### Column files
 - Take of two equivalent forms the one whose value needs no second number: a list column keeps the ends after the first
   (`0 ∷ hi`), not the starts and a count (`lo ++ [ m ]`), and the writer's law `cells-write` proves its reader.
-- Look for a list of places as long as the members before you add a kernel over a text column: `read_cells` made 8 bytes a
-  character, 582 MB for `o_comment`, only to learn that the cells follow each other.
+- Look for a list of places as long as the members before you add a kernel over a text column: `read_cells` made 8 bytes
+  a character, 582 MB for `o_comment`, only to learn that the cells follow each other.
 - Keep one form of a file, also where a second is smaller: a kind for columns of one scale saved 8 bytes a block and cost
   a case in the writer, the reader and each proof.
 - Align a file's parts to 64 bytes when you write them, because a mapped part can't be moved: one that starts at byte
@@ -526,6 +526,9 @@ table, one thread, proved builds, unless a line says otherwise.
   shorter. Time the open and the run together.
 - Try a new reader with `proved = False` on a real file before its proofs, because that takes seconds and shows a wrong
   design. Take the line out again: such a build checks no contract.
+- `like` over 72.8 M characters in 1.5 M rows takes 10.8 ms: unpacking 7 bits to bytes is about 21%, the search for
+  three rare bytes of a pattern 19%, and the scalar code, mostly for each row, 53%. Next is a walk over the hits, not a
+  faster kernel.
 
 ## Measuring
 - Time an `asm fn` only in a proved `rattle_binary` (`bench/decode`, `bench/engines`), because `unproved.sh`, its demos

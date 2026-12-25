@@ -1,0 +1,116 @@
+//! The search of patterns in a text column: like_bench REPS FILE PATTERN.., where each line of FILE is a row and a row is found if it
+//! has the patterns in this order. The characters and the rows' ends are written as COC by the writer of the column files. It prints the
+//! least milliseconds of REPS runs on one thread and the rows found. Each answer is checked against a search of the line itself.
+
+#![targets("x86_64-linux")]
+#![dialect(Rust)]
+
+use like::{like, Refused};
+use relk::blocks::{Blocks, Src};
+use relk::sink::{Enc, Sink};
+use std::fmt::Display;
+use std::time::Instant;
+
+ghost { from Rattle.like.specs use Cut };
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+fn done<T: Drop, E: Display>(what: &str, made: Result<T, E>) -> T
+    ensures { made ≡ Ok result }
+{
+    match made {
+        Ok(x) => x,
+        Err(why) => fail(format!("{}: {}", what, why)),
+    }
+}
+
+fn packed(xs: &[i64]) -> Enc {
+    done("encode", done("encode", Sink::new(xs.len())).answer(&Blocks::<i64>::dense(xs)))
+}
+
+/// Whether the rows follow one another inside the text, as `like` asks.
+#[total]
+fn cut(ends: &Blocks<i64>, chars: &Blocks<i64>, buf: &mut [i64]) -> bool
+    ensures { result ≡ true → Cut ends.now chars.now }
+{
+    let n = ends.g.n;
+    if buf.len() < n {
+        return false;
+    }
+    let up = ends.range(0, n, buf);
+    let mut last = 0usize;
+    for i in 0..n {
+        let end = up[i].cast_unsigned() as usize;
+        if end < last || end > chars.g.n || end >= 0x8000_0000_0000_0000 {
+            return false;
+        }
+        last = end;
+    }
+    true
+}
+
+/// Whether `row` has the patterns in order, each at its first place after the one before.
+fn has(row: &[u8], ps: &[Vec<u8>]) -> bool {
+    let mut at = 0;
+    for p in ps.iter() {
+        while at + p.len() <= row.len() && row[at..at + p.len()] != p[..] {
+            at += 1;
+        }
+        at += p.len();
+        if at > row.len() {
+            return false;
+        }
+    }
+    true
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [reps, name, rest @ ..] = args.as_slice() else { fail(String::from("usage: like_bench REPS FILE PATTERN..")) };
+    let Ok(reps) = reps.parse::<usize>() else { fail(String::from("REPS is a number")) };
+    let ps: Vec<Vec<u8>> = rest.iter().map(|p| p.as_bytes().to_vec()).collect();
+    let text = done(name.as_str(), std::fs::read(name.as_str()));
+    let (mut ends, mut chars) = (Vec::new(), Vec::with_capacity(text.len()));
+    for c in text.iter() {
+        if *c == b'\n' {
+            ends.push(chars.len() as i64);
+        } else {
+            chars.push(*c as i64);
+        }
+    }
+    let (e, x) = (packed(&ends), packed(&chars));
+    let (ec, xc) = (e.coc(), x.coc());
+    if ec.meta.n < ends.len() || xc.meta.n < chars.len() {
+        fail(String::from("a column is shorter than what was written"));
+    }
+    let ends_at = Blocks::<i64>::new(Src::For(ec), ends.len());
+    let chars_at = Blocks::<i64>::new(Src::For(xc), chars.len());
+    if !cut(&ends_at, &chars_at, vec![0i64; ends.len()].as_mut_slice()) {
+        fail(String::from("the ends don't follow one another"));
+    }
+    let mut best = u128::MAX;
+    let mut last = None;
+    for _ in 0..reps {
+        let start = Instant::now();
+        let made = like(&ends_at, &chars_at, &ps);
+        best = best.min(start.elapsed().as_nanos());
+        last = Some(match made {
+            Ok(mask) => mask,
+            Err(Refused::Memory(why)) => fail(format!("{}", why)),
+            Err(Refused::Wide) => fail(String::from("a character of more than a byte")),
+        });
+    }
+    let Some(mask) = last else { fail(String::from("no run")) };
+    let (mut hits, mut from) = (0, 0);
+    for (i, row) in text.split(|c| *c == b'\n').take(ends.len()).enumerate() {
+        if mask[i] != has(row, &ps) {
+            fail(format!("row {}: {}", i, mask[i]));
+        }
+        hits += mask[i] as usize;
+        from += row.len();
+    }
+    println!("{} ms\t{} rows\t{} characters\t{} found", best as f64 / 1e6, mask.len(), from, hits);
+}
