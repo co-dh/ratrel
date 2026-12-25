@@ -4,7 +4,7 @@ use crate::failed::Failed;
 use crate::grade::bounds;
 use crate::nums::{Nums, Stored};
 use crate::parts::{joined, Parts};
-use crate::picks::{equal, narrowed, none, Picks};
+use crate::picks::{equal, none, Picks};
 use crate::through::{through, By};
 use masked::sum_picked;
 use relk::coc::NUL_FLAG;
@@ -15,7 +15,7 @@ use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
 ghost { from native.List use drop, get_elem?, get_or, length, replicate };
-ghost { from std.Bool use false, true };
+ghost { from std.Bool use Bool, false, true };
 ghost { from std.List use List };
 ghost { from std.Logic use ◌⊎◌ };
 ghost { from std.Option use some };
@@ -57,18 +57,20 @@ fn added(ks: &[i64], vs: &[i64], lo: i64, at: &mut [i64], on: &mut [bool]) -> bo
 
 /// The sum of the numbers of a block's picked rows. None where none is picked.
 fn under(p: &Picks, b: usize, vs: &[i64]) -> Option<i64>
-    requires { (length vs.now ≡ 1024) × (1024 * b + 1024 ≤ p.now.n) }
-    ensures off { result ≡ None → (j : ℕ) → j < 1024 → specs.pick p.now (1024 * b + j) ≡ false }
+    requires { (length vs.now ≡ 1024) × (1024 * b < p.now.n) }
+    ensures off { result ≡ None → (j : ℕ) → j < 1024 → specs.live p.now (1024 * b + j) ≡ false }
     ensures sum {
         (s : _) → result ≡ Some s → specs.reach (specs.num vs.now) 0 1024 < 2 ^ 63
-          → s ≡ specs.tally (λ j. specs.pick p.now (1024 * b + j)) (specs.num vs.now) 0 1024
+          → s ≡ specs.tally (λ j. specs.live p.now (1024 * b + j)) (specs.num vs.now) 0 1024
     }
-    ensures some { (s : _) → result ≡ Some s → (j : ℕ) × (j < 1024) × (specs.pick p.now (1024 * b + j) ≡ true) }
+    ensures some { (s : _) → result ≡ Some s → (j : ℕ) × (j < 1024) × (specs.live p.now (1024 * b + j) ≡ true) }
 {
     let mut w = [0u64; 16];
+    let words = p.n.div_ceil(64);
     let mut j = 0;
     while j < 16 {
-        w[j] = p.word(16 * b + j);
+        // The last block may have fewer words.
+        w[j] = if 16 * b + j < words { p.word(16 * b + j) } else { 0 };
         j += 1;
     }
     if none(&w) { None } else { Some(sum_picked(vs, &w).cast_signed()) }
@@ -77,15 +79,15 @@ fn under(p: &Picks, b: usize, vs: &[i64]) -> Option<i64>
 /// As `added`, from the rows of each key: the numbers of block `b` are added up under the bits of one key after the other.
 fn swept(masks: &[Arc<Picks>], b: usize, vs: &[i64], at: &mut [i64], on: &mut [bool])
     requires { (length vs.now ≡ 1024) × (length at.old ≡ length masks.now) × (length on.old ≡ length masks.now) }
-    requires rows { (x : ℕ) (p : _) → get_elem? masks.now x ≡ some p → 1024 * b + 1024 ≤ p.n }
+    requires rows { (x : ℕ) (p : _) → get_elem? masks.now x ≡ some p → 1024 * b < p.n }
     ensures same { (length at.new ≡ length at.old) × (length on.new ≡ length on.old) }
     ensures sums {
         (x : ℕ) (p : _) → get_elem? masks.now x ≡ some p → magnitude (specs.num at.old x) + specs.reach (specs.num vs.now) 0 1024 < 2 ^ 63
-          → specs.num at.new x ≡ specs.num at.old x +ℤ specs.tally (λ j. specs.pick p (1024 * b + j)) (specs.num vs.now) 0 1024
+          → specs.num at.new x ≡ specs.num at.old x +ℤ specs.tally (λ j. specs.live p (1024 * b + j)) (specs.num vs.now) 0 1024
     }
     ensures marks {
         (x : ℕ) (p : _) → get_elem? masks.now x ≡ some p → get_or on.new x false ≡ true
-          → (get_or on.old x false ≡ true) ⊎ ((j : ℕ) × (j < 1024) × (specs.pick p (1024 * b + j) ≡ true))
+          → (get_or on.old x false ≡ true) ⊎ ((j : ℕ) × (j < 1024) × (specs.live p (1024 * b + j) ≡ true))
     }
 {
     let mut x = 0;
@@ -131,19 +133,24 @@ fn grown(room: u64, top: u64, nb: usize) -> Option<u64>
     if r < 1 << 63 { Some(r) } else { None }
 }
 
-/// The rows of a table. The keys from `lo` on have `n` cells.
+/// The cell that each row adds its number to.
+#[derive(Clone, Copy)]
+enum Cut<'a> {
+    /// That of its key: cell 0 is that of `lo`.
+    Lone(&'a Nums, i64),
+    /// Each whose mask picks the row. The keys aren't read.
+    Masks(&'a [Arc<Picks>]),
+}
+
+/// `m` rows and `n` cells.
 #[derive(Clone, Copy)]
 struct Rows<'a> {
-    ks: &'a Nums,
+    cut: Cut<'a>,
     vs: &'a Nums,
     m: usize,
-    lo: i64,
     n: usize,
-    /// The rows of each key, or none.
-    masks: &'a [Arc<Picks>],
-    ghost masked: { specs.KeyRows ks.now lo n masks.now },
-    ghost rows: { (length ks.now ≡ m) × (length vs.now ≡ m) },
-    ghost keys: { lo +ℤ pos n ≤ℤ pos (2 ^ 63) },
+    ghost fits: { specs.Fits cut m n },
+    ghost rows: { length vs.now ≡ m },
 }
 
 /// The cells of no rows.
@@ -154,42 +161,49 @@ fn blank(n: usize) -> Result<Cells, NoRoom>
 }
 
 impl Rows<'_> {
-    /// Adds the numbers of the rows from `row` on, where a block starts, to the cells of their keys. False where a key has none.
+    /// Adds the numbers of the rows from `row` on, where a block starts, to their cells. False where a key has none.
     fn put(&self, row: usize, v: &[i64], r0: &mut [i64], at: &mut [i64], on: &mut [bool]) -> bool
         requires {
             ((b : ℕ) × (row ≡ b * 1024)) × (0 < length v.now) × (length v.now ≤ 1024) × (row + length v.now ≤ self.now.m) × (length r0.old ≡ 1024)
-              × (length at.old ≡ self.now.n) × (length on.old ≡ self.now.n)
+              × (length at.old ≡ self.now.n) × (length on.old ≡ self.now.n) × ((length v.now ≡ 1024) ⊎ (row + length v.now ≡ self.now.m))
         }
         ensures same { (length at.new ≡ length at.old) × (length on.new ≡ length on.old) }
         ensures sums {
             result ≡ true → (x : ℕ) → x < self.now.n → magnitude (specs.num at.old x) + specs.reach (specs.num v.now) 0 (length v.now) < 2 ^ 63
-              → specs.num at.new x
-                ≡ specs.num at.old x +ℤ specs.tally (specs.has-key (drop row self.now.ks.now) (self.now.lo +ℤ pos x)) (specs.num v.now) 0 (length v.now)
+              → specs.num at.new x ≡ specs.num at.old x +ℤ specs.tally (λ j. specs.hits self.now.cut x (row + j)) (specs.num v.now) 0 (length v.now)
         }
         ensures marks {
-            (x : ℕ) → get_or on.new x false ≡ true
-              → (get_or on.old x false ≡ true) ⊎ ((j : ℕ) × (j < length v.now) × (specs.num (drop row self.now.ks.now) j ≡ self.now.lo +ℤ pos x))
+            (x : ℕ) → x < self.now.n → get_or on.new x false ≡ true
+              → (get_or on.old x false ≡ true) ⊎ ((j : ℕ) × (j < length v.now) × (specs.hits self.now.cut x (row + j) ≡ true))
         }
     {
         let b = row / BLK;
-        if self.masks.len() > 0 && v.len() == BLK {
-            swept(self.masks, b, v, at, on);
-            return true;
-        }
-        match self.ks.block(b, row, (self.m - row).min(BLK), r0) {
-            Some(k) => added(&k[..v.len()], v, self.lo, at, on),
-            None => false,
+        match self.cut {
+            Cut::Masks(by) => {
+                if v.len() == BLK {
+                    swept(by, b, v, at, on);
+                } else {
+                    r0.fill(0);
+                    r0[..v.len()].copy_from_slice(v);
+                    swept(by, b, r0, at, on);
+                }
+                true
+            }
+            Cut::Lone(ks, lo) => match ks.block(b, row, (self.m - row).min(BLK), r0) {
+                Some(k) => added(&k[..v.len()], v, lo, at, on),
+                None => false,
+            },
         }
     }
 
     /// Rows `from .. to`, which start with a block or are none, in the blank cells `c`.
     fn cells(&self, from: usize, to: usize, mut c: Cells) -> Option<Cells>
         requires {
-            (from ≤ to) × (to ≤ self.now.m) × (((b : ℕ) × (from ≡ b * 1024)) ⊎ (from ≡ to))
+            (from ≤ to) × (to ≤ self.now.m) × (((b : ℕ) × (from ≡ b * 1024)) ⊎ (from ≡ to)) × (((b : ℕ) × (to ≡ b * 1024)) ⊎ (to ≡ self.now.m))
               × (c.at ≡ replicate self.now.n (pos 0)) × (c.on ≡ replicate self.now.n false) × (c.room ≡ 0)
         }
         ensures {
-            (c : _) → result ≡ Some c → specs.Celled self.now.ks.now self.now.vs.now self.now.lo self.now.n from (to - from) c
+            (c : _) → result ≡ Some c → specs.Celled (specs.hits self.now.cut) self.now.vs.now self.now.n from (to - from) c
         }
     {
         let (mut r0, mut r1) = ([0i64; BLK], [0i64; BLK]);
@@ -214,7 +228,7 @@ impl Rows<'_> {
 
 impl Parts<Cells> for Rows<'_> {
     ghost rows = { λ s. s.m };
-    ghost sums = { λ s r w c. specs.Celled s.ks.now s.vs.now s.lo s.n r w c };
+    ghost sums = { λ s r w c. specs.Celled (specs.hits s.cut) s.vs.now s.n r w c };
 
     fn part(&self, from: usize, to: usize) -> Result<Option<Cells>, NoRoom> {
         Ok(self.cells(from, to, blank(self.n)?))
@@ -228,8 +242,8 @@ impl Parts<Cells> for Rows<'_> {
 /// Adds the cells of the rows behind those of `c`. False where the sums may pass an `i64`.
 fn join(c: &mut Cells, d: &Cells) -> bool
     ensures {
-        (ks vs : List ℤ) (lo : ℤ) (n a b : ℕ) → result ≡ true → specs.Celled ks vs lo n 0 a c.old → specs.Celled ks vs lo n a b d.now
-          → specs.Celled ks vs lo n 0 (a + b) c.new
+        (keep : ℕ → ℕ → Bool) (vs : List ℤ) (n a b : ℕ) → result ≡ true → specs.Celled keep vs n 0 a c.old → specs.Celled keep vs n a b d.now
+          → specs.Celled keep vs n 0 (a + b) c.new
     }
 {
     c.room = match c.room.checked_add(d.room) {
@@ -246,16 +260,14 @@ fn join(c: &mut Cells, d: &Cells) -> bool
 }
 
 /// The sums of all rows. None where a key has no cell, or the sums may pass an `i64`.
-fn summed(ks: &Nums, masks: &[Arc<Picks>], vs: &Nums, lo: i64, n: usize, threads: u32) -> Result<Option<Cells>, NoRoom>
-    requires {
-        (length vs.now ≡ length ks.now) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) × (length ks.now < 4611686018427387904) × specs.KeyRows ks.now lo n masks.now
-    }
-    ensures { (c : _) → result ≡ Ok (Some c) → specs.Celled ks.now vs.now lo n 0 (length ks.now) c }
+fn summed(cut: Cut, vs: &Nums, n: usize, threads: u32) -> Result<Option<Cells>, NoRoom>
+    requires { specs.Fits cut (length vs.now) n × (length vs.now < 4611686018427387904) }
+    ensures { (c : _) → result ≡ Ok (Some c) → specs.Celled (specs.hits cut) vs.now n 0 (length vs.now) c }
     total_if { 2 < this-call.lock_limit }
 {
-    let m = ks.len();
+    let m = vs.len();
     // Each part has cells of its own, which are added up behind: fewer parts where the rows are few beside the cells.
-    joined(&Rows { ks, vs, m, lo, n, masks }, m, m / n.max(1), threads)
+    joined(&Rows { cut, vs, m, n }, m, m / n.max(1), threads)
 }
 
 /// The sum of a key's rows in the table of `ks` and `vs`. A key without a row is refused.
@@ -266,7 +278,7 @@ struct Cell<'a> {
     ks: &'a Nums,
     vs: &'a Nums,
     ghost keys: { lo +ℤ pos (length of.now.at) ≤ℤ pos (2 ^ 63) },
-    ghost sums: { specs.Celled ks.now vs.now lo (length of.now.at) 0 (length ks.now) of.now },
+    ghost sums: { specs.Celled (λ x. specs.has-key ks.now (lo +ℤ pos x)) vs.now (length of.now.at) 0 (length ks.now) of.now },
 }
 
 impl By for Cell<'_> {
@@ -279,40 +291,43 @@ impl By for Cell<'_> {
     }
 }
 
+/// The rows of some keys, numbered as they lie in the column that a filter left the keys' rows of. `by` has a mask for each key,
+/// or none.
+#[derive(Drop)]
+pub struct Keyed {
+    under: Arc<Picks>,
+    by: Vec<Arc<Picks>>,
+}
+
 /// The rows of each of the `n` keys from `lo` on, which the `sums` over the same keys share. None where the keys are more than 8:
 /// a pass of `bench/masked` over 6 M numbers of `l_quantity` took 4.4 ms by the masks of 8 keys and 5.4 ms by each row's cell,
 /// but 4.2 and 3.1 ms for 12 keys.
 /// One thread makes the masks and all share the sums. One sum of 6 M rows took 4.7 ms with the masks of 6 keys and 5.0 ms
 /// without, but 5.5 and 5.0 ms for 8 keys, and on 8 threads 3.8 and 3.2 ms for 4 keys: so 6 keys for each sum and thread.
-pub fn keyed(ks: &Nums, lo: i64, n: usize, sums: usize, threads: u32) -> Result<Vec<Arc<Picks>>, NoRoom>
+pub fn keyed(ks: &Nums, lo: i64, n: usize, sums: usize, threads: u32) -> Result<Keyed, NoRoom>
     requires { lo +ℤ pos n ≤ℤ pos (2 ^ 63) }
-    ensures { (masks : _) → result ≡ Ok masks → specs.KeyRows ks.now lo n masks }
+    ensures { (m : _) → result ≡ Ok m → specs.KeyRows ks.now lo n m }
 {
-    let mut masks = Vec::new();
+    // The keys that a filter left are compared as they are stored.
+    let (xs, under) = match ks {
+        Nums::At { xs, p } => (Nums::Stored(xs.share()), p.clone()),
+        _ => (ks.share(), Arc::new(Picks::all(ks.len()))),
+    };
+    prove! { specs.Lying ks.now xs under };
+    let mut by = Vec::new();
     if n > 8 || n.saturating_mul(threads as usize) > sums.saturating_mul(6) {
-        return Ok(masks);
+        return Ok(Keyed { under, by });
     }
     let mut x = 0;
     while x < n {
-        masks.push(with_key(ks, lo + x as i64)?);
+        by.push(Arc::new(equal(lo + x as i64, &xs, &under)?));
         x += 1;
     }
-    Ok(masks)
-}
-
-/// The rows with the key `k`.
-fn with_key(ks: &Nums, k: i64) -> Result<Arc<Picks>, NoRoom>
-    ensures { (p : _) → result ≡ Ok p → (p.n ≡ length ks.now) × ((j : ℕ) → j < length ks.now → specs.pick p j ≡ specs.has-key ks.now k j) }
-{
-    match ks {
-        // The slots are compared as they are stored, and only the bits are brought together.
-        Nums::At { xs, p } => narrowed(p, &Arc::new(equal(k, &Nums::Stored(xs.share()), p)?)),
-        _ => Ok(Arc::new(equal(k, ks, &Picks::all(ks.len()))?)),
-    }
+    Ok(Keyed { under, by })
 }
 
 /// The sum of the rows of each key of `qs`, where `n` cells from the key `lo` on hold all keys. `masks` are those of `keyed`.
-pub fn tallied(ks: &Nums, masks: &[Arc<Picks>], vs: &Nums, qs: &Stored, lo: i64, n: usize, threads: u32) -> Result<Option<Stored>, Failed>
+pub fn tallied(ks: &Nums, masks: &Keyed, vs: &Nums, qs: &Stored, lo: i64, n: usize, threads: u32) -> Result<Option<Stored>, Failed>
     requires {
         (length vs.now ≡ length ks.now) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) × (length ks.now < 4611686018427387904) × specs.KeyRows ks.now lo n masks.now
     }
@@ -321,9 +336,16 @@ pub fn tallied(ks: &Nums, masks: &[Arc<Picks>], vs: &Nums, qs: &Stored, lo: i64,
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let Some(all) = summed(ks, masks, vs, lo, n, threads)? else {
+    // The masks read the numbers as they lie, so those that the filter took out are passed over and not gathered.
+    let lying = if masks.by.len() == 0 || masks.under.n >> 62 != 0 { None } else { vs.under(&masks.under, threads)? };
+    let all = match &lying {
+        Some(x) => summed(Cut::Masks(&masks.by), x, n, threads)?,
+        None => summed(Cut::Lone(ks, lo), vs, n, threads)?,
+    };
+    let Some(all) = all else {
         return Ok(None);
     };
+    prove! { specs.Celled (λ x. specs.has-key ks.now (lo +ℤ pos x)) vs.now n 0 (length ks.now) all };
     through(&Nums::Stored(qs.share()), Cell { lo, of: &all, ks, vs }, threads)
 }
 
