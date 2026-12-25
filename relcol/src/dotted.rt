@@ -1,0 +1,97 @@
+//! A block's rows in a few cells, straight from registers that lie in lanes.
+
+use crate::cells::Sums;
+use crate::fours::{Fours, Mask, Residuals};
+use crate::parted::Parted;
+use crate::regs::{Form, Lane, Regs};
+use relk::BLK;
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from native.List use drop, get_elem?, get_or, length, take };
+ghost { from std.Bool use Bool, false, true };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// What a pass reads its blocks in.
+#[derive(Drop)]
+pub struct Dotted {
+    by: Parted,
+    fours: Fours,
+    ones: [u8; BLK],
+    ghost single: { (j : ℕ) → j < 1024 → get_or ones j 0 ≡ 1 },
+}
+
+impl Dotted {
+    pub fn new() -> Dotted {
+        Dotted { by: Parted::new(), fours: Fours::new(), ones: [1; BLK] }
+    }
+
+    fn residuals<'a>(&'a self, regs: &'a Regs, of: Lane) -> Residuals<'a>
+        requires { specs.In-rooms regs.now.rooms of (length regs.now.rooms) }
+        ensures { specs.Thin result × ((j : ℕ) → j < 1024 → specs.residual-of result j ≡ specs.residual-in regs.now.rooms of j) }
+    {
+        match of {
+            Lane::Same => Residuals::None8,
+            Lane::Bytes(p) => Residuals::Lone8(&regs.rooms[p].bytes, &self.ones),
+            Lane::Words(p) => Residuals::Lone32(&regs.rooms[p].words, &self.ones),
+            Lane::Dot { wide: true, p, q } => Residuals::Lone32(&regs.rooms[p].words, &regs.rooms[q].bytes),
+            Lane::Dot { wide: false, p, q } => Residuals::Lone8(&regs.rooms[p].bytes, &regs.rooms[q].bytes),
+        }
+    }
+
+    /// The rows `on` in the cells of their keys: the first of the registers `outs` are the keys, and the others are added up. False
+    /// where a register isn't in a lane or a cell gets its first row, and `c` is as it was. None where a sum may pass an `i64`.
+    pub fn add(&mut self, regs: &Regs, outs: &[usize], keys: &[(i64, usize)], on: &Mask, c: &mut Sums) -> Option<bool>
+        requires ranges { specs.Ranges keys.now × (length keys.now ≤ length outs.now) × (length c.old.all ≡ length outs.now - length keys.now) }
+        requires sound { specs.Sound regs.now (length regs.now.longs) }
+        requires named { (i r : ℕ) → get_elem? outs.now i ≡ some r → r < length regs.now.longs }
+        requires room {
+            (length c.old.rows ≡ specs.cells-of keys.now)
+              × ((i : ℕ) (d : _) → get_elem? c.old.all i ≡ some d → length d.at ≡ specs.cells-of keys.now)
+        }
+        ensures same { result ≡ some false → c.new ≡ c.old }
+        ensures value {
+            (kept : ℕ → Bool) (cols : _) (from w nb z : ℕ) → result ≡ some true → from + (w + nb) < 2 ^ 63
+              → specs.Standing kept cols (from + w) nb (specs.reg-cols regs.now outs.now) on.now z
+              → specs.In-cells kept (λ x. specs.named-as (specs.name-of keys.now x) (take (length keys.now) cols)) (specs.cells-of keys.now)
+                  (drop (length keys.now) cols) from w c.old
+              → specs.In-cells kept (λ x. specs.named-as (specs.name-of keys.now x) (take (length keys.now) cols)) (specs.cells-of keys.now)
+                  (drop (length keys.now) cols) from (w + nb) c.new
+        }
+    {
+        let k = keys.len();
+        if !self.by.part(regs, &outs[..k], keys, on) {
+            return Some(false);
+        }
+        let mut h = 0;
+        while h < self.by.n {
+            if c.rows[self.by.cell[h]] == 0 {
+                return Some(false);
+            }
+            h += 1;
+        }
+        let mut i = k;
+        while i < outs.len() {
+            let Form::In(x) = &regs.forms[outs[i]] else { return Some(false) };
+            if x.bound().is_none() {
+                return Some(false);
+            }
+            i += 1;
+        }
+        self.fours.set(&self.by.masks, self.by.n);
+        i = k;
+        while i < outs.len() {
+            let Form::In(x) = &regs.forms[outs[i]] else { return None };
+            if !self.fours.sum(x.b, x.s, self.residuals(regs, x.of), x.bound()?, &self.by.cell, &mut c.all[i - k]) {
+                return None;
+            }
+            i += 1;
+        }
+        h = 0;
+        while h < self.by.n {
+            let x = self.by.cell[h];
+            c.rows[x] = c.rows[x].wrapping_add(self.fours.many[h] as u64);
+            h += 1;
+        }
+        Some(true)
+    }
+}
