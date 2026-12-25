@@ -521,6 +521,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   for any type of cells. A kernel proves what one part holds and that two parts join.
 - Let a fold by group say which groups have an answer: one row has no sample variance, and 562 of the 2770 sizes are one row. A fold
   that gave up at the first of them never ran on real data.
+- Count the distinct values of a group as the size of its set, `agg (kind ≫ (x ≫ a) ° ≫ x ≫ c) (length 𝟙)`, not as
+  `valueCounts` of `distinct x`: `distinct` numbers its rows by where they came first, which costs a sort, a search and a second
+  sort that the count throws away. Take the groups in their own order, `asc (ran (x ≫ a))`, where the answer is sorted
+  anyway. TPC-H 16's grouping and sort: 8.9 → 3.5 ms.
 - Where a column is known to be in order, ask what the next step throws away: `totals` found the groups of an ascending key and
   then sent the program to gather each key's rows by a search. The runs of the groups are the answer to that search.
 
