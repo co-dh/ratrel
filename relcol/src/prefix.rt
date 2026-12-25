@@ -1,4 +1,5 @@
-//! Running sums, and sums of the last `w` rows: the prelude's `sums` and the frame library's `rollingBy` in one pass over their table.
+//! The sum, the least or the greatest of the rows of a key up to each row, or of the last so many of them: the prelude's `sums` and
+//! the frame library's `cumAggBy` and `rollingBy` in one pass over their table.
 //! Their terms list every pair `j ≤ i` of a key, so run as they stand they take the square of the rows.
 use relk::pod::{self, NoRoom};
 use crate::failed::Failed;
@@ -14,10 +15,11 @@ use crate::runs::{is_steps, Runs};
 use crate::tables::has;
 use rel::Obj;
 use relk::enc::Producer;
+use relk::ends512::ends_sum;
 use relk::narrow::Room;
 use relk::pool::{run_map, Fill, COST_ARITH};
 use relk::BLK;
-use segments::rolling::windows;
+use segments::rolling::{neutral, windows};
 use segments::Keep;
 use std::cmp::Ordering;
 ghost { from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
@@ -56,6 +58,59 @@ fn read<'b>(s: &'b Stored, at: usize, cnt: usize, buf: &'b mut [i64]) -> &'b [i6
     s.blocks().range(at, cnt, buf)
 }
 
+/// Whether `windows` may join the numbers of block `b`: for a sum, whether the metadata shows that 1024 of its rows' size add up to
+/// an `i64`.
+fn narrow(op: Keep, vs: &Stored, b: usize) -> bool
+    requires { b * 1024 < length vs.now }
+    ensures { result ≡ true → (i : ℕ) → b * 1024 ≤ i → i < b * 1024 + 1024 → i < length vs.now → specs.Tame op (specs.num vs.now i) }
+{
+    match op {
+        Keep::Last => false,
+        Keep::Sum => Numbered::of(vs, &[]).small(b, None).is_some(),
+        Keep::Least | Keep::Greatest => {
+            vs.fits();
+            true
+        }
+    }
+}
+
+/// What `op` makes of a number so far and the next one.
+#[inline(always)]
+fn put(op: Keep, a: i128, b: i128) -> i128
+    requires { specs.Within-words 1025 a × specs.Within-words 1025 b }
+    ensures { result ≡ specs.put op a b }
+{
+    match op {
+        Keep::Last => b,
+        Keep::Sum => a + b,
+        Keep::Least => if b < a { b } else { a },
+        Keep::Greatest => if a < b { b } else { a },
+    }
+}
+
+/// The same where an `i64` holds it.
+#[inline(always)]
+fn put_word(op: Keep, a: i64, b: i64) -> Option<i64>
+    ensures { (z : ℤ) → result ≡ Some z → z ≡ specs.put op a b }
+{
+    match op {
+        Keep::Last => Some(b),
+        Keep::Sum => a.checked_add(b),
+        Keep::Least => Some(if b < a { b } else { a }),
+        Keep::Greatest => Some(if a < b { b } else { a }),
+    }
+}
+
+/// The least or the greatest of rows `at .. at + cnt`.
+fn peak(vs: &Stored, at: usize, cnt: usize, most: bool) -> i64
+    requires { (0 < cnt) × (cnt ≤ 1024) × (at + cnt ≤ length vs.now) }
+    ensures { specs.Peak most vs.now at (at + cnt) result }
+{
+    let mut buf = [0i64; BLK];
+    let ends = ends_sum(read(vs, at, cnt, buf.as_mut_slice()), false);
+    if most { ends[1] } else { ends[0] }
+}
+
 /// Whether a row with key `k` and place `p` may stand behind one with key `a` and place `q`.
 fn climbs(a: i64, q: i64, k: i64, p: i64) -> bool
     ensures { result ≡ true → specs.Climb a q k p }
@@ -63,8 +118,8 @@ fn climbs(a: i64, q: i64, k: i64, p: i64) -> bool
     a < k || (a == k && q < p)
 }
 
-/// What a block says of the sums: whether its first row has the key of the row before it, whether another key starts behind
-/// that first row, and the sum of the block's rows since then. `ok` is false where a row isn't in its order.
+/// What a block says: whether its first row has the key of the row before it, whether another key starts behind that first row,
+/// and what `op` makes of the block's rows since then. `ok` is false where a row isn't in its order.
 #[derive(Clone, Copy)]
 pub struct Edge {
     pub ok: bool,
@@ -82,6 +137,7 @@ struct Ranked<'a> {
     m: usize,
     off: usize,
     units: usize,
+    op: Keep,
     ghost rows: { (length ps.now ≡ m) × (length vs.now ≡ m) × (off + m ≤ length ks.now) },
     ghost few: { (m < 2 ^ 63) × (off + m < 2 ^ 64) },
     ghost blocks: { (m ≤ units * 1024) × (units * 1024 < m + 1024) },
@@ -94,18 +150,25 @@ impl Ranked<'_> {
         requires { b < self.now.units }
         ensures {
             (e : _) → result ≡ Some e
-              → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.off (b * 1024) (min (b * 1024 + 1024) self.now.m) e
+              → specs.Edged self.now.op self.now.ks.now self.now.ps.now self.now.vs.now self.now.off (b * 1024) (min (b * 1024 + 1024) self.now.m) e
         }
     {
         let lo = b * BLK;
         let at = self.off + lo;
         let last = self.off + (self.m.min(lo + BLK) - 1);
+        self.vs.fits();
         let k = self.ks.level(b)?;
         if self.ks.level(at / BLK)? != k || self.ks.level(last / BLK)? != k {
             return None;
         }
         let _line = self.ps.climbing()?;
-        let sum = Numbered::of(self.vs, &[]).small(b, Some(&mut Room::new()))??;
+        let nb = self.m.min(lo + BLK) - lo;
+        let sum = match self.op {
+            Keep::Last => return None,
+            Keep::Sum => Numbered::of(self.vs, &[]).small(b, Some(&mut Room::new()))??,
+            Keep::Least => peak(self.vs, lo, nb, false),
+            Keep::Greatest => peak(self.vs, lo, nb, true),
+        };
         let mut joins = false;
         if lo > 0 {
             let a = self.ks.get(lo - 1);
@@ -122,7 +185,7 @@ impl Ranked<'_> {
         requires { b < self.now.units }
         ensures {
             result.ok ≡ true
-              → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.off (b * 1024) (min (b * 1024 + 1024) self.now.m) result
+              → specs.Edged self.now.op self.now.ks.now self.now.ps.now self.now.vs.now self.now.off (b * 1024) (min (b * 1024 + 1024) self.now.m) result
         }
     {
         if let Some(e) = self.whole(b) {
@@ -145,7 +208,7 @@ impl Ranked<'_> {
             joins = a == k[0];
         }
         let mut fresh = false;
-        let mut sum: i128 = 0;
+        let mut sum = neutral(self.op) as i128;
         let mut j = 0;
         while j < nb {
             if l[j] != k[j] {
@@ -157,39 +220,39 @@ impl Ranked<'_> {
                 }
                 if k[j - 1] != k[j] {
                     fresh = true;
-                    sum = 0;
+                    sum = neutral(self.op) as i128;
                 }
             }
-            sum += v[j] as i128;
+            sum = put(self.op, sum, v[j] as i128);
             j += 1;
         }
         Edge { ok: true, joins, fresh, sum }
     }
 
-    /// The sum that each block starts from. None where a row isn't in its order, or an `i64` doesn't hold a sum.
+    /// The number that each block starts from. None where a row isn't in its order, or an `i64` doesn't hold a sum.
     fn carried(&self, es: &[Edge]) -> Result<Option<Vec<i64>>, NoRoom>
         requires {
             (length es.now ≡ self.now.units)
               × ((b : ℕ) (e : _) → get_elem? es.now b ≡ some e → e.ok ≡ true
-                → specs.Edged self.now.ks.now self.now.ps.now self.now.vs.now self.now.off (b * 1024) (min (b * 1024 + 1024) self.now.m) e)
+                → specs.Edged self.now.op self.now.ks.now self.now.ps.now self.now.vs.now self.now.off (b * 1024) (min (b * 1024 + 1024) self.now.m) e)
         }
         ensures {
             (cs : List ℤ) → result ≡ Ok (Some cs)
               → ((i : ℕ) → i < self.now.m → specs.Climbing self.now.ks.now self.now.ps.now self.now.off i)
-                × specs.Carried self.now.ks.now self.now.vs.now self.now.units cs
+                × specs.Carried self.now.op self.now.ks.now self.now.vs.now self.now.units cs
         }
     {
-        let mut cs = pod::room("prefix", "the sums before the blocks", es.len())?;
-        let mut last: i64 = 0;
+        let mut cs = pod::room("prefix", "the numbers before the blocks", es.len())?;
+        let mut last = neutral(self.op);
         let mut b = 0;
         while b < es.len() {
             let e = es[b];
             if !e.ok {
                 return Ok(None);
             }
-            let c = if e.joins { last } else { 0 };
+            let c = if e.joins { last } else { neutral(self.op) };
             cs.push(c);
-            let sum = (if e.fresh { 0 } else { c as i128 }) + e.sum;
+            let sum = put(self.op, if e.fresh { neutral(self.op) } else { c } as i128, e.sum);
             if sum < i64::MIN as i128 || sum > i64::MAX as i128 {
                 return Ok(None);
             }
@@ -206,7 +269,7 @@ impl Fill<Edge> for Ranked<'_> {
     ghost start = { λ _ j. j };
     ghost ready = { λ _. ⊤ };
     ghost done = {
-        λ s b e. e.ok ≡ true → specs.Edged s.ks.now s.ps.now s.vs.now s.off (b * 1024) (min (b * 1024 + 1024) s.m) e
+        λ s b e. e.ok ≡ true → specs.Edged s.op s.ks.now s.ps.now s.vs.now s.off (b * 1024) (min (b * 1024 + 1024) s.m) e
     };
 
     fn fill(&self, lo: usize, hi: usize, out: &mut [Edge]) {
@@ -216,46 +279,70 @@ impl Fill<Edge> for Ranked<'_> {
     }
 }
 
-/// The sum up to each row, from the first row of its key, made when a block is read. A block is refused where an `i64` doesn't
-/// hold one of its sums.
+/// What `op` makes of the rows of its key up to each row, made when a block is read. A block is refused where an `i64` doesn't hold
+/// one of its sums.
 #[derive(Clone, Copy)]
 struct Running<'a> {
     of: Ranked<'a>,
     carry: &'a [i64],
-    ghost carried: { specs.Carried of.ks.now of.vs.now of.units carry.now },
+    es: &'a [Edge],
+    ghost edges: {
+        (length es.now ≡ of.units) × ((b : ℕ) (e : _) → get_elem? es.now b ≡ some e → e.ok ≡ true
+          → specs.Edged of.op of.ks.now of.ps.now of.vs.now of.off (b * 1024) (min (b * 1024 + 1024) of.m) e)
+    },
+    ghost carried: { specs.Carried of.op of.ks.now of.vs.now of.units carry.now },
 }
 
 impl Producer<i64> for Running<'_> {
-    ghost rows = { λ s. specs.totals s.of.ks.now s.of.vs.now s.of.m };
+    ghost rows = { λ s. specs.totals s.of.op s.of.ks.now s.of.vs.now s.of.m };
     ghost refused = { λ _. ⊤ };
-    ghost held = { λ s b. (i : ℕ) → i < s.of.m → b * 1024 ≤ i → i < b * 1024 + 1024 → fits (specs.total s.of.ks.now s.of.vs.now i) ≡ true };
+    ghost held = { λ s b. (i : ℕ) → i < s.of.m → b * 1024 ≤ i → i < b * 1024 + 1024 → fits (specs.total s.of.op s.of.ks.now s.of.vs.now i) ≡ true };
 
     fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
-        let carry = self.carry[b];
-        if carry.unsigned_abs() < 1 << 62 && self.of.ks.level(b).is_some() {
+        let (op, carry) = (self.of.op, self.carry[b]);
+        self.of.vs.fits();
+        let one = self.of.ks.level(b).is_some();
+        if one && matches!(op, Keep::Sum) && carry.unsigned_abs() < 1 << 62 {
             let vs = Numbered::of(self.of.vs, &[]);
             if vs.small(b, None).is_some() && vs.sums(b, carry, &mut buf[..nb]) {
                 return Some(&buf[..nb]);
             }
         }
         let (mut r0, mut r1) = ([0i64; BLK], [0i64; BLK]);
-        let k = read(self.of.ks, lo, nb, r0.as_mut_slice());
         let v = read(self.of.vs, lo, nb, r1.as_mut_slice());
+        // A block with one key needs none of its keys, and the loop then has no branch on them.
+        if one {
+            let mut sum = carry;
+            let mut j = 0;
+            while j < nb {
+                sum = put_word(op, sum, v[j])?;
+                buf[j] = sum;
+                j += 1;
+            }
+            return Some(&buf[..nb]);
+        }
+        let k = read(self.of.ks, lo, nb, r0.as_mut_slice());
         let mut sum = carry;
         let mut j = 0;
         while j < nb {
             if j > 0 && k[j - 1] != k[j] {
-                sum = 0;
+                sum = neutral(op);
             }
-            sum = sum.checked_add(v[j])?;
+            sum = put_word(op, sum, v[j])?;
             buf[j] = sum;
             j += 1;
         }
         Some(&buf[..nb])
     }
 
-    fn konst(&self, _b: usize) -> Option<i64> {
-        None
+    // The least and the greatest so far only move one way: where the block's end has the carry, each row has it.
+    fn konst(&self, b: usize) -> Option<i64> {
+        self.of.vs.fits();
+        let (e, c) = (self.es[b], self.carry[b]);
+        match self.of.op {
+            Keep::Last | Keep::Sum => None,
+            op => if e.ok && !e.fresh && put(op, c as i128, e.sum) == c as i128 { Some(c) } else { None },
+        }
     }
 }
 
@@ -273,16 +360,8 @@ fn ordered(es: &[Edge]) -> bool
     true
 }
 
-/// Whether the metadata shows that 1024 rows of block `b`'s size add up to an `i64`.
-fn narrow(vs: &Stored, b: usize) -> bool
-    requires { b * 1024 < length vs.now }
-    ensures { result ≡ true → specs.Small vs.now b }
-{
-    Numbered::of(vs, &[]).small(b, None).is_some()
-}
-
-/// The sum of the last `w` rows of its key at each row, made when a block is read: a block needs its own rows and at most those of
-/// the block before it. A block is refused where an `i64` doesn't hold one of its sums.
+/// What `op` makes of the last `w` rows of its key at each row, made when a block is read: a block needs its own rows and at
+/// most those of the block before it. A block is refused where an `i64` doesn't hold one of its sums.
 #[derive(Clone, Copy)]
 struct Rolling<'a> {
     of: Ranked<'a>,
@@ -296,40 +375,41 @@ impl Rolling<'_> {
         requires at { (lo ≡ b * 1024) × (lo < self.now.of.m) × (nb ≡ min (self.now.of.m - lo) 1024) }
         requires room { length out.old ≡ 2048 }
         ensures length { length out.new ≡ 2048 }
-        ensures sums { result ≡ true → (j : ℕ) → j < nb → specs.Tail self.now.of.ks.now self.now.of.vs.now self.now.w (lo + j) (specs.num out.new (1024 + j)) }
+        ensures sums { result ≡ true → (j : ℕ) → j < nb → specs.Window self.now.of.op (some self.now.w) self.now.of.ks.now self.now.of.vs.now (lo + j) (specs.num out.new (1024 + j)) }
     {
         let (ks, vs) = (self.of.ks, self.of.vs);
         let Some(k) = ks.level(b) else { return false };
-        if self.w > BLK || !narrow(vs, b) {
+        let op = self.of.op;
+        if self.w > BLK || !narrow(op, vs, b) {
             return false;
         }
-        let mut rows = [0i64; 2 * BLK];
+        let mut rows = [neutral(op); 2 * BLK];
         let mut buf = [0i64; BLK];
         if lo > 0 && ks.get(lo - 1) == k {
-            if ks.level(b - 1) != Some(k) || !narrow(vs, b - 1) {
+            if ks.level(b - 1) != Some(k) || !narrow(op, vs, b - 1) {
                 return false;
             }
             rows[..BLK].copy_from_slice(read(vs, lo - BLK, BLK, buf.as_mut_slice()));
         }
         rows[BLK..BLK + nb].copy_from_slice(read(vs, lo, nb, buf.as_mut_slice()));
-        windows(Keep::Sum, self.w, rows.as_slice(), out);
+        windows(op, self.w, rows.as_slice(), out);
         true
     }
 
-    /// The sum at row `i`, from the window's first row on: O(w), for a block with several keys, wide numbers or a `w` over a block.
+    /// The number at row `i`, from the window's first row on: O(w), for a block with several keys, wide numbers or a `w` over a block.
     fn walked(&self, i: usize) -> Option<i64>
         requires { i < self.now.of.m }
-        ensures { (z : ℤ) → result ≡ Some z → specs.Tail self.now.of.ks.now self.now.of.vs.now self.now.w i z }
+        ensures { (z : ℤ) → result ≡ Some z → specs.Window self.now.of.op (some self.now.w) self.now.of.ks.now self.now.of.vs.now i z }
     {
         let k = self.of.ks.get(i);
         let mut n = 1;
         while n < self.w && n <= i && self.of.ks.get(i - n) == k {
             n += 1;
         }
-        let mut sum: i64 = 0;
+        let mut sum = neutral(self.of.op);
         let mut j = 0;
         while j < n {
-            sum = sum.checked_add(self.of.vs.get(i + 1 - n + j))?;
+            sum = put_word(self.of.op, sum, self.of.vs.get(i + 1 - n + j))?;
             j += 1;
         }
         Some(sum)
@@ -337,11 +417,11 @@ impl Rolling<'_> {
 }
 
 impl Producer<i64> for Rolling<'_> {
-    ghost rows = { λ s. specs.all-tails s.of.ks.now s.of.vs.now s.w s.of.m };
+    ghost rows = { λ s. specs.all-tails s.of.op s.of.ks.now s.of.vs.now s.w s.of.m };
     ghost refused = { λ _. ⊤ };
     ghost held = {
         λ s b. (i : ℕ) → i < s.of.m → b * 1024 ≤ i → i < b * 1024 + 1024
-          → specs.Tail s.of.ks.now s.of.vs.now s.w i (specs.tail s.of.ks.now s.of.vs.now s.w i)
+          → specs.Window s.of.op (some s.w) s.of.ks.now s.of.vs.now i (specs.tail s.of.op s.of.ks.now s.of.vs.now s.w i)
     };
 
     fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
@@ -363,16 +443,18 @@ impl Producer<i64> for Rolling<'_> {
     }
 }
 
-/// The sum up to each row, from the first row of its key, or with `last` that of the last so many rows of its key. None where the
-/// rows don't ascend by key and place, a key isn't the one that its row looks for, or an `i64` doesn't hold a sum.
+/// What `op` makes of the rows of its key up to each row, or with `last` of the last so many of them. None where the rows don't
+/// ascend by key and place, a key isn't the one that its row looks for, or an `i64` doesn't hold a sum.
 fn along(of: Ranked<'_>, last: Option<usize>, threads: u32) -> Result<Option<Stored>, Failed>
     ensures {
         (zs : List ℤ) → result ≡ Ok (Some zs)
           → ((i : ℕ) → i < of.m → specs.Climbing of.ks.now of.ps.now of.off i) × (length zs ≡ of.m)
-            × ((i : ℕ) → i < of.m → specs.Comes-to last of.ks.now of.vs.now i (specs.num zs i))
+            × ((i : ℕ) → i < of.m → fits (specs.num of.vs.now i) ≡ true)
+            × ((i : ℕ) → i < of.m → specs.Comes-to of.op last of.ks.now of.vs.now i (specs.num zs i))
     }
     total_if { 2 < this-call.lock_limit }
 {
+    of.vs.fits();
     let mut es = pod::vec_of("prefix", "the edges of the blocks", of.units, Edge { ok: false, joins: false, fresh: false, sum: 0 })?;
     run_map(threads, &mut es, of.units, 1, COST_ARITH, 32 * BLK, &of);
     if let Some(w) = last {
@@ -384,13 +466,13 @@ fn along(of: Ranked<'_>, last: Option<usize>, threads: u32) -> Result<Option<Sto
     let Some(carry) = of.carried(&es)? else {
         return Ok(None);
     };
-    offered(&Running { of, carry: &carry }, of.m, COST_NEAR, threads)
+    offered(&Running { of, carry: &carry, es: &es }, of.m, COST_NEAR, threads)
 }
 
 /// `along` over the numbers `vs`. None where the rows don't ascend by key and place, or a
 /// key isn't the one that its row looks for, which `ks` has behind the keys.
-fn summed(ks: &Nums, ps: &Nums, vs: &Nums, last: Option<usize>, threads: u32) -> Result<Option<Stored>, Failed>
-    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Summed last ks.now ps.now vs.now zs (length ps.now) }
+fn summed(ks: &Nums, ps: &Nums, vs: &Nums, op: Keep, last: Option<usize>, threads: u32) -> Result<Option<Stored>, Failed>
+    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Summed op last ks.now ps.now vs.now zs (length ps.now) }
     total_if { 2 < this-call.lock_limit }
 {
     let m = ps.len();
@@ -398,7 +480,7 @@ fn summed(ks: &Nums, ps: &Nums, vs: &Nums, last: Option<usize>, threads: u32) ->
         return Ok(None);
     }
     let (ks, ps, vs) = (ks.stored(threads)?, ps.stored(threads)?, vs.stored(threads)?);
-    along(Ranked { ks: &ks, ps: &ps, vs: &vs, m, off: m, units: m.div_ceil(BLK) }, last, threads)
+    along(Ranked { ks: &ks, ps: &ps, vs: &vs, m, off: m, units: m.div_ceil(BLK), op }, last, threads)
 }
 
 /// Whether no slot is left out between two rows of one key.
@@ -421,10 +503,10 @@ fn close(ks: &Stored, p: &Picks) -> bool
     true
 }
 
-/// The same for a table cut at its keys, whose columns are picks of slots: the sums are made over the slots, so no column is
+/// The same for a table cut at its keys, whose columns are picks of slots: the numbers are made over the slots, so no column is
 /// written anew, and the answer is the same picks of them. None where the columns have another form.
-fn cut(k: &Col, g: &Col, ps: &Nums, vs: &Nums, last: Option<usize>, threads: u32) -> Result<Option<Nums>, Failed>
-    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Ran last k.now g.now ps.now vs.now zs }
+fn cut(k: &Col, g: &Col, ps: &Nums, vs: &Nums, op: Keep, last: Option<usize>, threads: u32) -> Result<Option<Nums>, Failed>
+    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Ran op last k.now g.now ps.now vs.now zs }
     total_if { 2 < this-call.lock_limit }
 {
     let (Col::Long(a), Col::Long(b), Nums::Stored(line)) = (k, g, ps) else {
@@ -450,22 +532,22 @@ fn cut(k: &Col, g: &Col, ps: &Nums, vs: &Nums, last: Option<usize>, threads: u32
     let Some(_n) = slots.climbing() else {
         return Ok(None);
     };
-    let Some(zs) = along(Ranked { ks, ps: &slots, vs: &vs, m: at.n, off: 0, units: at.n.div_ceil(BLK) }, last, threads)? else {
+    let Some(zs) = along(Ranked { ks, ps: &slots, vs: &vs, m: at.n, off: 0, units: at.n.div_ceil(BLK), op }, last, threads)? else {
         return Ok(None);
     };
     Ok(Some(Nums::At { xs: zs, p: p.clone() }))
 }
 
-/// The sums of `along` for a table with keys `k` that looks for the keys `g`.
-fn ran(k: &Col, g: &Col, ps: &Nums, vs: &Nums, last: Option<usize>, threads: u32) -> Result<Option<Nums>, Failed>
+/// `along` for a table with keys `k` that looks for the keys `g`.
+fn ran(k: &Col, g: &Col, ps: &Nums, vs: &Nums, op: Keep, last: Option<usize>, threads: u32) -> Result<Option<Nums>, Failed>
     requires { specs.Fine k.now × specs.Fine g.now × (specs.size g.now ≡ specs.size k.now) × (specs.size k.now < 4611686018427387904) }
-    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Ran last k.now g.now ps.now vs.now zs }
+    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Ran op last k.now g.now ps.now vs.now zs }
     total_if { 2 < this-call.lock_limit }
 {
-    if let Some(zs) = cut(k, g, ps, vs, last, threads)? {
+    if let Some(zs) = cut(k, g, ps, vs, op, last, threads)? {
         return Ok(Some(zs));
     }
-    let Some(zs) = summed(&keys(&append(k, g, threads)?, threads)?, ps, vs, last, threads)? else {
+    let Some(zs) = summed(&keys(&append(k, g, threads)?, threads)?, ps, vs, op, last, threads)? else {
         return Ok(None);
     };
     Ok(Some(Nums::Stored(zs)))
@@ -513,7 +595,7 @@ pub fn sums(inner: &Runs, xs: &Col, k: &Col, g: &Col, one: &Runs, v: &Col, threa
     if let (Col::Pair(gk, places), Col::Long(vs)) = (g, v) {
         if let Col::Long(ps) = &**places {
             if is_steps(one) {
-                let Some(zs) = ran(k, gk, ps, vs, None, threads)? else {
+                let Some(zs) = ran(k, gk, ps, vs, Keep::Sum, None, threads)? else {
                     return Ok(None);
                 };
                 let (ends, ix) = matching(g, xs, threads)?;
@@ -527,9 +609,9 @@ pub fn sums(inner: &Runs, xs: &Col, k: &Col, g: &Col, one: &Runs, v: &Col, threa
     Ok(None)
 }
 
-/// The sums of the last `w` rows at the rows `xs` of a table with keys `k` at the places `p`. `inner` has the runs of `c` at `xs`, and
-/// `gk` and `v` the keys and the numbers at `p`, one for each.
-pub fn rolled(inner: &Runs, xs: &Col, k: &Col, p: &Col, gk: &Col, v: &Col, w: usize, threads: u32) -> Result<Option<(Runs, Col)>, Failed>
+/// What `op` makes of the rows of its key up to each of the rows `xs`, or of the last so many of them, in a table with keys `k` at the
+/// places `p`. `inner` has the runs of `c` at `xs`, and `gk` and `v` the keys and the numbers at `p`, one for each.
+pub fn rolled(inner: &Runs, xs: &Col, k: &Col, p: &Col, gk: &Col, v: &Col, op: Keep, last: Option<usize>, threads: u32) -> Result<Option<(Runs, Col)>, Failed>
     requires {
         specs.Fine xs.now × specs.Fine (specs.pair k.now p.now) × specs.Fine gk.now × (specs.size gk.now ≡ specs.size k.now)
           × (specs.size xs.now < 4611686018427387904) × (specs.size k.now < 4611686018427387904)
@@ -539,12 +621,12 @@ pub fn rolled(inner: &Runs, xs: &Col, k: &Col, p: &Col, gk: &Col, v: &Col, w: us
         (at : List ℕ × specs.Col) → result ≡ Ok (Some at) → (c g : raw.Tm) (A : Obj) (back d : raw.Tm) (ys : specs.Col)
           → specs.Answers (raw.run c) xs.now inner.now ys → specs.Tables (raw.table (raw.conv A back)) (specs.pair k.now p.now)
           → specs.Each-row (raw.run g) p.now gk.now → specs.Each-row (raw.run d) p.now v.now
-          → specs.Answers (raw.run (specs.rolling c g A back w d)) xs.now at.0 at.1
+          → specs.Answers (raw.run (specs.rolling c g A back last op d)) xs.now at.0 at.1
     }
     total_if { 2 < this-call.lock_limit }
 {
     if let (Col::Long(ps), Col::Long(vs)) = (p, v) {
-        let Some(zs) = ran(k, gk, ps, vs, Some(w), threads)? else {
+        let Some(zs) = ran(k, gk, ps, vs, op, last, threads)? else {
             return Ok(None);
         };
         let (ends, ix) = matching(p, xs, threads)?;

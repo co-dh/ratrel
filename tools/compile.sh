@@ -78,7 +78,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, Asof, Columns, Common, Count, Firsts, Forked, Grouped, Map, Null, Peak, Reverse, Rolled, Sums, Tally, Totals'
+columns='Added, Asof, Columns, Common, Count, Firsts, Forked, Grouped, Map, Null, Peak, Reverse, Rolled, Tally, Totals'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
@@ -86,7 +86,7 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
     codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
     esac
-    printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nuse Rattle.rel.specs.Typed as typed\nuse Rattle.%s.specs as specs\n' "$specs"
+    printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\nuse Rattle.%s.specs as specs\n' "$specs"
     for word in "${programs[@]}"; do
         parameters "$word"
         applied=specs.$name type= closing= binders= tables= values= standing=
@@ -121,7 +121,7 @@ said=$("$antt" check --process-memory 8GiB "$work/listed/Lib.antt" 2>&1) || { ec
 printf '%s\nfrom Rattle.code.specs.Terms use Listing, Named, Tabled, %s\nfrom Rattle.rel.specs.Untyped use Tm\nfrom std.List use [], ◌∷◌\n' "$imports" "$constructors" > "$words"
 case $machine in
 code) [[ -z $framed ]] || printf 'from Rattle.code.specs.Views use Machine, view\nfrom Rattle.rel.specs.Values use Val\n' ;;
-codecol) printf 'from Rattle.%s.specs.Terms use Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\nfrom std.Bool use false, true\n' "$machine" "$columns" ;;
+codecol) printf 'from Rattle.%s.specs.Terms use Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\nfrom std.Bool use false, true\nfrom std.Option use none, some\n' "$machine" "$columns" ;;
 esac >> "$words"
 {
     printf '//! Written by tools/compile.sh from the specs of %s.\n\n' "$specs"
@@ -260,7 +260,7 @@ opened_parts() { # AT ENTRY
     if [[ $rest =~ \(Own\ \(Common\  ]]; then
         opened "$1-rows!$of-requires-clause-same" grind_qf "$words_are"
         opened "$1-rows!$of-requires-clause-tabled" tt "$words_are"
-    elif [[ $rest =~ \(Own\ \(?(Firsts|Forked|Rolled|Sums|Totals)[\ \)] ]]; then
+    elif [[ $rest =~ \(Own\ \(?(Firsts|Forked|Rolled|Totals)[\ \)] ]]; then
         opened "$1-rows!$of-requires" grind_qf "$words_are"
     fi
 }
@@ -288,7 +288,7 @@ opened_codecol() { # N ENTRY
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
-    if [[ $2 =~ \(Own\ \(?(Columns|Common|Firsts|Forked|Rolled|Sums|Totals)[\ \)] ]]; then
+    if [[ $2 =~ \(Own\ \(?(Columns|Common|Firsts|Forked|Rolled|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
         for it in hull any core; do opened "$at-$it-returns" grind_qf; done
         for it in run reads hull any core; do opened_parts "$at-$it" "$2"; done
@@ -317,7 +317,7 @@ opened_codecol() { # N ENTRY
 # longer from some level of nesting on, so a piece nests at most `deep` levels; the proofs give up on one with too many constructors, so
 # it has at most `most`.
 inline() {
-    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Common|Firsts|Forked|Rolled|Sums|Totals) |Own Columns\))'
+    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Common|Firsts|Forked|Rolled|Totals) |Own Columns\))'
     for n in "${!text[@]}"; do
         entry=${text[n]}
         while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
