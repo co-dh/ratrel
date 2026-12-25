@@ -472,6 +472,13 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   makes the bits. In `bench/masked` the sums by bits win at 8 keys and lose at 12, so `tally::keyed` stops at 8.
   One sum has nobody to share the bits with: it lost 8% at 8 keys, and 20% at 4 keys on 8 threads. `tally::keyed` takes them
   only where keys times threads are at most six times the sums (`Folds::sums`).
+- **An unread text still costs when its table is opened: count the calls that grow with the characters, not with the rows.** A comment
+  beside the numbers of `orders` made Q22 of TPC-H 4.0 → 11 ms, though Q22 never reads it. Opening asked of each of 72.8 million
+  characters whether it is one, in a mask with a bit a character, and called `picks.ends` 144,889 times against 2,772. The bounds of the
+  whole column answer that without a mask. A breakpoint that prints the caller found it at once; the profile showed four functions of
+  5 to 10 % that every query has.
+- **A tool that parses a term by its first `∷` loops for ever on a list.** `compile.sh` cut an entry inside the patterns of a `like`,
+  the brackets no longer closed, and the search for the depth never ended. It looked like a slow equality of terms, which takes 0.3 s.
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
