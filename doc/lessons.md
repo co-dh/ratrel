@@ -422,6 +422,8 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   column: a float cast to itself went from 1.7 to 0.01 ms at 10^7 rows, on one thread.
 - Pass `worth` the blocks that will be read, not those still to be looked at, because threads are started for blocks
   that the metadata settles: the same cast took 0.049 ms on 8 threads and 0.010 on one.
+- Let the number of threads follow the work (`pool::hands`): each start costs the caller 19 us, so `k` threads take `k` starts and
+  a `k`th of the work, least where `k * k` starts are the work. A filter of 0.2 ms gets 3 threads, not 8.
 - Make a block's scratch only on the path that uses it, as an `Option<&mut _>`, because zeroing 7 KB for each block
   showed in a running sum: `cumSum` went from 12.58 to 11.84 ms without it (10^7 rows, one thread).
 - With scattered writes, keep each `&mut [T]` whole in a `Vec` and count in a `Vec<usize>` beside it
