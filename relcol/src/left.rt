@@ -1,6 +1,6 @@
 //! What a loop does with a block that no filter has thinned: which of its rows have a key in a set, and the numbers of the other
-//! columns at those rows. A block is unpacked whole into 4-byte lanes. TPC-H's Q9 at scale 10 on one thread: the test of all
-//! l_partkey takes 21 ms against 41 by the number, and l_discount at the twentieth of the rows left 3.8 against 8.4 one by one.
+//! columns at those rows. The keys are unpacked whole into 4-byte lanes: in TPC-H's Q9 at scale 10 on one thread the test of all
+//! l_partkey takes 21 ms against 41 by the number. Of another column only the rows left are read, unless they are many.
 
 use crate::bitset::looked;
 use crate::kept::Lent;
@@ -8,6 +8,7 @@ use crate::squeeze512::{squeeze, squeeze_32};
 use relk::coc::Coc;
 use relk::member::in_set;
 use relk::narrow::to_32;
+use relk::res::res_get_in;
 use relk::BLK;
 ghost { from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌, min };
 ghost { use Rattle.relk.specs as relk };
@@ -89,17 +90,71 @@ pub fn among(c: &Coc, b: usize, nb: usize, least: i64, set: &[u64], out: &mut [u
     looked(&t.rows[..nb], least, set, out)
 }
 
-/// The numbers of block `b` at the rows whose bits are set in `ws`, one after another, and how many.
-pub fn left(c: &Coc, b: usize, nb: usize, ws: &[u64], out: &mut [i64], t: &mut Lent) -> usize
+/// The rows whose bits are set in `ws`, where they are at most a tenth of the block's `nb`: from there on it takes longer to read a
+/// column at each of them than to unpack all of it, measured on l_extendedprice and l_quantity of TPC-H at scale 10.
+pub fn listed<'a>(ws: &[u64], nb: usize, room: &'a mut [u16; 1024]) -> Option<&'a [u16]>
+    requires { length ws.now ≡ 16 }
+    ensures { (at : _) → result ≡ some at → at.now ≡ specs.left-rows ws.now }
+{
+    let mut n = 0u32;
+    let mut i = 0;
+    while i < ws.len() {
+        n = n.wrapping_add(ws[i].count_ones());
+        i += 1;
+    }
+    if n as usize > nb / 10 {
+        return None;
+    }
+    let mut m = 0;
+    let mut j = 0;
+    while j < ws.len() {
+        let mut v = ws[j];
+        while v != 0 {
+            let t = v.trailing_zeros();
+            room[m] = (64 * j + t as usize) as u16;
+            m += 1;
+            v ^= 1 << t;
+        }
+        j += 1;
+    }
+    Some(&room[..m])
+}
+
+/// The numbers of block `b` at the rows `at`, each read by itself.
+fn each(c: &Coc, b: usize, nb: usize, at: &[u16], out: &mut [i64])
+    requires block { b < c.now.meta.mblk }
+    requires rows { (nb ≤ 1024) × (nb ≤ 2 ^ c.now.meta.lg) }
+    requires inside { (i : ℕ) → i < length at.now → get_or at.now i 0 < nb }
+    requires room { length at.now ≤ length out.old }
+    ensures same { length out.new ≡ length out.old }
+    ensures rows { (i : ℕ) → i < length at.now → specs.num out.new i ≡ specs.block-row c.now b (get_or at.now i 0) }
+{
+    let (p, w) = c.packed(b, nb);
+    let (base, step) = (c.meta.base[b].cast_unsigned(), c.meta.step[b]);
+    let mut i = 0;
+    while i < at.len() {
+        let r = res_get_in(p, w, at[i] as usize, p.len());
+        out[i] = base.wrapping_add(step.wrapping_mul(r)).cast_signed();
+        i += 1;
+    }
+}
+
+/// The numbers of block `b` at the rows whose bits are set in `ws`, one after another, and how many. `at` is what `listed` says of `ws`.
+pub fn left(c: &Coc, b: usize, nb: usize, ws: &[u64], at: Option<&[u16]>, out: &mut [i64], t: &mut Lent) -> usize
     requires block { b < c.now.meta.mblk }
     requires rows { (nb ≤ 1024) × (nb ≤ 2 ^ c.now.meta.lg) }
     requires words { length ws.now ≡ 16 }
     requires behind { (j : ℕ) → nb ≤ j → specs.bit ws.now j ≡ false }
+    requires listed { (l : _) → at ≡ some l → l.now ≡ specs.left-rows ws.now }
     requires room { length out.old ≡ 1024 }
     ensures count { result ≡ length (specs.left-rows ws.now) }
     ensures same { length out.new ≡ 1024 }
     ensures rows { take result out.new ≡ map (specs.block-row c.now b) (specs.left-rows ws.now) }
 {
+    if let Some(at) = at {
+        each(c, b, nb, at, out);
+        return at.len();
+    }
     if c.meta.w(b) > 32 {
         c.decode_blk::<i64>(b, nb, &mut t.rows);
         return squeeze(&t.rows, ws, out);

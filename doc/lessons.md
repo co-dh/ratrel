@@ -662,6 +662,9 @@ table, one thread, proved builds, unless a line says otherwise.
   general path's time on 1, 8 and 24 threads, though it ran on one.
 - Don't check a block that you only move: slicing 9765 blocks took 3.24 ms with the check and 0.53 without. The slice
   then can't claim proved sums, so its sum went from 0.03 to 0.29 ms.
+- Of a block thinned to at most a tenth of its rows read each row alone, one load at its bit offset. Listed once a block
+  for five columns, that took Q9's loop from 212 to 199 ms on one thread and from 27.8 to 26.3 on eight (SF10). The
+  C++ it was compared with before had the needless whole unpack too, and so could not show it.
 
 ### Column files
 - Take of two equivalent forms the one whose value needs no second number: a list column keeps the ends after the first
