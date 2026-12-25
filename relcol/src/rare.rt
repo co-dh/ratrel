@@ -1,125 +1,81 @@
-//! The rows that a few keys have in a long column, from the blocks whose metadata lets them hold one.
-use crate::failed::Failed;
+//! The rows of a long column that hold one of a few keys, from the blocks whose metadata lets them hold one.
 use crate::nums::Nums;
-use crate::picks;
-use crate::places::Places;
-use crate::runs::Runs;
+use crate::picks::Picks;
+use crate::walk::{below, climbs};
 use relk::enc::Producer;
-use relk::pod;
+use relk::pod::{self, NoRoom};
 use relk::BLK;
-ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
-ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
-ghost { from native.List use length };
-ghost { from std.Bool use true };
-ghost { from std.List use List, ◌++◌ };
+ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌ };
+ghost { from Rattle.core.specs.Traits.Cmp use int_cmp, is_eq };
+ghost { from Rattle.relk.specs.Codec use Answers };
+ghost { from Rattle.relk.specs.Cols use ceil };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use Bool, cond, true };
 
-/// How many keys are few: each is compared with the ends of every block.
-const FEW: usize = 256;
-
-/// The first of the keys that lies between two numbers, and the place after the last. Keys in order leave no other among them.
-fn near(ks: &[i64], least: i64, most: i64) -> (usize, usize)
+/// Adds a bit for each row of `x` that holds `v`.
+fn mark(x: &[i64], v: i64, ws: &mut [u64])
+    requires { ceil (length x.now) 6 ≤ length ws.old }
     ensures {
-        (result.0 ≤ result.1) × (result.1 ≤ length ks.now)
-          × ((j : ℕ) → j < length ks.now → least ≤ℤ specs.num ks.now j → specs.num ks.now j ≤ℤ most → (result.0 ≤ j) × (j < result.1))
+        (length ws.new ≡ length ws.old) × ((f : ℕ → Bool) → ((k : ℕ) → k < length ws.old → Answers f (length x.now) k (get_or ws.old k 0))
+          → (k : ℕ) → k < length ws.old → Answers (λ i. cond (f i) true (is_eq (int_cmp v (specs.num x.now i)))) (length x.now) k (get_or ws.new k 0))
     }
 {
-    let (mut from, mut to) = (0, 0);
-    let mut j = 0;
-    while j < ks.len() {
-        if least <= ks[j] && ks[j] <= most {
-            if from == to {
-                from = j;
-            }
-            to = j + 1;
+    let mut k = 0;
+    while k < x.len().div_ceil(64) {
+        let m = (x.len() - k * 64).min(64);
+        let p = &x[k * 64..k * 64 + m];
+        let mut w = 0u64;
+        for j in 0..m {
+            w |= ((p[j] == v) as u64) << j;
         }
-        j += 1;
+        ws[k] |= w;
+        k += 1;
     }
-    (from, to)
 }
 
-/// Adds rows that have no key.
-fn blank(nb: usize, ends: &mut Vec<usize>, out: &[usize])
+/// The rows of `xs` that hold one of `ks`. None where the keys don't ascend, where a block doesn't tell its ends, or where more than
+/// an eighth of the blocks would be read: a pass over all of them runs on several threads and then costs less.
+pub fn rare(ks: &[i64], xs: &Nums) -> Result<Option<Picks>, NoRoom>
     ensures {
-        (ks xs : List ℤ) (p : ℕ) → ((i j : ℕ) → i < nb → j < length ks → specs.has-key ks (specs.num xs (p + i)) j ≡ true → ⊥)
-          → specs.Looked ks xs ends.old out.now p → specs.Looked ks xs ends.new out.now (p + nb)
+        (out : _) → result ≡ Ok (Some out) → (out.n ≡ length xs.now) × ((i : ℕ) → i < length xs.now
+          → specs.pick out i ≡ specs.any (specs.has-key ks.now (specs.num xs.now i)) 0 (length ks.now))
     }
 {
-    let mut i = 0;
-    while i < nb {
-        ends.push(out.len());
-        i += 1;
-    }
-}
-
-/// Adds the places from `from` to `to` whose key is `x`.
-fn places(ks: &[i64], from: usize, to: usize, x: i64, out: &mut Vec<usize>)
-    requires { (from ≤ to) × (to ≤ length ks.now) }
-    ensures { out.new ≡ out.old ++ specs.picks (specs.has-key ks.now x) from (to - from) }
-{
-    let mut j = from;
-    while j < to {
-        if ks[j] == x {
-            out.push(j);
-        }
-        j += 1;
-    }
-}
-
-/// Adds the rows of `x`, which have no key outside `from` to `to`.
-fn tried(ks: &[i64], from: usize, to: usize, x: &[i64], ends: &mut Vec<usize>, out: &mut Vec<usize>)
-    requires { (from ≤ to) × (to ≤ length ks.now) }
-    ensures {
-        (xs : List ℤ) (p : ℕ) → ((i : ℕ) → i < length x.now → specs.num xs (p + i) ≡ specs.num x.now i)
-          → ((i j : ℕ) → i < length x.now → j < length ks.now → specs.has-key ks.now (specs.num xs (p + i)) j ≡ true → (from ≤ j) × (j < to))
-          → specs.Looked ks.now xs ends.old out.old p → specs.Looked ks.now xs ends.new out.new (p + length x.now)
-    }
-{
-    let mut i = 0;
-    while i < x.len() {
-        places(ks, from, to, x[i], out);
-        ends.push(out.len());
-        i += 1;
-    }
-}
-
-/// For each number of `xs`, the places of `ks` that have it. None where the keys are many, or lie in more than a part of the blocks:
-/// a table of the keys then costs less.
-pub fn rare(ks: &Nums, xs: &Nums, threads: u32) -> Result<Option<(Runs, Places)>, Failed>
-    requires { length xs.now < 9223372036854775808 }
-    ensures { (at : List ℕ × List ℕ) → result ≡ Ok (Some at) → specs.Looked ks.now xs.now at.0 at.1 (length xs.now) }
-    total_if { 2 < this-call.lock_limit }
-{
-    let Nums::Stored(stored) = xs else {
-        return Ok(None);
-    };
-    if ks.len() > FEW {
+    if !climbs(ks) {
         return Ok(None);
     }
-    let ks = ks.whole(threads)?;
     let n = xs.len();
-    let mut ends = pod::room("rare", "the ends", n + 1)?;
-    ends.push(0);
-    let mut out = Vec::new();
+    let mut words = pod::room("rare", "the bits of the rows", n.div_ceil(64))?;
     let mut buf = [0i64; BLK];
     let mut read = 0;
+    let mut from = 0;
     let mut b = 0;
     while b < n.div_ceil(BLK) {
         let lo = b * BLK;
         let nb = (n - lo).min(BLK);
-        let Some((least, most)) = picks::ends(stored, b, nb) else {
+        let Some((least, most)) = xs.ends(b, nb) else {
             return Ok(None);
         };
-        let (from, to) = near(&ks, least, most);
-        if from == to {
-            blank(nb, &mut ends, &out);
-        } else {
+        from = below(ks, from, least);
+        let mut to = from;
+        while to < ks.len() && ks[to] <= most {
+            to += 1;
+        }
+        let mut ws = [0u64; 16];
+        if from < to {
             read += to - from;
             if read > n / BLK / 8 {
                 return Ok(None);
             }
-            tried(&ks, from, to, xs.block(b, lo, nb, buf.as_mut_slice()).unwrap(), &mut ends, &mut out);
+            let x = xs.block(b, lo, nb, buf.as_mut_slice()).unwrap();
+            let mut j = from;
+            while j < to {
+                mark(x, ks[j], &mut ws);
+                j += 1;
+            }
         }
+        words.extend_from_slice(&ws[..nb.div_ceil(64)]);
         b += 1;
     }
-    Ok(Some((Runs::of(ends), Places::Each(out))))
+    Ok(Some(Picks::of(n, words)?))
 }
