@@ -1,10 +1,12 @@
 //! The distinct words of a layout's rows by one bit for each word that there can be, where those are few against the rows.
 use crate::failed::Failed;
 use crate::nums::Nums;
+use crate::parts::{joined, Parts};
 use crate::picks::Picks;
 use crate::words::{codes, lies, Lay};
 use relk::enc::Producer;
 use relk::pod::{self, NoRoom};
+use relk::pool::{hands, COST_MATH};
 use relk::BLK;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
 ghost { from native.Bits use test_bit };
@@ -162,36 +164,67 @@ fn lits(xs: &[i64], least: i64, marks: &[u64]) -> u64
     w
 }
 
+/// The rows of `met`, a part of them on each thread.
+#[derive(Drop)]
+struct Meets<'a> {
+    xs: &'a Nums,
+    least: i64,
+    marks: &'a [u64],
+    left: usize,
+}
+
+impl Parts<Vec<u64>> for Meets<'_> {
+    ghost rows = { λ s. length s.xs.now };
+    ghost sums = { λ s. specs.PartBits (λ i. specs.bit s.marks.now (specs.beyond s.least (specs.num s.xs.now i))) (length s.xs.now) };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<u64>>, NoRoom> {
+        let most = self.xs.len() / 16;
+        let mut words = pod::room("relcol", "the bits of the rows", (to - from).div_ceil(64))?;
+        let mut room = [0i64; BLK];
+        let mut count = 0usize;
+        let mut lo = from;
+        while lo < to {
+            // A part has no more rows than all have.
+            if count > most.saturating_add(lo / self.left.max(1)) {
+                return Ok(None);
+            }
+            let nb = (to - lo).min(BLK);
+            let Some(x) = self.xs.block(lo / BLK, lo, nb, room.as_mut_slice()) else {
+                return Ok(None);
+            };
+            let mut j = 0;
+            while j < nb.div_ceil(64) {
+                let w = lits(&x[j * 64..(j * 64 + 64).min(nb)], self.least, self.marks);
+                count = count.saturating_add(w.count_ones() as usize);
+                words.push(w);
+                j += 1;
+            }
+            lo += nb;
+        }
+        Ok(Some(words))
+    }
+
+    fn join(&self, c: &mut Vec<u64>, d: &Vec<u64>) -> bool {
+        c.extend_from_slice(d);
+        true
+    }
+}
+
 /// The rows whose bit is set, where that of `least` is the first. None where a row can't be read, or
-/// once a sixteenth of all rows are found, and one row of `left` so far besides.
-pub fn met(xs: &Nums, least: i64, marks: &[u64], left: usize) -> Result<Option<Picks>, NoRoom>
+/// where more than a sixteenth of all rows are found, and one row of `left` besides.
+pub fn met(xs: &Nums, least: i64, marks: &[u64], left: usize, threads: u32) -> Result<Option<Picks>, NoRoom>
+    requires { length xs.now < 4611686018427387904 }
     ensures {
         (out : _) → result ≡ Ok (some out) → (out.n ≡ length xs.now)
           × ((i : ℕ) → i < length xs.now → specs.pick out i ≡ specs.bit marks.now (specs.beyond least (specs.num xs.now i)))
     }
+    total_if { 2 < this-call.lock_limit }
 {
     let n = xs.len();
-    let mut words = pod::room("relcol", "the bits of the rows", n.div_ceil(64))?;
-    let mut room = [0i64; BLK];
-    let mut count = 0usize;
-    let mut b = 0;
-    while b < n.div_ceil(BLK) {
-        let lo = b * BLK;
-        if count > (n / 16).saturating_add(lo / left.max(1)) {
-            return Ok(None);
-        }
-        let nb = (n - lo).min(BLK);
-        let Some(x) = xs.block(b, lo, nb, room.as_mut_slice()) else {
-            return Ok(None);
-        };
-        let mut j = 0;
-        while j < nb.div_ceil(64) {
-            let w = lits(&x[j * 64..(j * 64 + 64).min(nb)], least, marks);
-            count = count.saturating_add(w.count_ones() as usize);
-            words.push(w);
-            j += 1;
-        }
-        b += 1;
-    }
-    Ok(Some(Picks::of(n, words)?))
+    let k = hands(threads, n.div_ceil(BLK), COST_MATH, 8 * BLK);
+    let Some(words) = joined(&Meets { xs, least, marks, left }, n, n, k)? else {
+        return Ok(None);
+    };
+    let r = Picks::of(n, words)?;
+    Ok(if r.count > (n / 16).saturating_add(n / left.max(1)) { None } else { Some(r) })
 }
