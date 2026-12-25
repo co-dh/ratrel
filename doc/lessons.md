@@ -539,6 +539,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - Two columns in stored order need no sort to be joined: `walk.rt` starts each search where the last one ended, and only the side
   that is searched must ascend. The other may be out of order inside a block, as a foreign key packed with a number is. TPC-H 7:
   26.5 → 23.9 ms, 10: 26.1 → 23.0, 3: 18.0 → 15.6.
+- A table of a join costs a start for each number between its ends, a walk only the keys. Query 12 made 6 million starts for 31
+  thousand keys; now `look` walks first where fewer than one start in eight would be a key: 25.4 → 19.9 ms. The bound matters: a
+  walk before every table made `variance` 3 → 36 ms, because 10 million rows of one key are one block's answer to a table.
 - Ask a block's metadata for its least number when a test is about order: the greatest is only what the width can hold, so it falls
   from block to block in an ascending column. With both ends in the test, the walk above never ran in queries 7 and 10, and the
   proofs and the answers said nothing. Count the instructions of every query that a new path is meant for.
