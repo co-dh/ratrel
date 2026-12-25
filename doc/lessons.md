@@ -588,6 +588,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - Make the windows of w rows by the binary digits of w: those of a + b rows are those of a rows, b rows back, joined with those
   of b. It takes any associative join, no carry between blocks and one loop over lanes (`segments/src/rolling.rt`), where a
   difference of running sums takes only a join with an inverse and van Herk's two scans took 1.3 to 2.4 times as long for w = 3 to 100.
+- Say a window as the last w of the rows up to one, `rolling = cumAgg of rtake w ≫ f`: running sums and windows are then one
+  program and one kernel, by key or not. 10 million rows, one thread, w = 3: 835 → 27 ms; w = 20 by sym 29 ms.
+- Put a restriction of the rows into the key, `cumAggBy (U ≫ ⊤)`, not before the column. `dom (U ≫ x)` starts with a step that
+  no kernel can list, even for U = 𝟙, while `dom x` stays the first step and the key is one more column.
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick

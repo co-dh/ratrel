@@ -2559,8 +2559,8 @@ A theorem with open parameters is a law and no program, so no code is made for i
 | FrameCalc.atMost         | Programs.FrameCalc.atMost         | same                                                                                                                                        |
 | FrameCalc.above          | Programs.FrameCalc.above          | same                                                                                                                                        |
 | FrameCalc.atLeast        | Programs.FrameCalc.atLeast        | same                                                                                                                                        |
-| FrameCalc.win            | Programs.FrameCalc.win            | same                                                                                                                                        |
-| FrameCalc.rolling        | Programs.FrameCalc.rolling        | same                                                                                                                                        |
+| FrameCalc.win            | -                                 | no program needs it: the last w rows are rtake w of the rows up to one                                                                      |
+| FrameCalc.rolling        | Programs.FrameCalc.rolling        | ours joins the last w rows that are there; rel's those less than w positions back                                                           |
 | FrameCalc.cumAgg         | Programs.FrameCalc.cumAgg         | same                                                                                                                                        |
 | FrameCalc.sumsBy         | Programs.FrameCalc.sumsBy         | same                                                                                                                                        |
 | FrameCalc.cumSum         | Programs.FrameCalc.cumSum         | same                                                                                                                                        |
@@ -3795,9 +3795,9 @@ A theorem with open parameters is a law and no program, so no code is made for i
 
 | what                                                        | count |
 |-------------------------------------------------------------|------:|
-| same                                                        | 1490  |
-| the statement differs                                       | 272   |
-| no counterpart                                              | 777   |
+| same                                                        | 1488  |
+| the statement differs                                       | 273   |
+| no counterpart                                              | 778   |
 | left out as a whole                                         | 4712  |
 | constructors, which Lean makes                              | 18    |
 | other declarations that Lean makes, with no place in a file | 43653 |
