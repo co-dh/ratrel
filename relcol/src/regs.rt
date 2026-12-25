@@ -1,0 +1,332 @@
+//! The registers of a chain at some rows of a block, each in the narrowest form that holds it. A column stays as it is packed, as
+//! residuals r of 1 or 4 bytes with b and s of `b + s * r` beside them: a constant that is added or multiplied changes b and s and
+//! touches no row. Only a step that needs the number of a row, such as the key of a table, has it as an `i64`.
+
+use rel::{Op, Verb};
+use relk::coc::Coc;
+use relk::narrow::{soon, to_32, to_8};
+use relk::pod::{vec_of, NoRoom};
+use relk::BLK;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { use Rattle.relk.specs as relk };
+ghost { from Rattle.rel.specs.Words use said };
+ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌ };
+ghost { from native.List use get_elem?, get_or, length, set };
+ghost { from std.Bool use false, true };
+ghost { from std.List use [] };
+ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.Option use none, some };
+ghost { from std.Path use ◌≡◌ };
+
+/// The numbers of the rows, one after another.
+pub type Reg = [i64; 1024];
+
+/// Where residuals lie. A place names one of the rooms.
+#[derive(Clone, Copy)]
+#[total]
+pub enum Lane {
+    /// Every row has the residual 0.
+    Same,
+    Bytes(usize),
+    Words(usize),
+    /// The product of the first, words or bytes, and the second, bytes below 2^7. It is made only where it is added up.
+    Dot { wide: bool, p: usize, q: usize },
+}
+
+/// The numbers `b + s * r`, where no residual r is above `most`.
+#[derive(Clone, Copy)]
+#[total]
+pub struct Line {
+    pub b: i64,
+    pub s: i64,
+    pub most: u64,
+    pub of: Lane,
+}
+
+#[derive(Clone, Copy)]
+#[total]
+pub enum Form {
+    Longs,
+    In(Line),
+}
+
+#[derive(Clone, Copy)]
+pub struct Room {
+    pub bytes: [u8; BLK],
+    pub words: [u32; BLK],
+}
+
+/// Register `i` stands in `longs[i]`, or in the rooms up to number `i`.
+#[derive(Drop)]
+pub struct Regs {
+    pub longs: Vec<Reg>,
+    pub forms: Vec<Form>,
+    pub rooms: Vec<Room>,
+    ghost same: { (length forms ≡ length longs) × (length rooms ≡ length longs) },
+}
+
+/// The line, if all its numbers are an `i64`.
+fn sound(b: i64, s: i64, most: u64, of: Lane) -> Option<Line>
+    ensures { (x : _) → result ≡ some x → specs.In-i64 x × (x.b ≡ b) × (x.s ≡ s) × (x.most ≡ most) × (x.of ≡ of) }
+{
+    if most >= 1 << 63 {
+        return None;
+    }
+    s.checked_mul(most as i64)?.checked_add(b)?;
+    Some(Line { b, s, most, of })
+}
+
+/// How often `s` goes into `b`, if it does with nothing left and that many and `most` more are below `top`. Else 0.
+fn into(b: i64, s: u64, most: u64, top: u64) -> u64
+    requires { most < top }
+    ensures { (result + most < top) × ((result ≡ 0) ⊎ (b ≡ pos (result * s))) }
+{
+    if b <= 0 || s == 0 {
+        return 0;
+    }
+    let k = b as u64 / s;
+    if k * s == b as u64 && k < top - most { k } else { 0 }
+}
+
+/// `k + r`, or `k - r`.
+#[inline(never)]
+fn raise_8(xs: &[u8; BLK], k: u8, less: bool, out: &mut [u8; BLK])
+    ensures more { less ≡ false → (j : ℕ) → j < 1024 → k + get_or xs.now j 0 < 256 → get_or out.new j 0 ≡ k + get_or xs.now j 0 }
+    ensures less { less ≡ true → (j : ℕ) → j < 1024 → get_or xs.now j 0 ≤ k → get_or out.new j 0 ≡ k - get_or xs.now j 0 }
+{
+    let mut j = 0;
+    if less {
+        while j < BLK {
+            out[j] = k.wrapping_sub(xs[j]);
+            j += 1;
+        }
+    } else {
+        while j < BLK {
+            out[j] = k.wrapping_add(xs[j]);
+            j += 1;
+        }
+    }
+}
+
+#[inline(never)]
+fn times_32(xs: &[u32; BLK], ys: &[u8; BLK], out: &mut [u32; BLK])
+    ensures { (j : ℕ) → j < 1024 → get_or xs.now j 0 * get_or ys.now j 0 < 2 ^ 32 → get_or out.new j 0 ≡ get_or xs.now j 0 * get_or ys.now j 0 }
+{
+    let mut j = 0;
+    while j < BLK {
+        out[j] = xs[j].wrapping_mul(ys[j] as u32);
+        j += 1;
+    }
+}
+
+impl Line {
+    /// What no sum of rows of a block is beyond. None where it may be no `i64`.
+    pub fn bound(&self) -> Option<u64>
+        requires { specs.In-i64 self.now }
+        ensures {
+            (whole : ℕ) → result ≡ some whole → (whole < 2 ^ 63)
+              × ((r : ℕ) → r ≤ self.now.most → magnitude (self.now.b +ℤ self.now.s *ℤ pos r) * 1024 ≤ whole)
+        }
+    {
+        let whole = self.b.unsigned_abs().max(self.b.wrapping_add(self.s.wrapping_mul(self.most as i64)).unsigned_abs());
+        if whole < 1 << 53 { Some(whole * BLK as u64) } else { None }
+    }
+}
+
+impl Regs {
+    pub fn new(n: usize) -> Result<Regs, NoRoom>
+        ensures { (r : _) → result ≡ Ok r → length r.longs ≡ n }
+    {
+        Ok(Regs {
+            longs: vec_of("regs", "the registers", n, [0i64; 1024])?,
+            forms: vec_of("regs", "their forms", n, Form::Longs)?,
+            rooms: vec_of("regs", "their residuals", n, Room { bytes: [0; BLK], words: [0; BLK] })?,
+        })
+    }
+
+    pub fn constant(&mut self, v: i64, i: usize)
+        requires { i < length self.old.longs }
+        ensures kept { specs.Kept-to self.old self.new i 1024 }
+        ensures next { (specs.Sound self.old i → specs.Sound self.new (i + 1)) × ((j : ℕ) → specs.reg-at self.new i j ≡ v) }
+    {
+        self.forms[i] = Form::In(Line { b: v, s: 1, most: 0, of: Lane::Same });
+    }
+
+    /// Block `b` of a packed column in register `i`. False where no lane holds it.
+    pub fn column(&mut self, c: &Coc, b: usize, i: usize) -> bool
+        requires block { (b < c.now.meta.mblk) × (1024 ≤ 2 ^ c.now.meta.lg) }
+        requires room { i < length self.old.longs }
+        ensures kept { specs.Kept-to self.old self.new i 1024 }
+        ensures next {
+            result ≡ true → (specs.Sound self.old i → specs.Sound self.new (i + 1))
+              × ((j : ℕ) → j < 1024 → specs.reg-at self.new i j ≡ specs.block-row c.now b j)
+        }
+    {
+        match self.packed(c, b, i) {
+            Some(x) => {
+                self.forms[i] = Form::In(x);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A base that is a multiple of the step goes into the lanes, where they hold the sum.
+    fn packed(&mut self, c: &Coc, b: usize, i: usize) -> Option<Line>
+        requires block { (b < c.now.meta.mblk) × (1024 ≤ 2 ^ c.now.meta.lg) }
+        requires room { i < length self.old.longs }
+        ensures rooms { specs.Roomed self.old self.new i }
+        ensures line { (x : _) → result ≡ some x → specs.Line-of self.new i (specs.block-row c.now b) x }
+    {
+        let (p, w) = c.packed(b, BLK);
+        let (base, s) = (c.meta.base[b], c.meta.step[b]);
+        if w == 0 {
+            return sound(base, 0, 0, Lane::Same);
+        }
+        if w > 30 || p.len() < 128 || BLK * w as usize / 8 + 8 > p.len() || s >= 1 << 63 {
+            return None;
+        }
+        soon(p, w);
+        let most = (1u64 << w) - 1;
+        if w <= 8 {
+            let k = into(base, s, most, 1 << 8);
+            to_8(p, w, k, &mut self.rooms[i].bytes);
+            sound(if k > 0 { 0 } else { base }, s as i64, k + most, Lane::Bytes(i))
+        } else {
+            let k = into(base, s, most, 1 << 32);
+            to_32(p, w, k, &mut self.rooms[i].words);
+            sound(if k > 0 { 0 } else { base }, s as i64, k + most, Lane::Words(i))
+        }
+    }
+
+    /// The same numbers from 0 on in positive steps, where bytes hold them.
+    fn lifted(&mut self, x: Line, i: usize) -> Line
+        requires room { i < length self.old.longs }
+        requires line { specs.In-lane self.old.rooms x i }
+        ensures rooms { specs.Roomed self.old self.new i }
+        ensures line { specs.Line-of self.new i (specs.on-line self.old.rooms x) result }
+    {
+        let Lane::Bytes(at) = x.of else { return x };
+        let less = x.s < 0;
+        let s = x.s.unsigned_abs();
+        if x.most > 255 {
+            return x;
+        }
+        let k = into(x.b, s, if less { 0 } else { x.most }, 256);
+        if k == 0 || less && k < x.most {
+            return x;
+        }
+        let (have, rest) = self.rooms.split_at_mut(i);
+        raise_8(&have[at].bytes, k as u8, less, &mut rest[0].bytes);
+        Line { b: 0, s: s as i64, most: if less { k } else { k + x.most }, of: Lane::Bytes(i) }
+    }
+
+    /// `x + y`, where one of them is the same in every row.
+    fn plus(&mut self, x: Line, y: Line, i: usize) -> Option<Line>
+        requires room { i < length self.old.longs }
+        requires lines { specs.Up-to self.old.rooms x i × specs.Up-to self.old.rooms y i }
+        ensures rooms { specs.Roomed self.old self.new i }
+        ensures line { (z : _) → result ≡ some z → specs.Line-of self.new i (λ j. specs.on-line self.old.rooms x j +ℤ specs.on-line self.old.rooms y j) z }
+    {
+        let b = x.b.checked_add(y.b)?;
+        let z = if let Lane::Same = x.of {
+            sound(b, y.s, y.most, y.of)?
+        } else if let Lane::Same = y.of {
+            sound(b, x.s, x.most, x.of)?
+        } else {
+            return None;
+        };
+        Some(self.lifted(z, i))
+    }
+
+    /// `x * y`. None where it is neither in a lane nor the product of two that `Dot` takes.
+    fn times(&mut self, x: Line, y: Line, i: usize) -> Option<Line>
+        requires room { i < length self.old.longs }
+        requires lines { specs.Up-to self.old.rooms x i × specs.Up-to self.old.rooms y i }
+        ensures rooms { specs.Roomed self.old self.new i }
+        ensures line { (z : _) → result ≡ some z → specs.Line-of self.new i (λ j. specs.on-line self.old.rooms x j *ℤ specs.on-line self.old.rooms y j) z }
+    {
+        if let Lane::Same = x.of {
+            return sound(y.b.checked_mul(x.b)?, y.s.checked_mul(x.b)?, y.most, y.of);
+        }
+        if let Lane::Same = y.of {
+            return sound(x.b.checked_mul(y.b)?, x.s.checked_mul(y.b)?, x.most, x.of);
+        }
+        if x.b != 0 || y.b != 0 {
+            return None;
+        }
+        let (s, most) = (x.s.checked_mul(y.s)?, x.most.checked_mul(y.most)?);
+        let (wide, p, q, small) = match (x.of, y.of) {
+            (Lane::Words(p), Lane::Bytes(q)) => (true, p, q, y.most),
+            (Lane::Bytes(q), Lane::Words(p)) => (true, p, q, x.most),
+            (Lane::Bytes(p), Lane::Bytes(q)) => if y.most < 128 { (false, p, q, y.most) } else { (false, q, p, x.most) },
+            _ => return None,
+        };
+        if wide && most < 1 << 32 {
+            let (have, rest) = self.rooms.split_at_mut(i);
+            times_32(&have[p].words, &have[q].bytes, &mut rest[0].words);
+            return sound(0, s, most, Lane::Words(i));
+        }
+        if small < 128 { sound(0, s, most, Lane::Dot { wide, p, q }) } else { None }
+    }
+
+    /// What `k` answers on two registers, in register `i`. False where no lane holds it.
+    pub fn calc(&mut self, k: &Op, a: usize, b: usize, i: usize) -> bool
+        requires room { (i < length self.old.longs) × (a < i) × (b < i) }
+        requires sound { specs.Sound self.old i }
+        ensures kept { specs.Kept-to self.old self.new i 1024 }
+        ensures next {
+            result ≡ true → specs.Sound self.new (i + 1)
+              × ((j : ℕ) → j < 1024 → said k.now (specs.reg-at self.old a j) (specs.reg-at self.old b j) ≡ some (specs.reg-at self.new i j))
+        }
+    {
+        let (Form::In(x), Form::In(y)) = (self.forms[a], self.forms[b]) else { return false };
+        let z = match k {
+            Op::Verb(Verb::Add) => self.plus(x, y, i),
+            Op::Verb(Verb::Sub) => match (y.b.checked_neg(), y.s.checked_neg()) {
+                (Some(b), Some(s)) => self.plus(x, Line { b, s, most: y.most, of: y.of }, i),
+                _ => None,
+            },
+            Op::Verb(Verb::Mul) => self.times(x, y, i),
+            _ => None,
+        };
+        match z {
+            Some(z) => {
+                self.forms[i] = Form::In(z);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Register `a` as an `i64` a row, in its first `z` rows.
+    pub fn widen(&mut self, a: usize, z: usize)
+        requires room { (a < length self.old.longs) × (z ≤ 1024) }
+        requires sound { (x : _) → get_elem? self.old.forms a ≡ some (types.In x) → specs.In-lane self.old.rooms x (a + 1) }
+        ensures kept { (k : ℕ) → specs.Kept-to self.old self.new k z }
+        ensures form { self.new.forms ≡ set self.old.forms a types.Longs }
+    {
+        let Form::In(x) = self.forms[a] else { return };
+        let mut p = 0;
+        while p < z {
+            self.longs[a][p] = x.b.wrapping_add(x.s.wrapping_mul(residual(&self.rooms, x.of, p) as i64));
+            p += 1;
+        }
+        self.forms[a] = Form::Longs;
+    }
+}
+
+/// The residual of row `j`.
+#[inline(always)]
+fn residual(rooms: &[Room], of: Lane, j: usize) -> u64
+    requires { (j < 1024) × specs.In-rooms rooms.now of (length rooms.now) }
+    ensures { result ≡ specs.residual-in rooms.now of j }
+{
+    match of {
+        Lane::Same => 0,
+        Lane::Bytes(p) => rooms[p].bytes[j] as u64,
+        Lane::Words(p) => rooms[p].words[j] as u64,
+        Lane::Dot { wide: true, p, q } => rooms[p].words[j] as u64 * rooms[q].bytes[j] as u64,
+        Lane::Dot { wide: false, p, q } => rooms[p].bytes[j] as u64 * rooms[q].bytes[j] as u64,
+    }
+}
