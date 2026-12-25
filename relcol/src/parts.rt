@@ -1,0 +1,91 @@
+//! Rows added up in parts, one for each thread, and then one part behind the other.
+use relk::pod::NoRoom;
+use relk::pool::{run_map, Fill, COST_ARITH};
+use relk::BLK;
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from std.Bool use true };
+ghost { from std.Logic use ◌⊎◌ };
+
+/// What adds up some of the rows. A part is none where the sums may pass what holds them.
+pub trait Parts<C>: Sync {
+    ghost rows: { Self → ℕ };
+    /// The sums of so many rows from a row on.
+    ghost sums: { Self → ℕ → ℕ → C → Type 0 };
+
+    /// Rows `from .. to`, which start with a block or are none.
+    fn part(&self, from: usize, to: usize) -> Result<Option<C>, NoRoom>
+        requires { (from ≤ to) × (to ≤ rows self.now) × (((b : ℕ) × (from ≡ b * 1024)) ⊎ (from ≡ to)) }
+        ensures { (c : _) → result ≡ Ok (Some c) → sums self.now from (to - from) c };
+
+    /// Adds the sums of the rows behind those of `c`. False where they may pass what holds them.
+    fn join(&self, c: &mut C, d: &C) -> bool
+        ensures { (a b : ℕ) → result ≡ true → sums self.now 0 a c.old → sums self.now a b d.now → sums self.now 0 (a + b) c.new };
+}
+
+type Unit<C> = Result<Option<C>, NoRoom>;
+
+/// The rows as units of `per` blocks.
+#[derive(Drop)]
+struct Split<'a, S> {
+    of: &'a S,
+    m: usize,
+    per: usize,
+    units: usize,
+    ghost whole: { (m ≤ units * per * 1024) × (units * per * 1024 < 2 ^ 64) },
+}
+
+impl<C: Send + Drop, S: Parts<C>> Fill<Unit<C>> for Split<'_, S> {
+    ghost len = { λ s. s.units };
+    ghost units = { λ s. s.units };
+    ghost start = { λ _ j. j };
+    ghost ready = { λ s. s.m ≡ S-Parts.rows s.of.now };
+    ghost done = { λ s u o. (c : C) → o ≡ Ok (Some c) → specs.OfUnit (S-Parts.sums s.of.now) s.per s.m u c };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Unit<C>]) {
+        for u in lo..hi {
+            let size = self.per * BLK;
+            out[u - lo] = self.of.part((u * size).min(self.m), ((u + 1) * size).min(self.m));
+        }
+    }
+}
+
+/// The sums of all `m` rows, in at most `most` parts.
+pub fn joined<C: Send + Drop, S: Parts<C> + Drop>(of: &S, m: usize, most: usize, threads: u32) -> Result<Option<C>, NoRoom>
+    requires { (m ≡ S-Parts.rows of.now) × (m < 4611686018427387904) }
+    ensures { (c : C) → result ≡ Ok (Some c) → S-Parts.sums of.now 0 m c }
+    total_if {
+        (2 < this-call.lock_limit) × ((call : _) (s : _) (from to : ℕ) → S-Parts.part-total_if call s from to)
+          × ((call : _) (s : _) (c : _) (d : _) → S-Parts.join-total_if call s c d) × ((call : _) (c : _) → C-Drop.drop-total_if call c)
+    }
+    panics_only_if {
+        ((call : _) × (s : _) × (from : _) × (to : _) × S-Parts.part-allows call s from to panic)
+        ⊎ ((call : _) × (s : _) × (c : _) × (d : _) × S-Parts.join-allows call s c d panic)
+        ⊎ ((call : _) × (c : _) × C-Drop.drop-allows call c panic)
+    }
+{
+    let units = (threads as usize).min(most).max(1);
+    let per = m.div_ceil(BLK).div_ceil(units);
+    let mut parts: Vec<Unit<C>> = Vec::new();
+    while parts.len() < units {
+        parts.push(Ok(None));
+    }
+    run_map(threads, &mut parts, units, 1, COST_ARITH, per * BLK, &Split { of, m, per, units });
+    let first = core::mem::replace(&mut parts[0], Ok(None));
+    let Some(mut all) = first? else {
+        return Ok(None);
+    };
+    let mut u = 1;
+    while u < parts.len() {
+        match &parts[u] {
+            Err(why) => return Err(*why),
+            Ok(None) => return Ok(None),
+            Ok(Some(d)) => {
+                if !of.join(&mut all, d) {
+                    return Ok(None);
+                }
+            }
+        }
+        u += 1;
+    }
+    Ok(Some(all))
+}

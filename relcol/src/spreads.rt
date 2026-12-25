@@ -2,6 +2,7 @@
 use crate::calc::{calc, kept, repeated};
 use crate::cast::answered;
 use crate::col::Col;
+use crate::crossed::crossed;
 use crate::failed::{spare, Failed};
 use crate::grade::bounds;
 use crate::moments::answer;
@@ -65,18 +66,24 @@ fn middle(xs: &Stored, low: i64, high: i64) -> i64
     if n == 0 { low } else { (all / n as i128).min(high as i128).max(low as i128) as i64 }
 }
 
+/// None where the rows lie too far apart for exact sums, so that no row is added up in vain.
 fn side(xs: &Stored, threads: u32) -> Result<Option<Side>, Failed>
     requires { length xs.now < 4611686018427387904 }
-    ensures { (s : _) → result ≡ Ok (Some s) → specs.Centred xs.now s.far s.up s.low s.range }
+    ensures near { (s : _) → result ≡ Ok (Some s) → specs.Centred xs.now s.far s.up s.low s.range }
+    ensures narrow { (s : _) → result ≡ Ok (Some s) → (length xs.now ≤ 2 ^ 36) × (length xs.now * s.range < 2 ^ 63) }
     total_if { 2 < this-call.lock_limit }
 {
     let (low, high) = bounds(xs);
+    let range = high.wrapping_sub(low).cast_unsigned();
+    if !narrow(xs.len(), range) {
+        return Ok(None);
+    }
     let m = middle(xs, low, high);
     let far = calc(&Op::Verb(Verb::Sub), &Nums::Stored(xs.share()), &repeated(m, xs.len(), threads)?, threads);
     let Some(far) = spare(far)? else {
         return Ok(None);
     };
-    Ok(Some(Side { far, up: m.wrapping_sub(low).cast_unsigned(), low, range: high.wrapping_sub(low).cast_unsigned() }))
+    Ok(Some(Side { far, up: m.wrapping_sub(low).cast_unsigned(), low, range }))
 }
 
 /// The sum of a number of each row, for each key.
@@ -91,25 +98,13 @@ fn added(t: Keys, vs: &Nums, threads: u32) -> Result<Option<Arc<Vec<i64>>>, Fail
     }
 }
 
-/// The sum of the products of two sides, for each key.
-fn products(t: Keys, d: &Nums, e: &Nums, threads: u32) -> Result<Option<Arc<Vec<i64>>>, Failed>
-    requires { (length d.now ≡ length t.ks.now) × (length e.now ≡ length t.ks.now) }
-    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Products t.ks.now d.now e.now t.qs.now zs }
-    total_if { 2 < this-call.lock_limit }
-{
-    match spare(calc(&Op::Verb(Verb::Mul), d, e, threads))? {
-        Some(vs) => added(t, &vs, threads),
-        None => Ok(None),
-    }
-}
-
 /// `p + r * y + s * u`: the products of two sides, each moved up.
-fn product(p: i64, y: i64, u: u64, r: u64, s: u64) -> u128
+fn product(p: i128, y: i64, u: u64, r: u64, s: u64) -> u128
     requires small { (u < 2 ^ 63) × (r < 2 ^ 63) × (s < 2 ^ 63) }
     requires some { (v : ℕ) × (pos v ≡ p +ℤ pos r *ℤ y +ℤ pos s *ℤ pos u) }
     ensures { pos result ≡ p +ℤ pos r *ℤ y +ℤ pos s *ℤ pos u }
 {
-    (p as i128 + r as i128 * y as i128 + s as i128 * u as i128).cast_unsigned()
+    p.wrapping_add(r as i128 * y as i128).wrapping_add(s as i128 * u as i128).cast_unsigned()
 }
 
 /// The sums of a key's rows.
@@ -118,9 +113,9 @@ struct Summed {
     n: i64,
     x: i64,
     y: i64,
-    xx: i64,
-    xy: i64,
-    yy: i64,
+    xx: i128,
+    xy: i128,
+    yy: i128,
 }
 
 /// The sums of the distances from the low ends, which are `r` and `s` below the middles.
@@ -140,9 +135,9 @@ struct Tallies<'a> {
     n: &'a [i64],
     x: &'a [i64],
     y: &'a [i64],
-    xx: &'a [i64],
-    xy: &'a [i64],
-    yy: &'a [i64],
+    xx: &'a [i128],
+    xy: &'a [i128],
+    yy: &'a [i128],
 }
 
 /// The statistic of each key from its sums.
@@ -186,37 +181,36 @@ pub fn by_key(k: Stat, a: &Nums, b: &Nums, keys: Keys, threads: u32) -> Result<O
     let Some(x) = side(&a.stored(threads)?, threads)? else {
         return Ok(None);
     };
-    if !narrow(rows, x.range) {
-        return Ok(None);
-    }
-    let Some(xx) = products(keys, &x.far, &x.far, threads)? else {
+    let other = if a.is(b) {
+        None
+    } else {
+        let Some(y) = side(&b.stored(threads)?, threads)? else {
+            return Ok(None);
+        };
+        Some(y)
+    };
+    let Some(n) = added(keys, &repeated(1, rows, threads)?, threads)? else {
         return Ok(None);
     };
     let Some(xs) = added(keys, &x.far, threads)? else {
         return Ok(None);
     };
-    let Some(n) = added(keys, &repeated(1, rows, threads)?, threads)? else {
+    let Some(xx) = crossed(keys.ks, &x.far, &x.far, keys.qs, keys.lo, keys.cells, threads)? else {
         return Ok(None);
     };
-    if a.is(b) {
+    let Some(y) = &other else {
         let t = Tallies { n: &n, x: &xs, y: &xs, xx: &xx, xy: &xx, yy: &xx };
         return Ok(Some(formula(k, &t, a, b, &x, &x, keys, threads)?));
-    }
-    let Some(y) = side(&b.stored(threads)?, threads)? else {
-        return Ok(None);
-    };
-    if !narrow(rows, y.range) {
-        return Ok(None);
-    }
-    let Some(xy) = products(keys, &x.far, &y.far, threads)? else {
-        return Ok(None);
-    };
-    let Some(yy) = products(keys, &y.far, &y.far, threads)? else {
-        return Ok(None);
     };
     let Some(ys) = added(keys, &y.far, threads)? else {
         return Ok(None);
     };
+    let Some(xy) = crossed(keys.ks, &x.far, &y.far, keys.qs, keys.lo, keys.cells, threads)? else {
+        return Ok(None);
+    };
+    let Some(yy) = crossed(keys.ks, &y.far, &y.far, keys.qs, keys.lo, keys.cells, threads)? else {
+        return Ok(None);
+    };
     let t = Tallies { n: &n, x: &xs, y: &ys, xx: &xx, xy: &xy, yy: &yy };
-    Ok(Some(formula(k, &t, a, b, &x, &y, keys, threads)?))
+    Ok(Some(formula(k, &t, a, b, &x, y, keys, threads)?))
 }

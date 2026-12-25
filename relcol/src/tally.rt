@@ -3,13 +3,13 @@
 use crate::failed::Failed;
 use crate::grade::bounds;
 use crate::nums::{Nums, Stored};
+use crate::parts::{joined, Parts};
 use crate::picks::{equal, narrowed, none, Picks};
 use crate::through::{through, By};
 use masked::sum_picked;
 use relk::coc::NUL_FLAG;
 use relk::enc::Producer;
 use relk::pod::{self, NoRoom};
-use relk::pool::{run_map, Fill, COST_ARITH};
 use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
@@ -131,7 +131,7 @@ fn grown(room: u64, top: u64, nb: usize) -> Option<u64>
     if r < 1 << 63 { Some(r) } else { None }
 }
 
-/// The rows of a table, `per` blocks of them to a unit. The keys from `lo` on have `n` cells.
+/// The rows of a table. The keys from `lo` on have `n` cells.
 #[derive(Clone, Copy)]
 struct Rows<'a> {
     ks: &'a Nums,
@@ -139,14 +139,11 @@ struct Rows<'a> {
     m: usize,
     lo: i64,
     n: usize,
-    per: usize,
-    units: usize,
     /// The rows of each key, or none.
     masks: &'a [Arc<Picks>],
     ghost masked: { specs.KeyRows ks.now lo n masks.now },
     ghost rows: { (length ks.now ≡ m) × (length vs.now ≡ m) },
     ghost keys: { lo +ℤ pos n ≤ℤ pos (2 ^ 63) },
-    ghost whole: { (m ≤ units * per * 1024) × (units * per * 1024 < 2 ^ 64) },
 }
 
 /// The cells of no rows.
@@ -215,27 +212,16 @@ impl Rows<'_> {
     }
 }
 
-/// The cells of a unit: none where the sums may pass an `i64`.
-type Unit = Result<Option<Cells>, NoRoom>;
+impl Parts<Cells> for Rows<'_> {
+    ghost rows = { λ s. s.m };
+    ghost sums = { λ s r w c. specs.Celled s.ks.now s.vs.now s.lo s.n r w c };
 
-impl Fill<Unit> for Rows<'_> {
-    ghost len = { λ s. s.units };
-    ghost units = { λ s. s.units };
-    ghost start = { λ _ j. j };
-    ghost ready = { λ _. ⊤ };
-    ghost done = {
-        λ s u o. (c : _) → o ≡ Ok (Some c)
-          → specs.Celled-unit s.ks.now s.vs.now s.lo s.n s.per s.m u c
-    };
+    fn part(&self, from: usize, to: usize) -> Result<Option<Cells>, NoRoom> {
+        Ok(self.cells(from, to, blank(self.n)?))
+    }
 
-    fn fill(&self, lo: usize, hi: usize, out: &mut [Unit]) {
-        for u in lo..hi {
-            let size = self.per * BLK;
-            out[u - lo] = match blank(self.n) {
-                Ok(c) => Ok(self.cells((u * size).min(self.m), ((u + 1) * size).min(self.m), c)),
-                Err(why) => Err(why),
-            };
-        }
+    fn join(&self, c: &mut Cells, d: &Cells) -> bool {
+        join(c, d)
     }
 }
 
@@ -268,30 +254,8 @@ fn summed(ks: &Nums, masks: &[Arc<Picks>], vs: &Nums, lo: i64, n: usize, threads
     total_if { 2 < this-call.lock_limit }
 {
     let m = ks.len();
-    let blocks = m.div_ceil(BLK);
-    // Each unit has cells of its own, which are added up behind: fewer units where the rows are few beside the cells.
-    let units = (threads as usize).min(m / n.max(1)).max(1);
-    let per = blocks.div_ceil(units);
-    let mut parts: Vec<Unit> = vec![Ok(None); units];
-    run_map(threads, &mut parts, units, 1, COST_ARITH, per * BLK, &Rows { ks, vs, m, lo, n, per, units, masks });
-    let first = core::mem::replace(&mut parts[0], Ok(None));
-    let Some(mut all) = first? else {
-        return Ok(None);
-    };
-    let mut u = 1;
-    while u < parts.len() {
-        match &parts[u] {
-            Err(why) => return Err(*why),
-            Ok(None) => return Ok(None),
-            Ok(Some(d)) => {
-                if !join(&mut all, d) {
-                    return Ok(None);
-                }
-            }
-        }
-        u += 1;
-    }
-    Ok(Some(all))
+    // Each part has cells of its own, which are added up behind: fewer parts where the rows are few beside the cells.
+    joined(&Rows { ks, vs, m, lo, n, masks }, m, m / n.max(1), threads)
 }
 
 /// The sum of a key's rows in the table of `ks` and `vs`. A key without a row is refused.
