@@ -585,6 +585,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - Ask for one end of a list by `Λ ∋ ≫ est`, never by `Λ ∋ ≫ elems ≫ at 0` or `last`, because the second text makes the machine
   sort the list. `AOP/Ends.antt` proves them equal. The kernel reads the block with the best bound first, and then only the
   blocks whose bound is better than that: 1 block of 9766 for `price` (`describe`, 10^7 rows: 228 ms to 8.3 ms).
+- Give one column one form wherever it is made. The rows that a filter keeps are numbered afresh, so they are the numbers from 0
+  on; `set` found that and gave a line, while the table kept them as picked rows of a longer line. The join then missed that it
+  looked a table up by its own keys and built a table of keys on one thread: with fewer instructions, q5 went 67 → 113 ms. With
+  `set`, `placed` and `pulled` giving the same line, lj5 needs 8.4 → 6.3 billion instructions and q5 8.1 → 5.7.
 - Make the windows of w rows by the binary digits of w: those of a + b rows are those of a rows, b rows back, joined with those
   of b. It takes any associative join, no carry between blocks and one loop over lanes (`segments/src/rolling.rt`), where a
   difference of running sums takes only a join with an inverse and van Herk's two scans took 1.3 to 2.4 times as long for w = 3 to 100.
