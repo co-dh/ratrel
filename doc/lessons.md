@@ -465,6 +465,8 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - With few keys, compare each key once and let all the sums share its bits: `masked::sum_picked` adds a block up under them.
   TPC-H Q1 (4 keys, scale 1, one thread) went from 75.9 to 60.7 ms. At 8 threads it stayed at 22 ms, because one thread
   makes the bits. In `bench/masked` the sums by bits win at 8 keys and lose at 12, so `tally::keyed` stops at 8.
+  One sum has nobody to share the bits with: it lost 8% at 8 keys, and 20% at 4 keys on 8 threads. `tally::keyed` takes them
+  only where keys times threads are at most six times the sums (`Folds::sums`).
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
