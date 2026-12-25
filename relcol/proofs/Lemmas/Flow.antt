@@ -1,0 +1,155 @@
+-- The steps of a chain on the rows left of a block: which rows stay, and what the registers hold.
+
+from Prim.Native.Nat use bit_and, min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use same_or_not, take_next
+from Rattle.relcol.crate.proofs.Lemmas.Column use range-at
+from Rattle.relcol.crate.proofs.Lemmas.Picks use picks-upto, squeezed-part
+from Rattle.relcol.specs.Batch use num
+from Rattle.relcol.specs.Column use range, range-length
+from Rattle.relcol.specs.Flow use Answered, Making, gives, is-there, made, one-more, registers
+from Rattle.relcol.specs.Matching use picks-same
+from Rattle.relcol.specs.Picks use bit
+from Rattle.relcol.specs.Run use picks
+from Rattle.relcol.specs.Squeeze512 use squeezed
+from Rattle.relk.specs.Lists use or-at
+from RattleIntegers.Integer use pos, ℤ
+from native.Bits use bit_not, bit_not_of_lt, test_bit, test_bit-bit_and, test_bit-bit_not, test_bit-two-pow, two-pow-lt-two-pow
+from native.Bool use eqb, ltb
+from native.List use
+    drop, drop-eq-get_or-cons, get_elem?, get_or, get_or-append, get_or-append_right, get_or-map_of_lt, get_or-set-ne, get_or-set_same, get_or-take, length,
+    length-append, length-map, length-take_of_le, set, take, take-append, take_of_length-le
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], append_assoc, map, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌≡◌, ◌∙◌
+
+-- ---- one bit goes
+
+eqb-iff' : (a b c d : ℕ) → (a ≡ b → c ≡ d) → (c ≡ d → a ≡ b) → eqb a b ≡ eqb c d
+eqb-iff' a b c d f g =
+    elim (same_or_not a b) [ inl e ↦ grind (e, f e) | inr ne ↦ grind (ne, λ (h : c ≡ d). ne (g h)) ]
+
+pub bit-clear : (ws : List ℕ) (i q : ℕ) → i / 64 < length ws
+    → bit (set ws (i / 64) (bit_and (get_or ws (i / 64) 0) (bit_not 64 (2 ^ (i % 64))))) q ≡ (bit ws q && not (eqb q i))
+bit-clear ws i q lt =
+    let x = bit_and (get_or ws (i / 64) 0) (bit_not 64 (2 ^ (i % 64))) in
+    let cases : (i / 64 ≡ q / 64) ⊎ (i / 64 ≢ q / 64) = same_or_not (i / 64) (q / 64) in
+    elim cases [
+      | inl same ↦
+          (let digits : eqb (q % 64) (i % 64) ≡ eqb q i = eqb-iff' (q % 64) (i % 64) q i (λ e. omega (e, same)) (λ e. ap (λ q. q % 64) e) in
+          let under : ltb (q % 64) 64 ≡ true = grind in
+          ap (λ k. test_bit (get_or (set ws (i / 64) x) k 0) (q % 64)) (sym same) ∙ ap (λ v. test_bit v (q % 64)) (get_or-set_same ws (i / 64) x 0 lt)
+          ∙ test_bit-bit_and (get_or ws (i / 64) 0) (bit_not 64 (2 ^ (i % 64))) (q % 64)
+          ∙ ap₂ (λ a b. a && b) (ap (λ k. test_bit (get_or ws k 0) (q % 64)) same)
+              (test_bit-bit_not 64 (2 ^ (i % 64)) (q % 64) ∙ ap₂ (λ a b. a && not b) under (test_bit-two-pow (i % 64) (q % 64) ∙ digits)))
+      | inr other ↦
+          (let no : eqb q i ≡ false = grind only (λ (e : q ≡ i). other (ap (λ q. q / 64) (sym e))) in
+          ap (λ v. test_bit v (q % 64)) (get_or-set-ne ws (i / 64) (q / 64) x 0 other)
+          ∙ grind (no, bit ws q))
+    ]
+
+-- ---- the rows of a register, one after another
+
+-- The first `p` rows are asked.
+abbrev pub Upto : (f : ℕ → Option ℤ) (a b : ℕ → Bool) (out : List ℤ) (p : ℕ) → Type 0
+Upto f a b out p = ((q : ℕ) → q < p → Answered (f q) (a q) (b q) (num out q)) × ((q : ℕ) → p ≤ q → b q ≡ a q)
+
+row-kept : (out : List ℤ) (p q : ℕ) (v : ℤ) → q < p → num (set out p v) q ≡ num out q
+row-kept out p q v lt = get_or-set-ne out p q v (pos 0) (λ e. absurd (omega (e, lt)))
+
+pub asked-some : (f : ℕ → Option ℤ) (a b : ℕ → Bool) (out : List ℤ) (p : ℕ) (v : ℤ) → p < length out → f p ≡ some v
+    → Upto f a b out p → Upto f a b (set out p v) (p + 1)
+asked-some f a b out p v lt is (before, behind) = (λ q less.
+    let cases : (q < p) ⊎ (q ≡ p) = omega less in elim cases [
+      | inl lower ↦ subst (Answered (f q) (a q) (b q)) (sym (row-kept out p q v lower)) (before q lower)
+      | inr same ↦ subst (λ q. Answered (f q) (a q) (b q) (num (set out p v) q)) (sym same)
+          (behind p omega ∙ grind (is, a p), λ x e. get_or-set_same out p v (pos 0) lt ∙ grind only (e, is))
+    ], λ q from. behind q (omega from))
+
+pub asked-none : (f : ℕ → Option ℤ) (a b b' : ℕ → Bool) (out : List ℤ) (p : ℕ) (v : ℤ) → f p ≡ none
+    → ((q : ℕ) → b' q ≡ (b q && not (eqb q p))) → Upto f a b out p → Upto f a b' (set out p v) (p + 1)
+asked-none f a b b' out p v is less (before, behind) = (λ q lt.
+    let cases : (q < p) ⊎ (q ≡ p) = omega lt in elim cases [
+      | inl lower ↦
+          (let other : eqb q p ≡ false = grind only (lower) in
+          let still : b' q ≡ b q = less q ∙ grind only (other) in
+          (still ∙ (before q lower).0, λ x e. row-kept out p q v lower ∙ (before q lower).1 x e))
+      | inr same ↦ subst (λ q. Answered (f q) (a q) (b' q) (num (set out p v) q)) (sym same)
+          (less p ∙ grind (is), λ x e. grind only (e, is))
+    ], λ q from. let other : eqb q p ≡ false = grind only (from) in less q ∙ grind only (other, behind q (omega from)))
+
+-- ---- the registers of a row
+
+pub num-map : (f : List ℤ → ℤ) (ls : List (List ℤ)) (a : ℕ) (l : List ℤ) → get_elem? ls a ≡ some l → num (map f ls) a ≡ f l
+num-map f [] a l is = grind (is)
+num-map f (x ∷ ls) zero l is = grind (is)
+num-map f (x ∷ ls) (suc a) l is = num-map f ls a l is
+
+pub made-append : (xs ys : List Making) (r : Option (List ℤ)) → made (xs ++ ys) r ≡ made ys (made xs r)
+made-append [] ys r = refl
+made-append (x ∷ xs) ys r = made-append xs ys (one-more x r)
+
+-- One more step, for one row: its bit and its registers.
+pub worked-next : (s : Making) (before r : Option (List ℤ)) (a b c : Bool) (now : List ℤ) (v : ℤ) → r ≡ one-more s before
+    → (b ≡ (a && is-there before)) × ((l : List ℤ) → before ≡ some l → now ≡ l) → Answered (gives s now) b c v
+    → (c ≡ (a && is-there r)) × ((l : List ℤ) → r ≡ some l → now ++ [ v ] ≡ l)
+worked-next s none r a b c now v is (bits, rows) (stays, value) = (stays ∙ grind (bits, is), λ l e. grind (e, is))
+worked-next s (some l) r a b c now v is (bits, rows) (stays, value) =
+    by_answer (gives s now) refl
+  where
+    here : now ≡ l
+    here = rows l refl
+    by_answer : (o : Option ℤ) → gives s now ≡ o → (c ≡ (a && is-there r)) × ((l : List ℤ) → r ≡ some l → now ++ [ v ] ≡ l)
+    by_answer none e =
+        let gone : r ≡ none = is ∙ ap (λ l. one-more s (some l)) (sym here) ∙ grind (e) in
+        (stays ∙ grind (e, gone), λ l' e'. grind (e', gone))
+    by_answer (some x) e =
+        let there : r ≡ some (now ++ [ x ]) = is ∙ ap (λ l. one-more s (some l)) (sym here) ∙ grind (e) in
+        (stays ∙ grind (e, there, bits), λ l' e'. ap (λ v. now ++ [ v ]) (value x e) ∙ grind (e', there))
+
+-- ---- one register from two others
+
+pub row-taken : (l : List ℤ) (z p : ℕ) → p < z → num (take z l) p ≡ num l p
+row-taken l z p lt = get_or-take z l p (pos 0) lt
+
+-- What a step reads at row `p` of the first `z` of a register.
+pub row-read : (ls : List (List ℤ)) (a z p : ℕ) (l part : List ℤ) → get_elem? ls a ≡ some l → part ≡ take z l → p < z → num part p ≡ num (registers ls p) a
+row-read ls a z p l part is cut lt = ap (λ l. num l p) cut ∙ row-taken l z p lt ∙ sym (num-map (λ l. num l p) ls a l is)
+
+-- The registers behind the first `n` begin with a new one.
+pub regs-next : (regs new : List (List ℤ)) (n : ℕ) (out : List ℤ) → n < length regs → new ≡ take n regs ++ set (drop n regs) 0 out
+    → take (n + 1) new ≡ take n regs ++ [ out ]
+regs-next regs new n out lt is =
+    let long : length (take n regs) ≡ n = length-take_of_le n regs (omega lt) in
+    let rest : set (drop n regs) 0 out ≡ out ∷ drop (suc n) regs = ap (λ l. set l 0 out) (drop-eq-get_or-cons regs n [] lt) in
+    ap (take (n + 1)) (is ∙ ap (λ l. take n regs ++ l) rest) ∙ take-append (n + 1) (take n regs) (out ∷ drop (suc n) regs)
+    ∙ ap₂ (λ a b. a ++ b) (take_of_length-le (take n regs) (omega long))
+        (ap (λ k. take k (out ∷ drop (suc n) regs)) {x = n + 1 - length (take n regs)} {y = suc zero} (omega long))
+
+pub registers-more : (ls : List (List ℤ)) (out : List ℤ) (p : ℕ) → registers (ls ++ [ out ]) p ≡ registers ls p ++ [ num out p ]
+registers-more ls out p = map-append (λ l. num l p) ls [ out ]
+
+pub made-next : (steps : List Making) (i : ℕ) (s : Making) (r : Option (List ℤ)) → get_elem? steps i ≡ some s
+    → made (take (i + 1) steps) r ≡ one-more s (made (take i steps) r)
+made-next steps i s r is = ap (λ l. made l r) (take_next steps i is) ∙ made-append (take i steps) [ s ] r
+
+-- ---- the registers that the end asks, packed
+
+-- The words before `w` hold all rows, so what is squeezed with them are the rows whose bits are set.
+pub packed-as : (x part : List ℤ) (on ws : List ℕ) (w z : ℕ) → part ≡ take (64 * w) x → ws ≡ take w on → w ≤ length on → z ≤ 64 * w
+    → ((p : ℕ) → z ≤ p → bit on p ≡ false) → squeezed part ws ≡ map (num x) (picks (bit on) 0 z)
+packed-as x part on ws w z part-is ws-is fits few off =
+    let long : length ws ≡ w = ap length ws-is ∙ length-take_of_le w on fits in
+    ap (λ n. map (num part) (picks (bit ws) 0 (64 * n))) long
+    ∙ squeezed-part x part (bit on) (bit ws) 0 (64 * w)
+        (λ i lt. ap (λ l. num l i) part-is ∙ get_or-take (64 * w) x i (pos 0) lt ∙ ap (num x) {x = i} {y = 0 + i} omega)
+        (λ i lt. ap (λ l. bit l i) ws-is ∙ ap (λ v. test_bit v (i % 64)) (get_or-take w on (i / 64) 0 (omega lt)) ∙ ap (bit on) {x = i} {y = 0 + i} omega)
+    ∙ ap (map (num x)) (picks-upto (bit on) z (64 * w) few off)
+
+-- One of them, where it was written.
+pub packed-row : (x S new rest l : List ℤ) (P : List ℕ) (n q : ℕ) → S ≡ map (num x) P → new ≡ range (num S) 0 n → l ≡ new ++ rest
+    → q < length P → q < n → num l q ≡ num x (get_or P q 0)
+packed-row x S new rest l P n q is made-is all lt room =
+    ap (λ l. num l q) (all ∙ ap (λ l. l ++ rest) made-is) ∙ get_or-append (range (num S) 0 n) rest (pos 0) q (omega (room, range-length (num S) 0 n))
+    ∙ range-at (num S) 0 n q (pos 0) room ∙ ap (num S) {x = 0 + q} {y = q} omega ∙ ap (λ l. num l q) is ∙ get_or-map_of_lt P 0 (pos 0) q (num x) lt
