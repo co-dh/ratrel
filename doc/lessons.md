@@ -529,7 +529,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - A fetch by row number tells `calc::offered` or `fetched` what a row costs, 2 ns near the last one and 12 more for a miss
   (`col::pace`, `By::COST`), and `pool::hands` makes the threads follow from it. By rows alone it split only from 262,144 on,
   and fetches took 84 ms of the 22 TPC-H queries at 8 threads, nearly all on one (scale 1, timed in an unproved build).
-  Rows that a filter left are priced by the rows they are picked from (`Nums::stored`), because all those blocks are decoded.
+  Rows that a filter left are priced by the rows they are picked from (`Nums::cost`): all those blocks are decoded.
+- Every pass that reads a column adds `Nums::cost` to its own price. Query 6 keeps 114,000 rows of 6 million, fewer than
+  the 262,144 from which a cheap pass splits, so one thread decoded all their blocks: 5.9 → 3.7 ms (scale 1, 8 threads).
 - `look::inside` and the repeated `picks::widened` of the same two sets look wasteful, but both together are worth about 12 ms
   of 636 over the 22 TPC-H queries on one thread, so they stay as they are.
 - To add up rows in parts, implement `Parts` (`relcol/src/parts.rt`): it cuts the rows, gives a thread to each part and joins the parts,
@@ -655,6 +657,8 @@ table, one thread, proved builds, unless a line says otherwise.
   between two runs, so only the sign over several interleaved runs says something.
 - Find who allocates a column with `gdb -batch -ex 'rbreak ^std::slice::impl-ToVec' -ex run -ex 'bt 6'` where `perf -g`
   shows only `0x1`. `perf record -g` may need `-m 32`.
+- For the main thread's share of a run on several threads, record with `--no-inherit`, because perf sets up its events
+  again for each thread that starts: thread starts read 28 ms with inheritance and 19 ms without (22 TPC-H queries).
 - Before you call 3% a regression, compare the code of the hot function and its address mod 64 in both builds
   (`objdump -d`): `sd` was 3% slower where `unpack_add` began at 32 instead of 0, with equal instructions.
 
