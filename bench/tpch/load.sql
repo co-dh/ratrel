@@ -2,7 +2,8 @@
 --   duckdb codes.db -cmd "attach 'sf1.db' as tpch (read_only)" < load.sql
 -- Money and rates are in cents and hundredths, and a date is its days since 1970-01-01. A string is its place in the sorted list
 -- of the column's strings, from 0, which is the type of the column's name. So `<` on codes is `<` on strings, and
--- enum_code('BUILDING'::c_mktsegment) is the code of a constant. The rows keep dbgen's order.
+-- enum_code('BUILDING'::c_mktsegment) is the code of a constant. The rows keep dbgen's order. A column that a query searches
+-- by a part of its strings is written as texts too, in a file that tabs separate, as the texts have commas.
 create macro hundredths(x) as (100 * x)::bigint;
 create macro days(d) as d - date '1970-01-01';
 create macro whole(x) as if(x = floor(x), x::bigint, error('a quantity with a fraction'));
@@ -43,11 +44,11 @@ create type o_orderpriority as enum (select distinct o_orderpriority from tpch.o
 create type o_clerk as enum (select distinct o_clerk from tpch.orders order by 1);
 create type o_comment as enum (select distinct o_comment from tpch.orders order by 1);
 copy (select
-    o_orderkey, o_custkey, enum_code(o_orderstatus::o_orderstatus) as o_orderstatus,
+    o_comment as "o_comment_text:text", o_orderkey, o_custkey, enum_code(o_orderstatus::o_orderstatus) as o_orderstatus,
     hundredths(o_totalprice) as o_totalprice, days(o_orderdate) as o_orderdate,
     enum_code(o_orderpriority::o_orderpriority) as o_orderpriority, enum_code(o_clerk::o_clerk) as o_clerk,
     o_shippriority, enum_code(o_comment::o_comment) as o_comment
-  from tpch.orders) to 'csv/orders.csv';
+  from tpch.orders) to 'csv/orders.csv' (delimiter '\t');
 
 create type p_name as enum (select distinct p_name from tpch.part order by 1);
 create type p_mfgr as enum (select distinct p_mfgr from tpch.part order by 1);
@@ -56,11 +57,11 @@ create type p_type as enum (select distinct p_type from tpch.part order by 1);
 create type p_container as enum (select distinct p_container from tpch.part order by 1);
 create type p_comment as enum (select distinct p_comment from tpch.part order by 1);
 copy (select
-    p_partkey, enum_code(p_name::p_name) as p_name, enum_code(p_mfgr::p_mfgr) as p_mfgr,
+    p_name as "p_name_text:text", p_partkey, enum_code(p_name::p_name) as p_name, enum_code(p_mfgr::p_mfgr) as p_mfgr,
     enum_code(p_brand::p_brand) as p_brand, enum_code(p_type::p_type) as p_type, p_size,
     enum_code(p_container::p_container) as p_container, hundredths(p_retailprice) as p_retailprice,
     enum_code(p_comment::p_comment) as p_comment
-  from tpch.part) to 'csv/part.csv';
+  from tpch.part) to 'csv/part.csv' (delimiter '\t');
 
 create type ps_comment as enum (select distinct ps_comment from tpch.partsupp order by 1);
 copy (select
@@ -79,7 +80,7 @@ create type s_address as enum (select distinct s_address from tpch.supplier orde
 create type s_phone as enum (select distinct s_phone from tpch.supplier order by 1);
 create type s_comment as enum (select distinct s_comment from tpch.supplier order by 1);
 copy (select
-    s_suppkey, enum_code(s_name::s_name) as s_name, enum_code(s_address::s_address) as s_address, s_nationkey,
+    s_comment as "s_comment_text:text", s_suppkey, enum_code(s_name::s_name) as s_name, enum_code(s_address::s_address) as s_address, s_nationkey,
     enum_code(s_phone::s_phone) as s_phone, hundredths(s_acctbal) as s_acctbal,
     enum_code(s_comment::s_comment) as s_comment
-  from tpch.supplier) to 'csv/supplier.csv';
+  from tpch.supplier) to 'csv/supplier.csv' (delimiter '\t');

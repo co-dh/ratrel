@@ -115,7 +115,7 @@ export ANTT_CACHE_DIR=$work/cache
 cd "$work/listing"
 said=$("$antt" check --process-memory 8GiB "$work/listed/Lib.antt" 2>&1) || { echo "$said" >&2; exit 1; }
 
-printf '%s\nfrom Rattle.code.specs.Terms use Listing, Named, Tabled, %s\nfrom Rattle.rel.specs.Untyped use Tm\n' "$imports" "$constructors" > "$words"
+printf '%s\nfrom Rattle.code.specs.Terms use Listing, Named, Tabled, %s\nfrom Rattle.rel.specs.Untyped use Tm\nfrom std.List use [], ◌∷◌\n' "$imports" "$constructors" > "$words"
 case $machine in
 code) [[ -z $framed ]] || printf 'from Rattle.code.specs.Views use Machine, view\nfrom Rattle.rel.specs.Values use Val\n' ;;
 codecol) printf 'from Rattle.%s.specs.Terms use Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\nfrom std.Bool use false, true\n' "$machine" "$columns" ;;
@@ -419,7 +419,10 @@ for word in "${programs[@]}"; do
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
     for i in "${!entries[@]}"; do
-        entry=${entries[i]%% ∷*}
+        entry=${entries[i]}
+        # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
+        while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
+        entry=${entry%% ∷*}
         n=${entry#* } n=${n%% *}
         ((n == ${#entries[@]} - 1 - i)) || { echo "$specs.$name: piece $n stands in the wrong place" >&2; exit 1; }
         entries[i]=$entry
