@@ -758,6 +758,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - Name the data beside a time, not only the program and the rows: `tpch_q3` on 10^7 made lines takes 21 ms on the ticks
   of `bench/engines` and 44 on mixed ones, because the lines of the kept orders lie in 199 of 9766 blocks there and in
   6595 here.
+- Share a check among the threads before you keep its answer beside the column: whether the 15 M keys of `o_orderkey` rise
+  took 0.8 ms on one thread and 0.2 to 0.35 on 8, so a kept answer would save less than its field costs in every proof.
 - Count only the samples of the main thread when you compare 8 threads with one, because `perf` gives a thread that just
   started too many.
 - Read cache misses and instructions beside cycles on a loaded machine: unchanged code differed by up to 25% in cycles
@@ -775,8 +777,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - Keep one copy of each shared declaration: look first, claim it, publish as soon as it checks, definitions before laws.
 - Merge `proofs/Lib.antt` and `Invariants.antt` by taking main's file and adding only your branch's new `use` names and
   definitions, because a line merge conflicts on every list. For other files, `git merge-file mine base theirs`.
-- Lemmas live in `specs/Lemmas` of rel and rel_laws, one folder for `antt` and Bazel: a second folder beside it was missed by
-  `tools/compile.sh`.
+- Lemmas live in `specs/Lemmas` of rel, rel_laws and relcol, one folder for `antt` and Bazel: a second folder beside it was
+  missed by `tools/compile.sh`. A crate's `proofs/` can't be imported from another crate, so a lemma that both need moves
+  there, and the old module exports it on (`pub from .. use ..`): no user of it changes.
 - One text for several boards is a file module `mod Name (c d : ℕ) (table : …) where`; a client re-exports it with
   arguments only in its header, so its tables stand in a child module.
 - Build each part of a stack of branches alone, because the top hides what a part lacks: of 15 parts one took a lemma
