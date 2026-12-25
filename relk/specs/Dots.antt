@@ -7,8 +7,10 @@ from Rattle.relk.specs.Simd512 use finish, rows
 from RattleAssembly.Body use Body
 from RattleAssembly.Machine use Instruction
 from RattleAssembly.Mnemonics use
-    add, at, cmp, imm, jae, k1, kmovq, label, machine_code, mov, r8, rax, rcx, rdi, rdx, ret, rsi, sub, valignq, vmovdqu64,
-    vmovq, vpaddq, vpandq, vpblendmb, vpbroadcastq, vpdpbusd, vpsrlq, vzeroupper, xmm3, zmm, zmm0, zmm2, zmm3, zmm4, zmm14, zmm15
+    add, at, cmp, imm, jae, k1, kmovq, label, machine_code, mov, r8, rax, rcx, rdi, rdx, ret, rsi, sub, valignq, vmovdqa64, vmovdqu64,
+    vmovq, vpaddd, vpaddq, vpandq, vpblendmb, vpbroadcastq, vpdpbusd, vpermt2b, vpmovzxbw, vpmovzxdq, vpmovzxwd, vpmullq, vpslld, vpsllq,
+    vpsrlq, vshufi64x2, vzeroupper, xmm3, ymm0, ymm1, zmm, zmm0, zmm1, zmm10, zmm11, zmm12, zmm13, zmm14, zmm15, zmm2, zmm3, zmm4, zmm5, zmm6,
+    zmm7, zmm8, zmm9
 from native.Bits use test_bit
 from native.List use get_or
 from native.Nat use mod-add-div, mul-add
@@ -101,4 +103,79 @@ dots8 = machine_code (
     mov rax (imm 0xffff_ffff),
     vpbroadcastq zmm14 rax ]
     ++ each_mask (λ k. halves (16 + k) ++ into k)
+    ++ [ vzeroupper, ret ])
+
+-- x of 4 bytes is four factors of a byte, each with its own sums: byte m of the 64 rows is in zmm 8 + m, and sum k of its products in
+-- zmm 16 + 4 * m + k. zmm12 names bytes 0 of 32 rows in two vectors and then their bytes 1, and zmm13 bytes 2 and 3.
+abbrev pub byte_planes : List Instruction
+byte_planes = [
+    vmovdqu64 zmm5 (at rdi 0),
+    vmovdqu64 zmm0 (at rdi 64),
+    vmovdqa64 zmm7 zmm5,
+    vpermt2b zmm5 zmm12 zmm0,
+    vpermt2b zmm7 zmm13 zmm0,
+    vmovdqu64 zmm6 (at rdi 128),
+    vmovdqu64 zmm0 (at rdi 192),
+    vmovdqa64 zmm3 zmm6,
+    vpermt2b zmm6 zmm12 zmm0,
+    vpermt2b zmm3 zmm13 zmm0,
+    vshufi64x2 zmm8 zmm5 zmm6 0x44,
+    vshufi64x2 zmm9 zmm5 zmm6 0xee,
+    vshufi64x2 zmm10 zmm7 zmm3 0x44,
+    vshufi64x2 zmm11 zmm7 zmm3 0xee
+  ]
+
+-- The sums of mask k by their weights into the words of zmm3. Those of bytes 0 and 1 fit in a lane of 32 bits together.
+abbrev pub weighed : (k : ℕ) → List Instruction
+weighed k = [
+    vpslld zmm0 (zmm (28 + k)) 8,
+    vpaddd zmm0 zmm0 (zmm (24 + k)) ]
+  ++ halves 0
+  ++ [ vpsllq zmm5 zmm3 16,
+    vpslld zmm0 (zmm (20 + k)) 8,
+    vpaddd zmm0 zmm0 (zmm (16 + k)) ]
+  ++ halves 0
+  ++ [ vpaddq zmm3 zmm3 zmm5 ]
+
+abbrev pub dots32 : Body
+dots32 = machine_code (
+    [ mov rax (imm 0), vpbroadcastq zmm15 rax ]
+    ++ each_mask (λ k. [ vpbroadcastq (zmm (16 + k)) rax, vpbroadcastq (zmm (20 + k)) rax, vpbroadcastq (zmm (24 + k)) rax,
+      vpbroadcastq (zmm (28 + k)) rax ])
+    -- Byte j of zmm12 is 4 * (j % 32) + j / 32: its word q is 32 * q in each byte, and one more from word 4 on, and 0, 4, .. 28. The
+    -- look-up doesn't read the top bit.
+    ++ [ mov rax (imm 0x0706_0504_0302_0100),
+    vpbroadcastq zmm0 rax,
+    vpmovzxbw zmm1 ymm0,
+    vpmovzxwd zmm1 ymm1,
+    vpmovzxdq zmm1 ymm1,
+    mov rax (imm 0x2020_2020_2020_2020),
+    vpbroadcastq zmm12 rax,
+    vpmullq zmm12 zmm1 zmm12,
+    vpsrlq zmm1 zmm1 2,
+    mov rax (imm 0x0101_0101_0101_0101),
+    vpbroadcastq zmm13 rax,
+    vpmullq zmm1 zmm1 zmm13,
+    vpaddq zmm12 zmm12 zmm1,
+    mov rax (imm 0x1c18_1410_0c08_0400),
+    vpbroadcastq zmm1 rax,
+    vpaddq zmm12 zmm12 zmm1,
+    vpaddq zmm13 zmm13 zmm13,
+    vpaddq zmm13 zmm12 zmm13,
+    mov r8 (imm 16),
+  label rows ]
+    ++ byte_planes
+    ++ [ vmovdqu64 zmm2 (at rsi 0) ]
+    ++ each_mask (λ k. chosen k ++ [ vpdpbusd (zmm (16 + k)) zmm8 zmm4, vpdpbusd (zmm (20 + k)) zmm9 zmm4, vpdpbusd (zmm (24 + k)) zmm10 zmm4,
+      vpdpbusd (zmm (28 + k)) zmm11 zmm4 ])
+    ++ [ add rdi (imm 256),
+    add rsi (imm 64),
+    add rdx (imm 8),
+    sub r8 (imm 1),
+    cmp r8 (imm 1),
+    jae rows,
+  label finish,
+    mov rax (imm 0xffff_ffff),
+    vpbroadcastq zmm14 rax ]
+    ++ each_mask (λ k. weighed k ++ into k)
     ++ [ vzeroupper, ret ])
