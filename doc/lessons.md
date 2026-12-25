@@ -789,3 +789,5 @@ table, one thread, proved builds, unless a line says otherwise.
   their trees before and after, and keep theirs.
 - A second checkout needs its own Bazel output base, where a script names it after a directory both share, or it stops
   the first one's build.
+- Ask whether a table is worth its pass before you make it. For Q4 a table by `l_orderkey` was filled with the 60 million lines
+  that ask nothing, only to meet a key twice: 380 ms against 100 ms once the metadata and the first 16 blocks answer that.

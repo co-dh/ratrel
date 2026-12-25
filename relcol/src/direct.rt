@@ -1,45 +1,116 @@
 //! The value of a key, from a place for each number from the least key to the most.
 use crate::failed::Failed;
+use crate::flow::Finds;
+use crate::keys::around;
 use crate::nums::Nums;
 use crate::words::ranged;
-use relk::pod::vec_of;
+use core::marker::Model;
+use relk::pod::{vec_of, Elt, NoRoom};
 use relk::BLK;
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
 ghost { from Rattle.relk.specs.Column use residual };
-ghost { from native.List use length, replicate };
+ghost { from native.List use length };
+ghost { from std.List use List };
 ghost { from std.Bool use true };
 ghost { from std.Path use ◌≡◌ };
 
-/// What the place of a number holds that is no key. A table with this value is refused.
+/// What stands for the value of a number that is no key. A table with this value is refused.
 pub const NONE: i64 = i64::MIN;
 
 /// The places of a table for each of its rows, at most: a hash takes two of a key and a value.
 const PLACES: usize = 8;
 
+/// The value at each place as how far it lies past the number beside them, in the fewest bytes that hold all of these: a lookup
+/// that misses the cache waits for the memory. 0 stands at a place without a value.
+#[derive(Drop)]
+#[total]
+pub enum Places {
+    Bytes(i64, Vec<u8>),
+    Halves(i64, Vec<u16>),
+    Words(i64, Vec<u32>),
+    Longs(i64, Vec<u64>),
+}
+
 #[derive(Drop)]
 #[total]
 pub struct Direct {
     pub least: i64,
-    pub to: Vec<i64>,
+    pub to: Places,
 }
 
-/// Puts each value in the place of its key. False where two rows have the same key, or where a value is `NONE`.
-fn placed(ks: &[i64], vs: &[i64], least: i64, to: &mut [i64]) -> bool
+impl Model for Places {
+    ghost Value = { List ℤ };
+    ghost Bytes = { specs.values (λ r. r) };
+    ghost Halves = { specs.values (λ r. r) };
+    ghost Words = { specs.values (λ r. r) };
+    ghost Longs = { specs.values (λ r. r) };
+}
+
+/// What a place that holds `r` says.
+#[inline(always)]
+fn value(from: i64, r: u64) -> i64
+    ensures { result ≡ specs.value-at from r }
+{
+    if r == 0 { NONE } else { from.wrapping_add_unsigned(r) }
+}
+
+/// Puts each value in the place of its key. False where two rows have the same key, or where a `T` doesn't hold a value.
+fn placed<T: Elt>(ks: &[i64], vs: &[i64], least: i64, from: i64, to: &mut [T]) -> bool
     requires long { length vs.now ≡ length ks.now }
     requires inside { (i : ℕ) → i < length ks.now → residual least (specs.num ks.now i) < length to.old }
-    requires free { to.old ≡ replicate (length to.old) types.direct-NONE }
-    ensures { result ≡ true → specs.KeysPlaced ks.now vs.now least (length ks.now) to.new }
+    requires free { specs.KeysPlaced ks.now vs.now least 0 (specs.values T-Elt.bits_of from to.old) }
+    ensures { result ≡ true → specs.KeysPlaced ks.now vs.now least (length ks.now) (specs.values T-Elt.bits_of from to.new) }
 {
     let mut i = 0;
     while i < ks.len() {
         let at = ks[i].abs_diff(least) as usize;
-        if to[at] != NONE || vs[i] == NONE {
+        let w = T::wrap(vs[i].wrapping_sub(from).cast_unsigned());
+        if value(from, to[at].bits()) != NONE || vs[i] == NONE || value(from, w.bits()) != vs[i] {
             return false;
         }
-        to[at] = vs[i];
+        to[at] = w;
         i += 1;
     }
     true
+}
+
+/// `placed` in a table of `n` places.
+fn table<T: Elt>(ks: &[i64], vs: &[i64], least: i64, from: i64, n: usize) -> Result<Option<Vec<T>>, NoRoom>
+    requires long { length vs.now ≡ length ks.now }
+    requires inside { (i : ℕ) → i < length ks.now → (least ≤ℤ specs.num ks.now i) × (residual least (specs.num ks.now i) < n) }
+    ensures {
+        (to : _) → result ≡ Ok (Some to)
+          → specs.KeyValue (length ks.now) (specs.num ks.now) (specs.num vs.now) (specs.direct least (specs.values T-Elt.bits_of from to))
+    }
+{
+    let mut to = vec_of("direct", "a place for each number", n, T::wrap(0))?;
+    Ok(if placed(ks, vs, least, from, &mut to) { Some(to) } else { None })
+}
+
+/// A table as a reader has it that knows the size of a place.
+#[derive(Clone, Copy)]
+pub(crate) struct Table<'a, T: Elt> {
+    to: &'a [T],
+    least: i64,
+    from: i64,
+}
+
+impl<T: Elt> Finds for Table<'_, T> {
+    ghost at = { λ s x _. specs.direct s.least (specs.values T-Elt.bits_of s.from s.to.now) x };
+
+    #[inline(always)]
+    fn find(&mut self, x: i64, y: i64) -> Option<i64> {
+        if x < self.least {
+            return None;
+        }
+        let at = x.abs_diff(self.least) as usize;
+        if at >= self.to.len() {
+            return None;
+        }
+        let v = value(self.from, self.to[at].bits());
+        if v == NONE { None } else { Some(v) }
+    }
 }
 
 /// Whether `Direct::of` has a place for each number between these two, told without reading a key. No answer rests on it.
@@ -58,9 +129,29 @@ impl Direct {
         let Some((_, least, bits)) = ranged(ks, ks.len().saturating_mul(PLACES).max(BLK), threads)? else {
             return Ok(None);
         };
-        let mut to = vec_of("direct", "a place for each number", 1 << bits, NONE)?;
-        let one_each = placed(&ks.whole(threads)?, &vs.whole(threads)?, least, &mut to);
-        Ok(if one_each { Some(Direct { least, to }) } else { None })
+        // More rows than places have a key twice.
+        if ks.len() > 1 << bits {
+            return Ok(None);
+        }
+        let n = 1 << bits;
+        let (lo, hi) = around(vs);
+        let from = lo.wrapping_sub(1);
+        let most = hi.wrapping_sub(from).cast_unsigned();
+        let (ks, vs) = (ks.whole(threads)?, vs.whole(threads)?);
+        let to = if most < 1 << 8 {
+            let Some(to) = table(&ks, &vs, least, from, n)? else { return Ok(None) };
+            Places::Bytes(from, to)
+        } else if most < 1 << 16 {
+            let Some(to) = table(&ks, &vs, least, from, n)? else { return Ok(None) };
+            Places::Halves(from, to)
+        } else if most < 1 << 32 {
+            let Some(to) = table(&ks, &vs, least, from, n)? else { return Ok(None) };
+            Places::Words(from, to)
+        } else {
+            let Some(to) = table(&ks, &vs, least, from, n)? else { return Ok(None) };
+            Places::Longs(from, to)
+        };
+        Ok(Some(Direct { least, to }))
     }
 
     /// The value of the key `x`, and None where `x` is none.
@@ -68,13 +159,32 @@ impl Direct {
     pub fn find(&self, x: i64) -> Option<i64>
         ensures { result ≡ specs.direct self.now.least self.now.to x }
     {
-        if x < self.least {
-            return None;
+        let least = self.least;
+        match &self.to {
+            Places::Bytes(from, to) => Table { to, least, from: *from }.find(x, x),
+            Places::Halves(from, to) => Table { to, least, from: *from }.find(x, x),
+            Places::Words(from, to) => Table { to, least, from: *from }.find(x, x),
+            Places::Longs(from, to) => Table { to, least, from: *from }.find(x, x),
         }
-        let at = x.abs_diff(self.least) as usize;
-        if at >= self.to.len() || self.to[at] == NONE {
-            return None;
+    }
+}
+
+impl Finds for &Direct {
+    ghost at = { λ s x _. specs.direct s.now.least s.now.to x };
+
+    #[inline(always)]
+    fn find(&mut self, x: i64, y: i64) -> Option<i64> {
+        Direct::find(self, x)
+    }
+
+    /// The size of a place is asked once, and not at each row.
+    fn ask(&mut self, xs: &[i64], ys: &[i64], on: &mut [u64], out: &mut [i64]) {
+        let least = self.least;
+        match &self.to {
+            Places::Bytes(from, to) => Table { to, least, from: *from }.ask(xs, ys, on, out),
+            Places::Halves(from, to) => Table { to, least, from: *from }.ask(xs, ys, on, out),
+            Places::Words(from, to) => Table { to, least, from: *from }.ask(xs, ys, on, out),
+            Places::Longs(from, to) => Table { to, least, from: *from }.ask(xs, ys, on, out),
         }
-        Some(self.to[at])
     }
 }
