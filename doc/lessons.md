@@ -154,6 +154,8 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - Binding a call with `let` renames its record (`fill_of` becomes `fill_of-fill`), a `return` added in a branch renames
   every goal below it, and a generic goal name moves with them: split the old body into its own function instead. A test
   of the arguments added to `main` of `bench/decode` broke a goal further down; in a function `check` it didn't.
+- Bind a field in the arm of a `match` on an enum with an invariant (`Due::Of { a: _a, .. } => ()`), because an arm that
+  binds none has no fact of the invariant.
 - Two derefs of one `Box` are two results in `known` (`deref-c`, `deref-c-in-Long`): `subst` along the one the goal
   names.
 - A borrow's final value is linked per match branch (`way.end-value`, `way.end-o`), not at top level. The write back of
@@ -671,6 +673,8 @@ table, one thread, proved builds, unless a line says otherwise.
   was read of it: the 22 queries of TPC-H mapped 8 GB for headers of 72 bytes.
 - Unmap a file in runs below 256 KiB, because Rattle's runtime discards a longer run first and the proved model of Linux
   takes file pages back only in shorter ones.
+- State what a function of a block needs row by row (`Calc::on`), as the reader of a side promises it (`Due::fill`), not as
+  an equality with `blockOf`: the caller's proof lost the way from rows to a block and back.
 - Take a column's view (`Enc::coc`) once for a loop and not in each block, because it looks at all seven parts, each in a
   buffer or in a file: a sum that only the metadata answers went from 42 to 23 us at 10^7 rows.
 - Expect the first run over a mapped column to pay for its pages: `last` takes 0.09 ms longer, after an open that is 2.4 ms
