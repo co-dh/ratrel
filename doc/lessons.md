@@ -169,6 +169,8 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
   both arms give, with its type written, and the rest of the old proof stays as it was.
 - State "the ends bound the answers" once, as "the function doesn't fall between these ranges" (`specs.Grows`), because each
   verb then needs one short lemma. Subtraction falls in its second number and has its own case.
+- One more `return` can join all of a function's results into one goal with a branch for each. Put the new way in a function of
+  its own and end it with `return if c { f(..) } else { Ok(None) }`: `totals` in codecol/src/groups.rt kept a goal for each.
 
 ### Steps that do not go through
 - "`omega`: the goal is not yet determined" as an argument of `ap₂`: name all four ends, `ap₂ f {x = …} {y = …} {u = …}
@@ -499,6 +501,8 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   end the prices' squares came to 1.18 * 2^63, from the middle that the metadata gives to 0.75 * 2^63.
 - Let a fold by group say which groups have an answer: one row has no sample variance, and 562 of the 2770 sizes are one row. A fold
   that gave up at the first of them never ran on real data.
+- Where a column is known to be in order, ask what the next step throws away: `totals` found the groups of an ascending key and
+  then sent the program to gather each key's rows by a search. The runs of the groups are the answer to that search.
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick

@@ -6,7 +6,7 @@ use crate::words::Call;
 use crate::{batch, no_any, no_core, Both, By, Comp, Hull, Listed, Reads, Rows};
 use rel::{Obj, Op};
 use relcol::calc::repeated;
-use relcol::col::{size, Col};
+use relcol::col::{copy, size, Col};
 use relcol::failed::{spare, Failed};
 use relcol::look::{ascends, groups};
 use relcol::matching::apart;
@@ -28,6 +28,7 @@ ghost { from Rattle.rel.specs.Values use Val };
 ghost { use Rattle.relcol.specs as cols };
 ghost { from native.List use length };
 ghost { from std.List use List };
+ghost { from std.Path use ap, ap₂ };
 
 /// The prelude's `sums`: at each image `j` of a row under `c`, what `d` gives in all at the images `i ≤ j` of j's key.
 #[derive(Drop)]
@@ -76,10 +77,12 @@ impl Weighs for Added {
 }
 
 /// A fold that one pass over the rows does for all keys.
-pub trait Folds: Drop {
+pub trait Folds: Rows {
     /// Only there because `keyed_by` asks for an associated type.
     type Kind;
     ghost term: { Self → Tm };
+    /// Run on a list of rows, it is the same fold: where the rows of a key lie together, no cell is needed.
+    ghost same: { (s : Self) → Self-Rows.word s ≡ term s };
 
     /// What the fold makes of the rows of each key of `qs`, with a cell for each key from `lo` on.
     /// `masks` are the rows of each key, or none. None where it can't. A key may have no answer, as one row has no variance.
@@ -108,6 +111,7 @@ fn celled<W: Weighs>(w: &W, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stor
 
 impl Folds for Count {
     type Kind = ();
+    ghost same = { λ _. refl };
 
     fn sums(&self) -> usize { 1 }
     ghost term = { λ _. cols.lengthening };
@@ -119,6 +123,7 @@ impl Folds for Count {
 
 impl Folds for Added {
     type Kind = ();
+    ghost same = { λ _. refl };
 
     fn sums(&self) -> usize { 1 }
     ghost term = { λ _. raw.foldl (raw.lit (values.int (pos 0))) raw.plus };
@@ -131,6 +136,7 @@ impl Folds for Added {
 /// A fold after the prelude's `mapL`: `D` runs once on the rows, whatever the fold makes of its images.
 impl<D: Rows, F: Folds> Folds for Comp<Map<D>, F> {
     type Kind = ();
+    ghost same = { λ p. ap (raw.comp (raw.foldr (raw.lit values.nil) (cols.mapping (D-Rows.word p.field-0.field-0)))) (F-Folds.same p.field-1) };
 
     fn sums(&self) -> usize
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) → 2 < call.lock_limit → F-Folds.sums-total_if call s) }
@@ -153,6 +159,7 @@ impl<D: Rows, F: Folds> Folds for Comp<Map<D>, F> {
 /// A statistic, by the sums that it is made of.
 impl Folds for Call {
     type Kind = ();
+    ghost same = { λ _. refl };
 
     fn sums(&self) -> usize { 3 }
     ghost term = { λ p. raw.op p.field-0 };
@@ -173,6 +180,7 @@ impl Folds for Call {
 /// Two folds side by side.
 impl<F: Folds, G: Folds> Folds for Both<F, G> {
     type Kind = ();
+    ghost same = { λ p. ap₂ raw.pair (F-Folds.same p.field-0) (G-Folds.same p.field-1) };
 
     fn sums(&self) -> usize
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) → 2 < call.lock_limit → F-Folds.sums-total_if call s) × ((call : _) (s : _) → 2 < call.lock_limit → G-Folds.sums-total_if call s) }
@@ -302,29 +310,45 @@ impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Rows> Forked<P, Q, B, F, G> {
 }
 
 /// The keys as one pass over the rows reads them, and a store that each of them is in. The slots of a cut table are read as they
-/// are: to bring their rows together costs as much as the pass. After a filter that leaves few rows it pays.
-fn held(ks: &Nums, threads: u32) -> Result<(Nums, Stored), Failed>
-    ensures { (at : List ℤ × List ℤ) → result ≡ Ok at → at.0 ≡ ks.now }
+/// are: to bring their rows together costs as much as the pass. After a filter that leaves few rows it pays. The last says whether
+/// the store has those keys and no other.
+fn held(ks: &Nums, threads: u32) -> Result<(Nums, Stored, bool), Failed>
+    ensures { (at : List ℤ × List ℤ × Bool) → result ≡ Ok at → (at.0 ≡ ks.now) × (at.2 ≡ true → at.1 ≡ ks.now) }
     total_if { 2 < this-call.lock_limit }
 {
     if let Nums::At { xs, p } = ks {
         if p.n / 2 <= p.count {
-            return Ok((ks.share(), xs.share()));
+            return Ok((ks.share(), xs.share(), false));
         }
     }
     let all = ks.stored(threads)?;
-    Ok((Nums::Stored(all.share()), all))
+    Ok((Nums::Stored(all.share()), all, true))
 }
 
-/// By a cell for each key. None where the keys lie too far apart or in order already, or a sum may pass an `i64`: the images are
-/// then gathered into runs before the sum.
+/// The fold of each run of `p`, where the keys that are asked for are those of the runs. `at` cuts `p` into the runs.
+fn by_runs<F: Folds>(f: &F, p: &Col, at: Vec<usize>, vals: &[i64], qs: &Nums, by: &By) -> Result<Option<(Runs, Col)>, Failed>
+    requires { cols.Fine (cols.list at p.now) }
+    ensures {
+        (out : List ℕ × cols.Col) → result ≡ Ok (Some out)
+          → (qs.now ≡ vals.now) × cols.Answers (raw.run (F-Folds.term f.now)) (cols.list at p.now) out.0 out.1
+    }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → F-Rows.run-total_if call s xs by) }
+{
+    if qs.len() != vals.len() || qs.whole(by.threads)?.as_slice() != vals {
+        return Ok(None);
+    }
+    Ok(Some(batch(f, &Col::List(Runs::of(at), Box::new(copy(p))), by)?))
+}
+
+/// By a cell for each key, or by the runs that ascending keys are, where the rows of `xs` ask for each of them once and in order.
+/// None where the keys lie too far apart, or a sum may pass an `i64`: the images are then gathered into runs before the sum.
 fn totals<Q: Rows, B: Listed, F: Folds>(t: &Tally<Q, B, F>, xs: &Col, by: &By) -> Result<Option<(Runs, Col)>, Failed>
     requires { cols.Fine xs.now }
     ensures {
         (at : List ℕ × cols.Col) → result ≡ Ok (Some at)
           → cols.Answers (raw.run (cols.gathering (raw.comp (Q-Rows.word t.now.key) (raw.conv t.now.a (B-Rows.word t.now.back))) (F-Folds.term t.now.sum))) xs.now at.0 at.1
     }
-    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → Q-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (ps : _) (ks : _) (masks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → F-Folds.folded-total_if call s ps ks masks qs lo cells by) × ((call : _) (s : _) → 2 < call.lock_limit → F-Folds.sums-total_if call s) }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → Q-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (ps : _) (ks : _) (masks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → F-Folds.folded-total_if call s ps ks masks qs lo cells by) × ((call : _) (s : _) → 2 < call.lock_limit → F-Folds.sums-total_if call s) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → F-Rows.run-total_if call s xs by) }
 {
     let (one, q) = batch(&t.key, xs, by)?;
     if !is_steps(&one) {
@@ -339,10 +363,13 @@ fn totals<Q: Rows, B: Listed, F: Folds>(t: &Tally<Q, B, F>, xs: &Col, by: &By) -
             let Some(Some((ks, qs))) = spare(apart(&k, &q, by.threads))? else {
                 return Ok(None);
             };
-            let (ks, held) = held(&ks, by.threads)?;
-            // The rows of an ascending key lie together already, and the metadata of their blocks answers much of the sum.
-            if ks.len() >= 4611686018427387904 || !ascends(ps) || groups(&held)?.is_some() {
+            let (ks, held, all) = held(&ks, by.threads)?;
+            if ks.len() >= 4611686018427387904 || !ascends(ps) {
                 return Ok(None);
+            }
+            // The rows of an ascending key lie together already, and the metadata of their blocks answers much of the sum.
+            if let Some((at, vals)) = groups(&held)? {
+                return if all { by_runs(&t.sum, &p, at, &vals, &qs, by) } else { Ok(None) };
             }
             let Some((lo, cells)) = tally::span(&held, ks.len()) else {
                 return Ok(None);
@@ -359,7 +386,7 @@ impl<Q: Rows, B: Listed, F: Folds, G: Rows> Rows for Totals<Q, B, F, G> {
     ghost word = { λ p. G-Rows.word p.general };
 
     fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
-        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → Q-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (ps : _) (ks : _) (masks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → F-Folds.folded-total_if call s ps ks masks qs lo cells by) × ((call : _) (s : _) → 2 < call.lock_limit → F-Folds.sums-total_if call s) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → G-Rows.run-total_if call s xs by) }
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → Q-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (ps : _) (ks : _) (masks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → F-Folds.folded-total_if call s ps ks masks qs lo cells by) × ((call : _) (s : _) → 2 < call.lock_limit → F-Folds.sums-total_if call s) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → F-Rows.run-total_if call s xs by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → G-Rows.run-total_if call s xs by) }
     {
         if let Some(at) = totals(&self.tally, xs, by)? {
             return Ok(at);
@@ -401,7 +428,7 @@ impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Rows> Rows for Forked<P, Q, B, 
 
 impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Listed> Listed for Forked<P, Q, B, F, G> {
     fn table(&self, by: &By) -> Result<Col, Failed>
-        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → P-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → Q-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (ps : _) (ks : _) (masks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → F-Folds.folded-total_if call s ps ks masks qs lo cells by) × ((call : _) (s : _) → 2 < call.lock_limit → F-Folds.sums-total_if call s) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.table-total_if call s by) }
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → P-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → Q-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (ps : _) (ks : _) (masks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → F-Folds.folded-total_if call s ps ks masks qs lo cells by) × ((call : _) (s : _) → 2 < call.lock_limit → F-Folds.sums-total_if call s) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → F-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.table-total_if call s by) }
     {
         if let Col::Pair(a, b) = self.left.table(by)? {
             if let Some((ends, ys)) = totals(&self.tally, &a, by)? {
