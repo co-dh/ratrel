@@ -6,9 +6,11 @@ use core::marker::Model;
 use crate::calc::{calc, fetched, joined, kept, made, offered, repeated, COST_FAR, COST_NEAR};
 use crate::nums::{lined, Nums, Stored};
 use crate::nodes::some_of;
-use crate::picks::{alike, Picks};
+use crate::picks::{alike, lit, marked, Picks};
 use crate::places::{counted, extend, Places};
 use crate::runs::{climb, Runs};
+use crate::split::parted;
+use crate::starts::Starts;
 use crate::through::{through, By};
 use std::slot::Slots;
 use std::sync::Arc;
@@ -35,8 +37,16 @@ pub enum Col {
     Long(Nums),
     Pair(Box<Col>, Box<Col>),
     List(Runs, Box<Col>),
-    /// Rows of two shapes: row `i` is the second column's at the place `ix[i]` where `side[i]`, or else the first one's.
-    Mixed(Arc<Vec<bool>>, Arc<Vec<usize>>, Box<Col>, Box<Col>),
+    /// Rows of two shapes: those that `q` picks are the rows of `b` in order, and the others those of `a`.
+    /// `before` counts the picked rows before each word of `q`, so a row finds its place without a walk.
+    Mixed {
+        q: Arc<Picks>,
+        before: Arc<Starts>,
+        a: Box<Col>,
+        b: Box<Col>,
+        ghost sized: { (specs.size a + q.count ≡ q.n) × (specs.size b ≡ q.count) },
+        ghost counted: { before ≡ specs.cuts (specs.live q) q.n },
+    },
 }
 
 impl Model for Col {
@@ -45,7 +55,19 @@ impl Model for Col {
     ghost Long = { specs.long };
     ghost Pair = { specs.pair };
     ghost List = { specs.list };
-    ghost Mixed = { specs.mixed };
+    ghost Mixed = { λ q before a b. specs.mixed (specs.side-of q) (specs.place-of q) a b };
+}
+
+/// The rows of `a` and of `b` in one column, where `q` picks those of `b`.
+pub fn mixed(q: Arc<Picks>, a: Col, b: Col) -> Result<Col, NoRoom>
+    requires { (specs.size a + q.count ≡ q.n) × (specs.size b ≡ q.count) }
+    ensures { (out : _) → result ≡ Ok out → out ≡ specs.mixed (specs.side-of q) (specs.place-of q) a b }
+{
+    if q.n >= 9223372036854775808 {
+        return Err(NoRoom { k: "split", what: "the picked rows before each word", n: q.n });
+    }
+    let before = Arc::new(Starts::counted(&q)?);
+    Ok(Col::Mixed { q, before, a: Box::new(a), b: Box::new(b) })
 }
 
 pub fn size(c: &Col) -> usize
@@ -57,7 +79,7 @@ pub fn size(c: &Col) -> usize
         Col::Long(xs) => xs.len(),
         Col::Pair(a, _) => size(a),
         Col::List(ends, _) => ends.rows(),
-        Col::Mixed(side, _, _, _) => side.len(),
+        Col::Mixed { q, .. } => q.n,
     }
 }
 
@@ -164,7 +186,7 @@ pub fn words(c: &Col) -> usize
         Col::One(_) => 0,
         Col::Long(_) => 1,
         Col::List(_, _) => 1,
-        Col::Mixed(_, _, _, _) => 2,
+        Col::Mixed { .. } => 2,
         Col::Pair(a, b) => words(a).saturating_add(words(b)),
     }
 }
@@ -203,17 +225,17 @@ pub fn gather(c: &Col, ix: &[usize], threads: u32) -> Result<Col, Failed>
             let (new, at) = spans(&ends, ix)?;
             Ok(Col::List(Runs::of(new), Box::new(gather(m, &at, threads)?)))
         }
-        Col::Mixed(side, places, a, b) => {
-            let s = picked(side, ix)?;
-            let at = picked(places, ix)?;
+        Col::Mixed { q, before, a, b } => {
+            let (side, l, r) = parted(q, before, ix)?;
             // Rows of one shape go back to a column of their own, which the other nodes take.
-            if all(&s, false) {
-                return gather(a, &at, threads);
+            if r.is_empty() {
+                return gather(a, &l, threads);
             }
-            if all(&s, true) {
-                return gather(b, &at, threads);
+            if l.is_empty() {
+                return gather(b, &r, threads);
             }
-            Ok(Col::Mixed(Arc::new(s), Arc::new(at), Box::new(copy(a)), Box::new(copy(b))))
+            let (a, b) = (gather(a, &l, threads)?, gather(b, &r, threads)?);
+            Ok(mixed(Arc::new(marked(&side)?), a, b)?)
         }
     }
 }
@@ -701,7 +723,7 @@ pub fn copy(c: &Col) -> Col
         Col::Long(xs) => Col::Long(xs.share()),
         Col::Pair(a, b) => Col::Pair(Box::new(copy(a)), Box::new(copy(b))),
         Col::List(ends, m) => Col::List(ends.share(), Box::new(copy(m))),
-        Col::Mixed(side, ix, a, b) => Col::Mixed(side.clone(), ix.clone(), Box::new(copy(a)), Box::new(copy(b))),
+        Col::Mixed { q, before, a, b } => Col::Mixed { q: q.clone(), before: before.clone(), a: Box::new(copy(a)), b: Box::new(copy(b)) },
     }
 }
 
@@ -712,13 +734,9 @@ fn beside(a: &Col, b: &Col) -> Result<Col, NoRoom>
     ensures less { (out : _) → result ≡ Ok out → specs.weight out ≤ specs.weight a.now + specs.weight b.now + 1 }
 {
     let n = size(a) + size(b);
-    let mut side = pod::room("append", "the sides of the rows", n)?;
-    side.resize_with_copies(size(a), false);
-    side.resize_with_copies(n, true);
-    let mut ix = pod::room("append", "the places", n)?;
-    extend("append", &mut ix, 0, size(a))?;
-    extend("append", &mut ix, 0, size(b))?;
-    Ok(Col::Mixed(Arc::new(side), Arc::new(ix), Box::new(copy(a)), Box::new(copy(b))))
+    let mut words = pod::words("append", "the sides of the rows", n.div_ceil(64))?;
+    lit(&mut words, size(a), n);
+    mixed(Arc::new(Picks::of(n, words)?), copy(a), copy(b))
 }
 
 /// The ends of the runs of `a`, then those of `b`, whose places begin after the `m` of `a`.
