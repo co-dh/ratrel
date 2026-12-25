@@ -1,0 +1,246 @@
+//! The row of a key in a column whose keys rise, and a column at rows that rise, for the lines of TPC-H lie in the order of their orders.
+//! The block that was read last stays unpacked, so a key costs a search among some near keys, and no number is unpacked alone.
+use crate::flow::dropped;
+use crate::nums::Stored;
+use crate::walk::below;
+use relk::coc::Coc;
+use relk::BLK;
+ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌, min };
+ghost { from RattleIntegers.Integer use ◌≤ℤ◌ };
+ghost { from native.List use length };
+ghost { from std.Bool use false, true };
+ghost { from std.Logic use ◌⊎◌, ◌≢◌ };
+ghost { from std.Option use some };
+
+/// A block of a stored column that stays unpacked for those who read near the last row that was read.
+#[derive(Drop)]
+pub struct Held<'a> {
+    pub of: &'a Stored,
+    c: Coc<'a>,
+    /// The block and how many rows it has: 0 where none is held.
+    b: usize,
+    nb: usize,
+    xs: [i64; 1024],
+    ghost packed: { specs.Packed of.now c },
+    ghost short: { length of.now < 2 ^ 63 },
+    ghost size: { (nb ≤ 1024) × (b * 1024 + nb ≤ length of.now) × ((nb ≡ 0) ⊎ (nb ≡ min (length of.now - b * 1024) 1024)) },
+    ghost rows: { (j : ℕ) → j < nb → specs.num xs j ≡ specs.num of.now (b * 1024 + j) },
+}
+
+impl<'a> Held<'a> {
+    /// None for a column with no blocks.
+    pub fn of(of: &'a Stored) -> Option<Held<'a>>
+        ensures { (h : _) → result ≡ some h → (h.of ≡ of) × (h.b ≡ 0) × (h.nb ≡ 0) }
+    {
+        let Stored::For(e) = of else { return None };
+        let c = e.coc();
+        if c.meta.n > i64::MAX as usize { None } else { Some(Held { of, c, b: 0, nb: 0, xs: [0; 1024] }) }
+    }
+
+    fn hold(&mut self, b: usize)
+        requires { b * 1024 < length self.old.of.now }
+        ensures same { (self.new.of ≡ self.old.of) × (self.new.c ≡ self.old.c) }
+        ensures held { (self.new.b ≡ b) × (self.new.nb ≡ min (length self.old.of.now - b * 1024) 1024) }
+    {
+        let nb = (self.c.meta.n - b * BLK).min(BLK);
+        self.c.decode_blk::<i64>(b, nb, &mut self.xs);
+        self.b = b;
+        self.nb = nb;
+    }
+
+    /// The numbers of the rows `rs`. Where the column has no such row, its bit in `on` goes.
+    #[inline(never)]
+    pub fn fetch(&mut self, rs: &[i64], on: &mut [u64], out: &mut [i64])
+        requires room { (length rs.now ≤ 1024) × (length on.old ≡ 16) × (length out.old ≡ 1024) }
+        ensures good { self.new.of ≡ self.old.of }
+        ensures same { (length on.new ≡ 16) × (length out.new ≡ 1024) }
+        ensures rows {
+            (p : ℕ) → p < length rs.now
+              → specs.Answered (specs.fetched self.old.of.now (specs.num rs.now p)) (specs.bit on.old p) (specs.bit on.new p) (specs.num out.new p)
+        }
+        ensures behind { (p : ℕ) → length rs.now ≤ p → specs.bit on.new p ≡ specs.bit on.old p }
+    {
+        let mut p = 0;
+        while p < rs.len() {
+            let r = rs[p].cast_unsigned() as usize;
+            if r < self.c.meta.n {
+                if self.nb == 0 || self.b != r / BLK {
+                    self.hold(r / BLK);
+                }
+                out[p] = self.xs[r % BLK];
+            } else {
+                out[p] = 0;
+                dropped(on, p);
+            }
+            p += 1;
+        }
+    }
+}
+
+/// The block that is held of a column where the keys of each block lie below those of the next.
+#[derive(Drop)]
+pub struct Near<'a> {
+    pub at: Held<'a>,
+    /// A key from `least` to `most` is in the block that is held, or in none.
+    least: i64,
+    most: i64,
+    /// 2^32 times the rows that one more in a key is worth: the guess of a key's row.
+    mul: u64,
+    /// The keys rise in each block that was held.
+    rises: bool,
+    ghost fenced: { specs.Fenced at.of.now at.c.meta.base.now },
+    ghost home: {
+        (i : ℕ) → i < length at.of.now → least ≤ℤ specs.num at.of.now i → specs.num at.of.now i ≤ℤ most
+          → (at.b * 1024 ≤ i) × (i < at.b * 1024 + at.nb)
+    },
+    ghost up: { rises ≡ true → specs.Climbs at.xs 0 at.nb },
+}
+
+/// Whether each key lies above the one before it. The loop has no way out, so the compiler compares them by vectors.
+fn rising(xs: &[i64]) -> bool
+    ensures { result ≡ true → specs.Climbs xs.now 0 (length xs.now) }
+{
+    let mut up = true;
+    let mut i = 1;
+    while i < xs.len() {
+        up &= xs[i - 1] < xs[i];
+        i += 1;
+    }
+    up
+}
+
+/// A row with the key `x` among the 16 around row `g`. Its place among them has no branch, as none could be foreseen.
+#[inline(always)]
+fn around(xs: &[i64], g: usize, x: i64) -> Option<usize>
+    ensures { (j : ℕ) → result ≡ some j → (j < length xs.now) × (specs.num xs.now j ≡ x) }
+{
+    let n = xs.len();
+    if n < 16 {
+        return None;
+    }
+    let mut j = g.saturating_sub(8).min(n - 16);
+    j += ((xs[j + 7] < x) as usize) << 3;
+    j += ((xs[j + 3] < x) as usize) << 2;
+    j += ((xs[j + 1] < x) as usize) << 1;
+    j += (xs[j] < x) as usize;
+    if xs[j] == x { Some(j) } else { None }
+}
+
+/// The place of the key `x` in a block, looked for from the guess `g` on. Of keys that don't rise nothing is known.
+#[inline(always)]
+fn place(xs: &[i64], rises: bool, g: usize, x: i64) -> Option<usize>
+    requires { (rises ≡ true → specs.Climbs xs.now 0 (length xs.now)) × (length xs.now < 2 ^ 63) }
+    ensures inside { (j : ℕ) → result ≡ some j → j < length xs.now }
+    ensures is { rises ≡ true → specs.Only-row xs.now x result }
+{
+    if let Some(j) = around(xs, g, x) {
+        return Some(j);
+    }
+    if !rises {
+        return None;
+    }
+    let j = below(xs, g.min(xs.len()), x);
+    if j < xs.len() && xs[j] == x { Some(j) } else { None }
+}
+
+impl<'a> Near<'a> {
+    /// None where the metadata doesn't tell that the blocks rise. Whether the keys do inside a block is seen when it is unpacked.
+    pub fn of(ks: &'a Stored) -> Option<Near<'a>>
+        ensures { (near : _) → result ≡ some near → near.at.of ≡ ks }
+    {
+        let at = Held::of(ks)?;
+        let m = at.c.meta;
+        if m.base.len() != m.n.div_ceil(BLK) {
+            return None;
+        }
+        let (mut b, mut last) = (0, i64::MIN);
+        while b < m.base.len() {
+            if b > 0 && m.base[b] <= last {
+                return None;
+            }
+            last = m.top(b)?;
+            b += 1;
+        }
+        Some(Near { at, least: i64::MAX, most: i64::MIN, mul: 0, rises: true })
+    }
+
+    /// Holds the block that may have the key `x`. False where every key is above `x`.
+    #[inline(never)]
+    fn hold(&mut self, x: i64) -> bool
+        ensures same { self.new.at.of ≡ self.old.at.of }
+        ensures rises { self.new.rises ≡ true → self.old.rises ≡ true }
+        ensures here { result ≡ true → (self.new.least ≤ℤ x) × (x ≤ℤ self.new.most) }
+        ensures none { result ≡ false → (i : ℕ) → i < length self.old.at.of.now → specs.num self.old.at.of.now i ≢ x }
+    {
+        let base = self.at.c.meta.base;
+        let k = below(base, self.at.b, x);
+        let b = if k < base.len() && base[k] == x {
+            k
+        } else if k > 0 {
+            k - 1
+        } else {
+            return false;
+        };
+        self.at.hold(b);
+        self.least = base[b];
+        self.most = if b + 1 < base.len() { base[b + 1] - 1 } else { i64::MAX };
+        let nb = self.at.nb;
+        let span = self.at.xs[nb - 1].wrapping_sub(self.least).cast_unsigned();
+        self.mul = if span == 0 || span >= 1 << 32 { 0 } else { ((nb as u64 - 1) << 32) / span };
+        self.rises = self.rises && rising(&self.at.xs[..nb]);
+        true
+    }
+
+    /// The row whose key is `x`.
+    #[inline(always)]
+    fn row(&mut self, x: i64) -> Option<usize>
+        ensures same { self.new.at.of ≡ self.old.at.of }
+        ensures rises { self.new.rises ≡ true → self.old.rises ≡ true }
+        ensures inside { (r : ℕ) → result ≡ some r → r < length self.old.at.of.now }
+        ensures is { self.new.rises ≡ true → specs.Only-row self.old.at.of.now x result }
+    {
+        if (x < self.least || self.most < x) && !self.hold(x) {
+            return None;
+        }
+        let xs = &self.at.xs[..self.at.nb];
+        let g = (x.wrapping_sub(self.least).cast_unsigned().wrapping_mul(self.mul) >> 32) as usize;
+        match place(xs, self.rises, g, x) {
+            Some(j) => Some(self.at.b * BLK + j),
+            None => None,
+        }
+    }
+
+    /// The rows whose keys are `xs`. Where no row has a key, its bit in `on` goes. False where the keys of a block don't rise: then
+    /// nothing is known.
+    #[inline(never)]
+    pub fn climb(&mut self, xs: &[i64], on: &mut [u64], out: &mut [i64]) -> bool
+        requires room { (length xs.now ≤ 1024) × (length on.old ≡ 16) × (length out.old ≡ 1024) }
+        ensures good { self.new.at.of ≡ self.old.at.of }
+        ensures same { (length on.new ≡ 16) × (length out.new ≡ 1024) }
+        ensures rows {
+            result ≡ true → (p : ℕ) → p < length xs.now
+              → specs.Answered (specs.row-with self.old.at.of.now (specs.num xs.now p)) (specs.bit on.old p) (specs.bit on.new p) (specs.num out.new p)
+                × specs.Sole self.old.at.of.now (specs.num xs.now p)
+        }
+        ensures behind { (p : ℕ) → length xs.now ≤ p → specs.bit on.new p ≡ specs.bit on.old p }
+    {
+        let (mut r, mut there) = (0, false);
+        let mut p = 0;
+        while p < xs.len() {
+            // The lines of an order lie together, and ask for the same key.
+            if p == 0 || xs[p] != xs[p - 1] {
+                match self.row(xs[p]) {
+                    Some(i) => (r, there) = (i as i64, true),
+                    None => there = false,
+                }
+            }
+            // Where there is none, the row before: who reads a column at these rows stays where it is.
+            out[p] = r;
+            if !there {
+                dropped(on, p);
+            }
+            p += 1;
+        }
+        self.rises
+    }
+}
