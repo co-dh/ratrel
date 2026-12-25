@@ -3,7 +3,7 @@ use relk::pod::{self, NoRoom};
 use crate::failed::{full, Failed};
 use core::cmp::Ordering;
 use core::marker::Model;
-use crate::calc::{calc, joined, kept, made, offered, repeated};
+use crate::calc::{calc, fetched, joined, kept, made, offered, repeated, COST_FAR, COST_NEAR};
 use crate::nums::{lined, Nums, Stored};
 use crate::nodes::some_of;
 use crate::picks::{alike, Picks};
@@ -141,7 +141,7 @@ fn pick(xs: &Nums, ix: &[usize], threads: u32) -> Result<Nums, Failed>
         return Ok(Nums::Stored(kept(&out, threads)?));
     }
     let xs = &near(xs, ix.len(), threads)?;
-    Ok(Nums::Stored(made(&Spots { xs, ix }, ix.len(), threads)?))
+    Ok(Nums::Stored(fetched(&Spots { xs, ix }, ix.len(), stride(ix, threads), threads)?))
 }
 
 /// How many members the lists `ix` have in all.
@@ -304,6 +304,7 @@ struct Among<'a> {
 }
 
 impl By for Among<'_> {
+    const COST: u32 = COST_NEAR;
     ghost at = { λ s x. specs.num s.xs.now (unsigned 64 x) };
     ghost shown = { λ _ _. ⊤ };
 
@@ -455,6 +456,53 @@ fn close(ix: &Nums, n: usize) -> bool {
     some > blocks / 2
 }
 
+/// The blocks that tell what a fetch costs.
+const PROBES: usize = 16;
+
+/// The cost of a place where `far` of the `all` places looked at are misses.
+fn priced(far: usize, all: usize) -> u32 {
+    COST_NEAR + (far.min(all).wrapping_mul(COST_FAR as usize) / all.max(1)).min(COST_FAR as usize) as u32
+}
+
+/// What a place costs: the first 16 rows read in a block are misses, as its decoding costs no more than they do.
+fn pace(ix: &Nums, n: usize, threads: u32) -> u32 {
+    let blocks = ix.len().div_ceil(BLK);
+    if threads < 2 || blocks < 2 {
+        return COST_NEAR;
+    }
+    let (mut far, mut all) = (0usize, 0usize);
+    for i in 0..PROBES {
+        let b = i.wrapping_mul(blocks.div_ceil(PROBES));
+        if b < blocks {
+            far = far.wrapping_add(match bounds(ix, b, n) {
+                Some((lo, hi)) => (hi - lo).div_ceil(BLK).saturating_add(1).saturating_mul(16).min(BLK),
+                None => BLK,
+            });
+            all = all.wrapping_add(BLK);
+        }
+    }
+    priced(far, all)
+}
+
+/// `pace` of a list of places, by the turns to another block in 64 places of each probe.
+fn stride(ix: &[usize], threads: u32) -> u32 {
+    if threads < 2 || ix.len() < 2 * BLK {
+        return COST_NEAR;
+    }
+    let (mut far, mut all) = (0usize, 0usize);
+    for i in 0..PROBES {
+        let at = i.wrapping_mul(ix.len() / PROBES);
+        for k in 1..64 {
+            let p = at.wrapping_add(k);
+            if 0 < p && p < ix.len() {
+                far = far.wrapping_add((ix[p] / BLK != ix[p - 1] / BLK) as usize * 16);
+                all = all.wrapping_add(1);
+            }
+        }
+    }
+    priced(far, all)
+}
+
 /// The rows of a column at a column of places.
 #[derive(Clone, Copy)]
 struct Pull<'a> {
@@ -527,7 +575,7 @@ fn read(xs: &Nums, ix: &Nums, threads: u32) -> Result<Option<Stored>, Failed>
     let many = if xs.dense().is_some() && close(ix, xs.len()) { 0 } else { ix.len() };
     let xs = &near(xs, many, threads)?;
     xs.fits();
-    offered(&Pull { xs, ix }, ix.len(), threads)
+    offered(&Pull { xs, ix }, ix.len(), pace(ix, xs.len(), threads), threads)
 }
 
 /// `out.len()` rows of one block, from row `from` on.
@@ -613,6 +661,7 @@ struct Slot<'a> {
 }
 
 impl By for Slot<'_> {
+    const COST: u32 = 4 * COST_NEAR;
     ghost at = { λ s x. signed 64 (get_or (specs.places s.p.now) (unsigned 64 x) 0) };
     ghost shown = { λ s x. unsigned 64 (signed 64 (get_or (specs.places s.p.now) (unsigned 64 x) 0)) ≡ get_or (specs.places s.p.now) (unsigned 64 x) 0 };
 

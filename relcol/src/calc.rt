@@ -10,7 +10,7 @@ use relk::arith512::{blk_onto, Arith};
 use relk::coc::Coc;
 use relk::blocks::{Blocks, Src};
 use relk::enc::Producer;
-use relk::pool::{cut, worth, COST_ARITH};
+use relk::pool::{cut, hands, worth, COST_ARITH};
 use relk::sink::{Enc, Sink, SinkErr};
 use relk::BLK;
 use relk_agg::linear::linear;
@@ -413,7 +413,31 @@ fn sunk(e: SinkErr) -> Failed
     }
 }
 
-/// The rows of `p` as a column. A refused block is an overflow: that is what a producer refuses.
+/// The rows of `p` as a column, where a block's unit of work costs `cost`. A refused block is an overflow: that is what a producer
+/// refuses.
+fn encoded<P: Producer<i64>>(p: &P, n: usize, cost: u32, threads: u32) -> Result<Stored, Failed>
+    requires rows { length (P-Producer.rows p.now) ≡ n }
+    requires fits {
+        ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) → (i : ℕ) → i < n → fits (specs.num (P-Producer.rows p.now) i) ≡ true
+    }
+    ensures refused { result ≡ Err types.Overflow → P-Producer.refused p.now }
+    ensures made { (c : List ℤ) → result ≡ Ok c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
+    spec {
+        λ run. total_if (λ call _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
+            (λ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+    }
+{
+    match Sink::new(n) {
+        Ok(s) => match s.on(threads).priced(cost).unscaled().answer::<i64, P>(p) {
+            Ok(c) => Ok(Stored::For(Arc::new(c))),
+            Err(SinkErr::Producer) => Err(Failed::Overflow),
+            Err(e) => Err(sunk(e)),
+        },
+        Err(e) => Err(sunk(e)),
+    }
+}
+
+/// The rows of `p` as a column, by `encoded`.
 pub fn made<P: Producer<i64>>(p: &P, n: usize, threads: u32) -> Result<Stored, Failed>
     requires rows { length (P-Producer.rows p.now) ≡ n }
     requires fits {
@@ -426,29 +450,43 @@ pub fn made<P: Producer<i64>>(p: &P, n: usize, threads: u32) -> Result<Stored, F
             (λ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
     }
 {
-    match Sink::new(n) {
-        Ok(s) => match s.on(threads).unscaled().answer::<i64, P>(p) {
-            Ok(c) => Ok(Stored::For(Arc::new(c))),
-            Err(SinkErr::Producer) => Err(Failed::Overflow),
-            Err(e) => Err(sunk(e)),
-        },
-        Err(e) => Err(sunk(e)),
-    }
+    encoded(p, n, COST_ARITH, threads)
 }
 
-/// `made` where a refused block says only that a shortcut has no answer. None where one is refused.
-pub fn offered<P: Producer<i64>>(p: &P, n: usize, threads: u32) -> Result<Option<Stored>, Failed>
+/// What a row costs that lies near the last one read, 2 ns, as `hands` counts it.
+pub const COST_NEAR: u32 = 56;
+/// What a miss adds to a row, 12 ns.
+pub const COST_FAR: u32 = 336;
+
+/// `made` where a row costs more than arithmetic: the threads follow from the work, not from the rows.
+pub fn fetched<P: Producer<i64>>(p: &P, n: usize, cost: u32, threads: u32) -> Result<Stored, Failed>
+    requires rows { length (P-Producer.rows p.now) ≡ n }
+    requires fits {
+        ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) → (i : ℕ) → i < n → fits (specs.num (P-Producer.rows p.now) i) ≡ true
+    }
+    ensures refused { result ≡ Err types.Overflow → P-Producer.refused p.now }
+    ensures made { (c : List ℤ) → result ≡ Ok c → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
+    spec {
+        λ run. total_if (λ call _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
+            (λ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+    }
+{
+    encoded(p, n, cost, hands(threads, n, cost, 8).min(n.div_ceil(BLK).min(64) as u32))
+}
+
+/// `fetched` where a refused block says only that a shortcut has no answer. None where one is refused.
+pub fn offered<P: Producer<i64>>(p: &P, n: usize, cost: u32, threads: u32) -> Result<Option<Stored>, Failed>
     requires rows { length (P-Producer.rows p.now) ≡ n }
     requires fits {
         ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) → (i : ℕ) → i < n → fits (specs.num (P-Producer.rows p.now) i) ≡ true
     }
     ensures { (c : List ℤ) → result ≡ Ok (Some c) → (c ≡ P-Producer.rows p.now) × ((b : ℕ) → b * 1024 < n → P-Producer.held p.now b) }
     spec {
-        λ run. total_if (λ call _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
-            (λ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
+        λ run. total_if (λ call _ _ _ _. (2 < call.lock_limit) × ((c : _) → bounds-end c))
+            (λ _ _ _ _ _. panics_only_if ((c : _) × bounds-panic c)) requires run ensures
     }
 {
-    match made(p, n, threads) {
+    match fetched(p, n, cost, threads) {
         Ok(c) => Ok(Some(c)),
         Err(Failed::Overflow) => Ok(None),
         Err(e) => Err(e),
