@@ -9,6 +9,7 @@ use core::sync::SetOnce;
 use rel::Table;
 use relcol::col::{copy, gather, size, Col};
 use relcol::failed::{full, missing, Failed};
+use relcol::grid::Grid;
 use relcol::image::Image;
 use relcol::hull::{numbered, of, same as alike, Hull};
 use relcol::nodes;
@@ -30,6 +31,7 @@ ghost { from std.Bool use true };
 ghost { from std.Option use Option, some };
 
 mod asof;
+mod chained;
 mod columns;
 mod common;
 mod firsts;
@@ -43,6 +45,7 @@ mod sets;
 mod tables;
 mod words;
 pub use asof::asof;
+pub use chained::Chained;
 pub use columns::Columns;
 pub use common::Common;
 pub use firsts::Firsts;
@@ -101,6 +104,18 @@ pub trait Rows: Drop {
     /// Whether a value leads to itself or to nothing.
     fn core(&self) -> bool
         ensures { result ≡ true → cols.Core (raw.run (word self.now)) };
+
+    /// The images of the rows of a grid, where each has one at most: they stand on the same rows, and a row without one is kept no more.
+    /// None says nothing.
+    fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>
+        ensures { (h : _) → result ≡ Ok (Some h) → cols.Leads (raw.run (word self.now)) g.keep g.xs h.keep h.xs };
+
+    /// Pairs on the rows of a stored table in which the images of any value are looked up. None says nothing.
+    fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>
+        ensures {
+            (h : _) → result ≡ Ok (Some h)
+              → (x : Val) → raw.run (word self.now) x ≡ some (raw.spread (raw.look x) (cols.lines h.keep h.xs))
+        };
 }
 
 /// A compiled relation that lists its pairs.
@@ -125,6 +140,10 @@ pub trait Listed: Rows {
             (x : cols.Col) → result ≡ Ok (Some x)
               → cols.Fine x × cols.Sources (raw.table (raw.conv _b.now (Self-Rows.word self.now))) x
         };
+
+    /// Its pairs on the rows of a stored table. None says nothing.
+    fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>
+        ensures { (h : _) → result ≡ Ok (Some h) → raw.table (Self-Rows.word self.now) ≡ some (cols.lines h.keep h.xs) };
 }
 
 /// `lefts` where the table is as cheap. A default body in the trait would leave each caller to show that it doesn't panic.
@@ -162,6 +181,33 @@ macro_rules! no_core { () => {
     { false }
 } }
 pub(crate) use no_core;
+
+/// `chain` of a program whose images aren't known to stand on the rows that they are asked for.
+macro_rules! no_chain { () => {
+    fn chain(&self, _g: relcol::grid::Grid, _by: &By) -> Result<Option<relcol::grid::Grid>, Failed>
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    { Ok(None) }
+} }
+pub(crate) use no_chain;
+
+/// `pairs` of a program that is no table.
+macro_rules! no_pairs { () => {
+    fn pairs(&self, _by: &By) -> Result<Option<relcol::grid::Grid>, Failed>
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    { Ok(None) }
+} }
+pub(crate) use no_pairs;
+
+/// `grid` of a relation whose pairs don't stand on the rows of one table.
+macro_rules! no_grid { () => {
+    fn grid(&self, _by: &By) -> Result<Option<relcol::grid::Grid>, Failed>
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    { Ok(None) }
+} }
+pub(crate) use no_grid;
 
 /// `reads` and `hull` of a program whose images are always read.
 macro_rules! no_hull { () => {
@@ -314,6 +360,12 @@ impl Rows for Id {
         total_if { 2 < this-call.lock_limit }
     { Ok((steps(size(xs)), copy(xs))) }
 
+    fn chain(&self, g: Grid, _by: &By) -> Result<Option<Grid>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(Some(g)) }
+
+    no_pairs! {}
+
     told! {}
 
     fn hull(&self, h: &Hull, _by: &By) -> Result<Option<Hull>, Failed>
@@ -336,6 +388,12 @@ impl Rows for Outl {
         total_if { 2 < this-call.lock_limit }
     { nodes::outl(xs) }
 
+    fn chain(&self, g: Grid, _by: &By) -> Result<Option<Grid>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(g.outl()) }
+
+    no_pairs! {}
+
     told! {}
 
     fn hull(&self, h: &Hull, _by: &By) -> Result<Option<Hull>, Failed>
@@ -353,6 +411,12 @@ impl Rows for Outr {
     fn run(&self, xs: &Col, _by: &By) -> Result<(Runs, Col), Failed>
         total_if { 2 < this-call.lock_limit }
     { nodes::outr(xs) }
+
+    fn chain(&self, g: Grid, _by: &By) -> Result<Option<Grid>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(g.outr()) }
+
+    no_pairs! {}
 
     told! {}
 
@@ -372,6 +436,12 @@ impl Rows for Lt {
         total_if { 2 < this-call.lock_limit }
     { nodes::lt(xs, by.threads) }
 
+    fn chain(&self, g: Grid, _by: &By) -> Result<Option<Grid>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(g.compared(true)) }
+
+    no_pairs! {}
+
     no_hull! {}
 
     no_any! {}
@@ -389,6 +459,17 @@ impl<R: Rows, S: Rows> Rows for Comp<R, S> {
         let (inner, zs) = batch(&self.1, &ys, by)?;
         Ok((nested(&outer, &inner)?, zs))
     }
+
+    fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → R-Rows.chain-total_if call s g by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → S-Rows.chain-total_if call s g by) }
+    {
+        let Some(h) = self.0.chain(g, by)? else {
+            return Ok(None);
+        };
+        self.1.chain(h, by)
+    }
+
+    no_pairs! {}
 
     fn reads(&self, by: &By) -> Result<Reads, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → S-Rows.reads-total_if call s by) }
@@ -429,6 +510,20 @@ impl<R: Rows, S: Rows> Rows for Both<R, S> {
         nodes::pair(left, ys, right, zs, by.threads)
     }
 
+    fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → R-Rows.chain-total_if call s g by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → S-Rows.chain-total_if call s g by) }
+    {
+        let Some(l) = self.0.chain(g.share(), by)? else {
+            return Ok(None);
+        };
+        let Some(r) = self.1.chain(g, by)? else {
+            return Ok(None);
+        };
+        Ok(Some(l.beside(r)))
+    }
+
+    no_pairs! {}
+
     fn reads(&self, by: &By) -> Result<Reads, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → S-Rows.reads-total_if call s by) }
     {
@@ -465,6 +560,23 @@ impl<R: Rows> Rows for Dom<R> {
         nodes::dom(&asked(&self.0, xs, by)?, xs, by.threads)
     }
 
+    fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.pairs-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → R-Rows.chain-total_if call s g by) }
+    {
+        // Where the numbers of the rows tell that each has an image, none is asked for.
+        if let Some(h) = self.0.pairs(by)? {
+            if h.holds(&g) {
+                return Ok(Some(g));
+            }
+        }
+        let Some(h) = self.0.chain(g.share(), by)? else {
+            return Ok(None);
+        };
+        Ok(Some(Grid { xs: g.xs, keep: h.keep }))
+    }
+
+    no_pairs! {}
+
     fn reads(&self, by: &By) -> Result<Reads, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) }
     { Ok(Reads { late: false, lies: self.0.reads(by)?.lies }) }
@@ -495,6 +607,10 @@ impl Listed for Tab {
     { edged(self.column()?) }
 
     no_rights! {}
+
+    fn grid(&self, _by: &By) -> Result<Option<Grid>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(Grid::of(&self.column()?)) }
 }
 
 impl Rows for Tab {
@@ -506,6 +622,14 @@ impl Rows for Tab {
     {
         nodes::look(&self.column()?, xs, &by.read, by.threads)
     }
+
+    fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { Ok(if let Some(h) = self.grid(by)? { g.looked(h) } else { None }) }
+
+    fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { self.grid(by) }
 
     told! {}
 
@@ -536,6 +660,10 @@ impl<'a> Listed for Frame<'a> {
     { edged(self.0.column()?) }
 
     no_rights! {}
+
+    fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { self.0.grid(by) }
 }
 
 impl<'a> Rows for Frame<'a> {
@@ -545,6 +673,14 @@ impl<'a> Rows for Frame<'a> {
     fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
         total_if { 2 < this-call.lock_limit }
     { self.0.run(xs, by) }
+
+    fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { self.0.chain(g, by) }
+
+    fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { self.0.pairs(by) }
 
     told! {}
 
@@ -574,6 +710,10 @@ impl<R: Listed> Listed for Dom<R> {
     { edged(doms(&self.0, by)?) }
 
     no_rights! {}
+
+    fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) }
+    { Ok(if let Some(h) = self.0.grid(by)? { h.twins() } else { None }) }
 }
 
 impl<R: Listed, S: Rows> Listed for Comp<R, S> {
@@ -613,6 +753,27 @@ impl<R: Listed, S: Rows> Listed for Comp<R, S> {
     }
 
     no_rights! {}
+
+    fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → S-Rows.pairs-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → S-Rows.chain-total_if call s g by) }
+    {
+        let Some(h) = self.0.grid(by)? else {
+            return Ok(None);
+        };
+        // What a table gives at the numbers of all rows is the table.
+        if let Some(k) = self.1.pairs(by)? {
+            if h.covers(&k) {
+                return Ok(Some(k));
+            }
+        }
+        let (Some(l), Some(r)) = (h.share().outl(), h.outr()) else {
+            return Ok(None);
+        };
+        let Some(r) = self.1.chain(r, by)? else {
+            return Ok(None);
+        };
+        Ok(Some(l.beside(r)))
+    }
 }
 
 /// The table of a compiled relation on an engine's tables, whose columns are used as they lie.
