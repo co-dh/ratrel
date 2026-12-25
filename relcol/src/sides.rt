@@ -1,0 +1,133 @@
+//! Two sides that share out the rows: each row is on one of them, and has its place where the rows of the left stand before those of the right.
+use crate::picks::Picks;
+use crate::starts::Starts;
+use relk::pod::{self, NoRoom};
+use relk::pool::{worth, COST_ARITH};
+use std::sync::Arc;
+use std::thread;
+ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { from native.Bits use test_bit };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use Bool, not };
+ghost { from std.List use List };
+ghost { from std.Path use ◌≡◌ };
+
+/// Is each row on one of the two sides?
+fn opposed(l: &Picks, r: &Picks) -> bool
+    requires { l.now.n ≡ r.now.n }
+    ensures { result ≡ true → (i : ℕ) → i < r.now.n → specs.live l.now i ≡ not (specs.live r.now i) }
+{
+    let all = Picks::all(r.n);
+    let mut j = 0;
+    while j < r.n.div_ceil(64) {
+        if l.word(j) ^ r.word(j) != all.word(j) {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
+/// The rows of one word from row `from` on, before which `at` are on the right.
+fn one(w: u64, from: usize, at: usize, m: usize, ix: &mut [usize])
+    requires { (m < 4611686018427387904) × (length ix.old ≤ 64) × (at ≤ from) × (from + 64 < 9223372036854775872) }
+    ensures long { length ix.new ≡ length ix.old }
+    ensures {
+        (f : ℕ → Bool) → ((t : ℕ) → t < 64 → test_bit w t ≡ f (from + t)) → at ≡ specs.counts f from → specs.On-places m f from ix.new (length ix.old)
+    }
+{
+    let mut t = 0;
+    // Rows of one side stand in long stretches, whose places are a line.
+    if w == 0 || w == !0 {
+        let on = w != 0;
+        let base = if on { m + at } else { from - at };
+        while t < ix.len() {
+            ix[t] = base + t;
+            t += 1;
+        }
+        return;
+    }
+    let mut seen = at;
+    while t < ix.len() {
+        let on = w >> t & 1 == 1;
+        ix[t] = if on { m + seen } else { from + t - seen };
+        seen += on as usize;
+        t += 1;
+    }
+}
+
+/// The rows from `lo` on, which is the first of a word: half of them, then the others, down to one word.
+fn filled(r: &Picks, st: &Starts, lo: usize, m: usize, ix: &mut [usize])
+    requires {
+        (m < 4611686018427387904) × (lo + length ix.old ≤ r.now.n) × (r.now.n < 9223372036854775808) × (lo ≡ 64 * (lo / 64))
+          × (st.now ≡ specs.cuts (specs.live r.now) r.now.n)
+    }
+    ensures { (length ix.new ≡ length ix.old) × specs.On-places m (specs.live r.now) lo ix.new (length ix.old) }
+{
+    let n = ix.len();
+    if n <= 64 {
+        if n > 0 {
+            one(r.word(lo / 64), lo, st.at(lo), m, ix);
+        }
+        return;
+    }
+    let q = n.div_ceil(128) * 64;
+    let mid = lo + q;
+    let (x, y) = ix.split_at_mut(q);
+    filled(r, st, lo, m, x);
+    filled(r, st, mid, m, y);
+}
+
+/// `filled` on as many as `parts` threads.
+fn spread(r: &Picks, st: &Starts, lo: usize, m: usize, ix: &mut [usize], parts: u32)
+    requires {
+        (m < 4611686018427387904) × (lo + length ix.old ≤ r.now.n) × (r.now.n < 9223372036854775808) × (lo ≡ 64 * (lo / 64))
+          × (st.now ≡ specs.cuts (specs.live r.now) r.now.n)
+    }
+    ensures { (length ix.new ≡ length ix.old) × specs.On-places m (specs.live r.now) lo ix.new (length ix.old) }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = ix.len();
+    if parts < 2 || !worth(parts, n, COST_ARITH, 8) {
+        return filled(r, st, lo, m, ix);
+    }
+    let q = n / 64 / parts as usize * 64;
+    let mid = lo + q;
+    let rest = parts - 1;
+    let (x, y) = ix.split_at_mut(q);
+    thread::join(
+        move ||
+            requires {
+                (m < 4611686018427387904) × (lo + length x.old ≤ r.now.n) × (r.now.n < 9223372036854775808) × (lo ≡ 64 * (lo / 64))
+                  × (st.now ≡ specs.cuts (specs.live r.now) r.now.n)
+            }
+            ensures { (length x.new ≡ length x.old) × specs.On-places m (specs.live r.now) lo x.new (length x.old) }
+        { filled(r, st, lo, m, x) },
+        move ||
+            requires {
+                (m < 4611686018427387904) × (mid + length y.old ≤ r.now.n) × (r.now.n < 9223372036854775808) × (mid ≡ 64 * (mid / 64))
+                  × (st.now ≡ specs.cuts (specs.live r.now) r.now.n)
+            }
+            ensures { (length y.new ≡ length y.old) × specs.On-places m (specs.live r.now) mid y.new (length y.old) }
+            total_if { 2 < this-call.lock_limit }
+        { spread(r, st, mid, m, y, rest) },
+    );
+}
+
+/// The place of each row, where the `m` rows of the left stand before those of the right. None where a row is on both sides or on none.
+pub fn sides(l: &Picks, r: &Arc<Picks>, m: usize, threads: u32) -> Result<Option<Vec<usize>>, NoRoom>
+    requires { (l.now.n ≡ r.now.n) × (m < 4611686018427387904) }
+    ensures {
+        (ix : List ℕ) → result ≡ Ok (Some ix)
+          → ((i : ℕ) → i < r.now.n → specs.live l.now i ≡ not (specs.live r.now i)) × (length ix ≡ r.now.n) × specs.On-places m (specs.live r.now) 0 ix r.now.n
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if r.n >= 9223372036854775808 || !opposed(l, r) {
+        return Ok(None);
+    }
+    let st = Starts::counted(r)?;
+    let mut ix = pod::zeroed("join", "the places of the rows", r.n)?;
+    spread(r, &st, 0, m, &mut ix, threads);
+    Ok(Some(ix))
+}
