@@ -1,0 +1,139 @@
+//! The least or the greatest member of each list, from the blocks whose metadata leaves room for a better one.
+use crate::calc::kept;
+use crate::col::{size, Col};
+use crate::failed::{missing, Failed};
+use crate::nums::{Nums, Reader, Stored};
+use crate::picks::ends;
+use crate::reduce::{bare, silent};
+use crate::runs::Runs;
+use relk::pod::{self, NoRoom};
+use relk::BLK;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from RattleIntegers.Integer use pos, ℤ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use true };
+ghost { from std.List use List };
+ghost { from std.Logic use ◌⊎◌ };
+
+/// The better of two numbers.
+#[inline(always)]
+fn better(most: bool, a: i64, b: i64) -> i64
+    ensures one { (result ≡ a) ⊎ (result ≡ b) }
+    ensures best { specs.Under most a result × specs.Under most b result }
+{
+    if most { if a < b { b } else { a } } else { if b < a { b } else { a } }
+}
+
+/// The best of `v` and the numbers `xs`.
+fn over(most: bool, xs: &[i64], v: i64) -> i64
+    ensures one { (result ≡ v) ⊎ ((j : ℕ) × (j < length xs.now) × (specs.num xs.now j ≡ result)) }
+    ensures start { specs.Under most v result }
+    ensures best { (j : ℕ) → j < length xs.now → specs.Under most (specs.num xs.now j) result }
+{
+    let mut m = v;
+    let mut j = 0;
+    while j < xs.len() {
+        m = better(most, m, xs[j]);
+        j += 1;
+    }
+    m
+}
+
+/// The best number that the metadata of block `b` leaves room for.
+#[inline(always)]
+fn bound(most: bool, xs: &Stored, b: usize) -> Option<i64>
+    requires { b * 1024 < length xs.now }
+    ensures { (e : ℤ) → result ≡ Some e → (i : ℕ) → i < length xs.now → i / 1024 ≡ b → specs.Under most (specs.num xs.now i) e }
+{
+    let (lo, hi) = ends(xs, b, (xs.len() - b * BLK).min(BLK))?;
+    Some(if most { hi } else { lo })
+}
+
+/// A row of the block that may hold the best of `lo..hi`: read first, it rules out most of the others.
+fn likely(most: bool, xs: &Stored, lo: usize, hi: usize) -> usize
+    requires { (lo < hi) × (hi ≤ length xs.now) }
+    ensures { (lo ≤ result) × (result < hi) }
+{
+    let mut at = lo;
+    let mut best = if most { i64::MIN } else { i64::MAX };
+    let mut b = lo / BLK;
+    while b < hi.div_ceil(BLK) {
+        if let Some(e) = bound(most, xs, b) {
+            if e != best && better(most, best, e) == e {
+                best = e;
+                at = lo.max(b * BLK);
+            }
+        }
+        b += 1;
+    }
+    at
+}
+
+/// The best of the rows `lo..hi`. No block is read whose metadata says that it holds no better one.
+fn peak<'a>(most: bool, xs: &Stored, read: &mut Reader<'a>, lo: usize, hi: usize) -> i64
+    requires rows { (lo < hi) × (hi ≤ length xs.now) }
+    requires same { specs.elements read.old.xs ≡ xs.now }
+    ensures best { specs.Peak most xs.now lo hi result }
+    ensures same { read.new.xs ≡ read.old.xs }
+{
+    let at = likely(most, xs, lo, hi);
+    let first = read.rest(at);
+    let mut m = over(most, &first[..first.len().min(hi - at)], first[0]);
+    let mut q = lo;
+    while q < hi {
+        let b = q / BLK;
+        let past = match bound(most, xs, b) {
+            Some(e) => better(most, e, m) == m,
+            None => false,
+        };
+        if past {
+            q += (BLK - q % BLK).min(hi - q);
+        } else {
+            let x = read.rest(q);
+            let n = x.len().min(hi - q);
+            m = over(most, &x[..n], m);
+            q += n;
+        }
+    }
+    m
+}
+
+/// The best member of each list that has one.
+fn each(most: bool, ends: &[usize], xs: &Stored) -> Result<(Vec<usize>, Vec<i64>), NoRoom>
+    requires { specs.Cuts ends.now (length xs.now) }
+    ensures { (out : _) → result ≡ Ok out → specs.Runs (pos 0) (specs.peak-row most ends.now xs.now) out.0 out.1 (length ends.now - 1) }
+{
+    let mut new = pod::room("est", "the ends of the lists", ends.len())?;
+    let mut out = pod::room("est", "the best members", ends.len())?;
+    let mut read = Reader::of(xs);
+    new.push(0);
+    let mut i = 0;
+    while i < ends.len() - 1 {
+        if ends[i] < ends[i + 1] {
+            out.push(peak(most, xs, &mut read, ends[i], ends[i + 1]));
+        }
+        new.push(out.len());
+        i += 1;
+    }
+    Ok((new, out))
+}
+
+/// `Λ ∋ ≫ est lt`, the least member of each list, or with `most` `Λ ∋ ≫ est geq`, the greatest.
+pub fn peaks(most: bool, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
+    requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
+    ensures { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Answers (raw.run (specs.peaking most)) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Col::List(ends, c) = xs {
+        if let Col::Long(ks) = &**c {
+            let (new, out) = each(most, &ends.whole()?, &ks.stored(threads)?)?;
+            return Ok((Runs::of(new), Col::Long(Nums::Stored(kept(&out, threads)?))));
+        }
+        // The members of lists that are all empty don't tell their object.
+        if bare(xs) {
+            return silent(size(xs));
+        }
+    }
+    Err(missing("est", xs))
+}
