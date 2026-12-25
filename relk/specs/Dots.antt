@@ -1,0 +1,104 @@
+-- Sums of products under masks: what they mean, how a product of wide numbers is made of narrow ones, and their AVX-512 code.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.relk.specs.Added use added, added-linear, added-same
+from Rattle.relk.specs.Cols use span
+from Rattle.relk.specs.Simd512 use finish, rows
+from RattleAssembly.Body use Body
+from RattleAssembly.Machine use Instruction
+from RattleAssembly.Mnemonics use
+    add, at, cmp, imm, jae, k1, kmovq, label, machine_code, mov, r8, rax, rcx, rdi, rdx, ret, rsi, sub, valignq, vmovdqu64,
+    vmovq, vpaddq, vpandq, vpblendmb, vpbroadcastq, vpdpbusd, vpsrlq, vzeroupper, xmm3, zmm, zmm0, zmm2, zmm3, zmm4, zmm14, zmm15
+from native.Bits use test_bit
+from native.List use get_or
+from native.Nat use mod-add-div, mul-add
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌≡◌, ◌∙◌
+
+-- Bit j of mask k of w, 16 words to a mask.
+abbrev pub under : (w : List ℕ) (k j : ℕ) → Bool
+under w k j = test_bit (get_or w (16 * k + j / 64) 0) (j % 64)
+
+-- The sum of x * y over the first n rows that are on.
+abbrev pub dot : (on : ℕ → Bool) (x y : ℕ → ℕ) (n : ℕ) → ℕ
+dot on x y n = added (λ j. cond (on j) (x j * y j) 0) n
+
+-- Number k of `old` with the sum of mask k.
+abbrev pub gathered : (n : ℕ) (x y w old : List ℕ) → ℕ → ℕ
+gathered n x y w old k = get_or old k 0 + dot (under w k) (λ j. get_or x j 0) (λ j. get_or y j 0) n
+
+abbrev pub dotted : (n : ℕ) (x y w old : List ℕ) → List ℕ
+dotted n x y w old = map (λ v. v % 2 ^ 64) (span (gathered n x y w old) 0 4)
+
+-- ---- the rule for a factor that is too wide for a kernel: a sum for each of its digits
+
+pub dot-swap : (on : ℕ → Bool) (x y : ℕ → ℕ) (n : ℕ) → dot on x y n ≡ dot on y x n
+dot-swap on x y n = added-same _ _ n λ j _. ap (λ v. cond (on j) v 0) {x = x j * y j} {y = y j * x j} omega
+
+-- A factor that is a number of times f and a number of times g.
+pub dot-linear : (on : ℕ → Bool) (x y f g : ℕ → ℕ) (a b n : ℕ) → ((j : ℕ) → j < n → y j ≡ a * f j + b * g j)
+    → dot on x y n ≡ a * dot on x f n + b * dot on x g n
+dot-linear on x y f g a b n is = added-same _ _ n (λ j h. row (on j) j (is j h)) ∙ added-linear a b _ _ n
+  where
+    row : (o : Bool) (j : ℕ) → y j ≡ a * f j + b * g j
+        → cond o (x j * y j) 0 ≡ a * cond o (x j * f j) 0 + b * cond o (x j * g j) 0
+    row true j is = ap (λ y. x j * y) is ∙ omega
+    row false j is = omega
+
+-- By the digits of y in base d. For y < 2^14 and d = 2^7, both are factors that the kernels take.
+pub dot-digits : (on : ℕ → Bool) (x y : ℕ → ℕ) (d n : ℕ)
+    → dot on x y n ≡ dot on x (λ j. y j % d) n + d * dot on x (λ j. y j / d) n
+dot-digits on x y d n = dot-linear on x y (λ j. y j % d) (λ j. y j / d) 1 d n (λ j _. omega (mod-add-div (y j) d)) ∙ omega
+
+-- ---- the code
+
+-- In every kernel here, zmm15 is 0 and the bytes y of 64 rows are in zmm2. w is at rdx, on the word of these rows of its first mask.
+
+-- The bytes y of the rows of mask k into zmm4, and 0 for the others.
+abbrev pub chosen : (k : ℕ) → List Instruction
+chosen k = [ mov rax (at rdx (128 * k)), kmovq k1 rax, vpblendmb zmm4 k1 zmm15 zmm2 ]
+
+-- The 16 lanes of zmm v to 8 words in zmm3.
+abbrev pub halves : (v : ℕ) → List Instruction
+halves v = [ vpsrlq zmm3 (zmm v) 32, vpandq zmm4 (zmm v) zmm14, vpaddq zmm3 zmm3 zmm4 ]
+
+-- The words of zmm3 into number k at rcx.
+abbrev pub into : (k : ℕ) → List Instruction
+into k = [
+    valignq zmm4 zmm3 zmm3 4,
+    vpaddq zmm3 zmm3 zmm4,
+    valignq zmm4 zmm3 zmm3 2,
+    vpaddq zmm3 zmm3 zmm4,
+    valignq zmm4 zmm3 zmm3 1,
+    vpaddq zmm3 zmm3 zmm4,
+    vmovq rax xmm3,
+    add rax (at rcx (8 * k)),
+    mov (at rcx (8 * k)) rax
+  ]
+
+abbrev pub each_mask : ((k : ℕ) → List Instruction) → List Instruction
+each_mask code = code 0 ++ code 1 ++ code 2 ++ code 3
+
+-- x is at rdi, and r8 is how many times 64 rows are left. Sum k is in zmm 16 + k, whose 32-bit lanes can't overflow: a lane adds
+-- 64 products of a block.
+abbrev pub dots8 : Body
+dots8 = machine_code (
+    [ mov rax (imm 0), vpbroadcastq zmm15 rax ]
+    ++ each_mask (λ k. [ vpbroadcastq (zmm (16 + k)) rax ])
+    ++ [ mov r8 (imm 16),
+  label rows,
+    vmovdqu64 zmm0 (at rdi 0),
+    vmovdqu64 zmm2 (at rsi 0) ]
+    ++ each_mask (λ k. chosen k ++ [ vpdpbusd (zmm (16 + k)) zmm0 zmm4 ])
+    ++ [ add rdi (imm 64),
+    add rsi (imm 64),
+    add rdx (imm 8),
+    sub r8 (imm 1),
+    cmp r8 (imm 1),
+    jae rows,
+  label finish,
+    mov rax (imm 0xffff_ffff),
+    vpbroadcastq zmm14 rax ]
+    ++ each_mask (λ k. halves (16 + k) ++ into k)
+    ++ [ vzeroupper, ret ])
