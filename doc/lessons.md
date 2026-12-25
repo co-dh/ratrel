@@ -791,3 +791,7 @@ table, one thread, proved builds, unless a line says otherwise.
   the first one's build.
 - Ask whether a table is worth its pass before you make it. For Q4 a table by `l_orderkey` was filled with the 60 million lines
   that ask nothing, only to meet a key twice: 380 ms against 100 ms once the metadata and the first 16 blocks answer that.
+- Whether a set is worth making hangs on the counts, which no rule on the terms sees: TPC-H's queries 12 and 17 are
+  one program, but 12 asks 15 million orders of few lines and 17 asks 2,044 parts of 60 million lines. `hit` made the
+  bits of the 60 million on one thread. Now the join's own search answers where few are asked: query 17 went from 69
+  to 34 ms, 20 from 126 to 53.
