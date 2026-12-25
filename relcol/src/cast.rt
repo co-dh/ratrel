@@ -6,10 +6,10 @@ use crate::hull::within;
 use crate::keys::keys;
 use crate::nodes::{split, stay};
 use crate::nums::{Nums, Stored};
-use crate::picks::{compared, equal, marked, Picks};
+use crate::picks::{compared, equal, marked, narrowed, widened, Picks};
 use crate::reduce::bare;
 use crate::runs::{nested, steps, Runs};
-use crate::split::whole;
+use crate::split::{either, meet, others};
 use crate::totals::{chunks, summed, Rows, NO_SUM};
 use rel::{limits, ymd, Obj, QAtomicType};
 use relk::enc::Producer;
@@ -76,9 +76,8 @@ fn tagged(n: i64, c: &Col, p: &Arc<Picks>, threads: u32) -> Result<Arc<Picks>, N
     match c {
         Col::Long(xs) => Ok(Arc::new(equal(n, xs, p, threads)?)),
         Col::Mixed { q, a: x, b: y, .. } => {
-            let (side, ix) = whole(q)?;
-            let (l, r) = parted(&side, &ix, size(x), size(y), p)?;
-            joined(&side, &ix, &tagged(n, x, &l, threads)?, &tagged(n, y, &r, threads)?, p)
+            let (l, r) = parted(p, q)?;
+            joined(q, &tagged(n, x, &l, threads)?, &tagged(n, y, &r, threads)?)
         }
         Col::One(_) | Col::Pair(_, _) | Col::List(_, _) => nowhere(p.n),
     }
@@ -91,63 +90,20 @@ fn nowhere(n: usize) -> Result<Arc<Picks>, NoRoom>
     Ok(Arc::new(marked(&pod::vec_of("cast", "the marks of the rows", n, false)?)?))
 }
 
-/// The rows of the two sides, `m` and `k` of them, that the rows of `p` stand for. No other is read.
-fn parted(side: &[bool], ix: &[usize], m: usize, k: usize, p: &Picks) -> Result<(Arc<Picks>, Arc<Picks>), NoRoom>
-    requires {
-        (length side.now ≡ p.now.n) × (length ix.now ≡ p.now.n)
-          × ((i : ℕ) → i < p.now.n → get_or ix.now i 0 < cond (get_or side.now i false) k m)
-    }
-    ensures { (out : _) → result ≡ Ok out → specs.Parted-picks side.now ix.now m k p.now out.0 out.1 }
+/// The rows of the two sides that the rows of `p` stand for.
+fn parted(p: &Picks, q: &Arc<Picks>) -> Result<(Arc<Picks>, Arc<Picks>), NoRoom>
+    requires { p.now.n ≡ q.now.n }
+    ensures { (out : _) → result ≡ Ok out → specs.Sides q.now out.0 out.1 × ((i : ℕ) → i < q.now.n → specs.sided q.now out.0 out.1 i ≡ specs.pick p.now i) }
 {
-    let mut l = pod::vec_of("cast", "the marks of the first side", m, false)?;
-    let mut r = pod::vec_of("cast", "the marks of the second side", k, false)?;
-    let mut i = 0;
-    while i < side.len() {
-        if p.has(i) {
-            if side[i] {
-                r[ix[i]] = true;
-            } else {
-                l[ix[i]] = true;
-            }
-        }
-        i += 1;
-    }
-    Ok((Arc::new(marked(&l)?), Arc::new(marked(&r)?)))
+    Ok((narrowed(&others(q)?, &meet(p, q, false)?)?, narrowed(q, &meet(p, q, true)?)?))
 }
 
-/// The rows of `p` that stand for a row of `l` on the first side, or of `r` on the second.
-fn joined(side: &[bool], ix: &[usize], l: &Picks, r: &Picks, p: &Picks) -> Result<Arc<Picks>, NoRoom>
-    requires {
-        (length side.now ≡ p.now.n) × (length ix.now ≡ p.now.n)
-          × ((i : ℕ) → i < p.now.n → get_or ix.now i 0 < cond (get_or side.now i false) r.now.n l.now.n)
-    }
-    ensures {
-        (out : _) → result ≡ Ok out → (out.n ≡ p.now.n) × ((i : ℕ) → i < p.now.n
-          → specs.pick out i ≡ (specs.pick p.now i && specs.sided side.now ix.now l.now r.now i))
-    }
+/// The rows that stand for a row of `l` on the first side, or of `r` on the second.
+fn joined(q: &Arc<Picks>, l: &Arc<Picks>, r: &Arc<Picks>) -> Result<Arc<Picks>, NoRoom>
+    requires { specs.Sides q.now l.now r.now }
+    ensures { (out : _) → result ≡ Ok out → (out.n ≡ q.now.n) × ((i : ℕ) → i < q.now.n → specs.pick out i ≡ specs.sided q.now l.now r.now i) }
 {
-    let mut mask = pod::room("cast", "the marks of the rows", side.len())?;
-    let mut i = 0;
-    while i < side.len() {
-        let part = if side[i] { r } else { l };
-        mask.push(p.has(i) && part.has(ix[i]));
-        i += 1;
-    }
-    Ok(Arc::new(marked(&mask)?))
-}
-
-/// The rows that either has.
-fn united(l: &Picks, r: &Picks) -> Result<Arc<Picks>, NoRoom>
-    requires { r.now.n ≡ l.now.n }
-    ensures { (out : _) → result ≡ Ok out → (out.n ≡ l.now.n) × ((i : ℕ) → i < l.now.n → specs.pick out i ≡ (specs.pick l.now i || specs.pick r.now i)) }
-{
-    let mut mask = pod::room("cast", "the marks of the rows", l.n)?;
-    let mut i = 0;
-    while i < l.n {
-        mask.push(l.has(i) || r.has(i));
-        i += 1;
-    }
-    Ok(Arc::new(marked(&mask)?))
+    either(&*widened(&others(q)?, l)?, &*widened(q, r)?)
 }
 
 /// Whether a list with `n` members can be a value of `a`.
@@ -236,7 +192,7 @@ fn own(a: &Obj, c: &Col, p: &Arc<Picks>, threads: u32) -> Result<Arc<Picks>, Fai
             Obj::Prod(a, b) => own(b, y, &own(a, x, p, threads)?, threads),
             Obj::Sum(a, b) => {
                 let l = own(a, y, &tagged(0, x, p, threads)?, threads)?;
-                Ok(united(&l, &own(b, y, &tagged(1, x, p, threads)?, threads)?)?)
+                Ok(either(&l, &own(b, y, &tagged(1, x, p, threads)?, threads)?)?)
             }
             Obj::One | Obj::Atom(_) | Obj::List(_) | Obj::Set(_) | Obj::NonEmpty(_) | Obj::Vector(_, _) => Ok(nowhere(p.n)?),
         },
@@ -251,9 +207,8 @@ fn own(a: &Obj, c: &Col, p: &Arc<Picks>, threads: u32) -> Result<Arc<Picks>, Fai
             Obj::One | Obj::Atom(_) | Obj::Prod(_, _) | Obj::Sum(_, _) => Ok(nowhere(p.n)?),
         },
         Col::Mixed { q, a: x, b: y, .. } => {
-            let (side, ix) = whole(q)?;
-            let (l, r) = parted(&side, &ix, size(x), size(y), p)?;
-            Ok(joined(&side, &ix, &own(a, x, &l, threads)?, &own(a, y, &r, threads)?, p)?)
+            let (l, r) = parted(p, q)?;
+            Ok(joined(q, &own(a, x, &l, threads)?, &own(a, y, &r, threads)?)?)
         }
     }
 }
