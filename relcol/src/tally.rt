@@ -3,9 +3,10 @@
 use crate::calc::COST_NEAR;
 use crate::failed::Failed;
 use crate::grade::bounds;
-use crate::nums::{Nums, Stored};
+use crate::nums::{Due, Nums, Stored};
 use crate::parts::{joined, Parts};
 use crate::picks::{holding, none, Picks};
+use crate::steps::Steps;
 use crate::through::{through, By};
 use masked::sum_picked;
 use relk::coc::NUL_FLAG;
@@ -14,6 +15,7 @@ use relk::pod::{self, NoRoom};
 use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.relk.specs use blockOf };
 ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
 ghost { from native.List use drop, get_elem?, get_or, length, replicate };
 ghost { from std.Bool use Bool, false, true };
@@ -143,15 +145,19 @@ enum Cut<'a> {
     Masks(&'a [Vec<u64>]),
 }
 
-/// `m` rows and `n` cells.
+/// `m` rows of some columns, and `n` cells for each of these.
 #[derive(Clone, Copy)]
 struct Rows<'a> {
     cut: Cut<'a>,
-    vs: &'a Nums,
+    vs: &'a [Nums],
+    steps: &'a Steps,
+    /// The step that makes each column. None where it is read as it is.
+    by: &'a [Option<usize>],
     m: usize,
     n: usize,
     ghost fits: { specs.Fits cut m n },
-    ghost rows: { length vs.now ≡ m },
+    ghost rows: { specs.AllLong vs.now m × (steps.now.m ≡ m) },
+    ghost made: { specs.Prepared steps.now.all vs.now by.now },
 }
 
 /// The cells of no rows.
@@ -162,12 +168,14 @@ fn blank(n: usize) -> Result<Cells, NoRoom>
 }
 
 impl Rows<'_> {
-    /// Adds the numbers of the rows from `row` on, where a block starts, to their cells. False where a key has none.
-    fn put(&self, row: usize, v: &[i64], r0: &mut [i64], at: &mut [i64], on: &mut [bool]) -> bool
+    /// Adds the numbers of the rows from `row` on, where a block starts, to their cells. `ks` are the keys of the block, where these
+    /// choose the cells. False where one has none.
+    fn put(&self, row: usize, ks: &[i64], v: &[i64], at: &mut [i64], on: &mut [bool]) -> bool
         requires {
-            ((b : ℕ) × (row ≡ b * 1024)) × (0 < length v.now) × (length v.now ≤ 1024) × (row + length v.now ≤ self.now.m) × (length r0.old ≡ 1024)
+            ((b : ℕ) × (row ≡ b * 1024)) × (0 < length v.now) × (length v.now ≤ 1024) × (row + length v.now ≤ self.now.m)
               × (length at.old ≡ self.now.n) × (length on.old ≡ self.now.n) × ((length v.now ≡ 1024) ⊎ (row + length v.now ≡ self.now.m))
         }
+        requires keys { specs.KeyBlock self.now.cut (row / 1024) ks.now }
         ensures same { (length at.new ≡ length at.old) × (length on.new ≡ length on.old) }
         ensures sums {
             result ≡ true → (x : ℕ) → x < self.now.n → magnitude (specs.num at.old x) + specs.reach (specs.num v.now) 0 (length v.now) < 2 ^ 63
@@ -178,65 +186,109 @@ impl Rows<'_> {
               → (get_or on.old x false ≡ true) ⊎ ((j : ℕ) × (j < length v.now) × (specs.hits self.now.cut x (row + j) ≡ true))
         }
     {
-        let b = row / BLK;
         match self.cut {
             Cut::Masks(by) => {
                 if v.len() == BLK {
-                    swept(by, b, v, at, on);
+                    swept(by, row / BLK, v, at, on);
                 } else {
-                    r0.fill(0);
-                    r0[..v.len()].copy_from_slice(v);
-                    swept(by, b, r0, at, on);
+                    let mut whole = [0i64; BLK];
+                    whole[..v.len()].copy_from_slice(v);
+                    swept(by, row / BLK, &whole, at, on);
                 }
                 true
             }
-            Cut::Lone(ks, lo) => match ks.block(b, row, (self.m - row).min(BLK), r0) {
-                Some(k) => added(&k[..v.len()], v, lo, at, on),
-                None => false,
-            },
+            Cut::Lone(_, lo) => added(ks, v, lo, at, on),
         }
     }
 
-    /// Rows `from .. to`, which start with a block or are none, in the blank cells `c`.
-    fn cells(&self, from: usize, to: usize, mut c: Cells) -> Option<Cells>
-        requires {
-            (from ≤ to) × (to ≤ self.now.m) × (((b : ℕ) × (from ≡ b * 1024)) ⊎ (from ≡ to)) × (((b : ℕ) × (to ≡ b * 1024)) ⊎ (to ≡ self.now.m))
-              × (c.at ≡ replicate self.now.n (pos 0)) × (c.on ≡ replicate self.now.n false) × (c.room ≡ 0)
-        }
+    /// Adds `v`, the block of `xs` from `row` on, to the cells of the rows before it. False where a key has no cell, or a sum may pass
+    /// an `i64`.
+    fn block(&self, row: usize, ks: &[i64], xs: &Nums, v: &[i64], c: &mut Cells) -> bool
+        requires place { ((b : ℕ) × (row ≡ b * 1024)) × (row < self.now.m) × (length xs.now ≡ self.now.m) }
+        requires keys { specs.KeyBlock self.now.cut (row / 1024) ks.now }
+        requires block { v.now ≡ blockOf xs.now (row / 1024) }
+        requires cells { (length c.old.at ≡ self.now.n) × (length c.old.on ≡ self.now.n) }
         ensures {
-            (c : _) → result ≡ Some c → specs.Celled (specs.hits self.now.cut) self.now.vs.now self.now.n from (to - from) c
+            (from w : ℕ) → result ≡ true → from + w ≡ row → specs.Celled (specs.hits self.now.cut) xs.now self.now.n from w c.old
+              → specs.Celled (specs.hits self.now.cut) xs.now self.now.n from (w + length v.now) c.new
         }
     {
-        let (mut r0, mut r1) = ([0i64; BLK], [0i64; BLK]);
+        let nb = v.len();
+        c.room = match grown(c.room, most(xs, row / BLK, nb, v), nb) {
+            Some(room) => room,
+            // The metadata may say nearly twice the greatest number, so the numbers are read before the tally is given up.
+            None => match grown(c.room, widest(v), nb) {
+                Some(room) => room,
+                None => return false,
+            },
+        };
+        self.put(row, ks, v, c.at.as_mut_slice(), c.on.as_mut_slice())
+    }
+
+    /// Rows `from .. to`, which start with a block or are none, of each column in the blank cells `all`. `buf` has a block for each step.
+    fn cells(&self, from: usize, to: usize, buf: &mut [i64], mut all: Vec<Cells>) -> Option<Vec<Cells>>
+        requires rows {
+            (from ≤ to) × (to ≤ self.now.m) × (((b : ℕ) × (from ≡ b * 1024)) ⊎ (from ≡ to)) × (((b : ℕ) × (to ≡ b * 1024)) ⊎ (to ≡ self.now.m))
+        }
+        requires room { length buf.old ≡ length self.now.steps.now.all * 1024 }
+        requires blank { specs.AllCelled (specs.hits self.now.cut) self.now.vs.now self.now.n from 0 all }
+        ensures {
+            (cs : _) → result ≡ Some cs → specs.AllCelled (specs.hits self.now.cut) self.now.vs.now self.now.n from (to - from) cs
+        }
+    {
+        let (mut k, mut r) = ([0i64; BLK], [0i64; BLK]);
         let mut row = from;
         while row < to {
-            let (b, nb) = (row / BLK, (to - row).min(BLK));
-            let v = self.vs.block(b, row, (self.m - row).min(BLK), r1.as_mut_slice())?;
-            let v = &v[..nb];
-            c.room = match grown(c.room, most(self.vs, b, nb, v), nb) {
-                Some(room) => room,
-                // The metadata may say nearly twice the greatest number, so the numbers are read before the tally is given up.
-                None => grown(c.room, widest(v), nb)?,
+            let (b, nb) = (row / BLK, (self.m - row).min(BLK));
+            self.steps.fill(b, row, nb, buf);
+            let ks = match self.cut {
+                Cut::Lone(ks, _) => ks.block(b, row, nb, k.as_mut_slice())?,
+                Cut::Masks(_) => &[],
             };
-            if !self.put(row, v, r0.as_mut_slice(), c.at.as_mut_slice(), c.on.as_mut_slice()) {
-                return None;
+            let mut i = 0;
+            while i < self.vs.len() {
+                let xs = &self.vs[i];
+                let v = match self.by[i] {
+                    Some(j) => &buf[j * BLK..j * BLK + nb],
+                    None => xs.block(b, row, nb, r.as_mut_slice())?,
+                };
+                prove! { v.now ≡ blockOf xs.now b };
+                if !self.block(row, ks, xs, v, &mut all[i]) {
+                    return None;
+                }
+                i += 1;
             }
             row += nb;
         }
-        Some(c)
+        Some(all)
     }
 }
 
-impl Parts<Cells> for Rows<'_> {
+impl Parts<Vec<Cells>> for Rows<'_> {
     ghost rows = { λ s. s.m };
-    ghost sums = { λ s r w c. specs.Celled (specs.hits s.cut) s.vs.now s.n r w c };
+    ghost sums = { λ s r w cs. specs.AllCelled (specs.hits s.cut) s.vs.now s.n r w cs };
 
-    fn part(&self, from: usize, to: usize) -> Result<Option<Cells>, NoRoom> {
-        Ok(self.cells(from, to, blank(self.n)?))
+    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<Cells>>, NoRoom> {
+        let Some(room) = self.steps.len().checked_mul(BLK) else {
+            return Ok(None);
+        };
+        let mut buf = pod::zeroed("tally", "a block of each column", room)?;
+        let mut all = Vec::new();
+        while all.len() < self.vs.len() {
+            all.push(blank(self.n)?);
+        }
+        Ok(self.cells(from, to, buf.as_mut_slice(), all))
     }
 
-    fn join(&self, c: &mut Cells, d: &Cells) -> bool {
-        join(c, d)
+    fn join(&self, c: &mut Vec<Cells>, d: &Vec<Cells>) -> bool {
+        let mut i = 0;
+        while i < c.len() && i < d.len() {
+            if !join(&mut c[i], &d[i]) {
+                return false;
+            }
+            i += 1;
+        }
+        true
     }
 }
 
@@ -260,15 +312,26 @@ fn join(c: &mut Cells, d: &Cells) -> bool
     true
 }
 
-/// The sums of all rows. None where a key has no cell, or the sums may pass an `i64`.
-fn summed(cut: Cut, vs: &Nums, n: usize, threads: u32) -> Result<Option<Cells>, NoRoom>
-    requires { specs.Fits cut (length vs.now) n × (length vs.now < 4611686018427387904) }
-    ensures { (c : _) → result ≡ Ok (Some c) → specs.Celled (specs.hits cut) vs.now n 0 (length vs.now) c }
+/// The sums of all `m` rows of each column, in one pass. None where a key has no cell, or a sum may pass an `i64`.
+fn summed(cut: Cut, vs: &[Nums], m: usize, n: usize, threads: u32) -> Result<Option<Vec<Cells>>, NoRoom>
+    requires { specs.Fits cut m n × specs.AllLong vs.now m × (m < 4611686018427387904) }
+    ensures { (cs : _) → result ≡ Ok (Some cs) → specs.AllCelled (specs.hits cut) vs.now n 0 m cs }
     total_if { 2 < this-call.lock_limit }
 {
-    let m = vs.len();
+    let mut steps = Steps::new(m);
+    let mut by = Vec::new();
+    let mut cost = COST_NEAR;
+    while by.len() < vs.len() {
+        let xs = &vs[by.len()];
+        cost = cost.saturating_add(xs.cost());
+        by.push(match xs {
+            Nums::Due(s) => Some(steps.put(s)),
+            Nums::Stored(s) => Some(steps.put(&Due::Leaf(s.share()))),
+            _ => None,
+        });
+    }
     // Each part has cells of its own, which are added up behind: fewer parts where the rows are few beside the cells.
-    joined(&Rows { cut, vs, m, n }, m, m / n.max(1), vs.cost().wrapping_add(COST_NEAR), threads)
+    joined(&Rows { cut, vs, steps: &steps, by: &by, m, n }, m, m / n.max(1), cost, threads)
 }
 
 /// The sum of a key's rows in the table of `ks` and `vs`. A key without a row is refused.
@@ -327,27 +390,60 @@ pub fn keyed(ks: &Nums, lo: i64, n: usize, sums: usize, threads: u32) -> Result<
     Ok(Keyed { under, by })
 }
 
-/// The sum of the rows of each key of `qs`, where `n` cells from the key `lo` on hold all keys. `masks` are those of `keyed`.
-pub fn tallied(ks: &Nums, masks: &Keyed, vs: &Nums, qs: &Stored, lo: i64, n: usize, threads: u32) -> Result<Option<Stored>, Failed>
-    requires {
-        (length vs.now ≡ length ks.now) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) × (length ks.now < 4611686018427387904) × specs.KeyRows ks.now lo n masks.now
-    }
+/// The columns whose rows under the masks' picks are those of `vs`, so that the numbers that the filter took out are passed over and not
+/// gathered. None where there are no masks or one of the columns has none at hand.
+fn lying(masks: &Keyed, vs: &[Nums], threads: u32) -> Result<Option<Vec<Nums>>, Failed>
+    requires { specs.AllLong vs.now (length (specs.places masks.now.under)) }
     ensures {
-        (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Added ks.now vs.now qs.now zs × (specs.reach (specs.num vs.now) 0 (length ks.now) < 2 ^ 63)
+        (all : _) → result ≡ Ok (Some all)
+          → (0 < length masks.now.by) × (masks.now.under.n < 4611686018427387904) × (length all ≡ length vs.now)
+            × ((i : ℕ) (xs ys : List ℤ) → get_elem? vs.now i ≡ some xs → get_elem? all i ≡ some ys → specs.Lying xs ys masks.now.under)
     }
     total_if { 2 < this-call.lock_limit }
 {
-    // The masks read the numbers as they lie, so those that the filter took out are passed over and not gathered.
-    let lying = if masks.by.len() == 0 || masks.under.n >> 62 != 0 { None } else { vs.under(&masks.under, threads)? };
-    let all = match &lying {
-        Some(x) => summed(Cut::Masks(&masks.by), x, n, threads)?,
-        None => summed(Cut::Lone(ks, lo), vs, n, threads)?,
+    if masks.by.len() == 0 || masks.under.n >> 62 != 0 {
+        return Ok(None);
+    }
+    let mut all = Vec::new();
+    while all.len() < vs.len() {
+        let Some(ys) = vs[all.len()].under(&masks.under, threads)? else {
+            return Ok(None);
+        };
+        all.push(ys);
+    }
+    Ok(Some(all))
+}
+
+/// The sums of the rows of each key of `qs`, for each column of `vs`, where `n` cells from the key `lo` on hold all keys. `masks` are
+/// those of `keyed`.
+pub fn tallied(ks: &Nums, masks: &Keyed, vs: &[Nums], qs: &Stored, lo: i64, n: usize, threads: u32) -> Result<Option<Vec<Stored>>, Failed>
+    requires {
+        specs.AllLong vs.now (length ks.now) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) × (length ks.now < 4611686018427387904) × specs.KeyRows ks.now lo n masks.now
+    }
+    ensures {
+        (all : List (List ℤ)) → result ≡ Ok (Some all) → (length all ≡ length vs.now)
+          × ((i : ℕ) (xs zs : List ℤ) → get_elem? vs.now i ≡ some xs → get_elem? all i ≡ some zs
+            → specs.Added ks.now xs qs.now zs × (specs.reach (specs.num xs) 0 (length ks.now) < 2 ^ 63))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let cells = match lying(masks, vs, threads)? {
+        Some(ys) => summed(Cut::Masks(&masks.by), &ys, masks.under.n, n, threads)?,
+        None => summed(Cut::Lone(ks, lo), vs, ks.len(), n, threads)?,
     };
-    let Some(all) = all else {
+    let Some(cells) = cells else {
         return Ok(None);
     };
-    prove! { specs.Celled (λ x. specs.has-key ks.now (lo +ℤ pos x)) vs.now n 0 (length ks.now) all };
-    through(&Nums::Stored(qs.share()), Cell { lo, of: &all, ks, vs }, threads)
+    prove! { specs.AllCelled (λ x. specs.has-key ks.now (lo +ℤ pos x)) vs.now n 0 (length ks.now) cells };
+    let mut all = Vec::new();
+    while all.len() < vs.len() {
+        let i = all.len();
+        let Some(zs) = through(&Nums::Stored(qs.share()), Cell { lo, of: &cells[i], ks, vs: &vs[i] }, threads)? else {
+            return Ok(None);
+        };
+        all.push(zs);
+    }
+    Ok(Some(all))
 }
 
 /// The least and the greatest key as a stored column's metadata says them. Nothing proves them of a file, and nothing needs to:
