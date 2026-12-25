@@ -687,7 +687,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - State what a function of a block needs row by row (`Calc::on`), as the reader of a side promises it (`Due::fill`), not as
   an equality with `blockOf`: the caller's proof lost the way from rows to a block and back.
 - Inline a function that gives a view of many parts (`Enc::coc`, 110 instructions a call), because a reader of three parts then
-  loads three: TPC-H's queries 6 and 12 ran 10 and 16% fewer instructions, with no change of a caller.
+  loads three: TPC-H's queries 6 and 12 (scale 10) ran 10 and 7% fewer instructions, with no change of a caller.
+- Read the answer of a timed query, not only whether two builds agree on it: query 12 on a folder whose unused columns were links to
+  another column gave no row, so its -16% said nothing of the query. On the real columns it was -7%.
 - Take a column's view (`Enc::coc`) once for a loop and not in each block, because it looks at all seven parts, each in a
   buffer or in a file: a sum that only the metadata answers went from 42 to 23 us at 10^7 rows.
 - Expect the first run over a mapped column to pay for its pages: `last` takes 0.09 ms longer, after an open that is 2.4 ms
