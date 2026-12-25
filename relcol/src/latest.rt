@@ -1,11 +1,14 @@
 //! The as-of join: for each left row the last right row of its key whose time is not after its own, where the right side is the table
 //! of a file, cut by the key and sorted by the time inside each key.
-use crate::col::{gather, Col};
+use crate::calc::{offered, repeated};
+use crate::col::{take, Col};
 use crate::failed::Failed;
 use crate::image::Image;
 use crate::nums::{Nums, Stored};
-use crate::picks::Picks;
+use crate::picks::{chosen, narrowed, placed, taken, Picks};
+use crate::places::Places;
 use crate::segments::{segments, Segment};
+use asof::matches::{Key, Matches};
 use relk::coc::Coc;
 use relk::pod::{self, NoRoom};
 use relk::sink::Enc;
@@ -143,15 +146,15 @@ fn none_yet(n: usize) -> Result<Found, NoRoom>
 }
 
 /// A search for each left row. `right` are the segments of the right table, `u` its times and `m` how many rows it has.
-fn searched(right: &[Segment], u: &Arc<Enc>, m: usize, ks: &Nums, ts: &Nums, threads: u32) -> Result<Option<Found>, Failed>
+fn searched(right: &[Segment], u: &Arc<Enc>, m: usize, ks: &Nums, ts: &Nums, threads: u32) -> Result<Option<(Places, Places)>, Failed>
     requires { specs.Keys-rise right.now × (length ts.now ≡ length ks.now) }
     ensures inside {
-        (out : types.latest-Found) → result ≡ Ok (Some out)
-          → (specs.Below (length ks.now) out.lefts) × specs.Below m out.rights × (length out.rights ≡ length out.lefts)
+        (out : _) → result ≡ Ok (Some out)
+          → (specs.Below (length ks.now) out.0) × specs.Below m out.1 × (length out.1 ≡ length out.0)
     }
     ensures rows {
-        (out : types.latest-Found) → result ≡ Ok (Some out) → (hs us : List ℤ) → specs.Cut-side hs us u.now m right.now
-          → specs.Latest-rows ks.now ts.now hs us out.lefts out.rights
+        (out : _) → result ≡ Ok (Some out) → (hs us : List ℤ) → specs.Cut-side hs us u.now m right.now
+          → specs.Latest-rows ks.now ts.now hs us out.0 out.1
     }
     total_if { 2 < this-call.lock_limit }
 {
@@ -175,49 +178,92 @@ fn searched(right: &[Segment], u: &Arc<Enc>, m: usize, ks: &Nums, ts: &Nums, thr
         }
         i += 1;
     }
-    Ok(Some(out))
+    Ok(Some((Places::Each(out.lefts), Places::Each(out.rights))))
 }
 
-/// A pass over both sides, whose segments are `right` and `left`, their times `u` and `t`, and their rows `m` and `n`.
-fn merged(right: &[Segment], u: &Arc<Enc>, m: usize, left: &[Segment], t: &Arc<Enc>, n: usize) -> Result<Option<Found>, Failed>
-    requires { specs.Keys-rise right.now }
-    ensures inside {
-        (out : types.latest-Found) → result ≡ Ok (Some out)
-          → (specs.Below n out.lefts) × specs.Below m out.rights × (length out.rights ≡ length out.lefts)
-    }
-    ensures rows {
-        (out : types.latest-Found) → result ≡ Ok (Some out) → (ks ts hs us : List ℤ)
-          → specs.Cut-side hs us u.now m right.now → specs.Cut-side ks ts t.now n left.now → specs.Latest-rows ks ts hs us out.lefts out.rights
-    }
+/// The keys of the right side for `asof`, one for each segment. None where a segment's rows aren't rows of `q`, or not among the
+/// side's first `m`.
+fn keyed(q: &Coc, right: &[Segment], m: usize) -> Result<Option<Vec<Key>>, NoRoom>
+    ensures { (keys : List _) → result ≡ Ok (Some keys) → specs.Keys-of (relk.of q.now) right.now m keys }
 {
-    let (firsts, rows) = parts(right)?;
-    let mut keys = pod::room("latest", "the keys of the left side", left.len())?;
+    let mut keys = pod::room("latest", "the keys of the right side", right.len())?;
+    let mut s = 0;
+    while s < right.len() {
+        let Segment { b0, n, row, .. } = right[s];
+        let Some(k) = asof::matches::key(q, b0, n, row)? else {
+            return Ok(None);
+        };
+        if n > m || row > m - n {
+            return Ok(None);
+        }
+        keys.push(k);
+        s += 1;
+    }
+    Ok(Some(keys))
+}
+
+/// For each of the `blocks` blocks of the left side the segment of `right` that has its key, or how many there are where none has.
+fn sided(right: &[Segment], left: &[Segment], blocks: usize) -> Result<Option<Vec<usize>>, NoRoom>
+    requires { specs.Keys-rise right.now }
+    ensures { (sides : List ℕ) → result ≡ Ok (Some sides) → (length sides ≡ blocks) × specs.Sided right.now left.now (length left.now) sides }
+{
+    let mut sides = pod::room("latest", "the keys of the left blocks", blocks)?;
     let mut g = 0;
     while g < left.len() {
-        keys.push((seek(right, left[g].key), left[g].b0, left[g].n));
+        let Segment { key, b0, n, .. } = left[g];
+        if b0 > blocks || sides.len() > b0 {
+            return Ok(None);
+        }
+        fill(&mut sides, right.len(), b0);
+        if n.div_ceil(BLK) > blocks - b0 {
+            return Ok(None);
+        }
+        fill(&mut sides, seek(right, key), b0 + n.div_ceil(BLK));
         g += 1;
     }
-    let Some(counts) = asof::merge(&u.coc(), &firsts, &rows, &t.coc(), &keys)? else {
+    fill(&mut sides, right.len(), blocks);
+    Ok(Some(sides))
+}
+
+/// `v` is put at the end until there are `to` numbers.
+fn fill(xs: &mut Vec<usize>, v: usize, to: usize)
+    requires { length xs.old ≤ to }
+    ensures { specs.Filled-to xs.old v to xs.new }
+{
+    while xs.len() < to {
+        xs.push(v);
+    }
+}
+
+/// The left rows with a match, and beside each the right row. The sides' segments are `right` and `left`, their times `u` and `t`, `m`
+/// is how many rows the right side has, and `p` picks the left one's.
+fn merged(
+    right: &[Segment], u: &Arc<Enc>, m: usize, left: &[Segment], t: &Arc<Enc>, p: &Arc<Picks>, threads: u32,
+) -> Result<Option<(Places, Places)>, Failed>
+    requires { specs.Keys-rise right.now × (p.now.n ≡ t.now.n) }
+    ensures {
+        (out : _) → result ≡ Ok (Some out)
+          → ((specs.Below (length (specs.places p.now)) out.0) × specs.Below m out.1 × (length out.1 ≡ length out.0))
+            × ((ks ts hs us : List ℤ)
+                → specs.Cut-side hs us u.now m right.now → specs.Cut-by ks ts t.now p.now left.now → specs.Latest-rows ks ts hs us out.0 out.1)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (q, times) = (u.coc(), t.coc());
+    let Some(keys) = keyed(&q, right, m)? else {
         return Ok(None);
     };
-    let mut out = none_yet(n)?;
-    let (mut i, mut g) = (0, 0);
-    while g < left.len() {
-        let s = keys[g].0;
-        let row = if s < right.len() { right[s].row } else { 0 };
-        let ks: &[usize] = &counts[g];
-        let mut j = 0;
-        while j < ks.len() {
-            let at = if ks[j] == 0 { None } else { Some(row.wrapping_add(ks[j] - 1)) };
-            if i >= n || !out.put(i, at, m) {
-                return Ok(None);
-            }
-            i += 1;
-            j += 1;
-        }
-        g += 1;
-    }
-    Ok(if i == n { Some(out) } else { None })
+    let Some(sides) = sided(right, left, times.meta.mblk)? else {
+        return Ok(None);
+    };
+    let rows = Matches { q: &q, keys: &keys, left: &times, sides: &sides };
+    let Some(all) = offered(&rows, t.n, threads)? else {
+        return Ok(None);
+    };
+    let all = placed(&all, p.clone());
+    let none = repeated(0, all.len(), threads)?;
+    let (p, r) = chosen(false, &all, &none, threads)?;
+    Ok(Some((Places::Picked(narrowed(&p, &r)?), Places::Of(taken(&all, &p, &r, threads)?))))
 }
 
 /// `asof` has no kernel for such a column: which one, and what to do about it.
@@ -225,11 +271,11 @@ fn refused(case: &'static str) -> Failed {
     Failed::Missing { operator: "asof", case }
 }
 
-/// One side of the join: the segments of its keys, its times' column, and how many rows it has. Where the keys `ks` and the times
+/// One side of the join: the segments of its keys, its times' column, and the picks of its rows. Where the keys `ks` and the times
 /// `ts` aren't those of one cut table of a file, whose times ascend in each key, `uncut` or `unsorted` says so.
-fn side(ks: &Nums, ts: &Nums, files: &[Image], uncut: &'static str, unsorted: &'static str) -> Result<(Vec<Segment>, Arc<Enc>, usize), Failed>
-    ensures count { (out : _) → result ≡ Ok out → (out.2 ≡ length ks.now) × specs.Keys-rise out.0 }
-    ensures cut { (out : _) → result ≡ Ok out → specs.Trusted files.now → specs.Cut-side ks.now ts.now out.1 out.2 out.0 }
+fn side(ks: &Nums, ts: &Nums, files: &[Image], uncut: &'static str, unsorted: &'static str) -> Result<(Vec<Segment>, Arc<Enc>, Arc<Picks>), Failed>
+    ensures count { (out : _) → result ≡ Ok out → (out.2.count ≡ length ks.now) × (length (specs.places out.2) ≡ length ks.now) × (out.2.n ≡ out.1.n) × specs.Keys-rise out.0 }
+    ensures cut { (out : _) → result ≡ Ok out → specs.Trusted files.now → specs.Cut-by ks.now ts.now out.1 out.2 out.0 }
 {
     let Nums::At { xs: Stored::For(k), p } = ks else {
         return Err(refused(uncut));
@@ -243,12 +289,12 @@ fn side(ks: &Nums, ts: &Nums, files: &[Image], uncut: &'static str, unsorted: &'
     let Some(ss) = segments(&Stored::For(k.clone()), p)? else {
         return Err(refused(uncut));
     };
-    Ok((ss, t.clone(), p.count))
+    Ok((ss, t.clone(), p.clone()))
 }
 
 /// The left rows that have a match and their matches, for the keys `ks` and the times `ts` of the left side, `hs` and `us` of the
 /// right. The right side is the cut and sorted table of a file, and so is a left side of many rows.
-pub fn latest(ks: &Nums, ts: &Nums, hs: &Nums, us: &Nums, files: &[Image], threads: u32) -> Result<(Vec<usize>, Vec<usize>), Failed>
+pub fn latest(ks: &Nums, ts: &Nums, hs: &Nums, us: &Nums, files: &[Image], threads: u32) -> Result<(Places, Places), Failed>
     requires { length ts.now ≡ length ks.now }
     ensures inside {
         (at : List ℕ × List ℕ) → result ≡ Ok at
@@ -259,25 +305,25 @@ pub fn latest(ks: &Nums, ts: &Nums, hs: &Nums, us: &Nums, files: &[Image], threa
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let (right, u, m) = side(
+    let (right, u, q) = side(
         hs, us, files,
         "a right key column that its file isn't cut by: write the right table cut by its key",
         "a right time column that isn't sorted inside each key: write the right table cut by its key and sorted by its time",
     )?;
     let found = if ks.len() <= FEW {
-        searched(&right, &u, m, ks, ts, threads)?
+        searched(&right, &u, q.count, ks, ts, threads)?
     } else {
-        let (left, t, n) = side(
+        let (left, t, p) = side(
             ks, ts, files,
             "a left key column of more than 100,000 rows that its file isn't cut by: write the left table cut by its key",
             "a left time column of more than 100,000 rows that isn't sorted inside each key: write the left table cut by its key and sorted by its time",
         )?;
-        merged(&right, &u, m, &left, &t, n)?
+        merged(&right, &u, q.count, &left, &t, &p, threads)?
     };
-    let Some(Found { lefts, rights }) = found else {
+    let Some(at) = found else {
         return Err(refused("a time column whose blocks say other rows than its table has: write the table again"));
     };
-    Ok((lefts, rights))
+    Ok(at)
 }
 
 /// The numbers of a column of numbers.
@@ -327,5 +373,5 @@ pub fn joined(x: &Col, t: &Col, y: &Col, u: &Col, files: &[Image], threads: u32)
         return Err(refused("rows that aren't numbered in order"));
     }
     let (lefts, rights) = latest(ks, ts, hs, us, files, threads)?;
-    Ok(Col::Pair(Box::new(gather(i, &lefts, threads)?), Box::new(gather(j, &rights, threads)?)))
+    Ok(Col::Pair(Box::new(take(i, lefts, threads)?), Box::new(take(j, rights, threads)?)))
 }
