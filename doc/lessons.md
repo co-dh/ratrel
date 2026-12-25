@@ -582,6 +582,11 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   proofs and the answers said nothing. Count the instructions of every query that a new path is meant for.
 - Where a column is known to be in order, ask what the next step throws away: `totals` found the groups of an ascending key and
   then sent the program to gather each key's rows by a search. The runs of the groups are the answer to that search.
+- Let a sum over groups answer a key that no row has with no image, and don't refuse the whole question for it. `folded` holds only
+  for keys that a row has, so one order-less customer sent all of them to the general way, which lists the rows of each key.
+  `gaps::named` marks the cells of the keys, asks for the others alone and says by a cut where each key's image stands.
+  Time a proved kernel once more: my contract allowed a key beyond the cells to count as asked, which the kernel refuses, so
+  everything went the slow way again (42 ms, not 8) with every proof done and every answer right.
 - Ask for one end of a list by `Λ ∋ ≫ est`, never by `Λ ∋ ≫ elems ≫ at 0` or `last`, because the second text makes the machine
   sort the list. `AOP/Ends.antt` proves them equal. The kernel reads the block with the best bound first, and then only the
   blocks whose bound is better than that: 1 block of 9766 for `price` (`describe`, 10^7 rows: 228 ms to 8.3 ms).
