@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Prints the table that says where each declaration of rel has its counterpart in our specs, for doc/core-of-rel.md and
 # doc/laws-of-tm.md, and for doc/programs-of-rel.md, which asks for several modules at once.
-#   tools/port-table.sh PROJECT 'REL_MODULE...' ANSWERS > TABLE
-#   tools/port-table.sh ~/x/rel-specs Rel.Core doc/core-of-rel.tsv > doc/core-of-rel.md
-# PROJECT is a folder whose antt-project.json has the specs of rel, rel_typed or rel_laws as its sources.
+#   tools/port-table.sh 'PROJECT...' 'REL_MODULE...' ANSWERS > TABLE
+#   tools/port-table.sh "$X/rel $X/rel_typed $X/rel_laws" Rel.Core doc/core-of-rel.tsv > doc/core-of-rel.md
+# A PROJECT is a folder whose antt-project.json has the specs of one crate as its sources: give rel, rel_typed and rel_laws.
 # rel's side is every declaration that its index has below a REL_MODULE, and every #guard there. Our side is what antt
-# admits in PROJECT, and the fields of the records in the modules of the same path. Equal last names match: first in the
+# admits in the PROJECTs, and the fields of the records in the modules of the same path. Equal last names match: first in the
 # record or module that rel's name has before it, then in the module of the same path, then in one below it, then among
 # the names that the module of the same path passes on (`pub from`), then anywhere. Our X-U is rel's X.U.
 # ANSWERS gives the rest, a line each, with tabs between: rel's names (or modules, for all in them), ours, a clause.
@@ -19,7 +19,8 @@
 set -euo pipefail
 [ $# = 3 ] || { sed -n '2,19s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/.." && pwd)
-project=$(cd "$1" && pwd) answers=$(realpath "$3")
+answers=$(realpath "$3")
+read -ra projects <<< "$1"
 rel_source=$(cd "${REL_SOURCE:-$here/../rel}" && pwd)
 export rel_source
 export REL=$2
@@ -31,30 +32,41 @@ trap 'rm -rf "$work"' EXIT
 # The server that keeps the index holds a lock on it, so this reads a copy.
 cp "$index" "$work/rel.duckdb"
 
-cd "$project"
-sources=$(jq -r '.src // "src"' antt-project.json)
-status=0
-"$antt" report --declared --process-memory 8GiB "$sources" > "$work/report.json" 2> "$work/report.log" || status=$?
-[ "$status" = 0 ] || { cat "$work/report.log" >&2; echo "antt refuses $project: status $status" >&2; exit 1; }
 mkdir "$work/tokens"
-: > "$work/files"
-for module in $REL; do
-    below=${module#Rel.}
-    find -L "$sources/${below//.//}" "$sources/${below//.//}.antt" -name '*.antt' -printf '%p\n' >> "$work/files"
+: > "$work/declared.tsv"
+for project in "${projects[@]}"; do
+    cd "$project"
+    src=$(jq -r '.src // "src"' antt-project.json)
+    export src
+    status=0
+    "$antt" report --declared --process-memory 8GiB "$src" > "$work/report.json" 2> "$work/report.log" || status=$?
+    [ "$status" = 0 ] || { cat "$work/report.log" >&2; echo "antt refuses $project: status $status" >&2; exit 1; }
+    # A name of a module inside a file, `Laws.junc_comp`, belongs to that module.
+    jq -r '.declared | to_entries[] | (.key | sub("^[^.]*\\."; "")) as $m | .value[] | "\($m).\(.)" | sub("[.](?<name>[^.]+)$"; "\t\(.name)")' "$work/report.json" >> "$work/declared.tsv"
+    : > "$work/files"
+    # A crate has some of the modules; one that none has is refused below, as its declarations have no counterpart.
+    for module in $REL; do
+        below=${module#Rel.}
+        for place in "$src/${below//.//}" "$src/${below//.//}.antt"; do
+            [ ! -e "$place" ] || find -L "$place" -name '*.antt' -printf '%p\n' >> "$work/files"
+        done
+    done
+    tokens=$(mktemp -d "$work/tokens/XXXXXX")
+    export tokens
+    # shellcheck disable=SC2016
+    xargs -r -d '\n' -n 1 -P "${JOBS:-8}" sh -c '"$antt" tokens --process-memory 8GiB "$1" > "$tokens/$(echo "${1#"$src"/}" | tr / +)" \
+        2> "$work/log.$$" || { cat "$work/log.$$" >&2; echo "antt tokens refuses $1" >&2; exit 255; }' tokens < "$work/files"
 done
 (cd "$here" && find . -path './bazel-*' -prune -o -name '*.rt' -printf '%P\n') > "$work/programs"
-# shellcheck disable=SC2016
-xargs -d '\n' -n 1 -P "${JOBS:-8}" sh -c '"$antt" tokens --process-memory 8GiB "$1" > "$work/tokens/$(echo "$1" | tr / +)" \
-    2> "$work/log.$$" || { cat "$work/log.$$" >&2; echo "antt tokens refuses $1" >&2; exit 255; }' tokens < "$work/files"
 # A token whose definition is its own place is a declaration, and a field is in the last record above it.
-jq -r --arg src "$sources" '
-    (input_filename | split("/")[-1] | gsub("\\+"; "/") | ltrimstr($src + "/") | rtrimstr(".antt") | gsub("/"; ".")) as $module
+jq -r '
+    (input_filename | split("/")[-1] | gsub("\\+"; "/") | rtrimstr(".antt") | gsub("/"; ".")) as $module
     | foreach (.tokens[] | select(.definitions[0] as $d | $d.in == "file" and .line == $d.line and .column == $d.column) | .token) as $t
         (null; if $t.kind == "record" then $t.text end; select($t.kind == "field") | "\($module).\(.)\t\($t.text)")' \
-    "$work"/tokens/* > "$work/fields.tsv"
+    "$work"/tokens/*/* > "$work/fields.tsv"
 # The names that `pub from … use` gives a module are its own as well; before an `as` stands a name that it doesn't give.
-jq -r --arg src "$sources" '
-    (input_filename | split("/")[-1] | gsub("\\+"; "/") | ltrimstr($src + "/") | rtrimstr(".antt") | gsub("/"; ".")) as $module
+jq -r '
+    (input_filename | split("/")[-1] | gsub("\\+"; "/") | rtrimstr(".antt") | gsub("/"; ".")) as $module
     | [.tokens[] | {column, kind: .token.kind, text: .token.text}] as $all
     | foreach range($all | length) as $i ("";
         $all[$i] as $t
@@ -63,9 +75,7 @@ jq -r --arg src "$sources" '
             elif . == "use" and $t.text == "as" then . else "" end
           elif $t.column == 1 then "" else . end;
         select(. == "use" and $all[$i].kind != "keyword" and $all[$i + 1].text != "as") | "\($module)\t\($all[$i].text)")' \
-    "$work"/tokens/* > "$work/given.tsv"
-# A name of a module inside a file, `Laws.junc_comp`, belongs to that module.
-jq -r '.declared | to_entries[] | (.key | sub("^[^.]*\\."; "")) as $m | .value[] | "\($m).\(.)" | sub("[.](?<name>[^.]+)$"; "\t\(.name)")' "$work/report.json" > "$work/declared.tsv"
+    "$work"/tokens/*/* > "$work/given.tsv"
 
 ANSWERS=$answers duckdb -no-agent -bail -noheader -list "$work/port.duckdb" << SQL > "$work/table" || { cat "$work/table" >&2; exit 1; }
 create table top as select unnest(string_split(getenv('REL'), ' ')) as top;

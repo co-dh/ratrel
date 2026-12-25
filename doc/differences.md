@@ -54,9 +54,10 @@ gets both from choice; we use none.
 
 ## Answers for names of rel with no counterpart of the same name
 
-1036 obligations have no declaration of the same name: 492 name another declaration of ours, 544 give a reason. Each
-named answer was read against rel's statement. Reasons with one cause were judged as a group; each that says "only" or
-"nothing uses it" was checked against rel's use sites from the index. The table has the answers found wrong or missing.
+Where rel's name has no declaration of ours with the same name, the answer names another one or gives a reason; the
+tables end with their counts. Each named answer was read against rel's statement. Reasons with one cause were judged as
+a group; each that says "only" or "nothing uses it" was checked against rel's use sites from the index. The table has the
+answers found wrong or missing.
 
 | names                                                                      | wrong or missing                                                        | state                                                           |
 |----------------------------------------------------------------------------|-------------------------------------------------------------------------|-----------------------------------------------------------------|
