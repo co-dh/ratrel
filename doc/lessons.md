@@ -533,7 +533,11 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - `look::inside` and the repeated `picks::widened` of the same two sets look wasteful, but both together are worth about 12 ms
   of 636 over the 22 TPC-H queries on one thread, so they stay as they are.
 - To add up rows in parts, implement `Parts` (`relcol/src/parts.rt`): it cuts the rows, gives a thread to each part and joins the parts,
-  for any type of cells. A kernel proves what one part holds and that two parts join.
+  for any type of cells. A kernel proves what one part holds and that two parts join. Give `joined` what a row costs: at the
+  price of an addition `run_map` kept one thread for kernels of 2 ns a row that `hands` had given eight.
+- A test that carries a state from row to row still splits where a part can answer under the assumption that the rows before
+  it passed, and the join discharges it: `fresh` marks first rows if the keys ascend up to the part, looks one block back,
+  and TPC-H's query 18 went from 28.3 to 17.4 ms on eight threads (scale 1).
 - Let a fold by group say which groups have an answer: one row has no sample variance, and 562 of the 2770 sizes are one row. A fold
   that gave up at the first of them never ran on real data.
 - Count the distinct values of a group as the size of its set, `agg (kind ≫ (x ≫ a) ° ≫ x ≫ c) (length 𝟙)`, not as
