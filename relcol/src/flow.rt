@@ -7,12 +7,14 @@ use crate::direct::Direct;
 use crate::kept::{Kept, Lent, Seen};
 use crate::left::{left, listed};
 use crate::nums::Due;
+use crate::offers::Offers;
 use crate::ranks::Ranks;
 use crate::squeeze512::squeeze;
 use core::marker::Model;
 use rel::Op;
 use relk::coc::Coc;
 use relk::codec::mask_fill;
+use relk::pod::{vec_of, NoRoom};
 use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
@@ -70,16 +72,18 @@ fn asked<F: Finds>(f: &mut F, xs: &[i64], ys: &[i64], on: &mut [u64], out: &mut 
     }
 }
 
-/// A row stays where its first number is below its second.
+/// A row stays where its first number is below its second, or where it isn't.
 #[derive(Clone, Copy)]
-struct Below;
+struct Below {
+    less: bool,
+}
 
 impl Finds for Below {
-    ghost at = { λ _ x y. cond (ltb_ℤ x y) (some (pos 0)) none };
+    ghost at = { λ s x y. cond (specs.than s.less x y) (some (pos 0)) none };
 
     #[inline(always)]
     fn find(&mut self, x: i64, y: i64) -> Option<i64> {
-        if x < y { Some(0) } else { None }
+        if (x < y) == self.less { Some(0) } else { None }
     }
 }
 
@@ -96,6 +100,27 @@ impl Finds for Lying {
     #[inline(always)]
     fn find(&mut self, x: i64, y: i64) -> Option<i64> {
         if self.lo <= x && x <= self.hi { Some(0) } else { None }
+    }
+}
+
+/// The place of a number among the `n` from `from` on.
+#[derive(Clone, Copy)]
+struct Placed {
+    from: i64,
+    n: usize,
+    ghost few: { n < 2 ^ 63 },
+}
+
+impl Finds for Placed {
+    ghost at = { λ s x _. specs.nth-from s.from s.n x };
+
+    #[inline(always)]
+    fn find(&mut self, x: i64, y: i64) -> Option<i64> {
+        if x < self.from {
+            return None;
+        }
+        let r = x.wrapping_sub(self.from);
+        if r.cast_unsigned() < self.n as u64 { Some(r) } else { None }
     }
 }
 
@@ -119,6 +144,43 @@ impl Finds for &Ranks {
     }
 }
 
+/// A column, and what is packed of it opened once.
+#[derive(Clone, Copy)]
+pub struct Opened<'a> {
+    a: &'a Due,
+    c: Option<Coc<'a>>,
+    ghost packed: { (x : _) → c ≡ Some x → specs.Packed (specs.evaluated a.now) x },
+}
+
+/// The number at a row.
+impl Finds for Opened<'_> {
+    ghost at = { λ s x _. specs.fetched (specs.evaluated s.a.now) x };
+
+    #[inline(always)]
+    fn find(&mut self, x: i64, y: i64) -> Option<i64> {
+        if x < 0 {
+            return None;
+        }
+        let r = x.cast_unsigned() as usize;
+        if r >= self.a.len() {
+            return None;
+        }
+        match &self.c {
+            Some(c) => Some(c.get(r)),
+            None => Some(self.a.get(r)),
+        }
+    }
+}
+
+impl Finds for &Offers {
+    ghost at = { λ s x y. specs.offer s.now x y };
+
+    #[inline(always)]
+    fn find(&mut self, x: i64, y: i64) -> Option<i64> {
+        Offers::find(self, x, y)
+    }
+}
+
 /// What makes the next register. `a` and `b` name registers before it. A test has a register too, of no use.
 #[derive(Drop)]
 #[total]
@@ -127,12 +189,18 @@ pub enum Step {
     Of(Due),
     Const(i64),
     Calc { k: Op, a: usize, b: usize },
-    Less { a: usize, b: usize },
+    Less { a: usize, b: usize, less: bool },
     Within { a: usize, lo: i64, hi: i64 },
     /// The value of a key.
     Direct(Arc<Direct>, usize),
     /// The row of a key in a set.
     Rank(Arc<Ranks>, usize),
+    /// What a table has for such a row and a second key.
+    Offer(Arc<Offers>, usize, usize),
+    /// The row of a key among `n` that start at a number.
+    Place { from: i64, n: usize, a: usize, ghost few: { n < 2 ^ 63 } },
+    /// A column at such a row.
+    Fetch(Due, usize),
 }
 
 impl Model for Step {
@@ -140,10 +208,13 @@ impl Model for Step {
     ghost Of = { λ xs. specs.of-column (specs.evaluated xs) };
     ghost Const = { λ v. specs.constant v };
     ghost Calc = { λ k a b. specs.computed k a b };
-    ghost Less = { λ a b. specs.tabled-by (λ x y. cond (ltb_ℤ x y) (some (pos 0)) none) a b };
+    ghost Less = { λ a b less. specs.tabled-by (λ x y. cond (specs.than less x y) (some (pos 0)) none) a b };
     ghost Within = { λ a lo hi. specs.tabled-by (λ x _. cond (specs.lies lo hi x) (some (pos 0)) none) a a };
     ghost Direct = { λ t a. specs.tabled-by (λ x _. specs.direct t.least t.to x) a a };
     ghost Rank = { λ t a. specs.tabled-by (λ x _. specs.rank-in t x) a a };
+    ghost Offer = { λ t a b. specs.tabled-by (specs.offer t) a b };
+    ghost Place = { λ from n a. specs.tabled-by (λ x _. specs.nth-from from n x) a a };
+    ghost Fetch = { λ xs a. specs.tabled-by (λ x _. specs.fetched (specs.evaluated xs) x) a a };
 }
 
 /// `Step` as one part does it: a stored column is opened once, and a search keeps where it is.
@@ -157,10 +228,13 @@ pub enum Doing<'a> {
     },
     Const(i64),
     Calc { k: &'a Op, a: usize, b: usize },
-    Less { a: usize, b: usize },
+    Less { a: usize, b: usize, less: bool },
     Within { a: usize, lo: i64, hi: i64 },
     Direct(&'a Direct, usize),
     Rank(&'a Ranks, usize),
+    Offer(&'a Offers, usize, usize),
+    Place { from: i64, n: usize, a: usize, ghost few: { n < 2 ^ 63 } },
+    Fetch(Opened<'a>, usize),
 }
 
 impl<'a> Model for Doing<'a> {
@@ -168,10 +242,13 @@ impl<'a> Model for Doing<'a> {
     ghost Of = { λ a c. specs.of-column (specs.evaluated a.now) };
     ghost Const = { λ v. specs.constant v };
     ghost Calc = { λ k a b. specs.computed k.now a b };
-    ghost Less = { λ a b. specs.tabled-by (λ x y. cond (ltb_ℤ x y) (some (pos 0)) none) a b };
+    ghost Less = { λ a b less. specs.tabled-by (λ x y. cond (specs.than less x y) (some (pos 0)) none) a b };
     ghost Within = { λ a lo hi. specs.tabled-by (λ x _. cond (specs.lies lo hi x) (some (pos 0)) none) a a };
     ghost Direct = { λ t a. specs.tabled-by (λ x _. specs.direct t.now.least t.now.to x) a a };
     ghost Rank = { λ t a. specs.tabled-by (λ x _. specs.rank-in t.now x) a a };
+    ghost Offer = { λ t a b. specs.tabled-by (specs.offer t.now) a b };
+    ghost Place = { λ from n a. specs.tabled-by (λ x _. specs.nth-from from n x) a a };
+    ghost Fetch = { λ s a. specs.tabled-by (λ x _. specs.fetched (specs.evaluated s.a.now) x) a a };
 }
 
 impl Step {
@@ -183,10 +260,13 @@ impl Step {
             Step::Of(xs) => xs.len() == n,
             Step::Const(_) => true,
             Step::Calc { a, b, .. } => *a < k && *b < k,
-            Step::Less { a, b } => *a < k && *b < k,
+            Step::Less { a, b, .. } => *a < k && *b < k,
             Step::Within { a, .. } => *a < k,
             Step::Direct(_, a) => *a < k,
             Step::Rank(_, a) => *a < k,
+            Step::Offer(_, a, b) => *a < k && *b < k,
+            Step::Place { a, .. } => *a < k,
+            Step::Fetch(_, a) => *a < k,
         }
     }
 
@@ -197,10 +277,13 @@ impl Step {
             Step::Of(a) => Doing::Of { a, c: a.coc() },
             Step::Const(v) => Doing::Const(*v),
             Step::Calc { k, a, b } => Doing::Calc { k, a: *a, b: *b },
-            Step::Less { a, b } => Doing::Less { a: *a, b: *b },
+            Step::Less { a, b, less } => Doing::Less { a: *a, b: *b, less: *less },
             Step::Within { a, lo, hi } => Doing::Within { a: *a, lo: *lo, hi: *hi },
             Step::Direct(t, a) => Doing::Direct(&**t, *a),
             Step::Rank(t, a) => Doing::Rank(&**t, *a),
+            Step::Offer(t, a, b) => Doing::Offer(&**t, *a, *b),
+            Step::Place { from, n, a, .. } => Doing::Place { from: *from, n: *n, a: *a },
+            Step::Fetch(xs, a) => Doing::Fetch(Opened { a: xs, c: xs.coc() }, *a),
         }
     }
 }
@@ -275,10 +358,13 @@ impl Doing<'_> {
             Doing::Of { a, c } => taken(a, c, here, out, t),
             Doing::Const(v) => filled(*v, z, out),
             Doing::Calc { k, a, b } => return rowed(k, &regs[*a][..z], &regs[*b][..z], &mut out[..z]).is_some(),
-            Doing::Less { a, b } => asked(&mut Below, &regs[*a][..z], &regs[*b][..z], on, out),
+            Doing::Less { a, b, less } => asked(&mut Below { less: *less }, &regs[*a][..z], &regs[*b][..z], on, out),
             Doing::Within { a, lo, hi } => asked(&mut Lying { lo: *lo, hi: *hi }, &regs[*a][..z], &regs[*a][..z], on, out),
             Doing::Direct(f, a) => asked(f, &regs[*a][..z], &regs[*a][..z], on, out),
             Doing::Rank(f, a) => asked(f, &regs[*a][..z], &regs[*a][..z], on, out),
+            Doing::Offer(f, a, b) => asked(f, &regs[*a][..z], &regs[*b][..z], on, out),
+            Doing::Place { from, n, a, .. } => asked(&mut Placed { from: *from, n: *n }, &regs[*a][..z], &regs[*a][..z], on, out),
+            Doing::Fetch(f, a) => asked(f, &regs[*a][..z], &regs[*a][..z], on, out),
         }
         true
     }
@@ -293,7 +379,8 @@ fn worked(steps: &mut [Doing], here: &Here, regs: &mut [Reg], z: usize, on: &mut
     ensures same { (length regs.new ≡ length regs.old) × (length on.new ≡ 16) }
     ensures rows {
         result ≡ true → (p : ℕ) → p < z → (r : _) → r ≡ specs.made steps.old (specs.row-at here.now.b here.now.ws.now p) (some [])
-          → (specs.bit on.new p ≡ (specs.bit on.old p && specs.is-there r)) × ((l : _) → r ≡ some l → specs.registers regs.new p ≡ l)
+          → (specs.bit on.new p ≡ (specs.bit on.old p && specs.is-there r))
+              × (specs.bit on.new p ≡ true → (l : _) → r ≡ some l → specs.registers regs.new p ≡ l)
     }
     ensures behind { (p : ℕ) → z ≤ p → specs.bit on.new p ≡ specs.bit on.old p }
 {
@@ -329,4 +416,118 @@ fn thinned(regs: &[Reg], which: &[usize], z: usize, on: &[u64], ends: &mut [Reg]
         i += 1;
     }
     m
+}
+
+/// How many bits are set.
+fn counted(ws: &[u64]) -> usize
+    requires { length ws.now ≡ 16 }
+    ensures { (result ≡ length (specs.left-rows ws.now)) × (result ≤ 1024) }
+{
+    let (mut n, mut i) = (0, 0);
+    while i < ws.len() {
+        n += ws[i].count_ones() as usize;
+        i += 1;
+    }
+    n
+}
+
+/// A chain over the rows of a table: the tests that need no step, the steps on the rows left, and the registers that the end asks.
+#[derive(Drop)]
+pub struct Flow {
+    pub keep: Kept,
+    pub steps: Vec<Step>,
+    pub outs: Vec<usize>,
+    ghost reads: { (i : ℕ) (s : _) → get_elem? steps i ≡ some s → specs.Reads s i (specs.tested keep) },
+    ghost named: { (0 < length outs) × ((i r : ℕ) → get_elem? outs i ≡ some r → r < length steps) },
+}
+
+/// `Flow` as one part reads it, and what it reads the blocks in.
+#[derive(Drop)]
+pub struct Run<'a> {
+    of: &'a Flow,
+    keep: Seen<'a>,
+    steps: Vec<Doing<'a>>,
+    t: Lent,
+    few: [u16; 1024],
+    /// The rows of a block that the tests keep, and those of them that every step has a number for.
+    ws: [u64; 16],
+    on: [u64; 16],
+    regs: Vec<Reg>,
+    /// The registers that the end asks at the rows of the block that pass.
+    pub ends: Vec<Reg>,
+    ghost same: { (keep ≡ of.now.keep) × (steps ≡ of.now.steps) },
+    ghost room: { (length regs ≡ length steps) × (length ends ≡ length of.now.outs) },
+}
+
+impl Flow {
+    /// None where a step reads a column of another length, or it or the end a register that isn't made yet.
+    pub fn of(keep: Kept, steps: Vec<Step>, outs: Vec<usize>) -> Option<Flow>
+        ensures { (out : _) → result ≡ Some out → (out.keep ≡ keep) × (out.steps ≡ steps) × (out.outs ≡ outs) }
+    {
+        let n = keep.len();
+        let mut i = 0;
+        while i < steps.len() {
+            if !steps[i].reads(i, n) {
+                return None;
+            }
+            i += 1;
+        }
+        let mut j = 0;
+        while j < outs.len() {
+            if outs[j] >= steps.len() {
+                return None;
+            }
+            j += 1;
+        }
+        if outs.len() == 0 { None } else { Some(Flow { keep, steps, outs }) }
+    }
+
+    pub fn run(&self) -> Result<Run<'_>, NoRoom>
+        ensures { (r : _) → result ≡ Ok r → r.of.now ≡ self.now }
+    {
+        let mut steps = Vec::new();
+        let mut i = 0;
+        while i < self.steps.len() {
+            steps.push(self.steps[i].open());
+            i += 1;
+        }
+        Ok(Run {
+            of: self,
+            keep: self.keep.seen(),
+            steps,
+            t: Lent::new(),
+            few: [0; 1024],
+            ws: [0; 16],
+            on: [0; 16],
+            regs: vec_of("flow", "the registers", self.steps.len(), [0i64; 1024])?,
+            ends: vec_of("flow", "the registers at the end", self.outs.len(), [0i64; 1024])?,
+        })
+    }
+}
+
+impl Run<'_> {
+    /// The rows of block `b` that pass: the numbers that the end asks stand in `ends`, one after another. How many they are, and
+    /// None where a number may be no `i64`.
+    pub fn block(&mut self, b: usize, nb: usize) -> Option<usize>
+        requires { (0 < nb) × (nb ≡ min (specs.tested self.old.of.now.keep - 1024 * b) 1024) }
+        ensures same { self.new.of ≡ self.old.of }
+        ensures rows {
+            (m : ℕ) → result ≡ Some m
+              → specs.Squeezed (specs.arrives self.old.of.now.keep self.old.of.now.steps)
+                  (specs.asked-of self.old.of.now.steps self.old.of.now.outs (specs.tested self.old.of.now.keep)) (b * 1024) nb self.new.ends m
+        }
+    {
+        if !self.keep.marks(b, nb, &mut self.ws, &mut self.t) {
+            return Some(0);
+        }
+        let z = counted(&self.ws);
+        let at = listed(&self.ws, nb, &mut self.few);
+        let here = Here { n: self.of.keep.len(), b, nb, ws: &self.ws, at };
+        self.on.fill(0);
+        mask_fill(&mut self.on, z);
+        if !worked(&mut self.steps, &here, &mut self.regs, z, &mut self.on, &mut self.t) {
+            return None;
+        }
+        Some(thinned(&self.regs, &self.of.outs, z, &self.on, &mut self.ends))
+    }
 }
