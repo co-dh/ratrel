@@ -1,0 +1,147 @@
+//! The number of the rows of each cell, for keys with many numbers: with a byte a cell, the cells that a part of the rows fills lie
+//! in the cache of its thread.
+
+use crate::calc::made;
+use crate::failed::Failed;
+use crate::nums::Stored;
+use crate::scatter::number;
+use relk::enc::Producer;
+use relk::pod::{self, Elt, NoRoom};
+use relk::BLK;
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use pos, ℤ };
+ghost { from native.Bool use eqb };
+ghost { from native.List use get_elem?, get_or, length };
+ghost { from std.Bool use cond, true };
+ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// A cell has the rows that `low` and `high` have together. A byte that passes 255 leaves 256 rows in `high`, which has no cells as
+/// long as none did.
+#[derive(Drop)]
+pub struct Counts {
+    pub low: Vec<u8>,
+    pub high: Vec<u64>,
+}
+
+/// `n` cells without a row.
+pub fn empty(n: usize) -> Result<Counts, NoRoom>
+    ensures {
+        (c : _) → result ≡ Ok c
+          → specs.Room n c × ((kept : _) (hit : _) (from : ℕ) → from < 2 ^ 63 → specs.Rows-in kept hit n from 0 (specs.held-in c))
+    }
+{
+    Ok(Counts { low: pod::zeros("bytes", "the rows of the cells", n)?, high: Vec::new() })
+}
+
+/// 256 rows more in cell `x` of `n`.
+fn carry(x: usize, n: usize, high: &mut Vec<u64>) -> Result<(), NoRoom>
+    requires { (x < n) × ((length high.old ≡ 0) ⊎ (length high.old ≡ n)) }
+    ensures {
+        (u : ⊤) → result ≡ Ok u → (length high.new ≡ n)
+          × ((y : ℕ) → get_or high.old y 0 + 256 < 2 ^ 64 → get_or high.new y 0 ≡ get_or high.old y 0 + cond (eqb x y) 256 0)
+    }
+{
+    if high.is_empty() {
+        *high = pod::zeros("bytes", "the cells of more than 255 rows", n)?;
+    }
+    high[x] = high[x].wrapping_add(256);
+    Ok(())
+}
+
+/// One more row in the cell of each.
+fn tick(at: &[u32], c: &mut Counts) -> Result<(), NoRoom>
+    requires inside { (j : ℕ) → j < length at.now → get_or at.now j 0 < length c.old.low }
+    requires room { specs.Room (length c.old.low) c.old }
+    ensures same { (u : ⊤) → result ≡ Ok u → specs.Room (length c.old.low) c.new }
+    ensures counts {
+        (u : ⊤) → result ≡ Ok u → (x : ℕ) → specs.held-in c.old x + length at.now < 2 ^ 63
+          → specs.held-in c.new x ≡ specs.held-in c.old x + specs.counts (specs.in-cell at.now x) (length at.now)
+    }
+{
+    let mut j = 0;
+    while j < at.len() {
+        let x = at[j] as usize;
+        let v = c.low[x].wrapping_add(1);
+        c.low[x] = v;
+        if v == 0 {
+            carry(x, c.low.len(), &mut c.high)?;
+        }
+        j += 1;
+    }
+    Ok(())
+}
+
+/// `scatter::put` for the number of the rows alone.
+pub fn enter(keys: &[(i64, usize)], ks: &[[i64; BLK]], z: usize, at: &mut [u32; BLK], c: &mut Counts) -> Result<bool, NoRoom>
+    requires { specs.Ranges keys.now × (length ks.now ≡ length keys.now) × (z ≤ 1024) }
+    requires room { specs.Room (specs.cells-of keys.now) c.old }
+    ensures same { result ≡ Ok true → specs.Room (specs.cells-of keys.now) c.new }
+    ensures {
+        (kept : _) (cols : _) (from w nb : ℕ) → result ≡ Ok true → from + (w + nb) < 2 ^ 63 → specs.Squeezed kept cols (from + w) nb ks.now z
+          → specs.Rows-in kept (λ x. specs.named-as (specs.name-of keys.now x) cols) (specs.cells-of keys.now) from w (specs.held-in c.old)
+          → specs.Rows-in kept (λ x. specs.named-as (specs.name-of keys.now x) cols) (specs.cells-of keys.now) from (w + nb) (specs.held-in c.new)
+    }
+{
+    if !number(keys, ks, z, at) {
+        return Ok(false);
+    }
+    tick(&at[..z], c)?;
+    Ok(true)
+}
+
+/// Adds the numbers of `xs` from `lo` on to those of `out`.
+fn plus<T: Elt>(xs: &[T], lo: usize, out: &mut [i64])
+    requires { lo + length out.old ≤ length xs.now }
+    ensures same { length out.new ≡ length out.old }
+    ensures {
+        (i k : ℕ) → i < length out.old → specs.num out.old i ≡ pos k → k + T-Elt.bits_of (get_or xs.now (lo + i) (T-Elt.elt 0)) < 2 ^ 63
+          → specs.num out.new i ≡ pos (k + T-Elt.bits_of (get_or xs.now (lo + i) (T-Elt.elt 0)))
+    }
+{
+    let xs = &xs[lo..lo + out.len()];
+    let mut i = 0;
+    while i < out.len() {
+        out[i] = out[i].wrapping_add(xs[i].bits().cast_signed());
+        i += 1;
+    }
+}
+
+/// The rows of each cell in all parts.
+#[derive(Drop)]
+struct Whole<'a> {
+    of: &'a [Counts],
+    n: usize,
+    ghost rooms: { (i : ℕ) (c : _) → get_elem? of.now i ≡ some c → specs.Room n c },
+    ghost small: { (x : ℕ) → x < n → specs.all-held of.now x < 2 ^ 63 },
+}
+
+impl Producer<i64> for Whole<'_> {
+    ghost rows = { λ s. specs.range (λ x. pos (specs.all-held s.of.now x)) 0 s.n };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let out = &mut buf[..nb];
+        out.fill(0);
+        let mut u = 0;
+        while u < self.of.len() {
+            let c = &self.of[u];
+            plus(&c.low, lo, out);
+            if !c.high.is_empty() {
+                plus(&c.high, lo, out);
+            }
+            u += 1;
+        }
+        Some(out)
+    }
+}
+
+/// The rows that each of the `n` cells has in all parts, as a column.
+pub fn column(of: &[Counts], n: usize, threads: u32) -> Result<Stored, Failed>
+    requires rooms { (i : ℕ) (c : _) → get_elem? of.now i ≡ some c → specs.Room n c }
+    requires small { (x : ℕ) → x < n → specs.all-held of.now x < 2 ^ 63 }
+    ensures { (c : List ℤ) → result ≡ Ok c → c ≡ specs.range (λ x. pos (specs.all-held of.now x)) 0 n }
+    total_if { 2 < this-call.lock_limit }
+{
+    made(&Whole { of, n }, n, threads)
+}
