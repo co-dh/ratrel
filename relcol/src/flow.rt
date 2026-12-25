@@ -3,10 +3,11 @@
 //! step finds no number for loses its bit and is moved nowhere: only the registers that the end asks are packed, once.
 
 use crate::calc::rowed;
+use crate::climb::{Held, Near};
 use crate::direct::Direct;
 use crate::kept::{Kept, Lent, Seen};
 use crate::left::{left, listed};
-use crate::nums::Due;
+use crate::nums::{Due, Stored};
 use crate::offers::Offers;
 use crate::ranks::Ranks;
 use crate::squeeze512::squeeze;
@@ -200,8 +201,10 @@ pub enum Step {
     Offer(Arc<Offers>, usize, usize),
     /// The row of a key among `n` that start at a number.
     Place { from: i64, n: usize, a: usize, ghost few: { n < 2 ^ 63 } },
-    /// A column at such a row.
-    Fetch(Due, usize),
+    /// The row of a key in a column whose keys rise. A chain where the rows are asked for keys that rise too.
+    Climb(Stored, usize),
+    /// A column at such a row. Where it is told that the rows rise, a block stays unpacked for the next ones.
+    Fetch(Due, usize, bool),
 }
 
 impl Model for Step {
@@ -215,7 +218,8 @@ impl Model for Step {
     ghost Rank = { λ t a. specs.tabled-by (λ x _. specs.rank-in t x) a a };
     ghost Offer = { λ t a b. specs.tabled-by (specs.offer t) a b };
     ghost Place = { λ from n a. specs.tabled-by (λ x _. specs.nth-from from n x) a a };
-    ghost Fetch = { λ xs a. specs.tabled-by (λ x _. specs.fetched (specs.evaluated xs) x) a a };
+    ghost Climb = { λ ks a. specs.climbed-to ks a };
+    ghost Fetch = { λ xs a near. specs.tabled-by (λ x _. specs.fetched (specs.evaluated xs) x) a a };
 }
 
 /// `Step` as one part does it: a stored column is opened once, and a search keeps where it is.
@@ -235,7 +239,9 @@ pub enum Doing<'a> {
     Rank(&'a Ranks, usize),
     Offer(&'a Offers, usize, usize),
     Place { from: i64, n: usize, a: usize, ghost few: { n < 2 ^ 63 } },
+    Climb(Box<Near<'a>>, usize),
     Fetch(Opened<'a>, usize),
+    Nearby(Box<Held<'a>>, usize),
 }
 
 impl<'a> Model for Doing<'a> {
@@ -249,7 +255,9 @@ impl<'a> Model for Doing<'a> {
     ghost Rank = { λ t a. specs.tabled-by (λ x _. specs.rank-in t.now x) a a };
     ghost Offer = { λ t a b. specs.tabled-by (specs.offer t.now) a b };
     ghost Place = { λ from n a. specs.tabled-by (λ x _. specs.nth-from from n x) a a };
+    ghost Climb = { λ near a. specs.climbed-to near.at.of.now a };
     ghost Fetch = { λ s a. specs.tabled-by (λ x _. specs.fetched (specs.evaluated s.a.now) x) a a };
+    ghost Nearby = { λ held a. specs.tabled-by (λ x _. specs.fetched held.of.now x) a a };
 }
 
 impl Step {
@@ -267,14 +275,16 @@ impl Step {
             Step::Rank(_, a) => *a < k,
             Step::Offer(_, a, b) => *a < k && *b < k,
             Step::Place { a, .. } => *a < k,
-            Step::Fetch(_, a) => *a < k,
+            Step::Climb(_, a) => *a < k,
+            Step::Fetch(_, a, _) => *a < k,
         }
     }
 
-    fn open(&self) -> Doing<'_>
-        ensures { result ≡ self.now }
+    /// None where a column doesn't rise.
+    fn open(&self) -> Option<Doing<'_>>
+        ensures { (s : _) → result ≡ some s → s ≡ self.now }
     {
-        match self {
+        Some(match self {
             Step::Of(a) => Doing::Of { a, c: a.coc() },
             Step::Const(v) => Doing::Const(*v),
             Step::Calc { k, a, b } => Doing::Calc { k, a: *a, b: *b },
@@ -284,8 +294,16 @@ impl Step {
             Step::Rank(t, a) => Doing::Rank(&**t, *a),
             Step::Offer(t, a, b) => Doing::Offer(&**t, *a, *b),
             Step::Place { from, n, a, .. } => Doing::Place { from: *from, n: *n, a: *a },
-            Step::Fetch(xs, a) => Doing::Fetch(Opened { a: xs, c: xs.coc() }, *a),
-        }
+            Step::Climb(ks, a) => Doing::Climb(Box::new(Near::of(ks)?), *a),
+            Step::Fetch(xs, a, near) => {
+                if let (true, Due::Leaf(ys)) = (*near, xs) {
+                    if let Some(held) = Held::of(ys) {
+                        return Some(Doing::Nearby(Box::new(held), *a));
+                    }
+                }
+                Doing::Fetch(Opened { a: xs, c: xs.coc() }, *a)
+            }
+        })
     }
 }
 
@@ -341,7 +359,7 @@ fn filled(v: i64, z: usize, out: &mut [i64])
 
 impl Doing<'_> {
     /// The next register of the `z` rows left, of which those with a bit in `on` have all registers so far. False where a number
-    /// may be no `i64`.
+    /// may be no `i64`, or where the keys of a block don't rise.
     fn next(&mut self, here: &Here, regs: &[Reg], z: usize, on: &mut [u64], out: &mut [i64], t: &mut Lent) -> bool
         requires reads { specs.Reads self.old (length regs.now) here.now.n }
         requires count { (z ≡ length (specs.left-rows here.now.ws.now)) × (z ≤ 1024) }
@@ -353,6 +371,7 @@ impl Doing<'_> {
               → specs.Answered (specs.gives self.old (specs.row-at here.now.b here.now.ws.now p) (specs.registers regs.now p)) (specs.bit on.old p)
                   (specs.bit on.new p) (specs.num out.new p)
         }
+        ensures unshared { result ≡ true → (p : ℕ) → p < z → specs.Unshared self.old (specs.registers regs.now p) }
         ensures behind { (p : ℕ) → z ≤ p → specs.bit on.new p ≡ specs.bit on.old p }
     {
         match self {
@@ -365,13 +384,15 @@ impl Doing<'_> {
             Doing::Rank(f, a) => f.ask(&regs[*a][..z], &regs[*a][..z], on, out),
             Doing::Offer(f, a, b) => f.ask(&regs[*a][..z], &regs[*b][..z], on, out),
             Doing::Place { from, n, a, .. } => Placed { from: *from, n: *n }.ask(&regs[*a][..z], &regs[*a][..z], on, out),
+            Doing::Climb(near, a) => return near.climb(&regs[*a][..z], on, out),
             Doing::Fetch(f, a) => f.ask(&regs[*a][..z], &regs[*a][..z], on, out),
+            Doing::Nearby(held, a) => held.fetch(&regs[*a][..z], on, out),
         }
         true
     }
 }
 
-/// The registers, a step each. False where a number may be no `i64`.
+/// The registers, a step each. False where `Doing::next` says so.
 fn worked(steps: &mut [Doing], here: &Here, regs: &mut [Reg], z: usize, on: &mut [u64], t: &mut Lent) -> bool
     requires long { length regs.old ≡ length steps.old }
     requires reads { (i : ℕ) (s : _) → get_elem? steps.old i ≡ some s → specs.Reads s i here.now.n }
@@ -382,6 +403,9 @@ fn worked(steps: &mut [Doing], here: &Here, regs: &mut [Reg], z: usize, on: &mut
         result ≡ true → (p : ℕ) → p < z → (r : _) → r ≡ specs.made steps.old (specs.row-at here.now.b here.now.ws.now p) (some [])
           → (specs.bit on.new p ≡ (specs.bit on.old p && specs.is-there r))
               × (specs.bit on.new p ≡ true → (l : _) → r ≡ some l → specs.registers regs.new p ≡ l)
+    }
+    ensures unshared {
+        result ≡ true → (p : ℕ) → p < z → specs.bit on.old p ≡ true → specs.Unshared-to steps.old (length steps.old) (specs.row-at here.now.b here.now.ws.now p)
     }
     ensures behind { (p : ℕ) → z ≤ p → specs.bit on.new p ≡ specs.bit on.old p }
 {
@@ -483,16 +507,18 @@ impl Flow {
         if outs.len() == 0 { None } else { Some(Flow { keep, steps, outs }) }
     }
 
-    pub fn run(&self) -> Result<Run<'_>, NoRoom>
-        ensures { (r : _) → result ≡ Ok r → r.of.now ≡ self.now }
+    /// None where a column that a step climbs doesn't rise.
+    pub fn run(&self) -> Result<Option<Run<'_>>, NoRoom>
+        ensures { (r : _) → result ≡ Ok (some r) → r.of.now ≡ self.now }
     {
         let mut steps = Vec::new();
         let mut i = 0;
         while i < self.steps.len() {
-            steps.push(self.steps[i].open());
+            let Some(s) = self.steps[i].open() else { return Ok(None) };
+            steps.push(s);
             i += 1;
         }
-        Ok(Run {
+        Ok(Some(Run {
             of: self,
             keep: self.keep.seen(),
             steps,
@@ -502,13 +528,13 @@ impl Flow {
             on: [0; 16],
             regs: vec_of("flow", "the registers", self.steps.len(), [0i64; 1024])?,
             ends: vec_of("flow", "the registers at the end", self.outs.len(), [0i64; 1024])?,
-        })
+        }))
     }
 }
 
 impl Run<'_> {
     /// The rows of block `b` that pass: the numbers that the end asks stand in `ends`, one after another. How many they are, and
-    /// None where a number may be no `i64`.
+    /// None where a number may be no `i64`, or where the keys of a block that a step climbs don't rise.
     pub fn block(&mut self, b: usize, nb: usize) -> Option<usize>
         requires { (0 < nb) × (nb ≡ min (specs.tested self.old.of.now.keep - 1024 * b) 1024) }
         ensures same { self.new.of ≡ self.old.of }
@@ -517,6 +543,7 @@ impl Run<'_> {
               → specs.Squeezed (specs.arrives self.old.of.now.keep self.old.of.now.steps)
                   (specs.asked-of self.old.of.now.steps self.old.of.now.outs (specs.tested self.old.of.now.keep)) (b * 1024) nb self.new.ends m
         }
+        ensures unshared { (m : ℕ) → result ≡ Some m → specs.Unshared-in self.old.of.now.keep self.old.of.now.steps (b * 1024) nb }
     {
         if !self.keep.marks(b, nb, &mut self.ws, &mut self.t) {
             return Some(0);
