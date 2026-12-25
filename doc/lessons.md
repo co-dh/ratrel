@@ -682,8 +682,14 @@ table, one thread, proved builds, unless a line says otherwise.
   was read of it: the 22 queries of TPC-H mapped 8 GB for headers of 72 bytes.
 - Unmap a file in runs below 256 KiB, because Rattle's runtime discards a longer run first and the proved model of Linux
   takes file pages back only in shorter ones.
+- Never store a computed column for one reader: storing makes it once and then encodes it, 100 to 600 ns a block of 1024 rows
+  more than a sum that makes it (1 to 8 additions, `bench/calc`, one thread). With two readers it is about even.
 - State what a function of a block needs row by row (`Calc::on`), as the reader of a side promises it (`Due::fill`), not as
   an equality with `blockOf`: the caller's proof lost the way from rows to a block and back.
+- Inline a function that gives a view of many parts (`Enc::coc`, 110 instructions a call), because a reader of three parts then
+  loads three: TPC-H's queries 6 and 12 (scale 10) ran 10 and 7% fewer instructions, with no change of a caller.
+- Read the answer of a timed query, not only whether two builds agree on it: query 12 on a folder whose unused columns were links to
+  another column gave no row, so its -16% said nothing of the query. On the real columns it was -7%.
 - Take a column's view (`Enc::coc`) once for a loop and not in each block, because it looks at all seven parts, each in a
   buffer or in a file: a sum that only the metadata answers went from 42 to 23 us at 10^7 rows.
 - Expect the first run over a mapped column to pay for its pages: `last` takes 0.09 ms longer, after an open that is 2.4 ms
