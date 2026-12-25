@@ -574,6 +574,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   proofs and the answers said nothing. Count the instructions of every query that a new path is meant for.
 - Where a column is known to be in order, ask what the next step throws away: `totals` found the groups of an ascending key and
   then sent the program to gather each key's rows by a search. The runs of the groups are the answer to that search.
+- Ask for one end of a list by `Λ ∋ ≫ est`, never by `Λ ∋ ≫ elems ≫ at 0` or `last`, because the second text makes the machine
+  sort the list. `AOP/Ends.antt` proves them equal. The kernel reads the block with the best bound first, and then only the
+  blocks whose bound is better than that: 1 block of 9766 for `price` (`describe`, 10^7 rows: 228 ms to 8.3 ms).
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
