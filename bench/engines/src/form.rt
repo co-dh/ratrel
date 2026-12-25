@@ -1,6 +1,7 @@
 //! The columns of this tree's engine in its column files (relk_agg::own).
 //! engine_run hash FILE.. prints the hash of an answer of rel, whose files are its columns or one CSV, as the runs print it.
 //! engine_run load CSV DIR [BY UP] writes the table DIR from a CSV of integers with a header, cut by the column BY where UP ascends.
+//! A header with tabs separates the fields by tabs, and its column NAME:text holds texts.
 use crate::{fail, hash, say, timed, Run, Source};
 use demo_rows::{by_on, framed};
 use frames_cols::cs;
@@ -12,6 +13,7 @@ use relcol::runs::Runs;
 use relcol::schema::{Cut, Schema};
 use relcol::tab::Tab;
 use relcol::table;
+use relcol::table::Leaf;
 use relk_agg::own;
 use relk::sink::Enc;
 use std::sync::Arc;
@@ -32,7 +34,12 @@ pub fn other(args: &Vec<String>) -> bool {
         let mut all = Vec::new();
         for path in &args[2..] {
             if path.ends_with(".csv") {
-                csv(path.as_str(), &mut all);
+                for c in csv(path.as_str()) {
+                    match c.up {
+                        None => all.push(c.xs),
+                        Some(_) => fail(format!("{}: the column {} of texts has no hash", path, c.name)),
+                    }
+                }
             } else {
                 all.push(held(&encoded(path.as_str(), &mut 0)).to_vec());
             }
@@ -61,43 +68,69 @@ pub fn other(args: &Vec<String>) -> bool {
 }
 
 fn load(path: &str, dir: &str, cut: Option<Cut>) {
-    let mut all = Vec::new();
-    let mut schema = Vec::new();
-    for name in csv(path, &mut all) {
-        schema.push((name, Obj::Atom(QAtomicType::I64)));
+    let (mut schema, mut leaves) = (Vec::new(), Vec::new());
+    let leaf = |xs: &[i64]| Leaf::Column(Stored::For(Arc::new(packed(xs, path))));
+    for c in csv(path) {
+        let mut obj = Obj::Atom(QAtomicType::I64);
+        if let Some(up) = &c.up {
+            obj = Obj::List(Box::new(Obj::Atom(QAtomicType::Char)));
+            leaves.push(leaf(&up[..up.len() - 1]));
+            leaves.push(leaf(&up[1..]));
+        }
+        leaves.push(leaf(c.xs.as_slice()));
+        schema.push((c.name, obj));
     }
-    let mut columns = Vec::new();
-    for xs in &all {
-        columns.push(Nums::Stored(Stored::For(Arc::new(packed(xs.as_slice(), path)))));
-    }
-    match framed(columns) {
-        Some(Col::Pair(_, rows)) => {
-            if let Err(why) = table::write(&Schema(schema, cut), dir, &rows, 8) {
+    let schema = Schema(schema, cut);
+    let Some(row) = schema.obj() else { fail(format!("{}: it has no column", path)) };
+    match table::assemble(&row, leaves.as_slice(), 8) {
+        Ok(rows) => {
+            if let Err(why) = table::write(&schema, dir, &rows, 8) {
                 fail(format!("{}: {}", dir, why));
             }
         }
-        _ => fail(format!("{}: its columns make no table", path)),
+        Err(_) => fail(format!("{}: its columns make no table", path)),
     }
 }
 
-/// The names of the columns of a CSV of integers with a header; the columns go to `out`.
-fn csv(path: &str, out: &mut Vec<Vec<i64>>) -> Vec<String> {
+/// A column of a CSV: its integers, or the characters of its texts with the bounds of each text in `up`.
+struct Column {
+    name: String,
+    xs: Vec<i64>,
+    up: Option<Vec<i64>>,
+}
+
+/// The columns of a CSV with a header.
+fn csv(path: &str) -> Vec<Column> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) => say(path, e),
     };
-    let first = out.len();
+    let mut out: Vec<Column> = Vec::new();
     let mut lines = text.lines();
-    let mut names = Vec::new();
-    for name in lines.next().unwrap_or("").split(',') {
-        names.push(String::from(name));
-        out.push(Vec::new());
+    let head = lines.next().unwrap_or("");
+    let by = if head.contains('\t') { '\t' } else { ',' };
+    for name in head.split(by) {
+        out.push(match name.strip_suffix(":text") {
+            Some(name) => Column { name: String::from(name), xs: Vec::new(), up: Some(vec![0]) },
+            None => Column { name: String::from(name), xs: Vec::new(), up: None },
+        });
     }
     for line in lines {
-        let mut at = first;
-        for field in line.split(',') {
-            match field.parse::<i64>() {
-                Ok(n) if at < out.len() => out[at].push(n),
+        let mut at = 0;
+        for field in line.split(by) {
+            if at >= out.len() {
+                fail(format!("{}: {} is no row of it", path, line));
+            }
+            let c = &mut out[at];
+            match (&mut c.up, field.parse::<i64>()) {
+                (Some(_), _) if field.contains('"') => fail(format!("{}: {} has a quote, which this reader does not take", path, line)),
+                (Some(up), _) => {
+                    for b in field.as_bytes() {
+                        c.xs.push(*b as i64);
+                    }
+                    up.push(c.xs.len() as i64);
+                }
+                (None, Ok(n)) => c.xs.push(n),
                 _ => fail(format!("{}: {} is no row of it", path, line)),
             }
             at += 1;
@@ -106,7 +139,7 @@ fn csv(path: &str, out: &mut Vec<Vec<i64>>) -> Vec<String> {
             fail(format!("{}: {} is no row of it", path, line));
         }
     }
-    names
+    out
 }
 
 /// A column file. The time that the column made of it takes goes to `check`, in microseconds.
