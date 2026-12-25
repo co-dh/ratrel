@@ -477,6 +477,11 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   characters whether it is one, in a mask with a bit a character, and called `picks.ends` 144,889 times against 2,772. The bounds of the
   whole column answer that without a mask. A breakpoint that prints the caller found it at once; the profile showed four functions of
   5 to 10 % that every query has.
+- **An unread column costs nothing only when it is never opened, and what stands in its place is the worst case of every
+  early exit.** A program now says which columns it takes, by `need` of its compiled term, and the others are zeros.
+  Real columns leave the test "is every row one number?" at the first block. Zeros go through all 5,860 blocks of
+  `lineitem`, and Q19 asked 95 times or more: 21% of its instructions. The test is now one loop without a branch over
+  the bases and the widths, 2%. Q8 fell from 457 to 279 million.
 - **A tool that parses a term by its first `∷` loops for ever on a list.** `compile.sh` cut an entry inside the patterns of a `like`,
   the brackets no longer closed, and the search for the depth never ended. It looked like a slow equality of terms, which takes 0.3 s.
 
