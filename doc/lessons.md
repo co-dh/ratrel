@@ -375,6 +375,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   (`tally::keyed`), and every sum passes over the rows that the filter took out. One gathered column in the chain
   stops it for all: the masks alone gained nothing on TPC-H Q1 until the packed key kept its picks (`keys::packed_at`),
   then 58.5 → 45.4 ms.
+- A product on rows that a filter picks need not be stored: `Nums::DueAt` keeps the slots and the picks, and each block
+  is worked where it is read (TPC-H Q1: 928 → 839 M instructions, about 50 → 42 ms). A new form of a column misses each
+  match on `Nums::At`, which then takes a slower path without an error: look at each one, and give it `Nums::slots`.
 - A key looked up in the rows that a filter leaves is the count of the kept rows before it: a bit test and one popcount
   beside a count for each word (`Starts::Before`), where the numbers of the kept rows and a start for each took 13 ms of
   tpch_q3's 67 (10^7 lines, one thread).
