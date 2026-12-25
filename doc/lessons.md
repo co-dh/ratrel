@@ -537,6 +537,12 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - To add up rows in parts, implement `Parts` (`relcol/src/parts.rt`): it cuts the rows, gives a thread to each part and joins the parts,
   for any type of cells. A kernel proves what one part holds and that two parts join. Give `joined` what a row costs: at the
   price of an addition `run_map` kept one thread for kernels of 2 ns a row that `hands` had given eight.
+- A hash table beyond the cache costs a miss for each word. Mix the words by an odd factor, split them by their upper bits with
+  the stable radix pass, and give each part a table of its own: 5 million (time, price) words took 101 ms instead of 242 on one
+  thread, and 58 instead of 213 on eight. While the one table is 16 MB or less, the split gains nothing. The factor has an
+  inverse modulo 2^64, so the words come back by one more product, and the pass needs no hash of its own and no new proof.
+- Let a unit return a list of its own (`Fill<Result<Vec<_>, _>>`) where the parts differ in length: the proof of slices of one
+  shared list had to say what each write leaves alone, and a list for each part says only what it holds.
 - A test that carries a state from row to row still splits where a part can answer under the assumption that the rows before
   it passed, and the join discharges it: `fresh` marks first rows if the keys ascend up to the part, looks one block back,
   and TPC-H's query 18 went from 28.3 to 17.4 ms on eight threads (scale 1).

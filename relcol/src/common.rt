@@ -6,50 +6,189 @@ use crate::sieve::sieve;
 use crate::tables::counted;
 use crate::words::{level, read};
 use relk::pod::{self, NoRoom};
+use relk::pool::{run_map, Fill};
 use relk_sort::join::{Keys, Table};
-ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+use relk_sort::sort::{chunks, pass_words, starts_of};
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.rel.specs.Run.Core use Obj };
 ghost { from Rattle.rel.specs.Untyped use Tm, table };
 ghost { from native.List use get_or, length };
-ghost { from std.Bool use beq };
+ghost { from std.Bool use Bool, beq, false };
 ghost { from std.List use List };
 
-/// The words of `xs` that `ys` has, or without `also` those that it hasn't, each once and in the order of the first of each. The table
-/// is of `xs`, so it needs no more room than these, and the words of `ys` are only looked up.
-fn chosen(also: bool, xs: &[u64], ys: &[u64]) -> Result<Vec<u64>, NoRoom>
+/// Whether each word of `xs` is the first of its kind and `ys` has it, or without `also` hasn't. The table is of `xs`, so it needs no
+/// more room than these, and the words of `ys` are only looked up.
+fn remaining(also: bool, xs: &[u64], ys: &[u64]) -> Result<Vec<bool>, NoRoom>
     requires { length xs.now < 4611686018427387904 }
     ensures {
-        (out : List ℕ) → result ≡ Ok out
-          → out ≡ specs.kept (λ w. beq (specs.among-first (λ k. get_or ys.now k 0) (length ys.now) w) also) (specs.kinds (λ k. get_or xs.now k 0) (length xs.now))
+        (marks : List Bool) → result ≡ Ok marks → (length marks ≡ length xs.now)
+          × ((i : ℕ) → i < length xs.now → get_or marks i false ≡ specs.remains also (λ k. get_or xs.now k 0) (λ k. get_or ys.now k 0) (length ys.now) i)
     }
 {
     let mut table = Table::new(xs.len())?;
     let mut us = [pod::room("common", "the words, each once", xs.len())?];
+    let mut marks = pod::room("common", "the rows that stay", xs.len())?;
     let mut i = 0;
     while i < xs.len() {
         let w = xs[i];
-        if table.seat(w) == 0 {
+        let new = table.seat(w) == 0;
+        marks.push(new);
+        if new {
             let m = us[0].len();
             us[0].push(w);
             table.insert(&Keys { vs: &us }, m, false);
         }
         i += 1;
     }
-    let us = &us[0];
     // The words that have no seat share the first place, so that they need no branch.
-    let mut met = pod::vec_of("common", "the words that are met", us.len() + 1, false)?;
+    let mut met = pod::vec_of("common", "the words that are met", us[0].len() + 1, false)?;
     let mut j = 0;
     while j < ys.len() {
         met[table.seat(ys[j]) as usize] = true;
         j += 1;
     }
-    let mut out = pod::room("common", "the words that stay", us.len())?;
     let mut k = 0;
-    while k < us.len() {
-        if met[k + 1] == also {
-            out.push(us[k]);
+    let mut r = 0;
+    while r < marks.len() {
+        k += marks[r] as usize;
+        marks[r] = marks[r] & (met[k] == also);
+        r += 1;
+    }
+    Ok(marks)
+}
+
+/// Each word times `by`.
+fn times(by: u64, ws: &mut [u64])
+    ensures { (length ws.new ≡ length ws.old) × ((i : ℕ) → get_or ws.new i 0 ≡ get_or ws.old i 0 * by % 2 ^ 64) }
+{
+    let mut i = 0;
+    while i < ws.len() {
+        ws[i] = ws[i].wrapping_mul(by);
+        i += 1;
+    }
+}
+
+/// An odd number, so a word times it is another for each word, and `BACK` times that is the word again.
+const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+const BACK: u64 = 0xF1DE_83E1_9937_733D;
+
+/// The words of part `u`, where the parts lie one behind the other from `at` on.
+fn part_of<'a>(ws: &'a [u64], at: &[usize], u: usize) -> &'a [u64]
+    requires { (u < length at.now) × (length at.now < 2 ^ 63) × specs.Bordered at.now (length ws.now) }
+    ensures {
+        (length result.now ≡ specs.till at.now (length ws.now) u - get_or at.now u 0)
+          × ((k : ℕ) → k < length result.now → get_or result.now k 0 ≡ get_or ws.now (get_or at.now u 0 + k) 0)
+    }
+{
+    let to = if u + 1 < at.len() { at[u + 1] } else { ws.len() };
+    &ws[at[u]..to]
+}
+
+type Marks = Result<Vec<bool>, NoRoom>;
+
+/// The words of both sides, each in parts: no word of a part is met by one of another. A unit is a part.
+#[derive(Drop)]
+struct Sides<'a> {
+    also: bool,
+    xs: &'a [u64],
+    ys: &'a [u64],
+    x_at: &'a [usize],
+    y_at: &'a [usize],
+    ghost parts: {
+        (length x_at.now ≡ length y_at.now) × (length x_at.now ≤ 65536) × (length xs.now < 4611686018427387904)
+          × specs.Bordered x_at.now (length xs.now) × specs.Bordered y_at.now (length ys.now)
+    },
+}
+
+impl Fill<Marks> for Sides<'_> {
+    ghost len = { λ s. length s.x_at.now };
+    ghost units = { λ s. length s.x_at.now };
+    ghost start = { λ _ j. j };
+    ghost ready = { λ _. ⊤ };
+    ghost done = { λ s u o. (marks : List Bool) → o ≡ Ok marks → specs.Marked s.also s.xs.now s.ys.now s.x_at.now s.y_at.now u marks };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Marks]) {
+        for u in lo..hi {
+            out[u - lo] = remaining(self.also, part_of(self.xs, self.x_at, u), part_of(self.ys, self.y_at, u));
         }
-        k += 1;
+    }
+}
+
+/// What a word costs to look up, 5 ns, in the bytes that `pool::worth` counts.
+const COST: u32 = 1100;
+
+/// As `chosen`, by parts of the words whose tables lie in the cache: those with the same `bits` upper bits once they are mixed.
+fn parted(also: bool, mut xs: Vec<u64>, mut ys: Vec<u64>, bits: u32, threads: u32) -> Result<Vec<u64>, NoRoom>
+    requires { (length xs < 4611686018427387904) × (length ys < 4611686018427387904) × (0 < bits) × (bits ≤ 16) }
+    ensures {
+        (out : List ℕ) → result ≡ Ok out
+          → out ≡ specs.kept (λ w. beq (specs.among-first (λ k. get_or ys k 0) (length ys) w) also) (specs.kinds (λ k. get_or xs k 0) (length xs))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let sh = 64 - bits;
+    times(MIX, &mut xs);
+    times(MIX, &mut ys);
+    let mut by_x = pod::zeros("common", "the words by their parts", xs.len())?;
+    let mut by_y = pod::zeros("common", "the words by their parts", ys.len())?;
+    pass_words(threads, chunks(threads, xs.len(), relk::BLK, 1 << bits), &xs, sh, bits, &mut by_x)?;
+    pass_words(threads, chunks(threads, ys.len(), relk::BLK, 1 << bits), &ys, sh, bits, &mut by_y)?;
+    let x_at = starts_of(&xs, sh, bits)?;
+    let y_at = starts_of(&ys, sh, bits)?;
+    let units = 1usize << bits;
+    let mut parts: Vec<Marks> = Vec::new();
+    while parts.len() < units {
+        parts.push(Ok(Vec::new()));
+    }
+    let wide = (xs.len() + ys.len()) >> bits;
+    run_map(threads, &mut parts, units, 1, COST, wide, &Sides { also, xs: &by_x, ys: &by_y, x_at: &x_at, y_at: &y_at });
+    // The pass left the words of a part in the order of `xs`, so the next of a part is that of `xs`.
+    let mut next = pod::zeros::<usize>("common", "the next row of each part", units)?;
+    let mut out = pod::room("common", "the words that stay", xs.len())?;
+    let mut i = 0;
+    while i < xs.len() {
+        let w = xs[i];
+        let p = (w >> sh) as usize;
+        let k = next[p];
+        match &parts[p] {
+            Err(why) => return Err(*why),
+            Ok(marks) => {
+                if marks[k] {
+                    out.push(w.wrapping_mul(BACK));
+                }
+            }
+        }
+        next[p] = k + 1;
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// The words from which on one table is so far beyond the cache that the split pays, on one thread: it took 1.02 times as long
+/// at 400 thousand words of (time, price), and 0.66 at 550 thousand, where the table grows from 16 to 32 MB.
+const SPLIT: usize = 1 << 19;
+
+/// The words of `xs` that `ys` has, or without `also` those that it hasn't, each once and in the order of the first of each.
+fn chosen(also: bool, xs: Vec<u64>, ys: Vec<u64>, threads: u32) -> Result<Vec<u64>, NoRoom>
+    requires { length xs < 4611686018427387904 }
+    ensures {
+        (out : List ℕ) → result ≡ Ok out
+          → out ≡ specs.kept (λ w. beq (specs.among-first (λ k. get_or ys k 0) (length ys) w) also) (specs.kinds (λ k. get_or xs k 0) (length xs))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let bits = if xs.len() < SPLIT { 0 } else { (xs.len() / 16384).max(1).next_power_of_two().trailing_zeros().min(16) };
+    if bits > 0 && ys.len() < 4611686018427387904 {
+        return parted(also, xs, ys, bits, threads);
+    }
+    let marks = remaining(also, &xs, &ys)?;
+    let mut out = pod::room("common", "the words that stay", xs.len())?;
+    let mut i = 0;
+    while i < xs.len() {
+        if marks[i] {
+            out.push(xs[i]);
+        }
+        i += 1;
     }
     Ok(out)
 }
@@ -64,7 +203,7 @@ fn common(also: bool, v: &Col, w: &Col, threads: u32) -> Result<Option<Col>, Fai
     let Some((l, r, _)) = level(v, w, threads)? else {
         return Ok(None);
     };
-    let words = chosen(also, &sieve(&l, size(v), threads)?, &sieve(&r, size(w), threads)?)?;
+    let words = chosen(also, sieve(&l, size(v), threads)?, sieve(&r, size(w), threads)?, threads)?;
     Ok(Some(read(&l, 0, &words, threads)?))
 }
 
