@@ -1,7 +1,8 @@
 //! Sums over groups in one pass, where the program as it stands would gather each group first. Each type holds that program too,
 //! for what the pass can't do, and a proof that both have the same images: the word is the program's.
 
-use crate::{batch, no_any, no_core, By, Hull, Listed, Reads, Rows};
+use crate::folds::{Added, Count, Map};
+use crate::{batch, no_any, no_core, Both, By, Comp, Hull, Listed, Reads, Rows};
 use rel::Obj;
 use relcol::calc::repeated;
 use relcol::col::{size, Col};
@@ -20,6 +21,7 @@ ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌ };
 ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
 ghost { from Rattle.rel.specs.Untyped use Tm };
 ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { use Rattle.rel.specs.Values as values };
 ghost { from Rattle.rel.specs.Values use Val };
 ghost { use Rattle.relcol.specs as cols };
 ghost { from native.List use length };
@@ -53,14 +55,7 @@ pub trait Weighs: Drop {
         };
 }
 
-/// The prelude's `length`.
-#[derive(Drop)]
-pub struct Ones;
-/// The sum of the images under `D`.
-#[derive(Drop)]
-pub struct Adds<D: Drop>(pub D);
-
-impl Weighs for Ones {
+impl Weighs for Count {
     type Kind = ();
     ghost fold = { λ _. cols.lengthening };
 
@@ -69,23 +64,13 @@ impl Weighs for Ones {
     { Ok(spare(repeated(1, size(ps), by.threads))?) }
 }
 
-impl<D: Rows> Weighs for Adds<D> {
+impl Weighs for Added {
     type Kind = ();
-    ghost fold = { λ p. cols.adding (D-Rows.word p.field-0) };
+    ghost fold = { λ _. raw.foldl (raw.lit (values.int (pos 0))) raw.plus };
 
-    fn weights(&self, ps: &Col, by: &By) -> Result<Option<Nums>, Failed>
-        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) }
-    {
-        let Some((one, vs)) = spare(batch(&self.0, ps, by))? else {
-            return Ok(None);
-        };
-        if let Col::Long(vs) = vs {
-            if is_steps(&one) {
-                return Ok(Some(vs));
-            }
-        }
-        Ok(None)
-    }
+    fn weights(&self, ps: &Col, _by: &By) -> Result<Option<Nums>, Failed>
+        total_if { 2 < this-call.lock_limit }
+    { if let Col::Long(vs) = ps { Ok(Some(vs.share())) } else { Ok(None) } }
 }
 
 /// A fold that one pass over the rows does for all keys.
@@ -119,7 +104,7 @@ fn celled<W: Weighs>(w: &W, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stor
     }
 }
 
-impl Folds for Ones {
+impl Folds for Count {
     type Kind = ();
 
     fn sums(&self) -> usize { 1 }
@@ -130,22 +115,41 @@ impl Folds for Ones {
     { celled(self, ps, ks, masks, qs, lo, cells, by) }
 }
 
-impl<D: Rows> Folds for Adds<D> {
+impl Folds for Added {
     type Kind = ();
 
     fn sums(&self) -> usize { 1 }
-    ghost term = { λ p. cols.adding (D-Rows.word p.field-0) };
+    ghost term = { λ _. raw.foldl (raw.lit (values.int (pos 0))) raw.plus };
 
     fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
-        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) }
+        total_if { 2 < this-call.lock_limit }
     { celled(self, ps, ks, masks, qs, lo, cells, by) }
 }
 
-/// Two folds side by side.
-#[derive(Drop)]
-pub struct Twin<F: Drop, G: Drop>(pub F, pub G);
+/// A fold after the prelude's `mapL`: `D` runs once on the rows, whatever the fold makes of its images.
+impl<D: Rows, F: Folds> Folds for Comp<Map<D>, F> {
+    type Kind = ();
 
-impl<F: Folds, G: Folds> Folds for Twin<F, G> {
+    fn sums(&self) -> usize
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) → 2 < call.lock_limit → F-Folds.sums-total_if call s) }
+    { self.1.sums() }
+    ghost term = { λ p. raw.comp (raw.foldr (raw.lit values.nil) (cols.mapping (D-Rows.word p.field-0.field-0))) (F-Folds.term p.field-1) };
+
+    fn folded(&self, ps: &Col, ks: &Nums, masks: &[Arc<Picks>], qs: &Stored, lo: i64, cells: usize, by: &By) -> Result<Option<Col>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) × ((call : _) (s : _) (ps : _) (ks : _) (masks : _) (qs : _) (lo : _) (cells : _) (by : _) → 2 < call.lock_limit → F-Folds.folded-total_if call s ps ks masks qs lo cells by) }
+    {
+        let Some((one, vs)) = spare(batch(&self.0.0, ps, by))? else {
+            return Ok(None);
+        };
+        if !is_steps(&one) {
+            return Ok(None);
+        }
+        self.1.folded(&vs, ks, masks, qs, lo, cells, by)
+    }
+}
+
+/// Two folds side by side.
+impl<F: Folds, G: Folds> Folds for Both<F, G> {
     type Kind = ();
 
     fn sums(&self) -> usize

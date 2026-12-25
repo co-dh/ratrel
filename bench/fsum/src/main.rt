@@ -1,0 +1,127 @@
+//! fsum_bench REPS KEYS PRICES: trial, not for the merge. Both files hold little-endian i64.
+#![dialect(Rust)]
+
+use rel::{across, added, rank};
+use relk::blocks::Blocks;
+use relk::sink::{Enc, Sink};
+use relk::BLK;
+use std::fs::File;
+use std::io::Read;
+use std::time::Instant;
+
+fn fail(why: String) -> ! {
+    eprintln!("{}", why);
+    std::process::exit(1)
+}
+
+fn words(path: &str) -> Vec<i64> {
+    let mut bytes = Vec::new();
+    match File::open(path).and_then(|mut f| f.read_to_end(&mut bytes)) {
+        Ok(_) => {}
+        Err(e) => fail(format!("{}: {}", path, e)),
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 8);
+    for w in bytes.chunks_exact(8) {
+        out.push(i64::from_le_bytes([w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]));
+    }
+    out
+}
+
+fn enc(xs: &[i64]) -> Enc {
+    match Sink::new(xs.len()) {
+        Ok(to) => match to.answer(&Blocks::<i64>::dense(xs)) {
+            Ok(c) => c,
+            Err(why) => fail(format!("a column: {}", why)),
+        },
+        Err(why) => fail(format!("a column: {}", why)),
+    }
+}
+
+
+/// The lanes and the sums of x, of its squares and of its cubes, for one key.
+#[derive(Clone, Copy)]
+struct Cell {
+    lanes: [[f64; 16]; 3],
+    sum: [f64; 3],
+    rows: usize,
+}
+
+fn turn(c: &mut Cell) {
+    for s in 0..3 {
+        c.sum[s] = added(c.sum[s], across(c.lanes[s]));
+        c.lanes[s] = [0.0; 16];
+    }
+}
+
+fn cells(ks: &Enc, vs: &Enc, lo: i64, n: usize) -> Vec<Cell> {
+    let mut at = vec![Cell { lanes: [[0.0; 16]; 3], sum: [0.0; 3], rows: 0 }; n];
+    let (mut k, mut v) = ([0i64; BLK], [0i64; BLK]);
+    for b in 0..ks.n.div_ceil(BLK) {
+        let nb = (ks.n - b * BLK).min(BLK);
+        ks.coc().decode_blk(b, nb, &mut k);
+        vs.coc().decode_blk(b, nb, &mut v);
+        let mut j = 0;
+        while j < nb {
+            let g = k[j].wrapping_sub(lo).cast_unsigned() as usize;
+            if g >= at.len() {
+                fail(format!("no key {}", k[j]));
+            }
+            let x = v[j] as f64;
+            let xx = x * x;
+            let c = &mut at[g];
+            let l = c.rows % 16;
+            c.lanes[0][l] = c.lanes[0][l] + x;
+            c.lanes[1][l] = c.lanes[1][l] + xx;
+            c.lanes[2][l] = c.lanes[2][l] + xx * x;
+            c.rows = c.rows.wrapping_add(1);
+            if c.rows % BLK == 0 {
+                turn(c);
+            }
+            j += 1;
+        }
+    }
+    for c in at.iter_mut() {
+        if c.rows % BLK != 0 {
+            turn(c);
+        }
+    }
+    at
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let reps: usize = args[1].parse().unwrap();
+    let (ks, prices) = (words(args[2].as_str()), words(args[3].as_str()));
+    let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+    for k in ks.iter() {
+        lo = lo.min(*k);
+        hi = hi.max(*k);
+    }
+    let n = hi.abs_diff(lo) as usize + 1;
+    let mut lists: Vec<Vec<f64>> = vec![Vec::new(); n];
+    for i in 0..ks.len() {
+        lists[ks[i].abs_diff(lo) as usize].push(prices[i] as f64);
+    }
+    let (c, vs) = (enc(&ks), enc(&prices));
+    let mut z = u128::MAX;
+    let mut wrong = 0;
+    for r in 0..reps {
+        let t = Instant::now();
+        let out = cells(&c, &vs, lo, n);
+        z = z.min(t.elapsed().as_micros());
+        if r == 0 {
+            for g in 0..n {
+                let (mut a, mut b, mut d) = (Vec::new(), Vec::new(), Vec::new());
+                for x in lists[g].iter() {
+                    a.push(x.to_bits() as i64);
+                    b.push((x * x).to_bits() as i64);
+                    d.push((x * x * x).to_bits() as i64);
+                }
+                if rank(out[g].sum[0]) != rel::total(&a) || rank(out[g].sum[1]) != rel::total(&b) || rank(out[g].sum[2]) != rel::total(&d) {
+                    wrong += 1;
+                }
+            }
+        }
+    }
+    println!("cells {}: decode and three sums {} us, {} wrong", n, z, wrong);
+}
