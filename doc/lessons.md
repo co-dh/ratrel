@@ -498,7 +498,13 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   terms: `run plus` gives nothing once a sum passes an `i64`, where `stat` still answers. State it on the cells, in a `Folds`
   whose None takes the old path. Variance by size over 10^7 rows: 115 → 28 ms on one thread, 72 → 8.5 on eight.
 - Sum squares of distances from the middle of a column, not from its low end, and move the sums back in 128 bits: from the low
-  end the prices' squares came to 1.18 * 2^63, from the middle that the metadata gives to 0.75 * 2^63.
+  end the prices' squares of 10^7 rows came to 1.18 * 2^63, from the middle that the metadata gives to 0.75 * 2^63.
+- Add products up in cells of 128 bits that wrap: an `i64` holds the squares of the prices of 13 million rows only, and past that the
+  kernel gave up and left the rows to the slow path. A bound on n * range, read off the metadata, says that the true sum
+  fits, so a cell needs no test, no room and no mark, and one pass multiplies and adds with no column of products between.
+  Variance by size over 3 * 10^7 rows: 386 → 91 ms on one thread, 234 → 26 on eight; over 10^7 rows as before.
+- To add up rows in parts, implement `Parts` (`relcol/src/parts.rt`): it cuts the rows, gives a thread to each part and joins the parts,
+  for any type of cells. A kernel proves what one part holds and that two parts join.
 - Let a fold by group say which groups have an answer: one row has no sample variance, and 562 of the 2770 sizes are one row. A fold
   that gave up at the first of them never ran on real data.
 - Where a column is known to be in order, ask what the next step throws away: `totals` found the groups of an ascending key and

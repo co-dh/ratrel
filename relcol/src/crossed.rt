@@ -1,0 +1,110 @@
+//! The sum of the products of two columns for each key, in one pass and in 128 bits: a square of a distance may pass an `i64`.
+use crate::failed::Failed;
+use crate::nums::{Nums, Stored};
+use crate::parts::{joined, Parts};
+use relk::enc::Producer;
+use relk::pod::{self, NoRoom};
+use relk::BLK;
+ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌ };
+ghost { from Rattle.core.specs.Numbers.Int use wrapped };
+ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use length };
+ghost { from std.Bool use true };
+ghost { from std.List use List };
+
+/// Adds the product of each row to its key's cell. False where a key has none.
+fn added(ks: &[i64], x: &[i64], y: &[i64], lo: i64, at: &mut [i128]) -> bool
+    requires { (length x.now ≡ length ks.now) × (length y.now ≡ length ks.now) × (lo +ℤ pos (length at.old) ≤ℤ pos (2 ^ 63)) }
+    ensures same { length at.new ≡ length at.old }
+    ensures sums {
+        result ≡ true → (c : ℕ) (a : ℤ) → c < length at.old → specs.num at.old c ≡ wrapped 128 a
+          → specs.num at.new c ≡ wrapped 128 (a +ℤ specs.tally (specs.has-key ks.now (lo +ℤ pos c)) (specs.crossed x.now y.now) 0 (length ks.now))
+    }
+{
+    let mut j = 0;
+    while j < ks.len() {
+        let c = ks[j].wrapping_sub(lo).cast_unsigned() as usize;
+        if c >= at.len() {
+            return false;
+        }
+        at[c] = at[c].wrapping_add((x[j] as i128).wrapping_mul(y[j] as i128));
+        j += 1;
+    }
+    true
+}
+
+/// The rows of a table with the numbers `d` and `e`. The keys from `lo` on have `n` cells.
+#[derive(Clone, Copy)]
+struct Rows<'a> {
+    ks: &'a Nums,
+    d: &'a Nums,
+    e: &'a Nums,
+    m: usize,
+    lo: i64,
+    n: usize,
+    ghost rows: { (length ks.now ≡ m) × (length d.now ≡ m) × (length e.now ≡ m) },
+    ghost keys: { lo +ℤ pos n ≤ℤ pos (2 ^ 63) },
+}
+
+impl Parts<Vec<i128>> for Rows<'_> {
+    ghost rows = { λ s. s.m };
+    ghost sums = { λ s r w at. specs.CellsOf s.ks.now (specs.crossed s.d.now s.e.now) s.lo s.n r w at };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<i128>>, NoRoom> {
+        let mut at: Vec<i128> = pod::zeroed("crossed", "the sums of the keys' products", self.n)?;
+        let (mut r0, mut r1, mut r2) = ([0i64; BLK], [0i64; BLK], [0i64; BLK]);
+        let mut row = from;
+        while row < to {
+            let (b, nb, all) = (row / BLK, (to - row).min(BLK), (self.m - row).min(BLK));
+            let Some(k) = self.ks.block(b, row, all, r0.as_mut_slice()) else {
+                return Ok(None);
+            };
+            let Some(x) = self.d.block(b, row, all, r1.as_mut_slice()) else {
+                return Ok(None);
+            };
+            let Some(y) = self.e.block(b, row, all, r2.as_mut_slice()) else {
+                return Ok(None);
+            };
+            if !added(&k[..nb], &x[..nb], &y[..nb], self.lo, at.as_mut_slice()) {
+                return Ok(None);
+            }
+            row += nb;
+        }
+        Ok(Some(at))
+    }
+
+    fn join(&self, c: &mut Vec<i128>, d: &Vec<i128>) -> bool {
+        let mut x = 0;
+        while x < c.len() && x < d.len() {
+            c[x] = c[x].wrapping_add(d[x]);
+            x += 1;
+        }
+        true
+    }
+}
+
+/// The sum of the products of each key of `qs`, where `n` cells from the key `lo` on hold all keys.
+pub fn crossed(ks: &Nums, d: &Nums, e: &Nums, qs: &Stored, lo: i64, n: usize, threads: u32) -> Result<Option<Vec<i128>>, Failed>
+    requires { (length d.now ≡ length ks.now) × (length e.now ≡ length ks.now) × (length ks.now < 4611686018427387904) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) }
+    requires small { specs.reach (specs.crossed d.now e.now) 0 (length ks.now) < 2 ^ 127 }
+    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Products ks.now d.now e.now qs.now zs }
+    total_if { 2 < this-call.lock_limit }
+{
+    let m = ks.len();
+    // Each part has cells of its own, which are added up behind: fewer parts where the rows are few beside the cells.
+    let Some(at) = joined(&Rows { ks, d, e, m, lo, n }, m, m / n.max(1), threads)? else {
+        return Ok(None);
+    };
+    let qs = qs.whole(threads)?;
+    let mut out = pod::room("crossed", "the sums of the keys' products", qs.len())?;
+    let mut i = 0;
+    while i < qs.len() {
+        let c = qs[i].wrapping_sub(lo).cast_unsigned() as usize;
+        if c >= at.len() {
+            return Ok(None);
+        }
+        out.push(at[c]);
+        i += 1;
+    }
+    Ok(Some(out))
+}
