@@ -527,6 +527,7 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - A fetch by row number tells `calc::offered` or `fetched` what a row costs, 2 ns near the last one and 12 more for a miss
   (`col::pace`, `By::COST`), and `pool::hands` makes the threads follow from it. By rows alone it split only from 262,144 on,
   and fetches took 84 ms of the 22 TPC-H queries at 8 threads, nearly all on one (scale 1, timed in an unproved build).
+  Rows that a filter left are priced by the rows they are picked from (`Nums::stored`), because all those blocks are decoded.
 - `look::inside` and the repeated `picks::widened` of the same two sets look wasteful, but both together are worth about 12 ms
   of 636 over the 22 TPC-H queries on one thread, so they stay as they are.
 - To add up rows in parts, implement `Parts` (`relcol/src/parts.rt`): it cuts the rows, gives a thread to each part and joins the parts,
