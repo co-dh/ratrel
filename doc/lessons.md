@@ -492,6 +492,13 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   fail on the left. State it after a `⟨ p │ q ⟩`.
 - A rewriting that `compile.sh` runs is computed in the program's proof too, where a table is a variable. Decide by patterns on
   constructors: comparing a term with its rebuilt copy never ends at the table. The trial build doesn't show it, only the proved one.
+- A statistic by group is three tallies, or six for two columns, and a formula (`relcol/src/spreads.rt`), but "`stat` = sums, then a formula" is no equation of
+  terms: `run plus` gives nothing once a sum passes an `i64`, where `stat` still answers. State it on the cells, in a `Folds`
+  whose None takes the old path. Variance by size over 10^7 rows: 115 → 28 ms on one thread, 72 → 8.5 on eight.
+- Sum squares of distances from the middle of a column, not from its low end, and move the sums back in 128 bits: from the low
+  end the prices' squares came to 1.18 * 2^63, from the middle that the metadata gives to 0.75 * 2^63.
+- Let a fold by group say which groups have an answer: one row has no sample variance, and 562 of the 2770 sizes are one row. A fold
+  that gave up at the first of them never ran on real data.
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
