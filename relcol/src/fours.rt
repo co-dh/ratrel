@@ -1,0 +1,115 @@
+//! The sums of a block's numbers `b + s * r` in a few cells: a cell's sum is b for each of its rows and s times the sum of their
+//! residuals r, which are products of narrow lanes, added up under four masks at once.
+
+use crate::cells::Added;
+use crate::flow::counted;
+use crate::tally::grown;
+use relk::dots::{add_dots_32, add_dots_8};
+use relk::BLK;
+ghost { from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.core.specs.Numbers.Int use wrapped };
+ghost { from RattleIntegers.Integer use magnitude, pos, ◌*ℤ◌, ◌+ℤ◌ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use Bool, true };
+ghost { from std.List use [] };
+ghost { from std.Path use ◌≡◌ };
+
+/// More cells than this go another way: each has a mask of its own.
+pub const FEW: usize = 8;
+
+/// A bit for each row of a block.
+pub type Mask = [u64; 16];
+
+/// The residual of a row: 0, or the product of two lanes, of which the second is below 2^7.
+#[derive(Clone, Copy)]
+#[total]
+pub enum Residuals<'a> {
+    None8,
+    Lone8(&'a [u8; BLK], &'a [u8; BLK]),
+    Lone32(&'a [u32; BLK], &'a [u8; BLK]),
+}
+
+/// Up to 8 masks in fours, with none behind them, and how many rows each has.
+#[derive(Drop)]
+pub struct Fours {
+    n: usize,
+    ws: [[u64; 64]; 2],
+    pub many: [usize; FEW],
+    ghost few: { n ≤ 8 },
+}
+
+/// The sum of `many` rows whose residuals add up to `d`.
+#[inline(always)]
+fn total(b: i64, s: i64, many: usize, d: u64) -> i64
+    ensures { result ≡ wrapped 64 (b *ℤ pos many +ℤ s *ℤ pos d) }
+{
+    b.wrapping_mul((many as u64).cast_signed()).wrapping_add(s.wrapping_mul(d.cast_signed()))
+}
+
+impl Fours {
+    pub fn new() -> Fours {
+        Fours { n: 0, ws: [[0; 64]; 2], many: [0; FEW] }
+    }
+
+    /// The first `n` masks.
+    pub fn set(&mut self, masks: &[Mask; FEW], n: usize)
+        requires { n ≤ 8 }
+        ensures { specs.Fours-of self.new masks.now n }
+    {
+        self.n = n;
+        self.ws = [[0; 64]; 2];
+        let mut h = 0;
+        while h < n {
+            let at = 16 * (h % 4);
+            self.ws[h / 4][at..at + 16].copy_from_slice(&masks[h]);
+            self.many[h] = counted(&masks[h]);
+            h += 1;
+        }
+    }
+
+    /// The sum of the residuals of each mask's rows.
+    #[inline(always)]
+    fn dots(&self, r: Residuals) -> [[u64; 4]; 2]
+        requires { specs.Thin r }
+        ensures { (h : ℕ) → h < self.now.n → get_or (get_or result (h / 4) []) (h % 4) 0 ≡ specs.residues (specs.four-bit self.now.ws h) r % 2 ^ 64 }
+    {
+        let (mut at, mut g) = ([[0u64; 4]; 2], 0);
+        while 4 * g < self.n {
+            match r {
+                Residuals::None8 => {}
+                Residuals::Lone8(x, y) => add_dots_8(x, y, &self.ws[g], &mut at[g]),
+                Residuals::Lone32(x, y) => add_dots_32(x, y, &self.ws[g], &mut at[g]),
+            }
+            g += 1;
+        }
+        at
+    }
+
+    /// Adds the numbers of mask `h` to the sum of cell `cell[h]`. No sum of rows is beyond `whole`. False where one of all rows so
+    /// far may pass an `i64`.
+    pub fn sum(&self, b: i64, s: i64, r: Residuals, whole: u64, cell: &[usize; FEW], c: &mut Added) -> bool
+        requires thin { specs.Thin r }
+        requires cells { (h : ℕ) → h < self.now.n → get_or cell.now h 0 < length c.old.at }
+        ensures {
+            (on : ℕ → Bool) (masks : _) (n : ℕ) → result ≡ true → specs.Fours-of self.now masks n → specs.Splits on masks n
+              → ((g h : ℕ) → g < h → h < n → get_or cell.now g 0 < get_or cell.now h 0)
+              → ((j : ℕ) → j < 1024 → magnitude (b +ℤ s *ℤ pos (specs.residual-of r j)) * 1024 ≤ whole)
+              → specs.Added-to on masks n cell.now (λ j. b +ℤ s *ℤ pos (specs.residual-of r j)) c.old c.new
+        }
+    {
+        let at = self.dots(r);
+        let (mut all, mut h) = (0u64, 0);
+        while h < self.n {
+            let v = total(b, s, self.many[h], at[h / 4][h % 4]);
+            let x = cell[h];
+            c.at[x] = c.at[x].wrapping_add(v);
+            all = all.wrapping_add(v.cast_unsigned());
+            h += 1;
+        }
+        // Where no row is negative, what they come to is the bound, and a closer one than their number times the largest.
+        let more = if b >= 0 && s >= 0 { all } else { whole };
+        let Some(room) = grown(c.room, more, 1) else { return false };
+        c.room = room;
+        true
+    }
+}

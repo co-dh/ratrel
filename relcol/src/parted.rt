@@ -1,0 +1,170 @@
+//! The rows of a block apart by the cells of their keys, where there are few cells: a mask for each that has a row. A key's number
+//! is told by its residual, so no cell is written down for a row.
+
+use crate::fours::{Mask, FEW};
+use crate::regs::{Form, Lane, Regs};
+use relk::window::test_8;
+ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use get_elem?, get_or, length };
+ghost { from std.Bool use Bool, true, ◌&&◌ };
+ghost { from std.List use ◌∷◌ };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// The first `n` cells have a row, each those of its mask.
+#[derive(Drop)]
+pub struct Parted {
+    pub n: usize,
+    pub cell: [usize; FEW],
+    pub masks: [Mask; FEW],
+    cells: [usize; FEW],
+    next: [Mask; FEW],
+    digits: [Mask; FEW],
+}
+
+/// The places whose number is `v`. False where it isn't in a lane.
+fn equal(regs: &Regs, r: usize, v: i64, out: &mut Mask) -> bool
+    requires { (r < length regs.now.longs) × specs.Sound regs.now (length regs.now.longs) }
+    ensures { result ≡ true → (j : ℕ) → j < 1024 → specs.bit out.new j ≡ specs.has-key (specs.reg-col regs.now r) v j }
+{
+    let Form::In(x) = regs.forms[r] else { return false };
+    let Some(d) = v.checked_sub(x.b) else { return false };
+    if x.s < 1 {
+        return false;
+    }
+    let t = d / x.s;
+    if d < 0 || t * x.s != d || t as u64 > x.most {
+        out.fill(0);
+        return true;
+    }
+    match x.of {
+        Lane::Same => out.fill(if t == 0 { !0 } else { 0 }),
+        Lane::Bytes(p) => {
+            let bytes = &regs.rooms[p].bytes;
+            if t < 256 { test_8(bytes, 8, t as u64, 0, false, out) } else { out.fill(0) }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The places in both.
+fn met(a: &Mask, b: &Mask, out: &mut Mask) -> bool
+    ensures { (j : ℕ) → j < 1024 → specs.bit out.new j ≡ (specs.bit a.now j && specs.bit b.now j) }
+{
+    let (mut some, mut k) = (0, 0);
+    while k < 16 {
+        let w = a[k] & b[k];
+        out[k] = w;
+        some |= w;
+        k += 1;
+    }
+    some != 0
+}
+
+/// Whether each place of `on` is in one of the first `n` masks.
+fn covered(masks: &[Mask; FEW], n: usize, on: &Mask) -> bool
+    requires { n ≤ 8 }
+    ensures { result ≡ true → specs.Covered (specs.bit on.now) n masks.now }
+{
+    let mut k = 0;
+    while k < 16 {
+        let (mut all, mut h) = (0, 0);
+        while h < n {
+            all |= masks[h][k];
+            h += 1;
+        }
+        if all != on[k] {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+impl Parted {
+    pub fn new() -> Parted {
+        Parted { n: 0, cell: [0; FEW], masks: [[0; 16]; FEW], cells: [0; FEW], next: [[0; 16]; FEW], digits: [[0; 16]; FEW] }
+    }
+
+    /// The places `on` by their keys, which the registers `outs` hold. False where a key isn't in a lane, or a place may have no cell.
+    pub fn part(&mut self, regs: &Regs, outs: &[usize], keys: &[(i64, usize)], on: &Mask) -> bool
+        requires ranges { specs.Ranges keys.now × (length outs.now ≡ length keys.now) }
+        requires sound { specs.Sound regs.now (length regs.now.longs) }
+        requires named { (i r : ℕ) → get_elem? outs.now i ≡ some r → r < length regs.now.longs }
+        ensures {
+            result ≡ true → specs.Parts-by keys.now (specs.reg-cols regs.now outs.now) (specs.bit on.now) self.new.n self.new.cell self.new.masks
+              × specs.Covered (specs.bit on.now) self.new.n self.new.masks
+        }
+    {
+        self.n = 1;
+        self.cell[0] = 0;
+        self.masks[0] = *on;
+        // The cells of the keys behind.
+        let mut under = 1;
+        let mut i = keys.len();
+        while i > 0 {
+            i -= 1;
+            let (lo, m) = keys[i];
+            if m > FEW || !self.told(regs, outs[i], lo, m) || !self.crossed(m, under) {
+                return false;
+            }
+            under *= m;
+        }
+        covered(&self.masks, self.n, on)
+    }
+
+    /// The places of each of the `m` numbers from `lo` on.
+    fn told(&mut self, regs: &Regs, r: usize, lo: i64, m: usize) -> bool
+        requires few { (m ≤ 8) × (lo +ℤ pos m ≤ℤ pos (2 ^ 63)) }
+        requires sound { (r < length regs.now.longs) × specs.Sound regs.now (length regs.now.longs) }
+        ensures same { (self.new.n ≡ self.old.n) × (self.new.cell ≡ self.old.cell) × (self.new.masks ≡ self.old.masks) }
+        ensures digits {
+            result ≡ true → (d j : ℕ) → d < m → j < 1024
+              → specs.in-mask self.new.digits d j ≡ specs.has-key (specs.reg-col regs.now r) (lo +ℤ pos d) j
+        }
+    {
+        let mut d = 0;
+        while d < m {
+            if !equal(regs, r, lo + d as i64, &mut self.digits[d]) {
+                return false;
+            }
+            d += 1;
+        }
+        true
+    }
+
+    /// One more digit before those of each cell: it is worth `under`. False where too many cells have a place.
+    fn crossed(&mut self, m: usize, under: usize) -> bool
+        requires few { (self.old.n ≤ 8) × (m ≤ 8) × (m * under < 2 ^ 32) }
+        requires cells { (h : ℕ) → h < self.old.n → get_or self.old.cell h 0 < under }
+        ensures {
+            (keys : _) (ks : _) (lo : ℤ) (c : _) (on : ℕ → Bool) → result ≡ true → under ≡ specs.cells-of keys
+              → specs.Parts-by keys ks on self.old.n self.old.cell self.old.masks
+              → ((d j : ℕ) → d < m → j < 1024 → specs.in-mask self.old.digits d j ≡ specs.has-key c (lo +ℤ pos d) j)
+              → specs.Parts-by ((lo, m) ∷ keys) (c ∷ ks) on self.new.n self.new.cell self.new.masks
+        }
+    {
+        let mut n = 0;
+        let mut d = 0;
+        while d < m {
+            let mut h = 0;
+            while h < self.n {
+                if n == FEW {
+                    return false;
+                }
+                if met(&self.masks[h], &self.digits[d], &mut self.next[n]) {
+                    self.cells[n] = d * under + self.cell[h];
+                    n += 1;
+                }
+                h += 1;
+            }
+            d += 1;
+        }
+        self.n = n;
+        self.cell = self.cells;
+        self.masks = self.next;
+        true
+    }
+}
