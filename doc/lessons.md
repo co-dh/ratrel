@@ -465,6 +465,12 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - The columns of a cut table are picks of slots. Run a kernel over the slots and answer with the same picks, instead of taking
   the rows out first: a running sum by key went from 3.6 to 1.9 billion instructions for five runs at 10^7 rows. Questions
   about order can be asked of the slots too, since picks of a column that never falls never fall.
+- A left fold that a sort only serves can run in the order in which the rows already lie, with one cell for each key: a running
+  sum by a key whose rows lie apart went from 1.6 s to 0.034 s (10^7 rows, one thread). The places climb, so the rows of a key up
+  to a row are its images in order. State the cells by the tally's own spec with "the rows so far" for "all rows": its laws
+  then serve as they are.
+- When a second way into a proved function shifts the names of its goals (`spare-2`, `spare-3`), give the new way its own
+  method: the old proofs stay, and the new one has one goal.
 - Before you prove a shortcut, break on the slow function with `gdb` and read which columns enter it. A first shortcut for
   two `Nums::Stored` was proved in full and never ran, because the columns were `Nums::At`.
 - One rank out of the middle needs no sort: two words from a sample enclose it, the blocks' ends count or skip whole
