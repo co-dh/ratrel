@@ -186,6 +186,8 @@ Every addition rounds, so another order of the additions gives other last digits
 - Row `i` of a chunk goes to lane `i mod 16`. The upper 8 lanes are added to the lower 8, then 4 to 4, 2 to 2 and 1 to 1.
 - The order goes by the places in the list only: neither the number of threads nor the way a column is stored changes a sum.
 - The sums of integers are the same as rel's.
+- A running sum of floats by key, `scansBy leftSum`, adds as rel does: row `i` is the row of its key before it plus `x`, as lanes
+  would have to be joined again at every row. The last row of a key can differ from the key's `total` in the last digits.
 
 ## The statistics of integers
 
