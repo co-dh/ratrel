@@ -599,6 +599,15 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   difference of running sums takes only a join with an inverse and van Herk's two scans took 1.3 to 2.4 times as long for w = 3 to 100.
 - Say a window as the last w of the rows up to one, `rolling = cumAgg of rtake w ≫ f`: running sums and windows are then one
   program and one kernel, by key or not. 10 million rows, one thread, w = 3: 835 → 27 ms; w = 20 by sym 29 ms.
+- A running greatest moves one way, so a block whose greatest is not above the number that it starts from is that number in each
+  row: one constant block, with no loop over its rows. The first pass knows both numbers. By symbol at 10^7 rows, one thread, 1,507
+  of 10,037 blocks raise the greatest, and the answer went from 24 to 7 ms. Reading the greatest from the metadata, with no row
+  decoded, was not built: the decoding is about 6% of the samples of a
+  run, and half of all are in the operating system.
+- Before a second hook for a program that looks like the first, lay the two terms side by side: the prelude's `sums` and the frame
+  library's `cumAggBy` differ only in the order that relates the rows (`upto` or `geq`), so one recogniser and one hook have both.
+- What `Known.antt` reads may name no Rattle type: `tools/compile.sh` runs it on the specs alone, and `//codecol` builds all the
+  same. Name the fold by its term there, and tie it to the kernel's enum in a module of its own (`relcol/specs/Windows.antt`).
 - Put a restriction of the rows into the key, `cumAggBy (U ≫ ⊤)`, not before the column. `dom (U ≫ x)` starts with a step that
   no kernel can list, even for U = 𝟙, while `dom x` stays the first step and the key is one more column.
 
