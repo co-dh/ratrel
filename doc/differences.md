@@ -157,6 +157,23 @@ and a program that uses it an empty table with no error. TPC-H 18 finds 57 order
   `rdrop 1` is the list without its last member, and the empty list has none.
 - A negative n gives nothing, as in rel.
 
+## The windows of the last w rows
+
+For rows 0, 1 and 3 and w = 2, the window of row 3 is {1, 3}. rel's is {3}, because it looks 0 and 1 positions back and row 2
+is not there. The same holds with a key: the window is the last w rows of that key, as q's `msum` counts them in a group.
+
+| frame or w                 | rel                                                   | ours                       |
+|----------------------------|-------------------------------------------------------|----------------------------|
+| rows 0 … n-1, w > 0        | the last w rows                                       | the same                   |
+| a row with fewer before it | the fold of those that are there                      | the same                   |
+| a frame with gaps          | the rows less than w back, by distances that are rows | the last w rows            |
+| w = 0                      | no row                                                | the fold of the empty list |
+| w < 0                      | no row                                                | no row                     |
+
+- A distance in rel is itself a row number of the frame, so a frame of rows 5 and 6 has no windows for w = 2. Ours are {5} and
+  {5, 6}.
+- A sum takes O(log w) for each row. It takes O(w) where w is over 1024, a block has several keys or its numbers are wide.
+
 ## The sum of a list of floats
 
 Every addition rounds, so another order of the additions gives other last digits.

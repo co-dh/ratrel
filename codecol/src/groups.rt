@@ -3,7 +3,7 @@
 
 use crate::folds::{Added, Count, Map};
 use crate::words::Call;
-use crate::{batch, no_any, no_core, sourced, Both, By, Comp, Hull, Listed, Reads, Rows};
+use crate::{batch, no_any, no_core, doms, sourced, Both, By, Comp, Hull, Listed, Reads, Rows};
 use rel::{Obj, Op};
 use relcol::calc::repeated;
 use relcol::col::{copy, size, Col};
@@ -39,6 +39,22 @@ pub struct Sums<C: Listed, B: Listed, D: Rows, G: Rows> {
     pub general: G,
     pub ghost same: { (x : Val) → raw.run (G-Rows.word general) x ≡ raw.run (cols.summing (C-Rows.word c) a (B-Rows.word back) (D-Rows.word d)) x },
     pub ghost own: { (B-Rows.word back ≡ raw.comp (raw.dom (C-Rows.word c)) raw.outl) × (D-Rows.word d ≡ C-Rows.word c) },
+}
+
+/// The frame library's `rollingBy` with the prelude's `sum`: at each image of a row under `c`, what `d` gives in all at the last `w`
+/// places of its key under `g`.
+#[derive(Drop)]
+#[keyed_by(Rows, Listed)]
+pub struct Rolled<C: Rows, K: Rows, B: Listed, D: Rows, G: Rows> {
+    pub c: C,
+    pub g: K,
+    pub a: Obj,
+    pub back: B,
+    pub d: D,
+    pub w: usize,
+    pub general: G,
+    pub ghost same: { (x : Val) → raw.run (G-Rows.word general) x ≡ raw.run (cols.rolling (C-Rows.word c) (K-Rows.word g) a (B-Rows.word back) w (D-Rows.word d)) x },
+    pub ghost listed: { raw.table (G-Rows.word general) ≡ raw.table (cols.rolling (C-Rows.word c) (K-Rows.word g) a (B-Rows.word back) w (D-Rows.word d)) },
 }
 
 /// A fold that adds up a number of each member.
@@ -313,6 +329,110 @@ impl<C: Listed, B: Listed, D: Rows, G: Rows> Rows for Sums<C, B, D, G> {
 
     no_any! {}
     no_core! {}
+}
+
+/// The images of a list of rows under `w`, one of each. None where a row has another number of them.
+fn rowed<W: Rows>(w: &W, ps: &Col, by: &By) -> Result<Option<Col>, Failed>
+    requires { cols.Fine ps.now }
+    ensures { (ys : cols.Col) → result ≡ Ok (Some ys) → cols.Fine ys × (cols.size ys ≡ cols.size ps.now) × cols.Each-row (raw.run (W-Rows.word w.now)) ps.now ys }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → W-Rows.run-total_if call s xs by) }
+{
+    let Some((one, ys)) = spare(batch(w, ps, by))? else {
+        return Ok(None);
+    };
+    Ok(if is_steps(&one) { Some(ys) } else { None })
+}
+
+impl<C: Rows, K: Rows, B: Listed, D: Rows, G: Rows> Rolled<C, K, B, D, G> {
+    /// From the program as it is written.
+    pub fn of(c: C, g: K, a: Obj, back: B, d: D, w: usize, general: G) -> Self
+        requires { G-Rows.word general ≡ (cols.rolling (C-Rows.word c) (K-Rows.word g) a (B-Rows.word back) w (D-Rows.word d)) }
+        ensures { result.general ≡ general }
+    { Rolled { c, g, a, back, d, w, general } }
+
+    /// In one pass over the table. None where it can't.
+    fn pass(&self, xs: &Col, by: &By) -> Result<Option<(Runs, Col)>, Failed>
+        requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+        ensures { (at : List ℕ × cols.Col) → result ≡ Ok (Some at) → cols.Answers (raw.run (cols.rolling (C-Rows.word self.now.c) (K-Rows.word self.now.g) self.now.a (B-Rows.word self.now.back) self.now.w (D-Rows.word self.now.d))) xs.now at.0 at.1 }
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → C-Rows.run-total_if call s xs by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → K-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) }
+    {
+        let Some((inner, _ys)) = spare(batch(&self.c, xs, by))? else {
+            return Ok(None);
+        };
+        let Some(whole) = spare(self.back.table(by))? else {
+            return Ok(None);
+        };
+        let Some(table) = spare(swapped(&self.a, whole, by.threads))? else {
+            return Ok(None);
+        };
+        if let Col::Pair(k, p) = &table {
+            if size(k) < 4611686018427387904 {
+                let Some(gk) = rowed(&self.g, p, by)? else {
+                    return Ok(None);
+                };
+                let Some(v) = rowed(&self.d, p, by)? else {
+                    return Ok(None);
+                };
+                return prefix::rolled(&inner, xs, k, p, &gk, &v, self.w, by.threads);
+            }
+        }
+        Ok(None)
+    }
+}
+
+impl<C: Rows, K: Rows, B: Listed, D: Rows, G: Rows> Rows for Rolled<C, K, B, D, G> {
+    type Kind = ();
+    ghost word = { λ p. G-Rows.word p.general };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → C-Rows.run-total_if call s xs by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → K-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → G-Rows.run-total_if call s xs by) }
+    {
+        if let Some(at) = self.pass(xs, by)? {
+            return Ok(at);
+        }
+        self.general.run(xs, by)
+    }
+
+    fn reads(&self, by: &By) -> Result<Reads, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Rows.reads-total_if call s by) }
+    { self.general.reads(by) }
+
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → G-Rows.hull-total_if call s h by) }
+    { self.general.hull(h, by) }
+
+    no_any! {}
+    no_core! {}
+}
+
+impl<C: Listed, K: Rows, B: Listed, D: Rows, G: Listed> Listed for Rolled<C, K, B, D, G> {
+    // The rows that have a window are those of `c`.
+    fn table(&self, by: &By) -> Result<Col, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → C-Rows.run-total_if call s xs by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → K-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → D-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → C-Listed.table-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → C-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → C-Listed.edge-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → C-Listed.lefts-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.table-total_if call s by) }
+    {
+        if let Some(Col::Pair(xs, _)) = spare(doms(&self.c, by))? {
+            if size(&xs) < 4611686018427387904 {
+                if let Some((ends, ys)) = self.pass(&xs, by)? {
+                    if is_steps(&ends) {
+                        return Ok(Col::Pair(xs, Box::new(ys)));
+                    }
+                }
+            }
+        }
+        self.general.table(by)
+    }
+
+    fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.lefts-total_if call s by) }
+    { self.general.lefts(by) }
+
+    fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.edge-total_if call s by) }
+    { self.general.edge(by) }
+
+    fn rights(&self, b: &Obj, by: &By) -> Result<Option<Col>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (b : _) (by : _) → 2 < call.lock_limit → G-Listed.rights-total_if call s b by) }
+    { self.general.rights(b, by) }
 }
 
 impl<Q: Rows, B: Listed, F: Folds, G: Rows> Totals<Q, B, F, G> {
