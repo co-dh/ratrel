@@ -10,6 +10,7 @@ pub mod anchors512;
 
 use anchors512::anchors;
 use relk::blocks::{Blocks, Src};
+use relk::codec::mask_fill;
 use relk::narrow::to_8;
 use relk::pod::{self, NoRoom};
 use relk::BLK;
@@ -64,7 +65,7 @@ fn rare(p: &[u8]) -> [usize; 3]
 fn next(ws: &[u64], i: usize) -> usize
     requires { i ≤ 64 * length ws.now }
     requires few { 64 * length ws.now < 2 ^ 63 }
-    ensures { (i ≤ result) × (result ≤ 64 * length ws.now) × ((q : ℕ) → i ≤ q → q < result → specs.marked ws.now q ≡ false) }
+    ensures { (i ≤ result) × (result ≤ 64 * length ws.now) × ((q : ℕ) → i ≤ q → q < result → specs.bit ws.now q ≡ false) }
 {
     let mut at = i;
     while at < 64 * ws.len() {
@@ -77,99 +78,91 @@ fn next(ws: &[u64], i: usize) -> usize
     at
 }
 
-/// Where the text goes on after the first `p` between two places, or past the second where there is none. Only the words of `ws` that
-/// the places are in are used.
-fn after(x: &[u8], p: &[u8], ws: &mut [u64], from: usize, to: usize) -> usize
+/// The end of the first `p` from `from` on that ends by `to`, or a place past `to` where there is none.
+fn past(x: &[u8], p: &[u8], ws: &[u64], from: usize, to: usize) -> usize
     requires some { 0 < length p.now }
-    requires inside { to ≤ 64 * length ws.old }
-    requires room { 64 * length ws.old + length p.now ≤ length x.now }
-    ensures { length ws.new ≡ length ws.old }
-    ensures past { specs.Past (specs.bytes x.now) p.now from to result }
+    requires inside { to ≤ 64 * length ws.now }
+    requires room { 64 * length ws.now + length p.now ≤ length x.now }
+    requires marks { (q : ℕ) → q < 64 * length ws.now → specs.Here (specs.bytes x.now) p.now q → specs.bit ws.now q ≡ true }
+    ensures { specs.Past (specs.bytes x.now) p.now from to result }
 {
     let m = p.len();
-    if to < m || to - m < from {
+    if from > to || from + m > to {
         return to + 1;
     }
-    let (lo, hi) = (from / 64, (to - m) / 64 + 1);
-    anchors(&x[64 * lo..], p, &[0, m / 2, m - 1], &mut ws[lo..hi]);
-    let ws = &ws[..hi];
-    let mut near = next(ws, from);
-    while near + m <= to && x[near..near + m] != *p {
-        near = next(ws, near + 1);
+    let mut q = next(ws, from);
+    while q + m <= to && x[q..q + m] != *p {
+        q = next(ws, q + 1);
     }
-    if near + m <= to { near + m } else { to + 1 }
+    if q + m <= to { q + m } else { to + 1 }
 }
 
-/// Whether the patterns stand one after another between two places.
-fn every(x: &[u8], ps: &[Vec<u8>], ws: &mut [u64], from: usize, to: usize) -> bool
-    requires inside { to ≤ 64 * length ws.old }
-    requires room { (k : ℕ) → k < length ps.now → 64 * length ws.old + length (get_or ps.now k []) ≤ length x.now }
-    ensures { length ws.new ≡ length ws.old }
-    ensures found { (result ≡ true) ↔ specs.Found (specs.bytes x.now) ps.now from to }
+/// Whether the text from `from` to `to` has the patterns one after another. The places of pattern `k` are words `k * n` on.
+fn found(x: &[u8], ps: &[Vec<u8>], ws: &[u64], n: usize, from: usize, to: usize) -> bool
+    requires inside { to ≤ 64 * n }
+    requires words { length ps.now * n ≤ length ws.now }
+    requires room { (k : ℕ) → k < length ps.now → 64 * n + length (get_or ps.now k []) ≤ length x.now }
+    requires marks { specs.Marks (specs.bytes x.now) ps.now ws.now n }
+    ensures { (result ≡ true) ↔ specs.Found (specs.bytes x.now) ps.now from to }
 {
     let (mut at, mut k) = (from, 0);
     while k < ps.len() && at <= to {
         let p = ps[k].as_slice();
         if !p.is_empty() {
-            at = after(x, p, ws, at, to);
+            at = past(x, p, &ws[k * n..(k + 1) * n], at, to);
         }
         k += 1;
     }
     at <= to
 }
 
-/// Sets the bit of each row that has the patterns. Row `j` ends at `up[j]`, where the next one begins, and `x` is the text from `base` on.
-fn each(x: &[u8], ps: &[Vec<u8>], ws: &mut [u64], up: &[i64], start: usize, base: usize, out: &mut [u64])
-    requires cut { specs.Climbs start base up.now (64 * length ws.old) }
-    requires room { (k : ℕ) → k < length ps.now → 64 * length ws.old + length (get_or ps.now k []) ≤ length x.now }
-    requires few { length up.now ≤ 64 * length out.old }
-    requires clear { (i : ℕ) → specs.marked out.old i ≡ false }
-    ensures { length out.new ≡ length out.old }
-    ensures found { specs.Answered (specs.bytes x.now) ps.now start base up.now (length up.now) out.new }
+/// The places of each pattern, `n` words a pattern.
+fn places(x: &[u8], ps: &[Vec<u8>], n: usize, ws: &mut [u64])
+    requires words { length ps.now * n ≤ length ws.old }
+    requires room { (k : ℕ) → k < length ps.now → 64 * n + length (get_or ps.now k []) ≤ length x.now }
+    ensures { length ws.new ≡ length ws.old }
+    ensures marks { specs.Marks (specs.bytes x.now) ps.now ws.new n }
 {
-    let (mut from, mut j) = (start - base, 0);
-    while j < up.len() {
-        let to = up[j].cast_unsigned() as usize - base;
-        if every(x, ps, ws, from, to) {
-            out[j / 64] |= 1 << (j % 64);
+    let mut k = 0;
+    while k < ps.len() {
+        let p = ps[k].as_slice();
+        if !p.is_empty() {
+            anchors(x, p, &rare(p), &mut ws[k * n..(k + 1) * n]);
         }
-        from = to;
-        j += 1;
+        k += 1;
     }
 }
 
-/// As `each`, from one place of the first pattern to the next: a row that ends before is passed by, and the other patterns are looked
-/// for only in a row that has the first.
-fn hits(x: &[u8], ps: &[Vec<u8>], ws: &mut [u64], more: &mut [u64], up: &[i64], start: usize, base: usize, out: &mut [u64])
-    requires cut { specs.Climbs start base up.now (64 * length ws.old) }
-    requires first { (0 < length ps.now) × (0 < length (get_or ps.now 0 [])) }
-    requires scratch { length more.old ≡ length ws.old }
-    requires room { (k : ℕ) → k < length ps.now → 64 * length ws.old + length (get_or ps.now k []) ≤ length x.now }
-    requires few { length up.now ≤ 64 * length out.old }
-    requires clear { (i : ℕ) → specs.marked out.old i ≡ false }
+/// Sets the bit of each row that has the patterns, of which the first is some. The text starts at `base`; row `r` ends at `up[r]`,
+/// and row 0 starts at `from`. The places of the first pattern lead to the rows: one without it costs no look at its text.
+fn hits(x: &[u8], ps: &[Vec<u8>], ws: &[u64], n: usize, up: &[i64], base: usize, from: usize, out: &mut [u64])
+    requires some { (0 < length ps.now) × (0 < length (get_or ps.now 0 [])) × (0 < length up.now) }
+    requires words { length ps.now * n ≤ length ws.now }
+    requires room { (k : ℕ) → k < length ps.now → 64 * n + length (get_or ps.now k []) ≤ length x.now }
+    requires marks { specs.Marks (specs.bytes x.now) ps.now ws.now n }
+    requires low { base ≤ from }
+    requires rows { (r : ℕ) → r < length up.now → (specs.bottom up.now from r ≤ specs.top up.now r) × (specs.top up.now r ≤ base + 64 * n) }
+    requires bits { length up.now ≤ 64 * length out.old }
+    requires blank { (r : ℕ) → specs.bit out.old r ≡ false }
     ensures { length out.new ≡ length out.old }
-    ensures found { specs.Answered (specs.bytes x.now) ps.now start base up.now (length up.now) out.new }
+    ensures held {
+        (r : ℕ) → r < length up.now
+          → (specs.bit out.new r ≡ true) ↔ specs.Found (specs.bytes x.now) ps.now (specs.bottom up.now from r - base) (specs.top up.now r - base)
+    }
+    ensures none { (r : ℕ) → length up.now ≤ r → specs.bit out.new r ≡ false }
 {
-    let p = ps[0].as_slice();
-    let m = p.len();
-    anchors(x, p, &rare(p), ws);
-    let (mut from, mut near, mut j) = (start - base, 0, 0);
-    while j < up.len() {
-        let to = up[j].cast_unsigned() as usize - base;
-        if near < from {
-            near = next(ws, from);
-        } else if to < near + m {
-            from = to;
-            j += 1;
-        } else if x[near..near + m] != *p {
-            near = next(ws, near + 1);
-        } else {
-            if every(x, &ps[1..], more, near + m, to) {
-                out[j / 64] |= 1 << (j % 64);
-            }
-            from = to;
-            j += 1;
+    let (p, end) = (ps[0].as_slice(), up[up.len() - 1].cast_unsigned() as usize - base);
+    let (mut r, mut e) = (0, past(x, p, &ws[..n], from - base, end));
+    while e <= end {
+        while up[r].cast_unsigned() as usize - base <= e - p.len() {
+            r += 1;
         }
+        let to = up[r].cast_unsigned() as usize - base;
+        if found(x, &ps[1..], &ws[n..], n, e, to) {
+            out[r / 64] |= 1 << (r % 64);
+        }
+        r += 1;
+        e = past(x, p, &ws[..n], to, end);
     }
 }
 
@@ -260,6 +253,83 @@ impl From<NoRoom> for Refused {
     }
 }
 
+/// The search as a stage on the blocks of rows. What it writes in is its own, so a thread has one.
+#[derive(Drop)]
+pub struct Search<'a> {
+    ends: &'a Blocks<'a, i64>,
+    xs: &'a Blocks<'a, i64>,
+    ps: &'a [Vec<u8>],
+    most: usize,
+    x: Vec<u8>,
+    ws: Vec<u64>,
+    buf: [i64; BLK],
+    row: [i64; BLK],
+    ghost long: { ((k : ℕ) → k < length ps.now → length (get_or ps.now k []) ≤ most) × (most < 2 ^ 63) },
+}
+
+impl<'a> Search<'a> {
+    /// `ends` says where each row of `xs` ends; it begins where the one before ends.
+    pub fn new(ends: &'a Blocks<'a, i64>, xs: &'a Blocks<'a, i64>, ps: &'a [Vec<u8>]) -> Search<'a>
+        ensures { (result.ends ≡ ends) × (result.xs ≡ xs) × (result.ps ≡ ps) }
+    {
+        Search { ends, xs, ps, most: longest(ps), x: Vec::new(), ws: Vec::new(), buf: [0i64; BLK], row: [0i64; BLK] }
+    }
+
+    /// Where row `lo` starts.
+    pub fn start(&mut self, lo: usize) -> usize
+        requires { lo ≤ self.old.ends.now.g.n }
+        ensures { result ≡ specs.start self.old.ends.now lo }
+        ensures same { (self.new.ends ≡ self.old.ends) × (self.new.xs ≡ self.old.xs) × (self.new.ps ≡ self.old.ps) }
+    {
+        if lo == 0 { 0 } else { self.ends.range(lo - 1, 1, &mut self.row)[0].cast_unsigned() as usize }
+    }
+
+    /// A bit for each of the rows `lo .. lo + nb` that is `LIKE` the patterns, and none behind them. Row `lo` starts at `from`; the
+    /// result is where the row behind the last does.
+    pub fn rows(&mut self, lo: usize, nb: usize, from: usize, out: &mut [u64]) -> Result<usize, Refused>
+        requires cut { specs.Cut self.old.ends.now self.old.xs.now }
+        requires block { (0 < nb) × (nb ≤ 1024) × (lo + nb ≤ self.old.ends.now.g.n) }
+        requires begins { from ≡ specs.start self.old.ends.now lo }
+        requires bits { nb ≤ 64 * length out.old }
+        ensures same { (self.new.ends ≡ self.old.ends) × (self.new.xs ≡ self.old.xs) × (self.new.ps ≡ self.old.ps) }
+        ensures room { length out.new ≡ length out.old }
+        ensures next { (end : _) → result ≡ Ok end → end ≡ specs.start self.old.ends.now (lo + nb) }
+        ensures held {
+            (end : _) → result ≡ Ok end → (i : ℕ) → i < nb
+              → (specs.bit out.new i ≡ true) ↔ specs.Like self.old.ps.now (specs.text self.old.ends.now self.old.xs.now (lo + i))
+        }
+        ensures none { (end : _) → result ≡ Ok end → (i : ℕ) → nb ≤ i → specs.bit out.new i ≡ false }
+    {
+        let up = self.ends.range(lo, nb, &mut self.row);
+        let end = up[nb - 1].cast_unsigned() as usize;
+        out.fill(0);
+        // An empty pattern stands everywhere. The first other one leads the search.
+        let mut k = 0;
+        while k < self.ps.len() && self.ps[k].is_empty() {
+            k += 1;
+        }
+        let ps = &self.ps[k..];
+        if ps.is_empty() {
+            mask_fill(out, nb);
+            return Ok(end);
+        }
+        let first = from / BLK;
+        let blocks = end.div_ceil(BLK) - first;
+        let (n, long) = (blocks * 16, (blocks * BLK).saturating_add(self.most));
+        let words = ps.len().saturating_mul(n);
+        if self.x.len() < long || self.ws.len() < words {
+            self.x = pod::zeros("like", "the text of a block of rows", long)?;
+            self.ws = pod::zeros("like", "the places of the patterns", words)?;
+        }
+        if !window(self.xs, first, blocks, &mut self.buf, &mut self.x) {
+            return Err(Refused::Wide);
+        }
+        places(&self.x, ps, n, &mut self.ws);
+        hits(&self.x, ps, &self.ws, n, up, first * BLK, from, out);
+        Ok(end)
+    }
+}
+
 /// Whether each of the rows `from .. to` of the text `xs` is `LIKE` the patterns, a bit a row. `ends` says where each row ends; it
 /// begins where the one before ends.
 pub fn like(ends: &Blocks<i64>, xs: &Blocks<i64>, ps: &[Vec<u8>], from: usize, to: usize) -> Result<Vec<u64>, Refused>
@@ -267,36 +337,12 @@ pub fn like(ends: &Blocks<i64>, xs: &Blocks<i64>, ps: &[Vec<u8>], from: usize, t
     requires rows { (from ≤ to) × (to ≤ ends.now.g.n) }
     ensures { (out : _) → result ≡ Ok out → specs.Likes ends.now xs.now ps.now from (to - from) out }
 {
-    let most = longest(ps);
     let mut out: Vec<u64> = pod::zeros("like", "the answers", (to - from).div_ceil(64))?;
-    let (mut x, mut ws, mut more): (Vec<u8>, Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut buf, mut row) = ([0i64; BLK], [0i64; BLK]);
-    let mut start = if from == 0 { 0 } else { ends.range(from - 1, 1, &mut row)[0].cast_unsigned() as usize };
-    let mut lo = from;
+    let (mut find, mut lo) = (Search::new(ends, xs, ps), from);
+    let mut at = find.start(from);
     while lo < to {
-        let nb = (to - lo).min(BLK);
-        let up = ends.range(lo, nb, &mut row);
-        let last = up[nb - 1].cast_unsigned() as usize;
-        let first = start / BLK;
-        let base = first * BLK;
-        let blocks = last.div_ceil(BLK) - first;
-        let long = (blocks * BLK).saturating_add(most);
-        if x.len() < long {
-            x = pod::zeros("like", "the text of a block of rows", long)?;
-            ws = pod::zeros("like", "the places of a pattern", blocks * 16)?;
-            more = pod::zeros("like", "the places of a pattern in a row", blocks * 16)?;
-        }
-        if !window(xs, first, blocks, &mut buf, &mut x) {
-            return Err(Refused::Wide);
-        }
-        let (at, words) = ((lo - from) / 64, blocks * 16);
-        let bits = &mut out[at..at + nb.div_ceil(64)];
-        if !ps.is_empty() && !ps[0].is_empty() {
-            hits(&x, ps, &mut ws[..words], &mut more[..words], up, start, base, bits);
-        } else {
-            each(&x, ps, &mut ws[..words], up, start, base, bits);
-        }
-        start = last;
+        let (nb, w) = ((to - lo).min(BLK), (lo - from) / 64);
+        at = find.rows(lo, nb, at, &mut out[w..w + nb.div_ceil(64)])?;
         lo += nb;
     }
     Ok(out)
