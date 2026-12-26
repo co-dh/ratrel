@@ -982,3 +982,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Time the filter apart from the join before blaming the join** — the count of a join of 10 M rows with 50 keys took 28 ms on one thread, and
   the look-ups were not the cost: 26 went into asking each unpacked row whether its key is among the 50. The packed test existed, but only for
   sets that have 32 more words behind a block's least key, so a small set fell out of it. Such a set is now copied into 32 words: 3.6 ms.
+- **A filter stays a test of the rows' numbers until a reader asks for its bits** — a join whose keys come from a constant table answered with
+  the ends of the images of all 10 M rows, so its reader unpacked every block to learn which rows stay, also where it adds up 4,000 of them.
+  The keys are made into a set instead, and the test goes along with the other tests of the pass: the sum by a wide key 4.7 -> 3.0 ms.
