@@ -1,0 +1,167 @@
+//! The sizes of the data caches of the processors that this process may run on, as Linux tells them. They are read once a process, before
+//! the first `codecol::By` is made, and tell only which way of a kernel costs less: no answer rests on them.
+use core::sync::SetOnce;
+use std::fmt;
+use std::io::ErrorKind;
+
+/// Says that the sizes are read: only `Caches::read` gives one.
+#[derive(Clone, Copy)]
+pub struct Caches(());
+
+#[derive(Clone, Copy)]
+struct Sizes {
+    second: usize,
+    last: usize,
+}
+
+static SIZES: SetOnce<Sizes> = SetOnce::new();
+
+/// The bytes of the second cache that one thread has to itself: where two processors share one, half of it.
+pub fn second() -> usize {
+    match SIZES.get() {
+        Some(s) => s.second,
+        None => 0,
+    }
+}
+
+/// The bytes of the last cache. A processor may have several, each for some of its threads, so what all threads share has to fit one.
+pub fn last() -> usize {
+    match SIZES.get() {
+        Some(s) => s.last,
+        None => 0,
+    }
+}
+
+/// A file about the caches that can't be read or says something else than Linux documents.
+#[derive(Drop)]
+pub struct Unread {
+    path: String,
+    why: String,
+}
+
+impl fmt::Display for Unread {
+    #[partial]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.why)
+    }
+}
+
+/// The text of a file of Linux's, without the end of its line. None where there is no such file.
+#[partial]
+#[unconfined]
+fn text(path: &str) -> Result<Option<String>, Unread> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => Ok(Some(String::from(t.as_str().trim()))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Unread { path: String::from(path), why: format!("{}", e) }),
+    }
+}
+
+#[partial]
+#[unconfined]
+fn needed(path: &str) -> Result<String, Unread> {
+    match text(path)? {
+        Some(t) => Ok(t),
+        None => Err(Unread { path: String::from(path), why: String::from("file not found") }),
+    }
+}
+
+#[partial]
+fn number(path: &str, t: &str) -> Result<usize, Unread> {
+    match t.parse::<usize>() {
+        Ok(n) => Ok(n),
+        Err(_) => Err(Unread { path: String::from(path), why: format!("'{}' is no number", t) }),
+    }
+}
+
+/// The processors of a list such as 0-5,12-17.
+#[partial]
+fn listed(path: &str, t: &str) -> Result<Vec<usize>, Unread> {
+    let mut out = Vec::new();
+    for part in t.split(',') {
+        let (from, to) = match part.split_once('-') {
+            Some((a, b)) => (number(path, a)?, number(path, b)?),
+            None => (number(path, part)?, number(path, part)?),
+        };
+        for cpu in from..=to {
+            out.push(cpu);
+        }
+    }
+    Ok(out)
+}
+
+/// The processors that this process may run on.
+#[partial]
+#[unconfined]
+fn allowed() -> Result<Vec<usize>, Unread> {
+    let path = "/proc/self/status";
+    for line in needed(path)?.as_str().lines() {
+        if let Some(t) = line.strip_prefix("Cpus_allowed_list:") {
+            return listed(path, t.trim());
+        }
+    }
+    Err(Unread { path: String::from(path), why: String::from("no line Cpus_allowed_list") })
+}
+
+/// The caches of one processor, and the processors that share its second.
+#[partial]
+#[unconfined]
+fn of(cpu: usize) -> Result<(Sizes, Vec<usize>), Unread> {
+    let dir = format!("/sys/devices/system/cpu/cpu{}/cache", cpu);
+    let (mut sizes, mut beside, mut top) = (Sizes { second: 0, last: 0 }, Vec::new(), 0);
+    for k in 0..usize::MAX {
+        let index = format!("{}/index{}", dir, k);
+        let path = |name: &str| format!("{}/{}", index, name);
+        let level = path("level");
+        let at = match text(level.as_str())? {
+            Some(t) => number(level.as_str(), t.as_str())?,
+            None => break,
+        };
+        if needed(path("type").as_str())?.as_str() == "Instruction" {
+            continue;
+        }
+        let of = path("size");
+        let t = needed(of.as_str())?;
+        let Some(t) = t.as_str().strip_suffix('K') else {
+            return Err(Unread { path: of, why: format!("'{}' is no number of K", t) });
+        };
+        let bytes = number(of.as_str(), t)?.saturating_mul(1024);
+        if at == 2 {
+            let list = path("shared_cpu_list");
+            beside = listed(list.as_str(), needed(list.as_str())?.as_str())?;
+            sizes.second = bytes / beside.len().max(1);
+        }
+        if at >= top {
+            (top, sizes.last) = (at, bytes);
+        }
+    }
+    if sizes.second == 0 {
+        return Err(Unread { path: dir, why: String::from("no data cache of level 2") });
+    }
+    Ok((sizes, beside))
+}
+
+impl Caches {
+    /// Reads the sizes, where that isn't done: the least over the processors that this process may run on.
+    #[partial]
+    #[unconfined]
+    pub fn read() -> Result<Caches, Unread> {
+        if SIZES.get().is_some() {
+            return Ok(Caches(()));
+        }
+        let mut least = Sizes { second: usize::MAX, last: usize::MAX };
+        // Those that share a second cache share the last one too.
+        let mut had: Vec<usize> = Vec::new();
+        for cpu in allowed()? {
+            if had.contains(&cpu) {
+                continue;
+            }
+            let (s, beside) = of(cpu)?;
+            least = Sizes { second: least.second.min(s.second), last: least.last.min(s.last) };
+            had.extend_from_slice(beside.as_slice());
+        }
+        // Another thread may have set them by now, to the same.
+        let _set = SIZES.set(least);
+        Ok(Caches(()))
+    }
+}
