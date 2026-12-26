@@ -894,3 +894,11 @@ table, one thread, proved builds, unless a line says otherwise.
   list of groups for ids that rise anyway (34), one thread joining the parts of the others (29), and writing the columns again (11).
 - A pass on all threads followed by a join on one is as slow as the join. Query 16 put 1.2 M rows of 4 lists behind one another on the
   calling thread, 8 of its 37 ms; the parts stay apart now and the packing threads read across them.
+- **A rewrite that runs before the kernels are recognised asks the recogniser whether it takes the result** — `narrow` wrote both arms of
+  every union anew, for the choice by a comparison, and query 13's count of matches, a union too, lost its kernel: 29.7 -> 279 ms, with
+  all proofs passing and the five queries timed level. Now it keeps the term unless `choosing` takes the new one. A change there touches
+  every program: time all 22 queries once.
+- To prove that a program answers another plan than the SQL's, say of each stage which list of rows it is (`Listing` in tpch/tied), and
+  compare the two lists at the end: query 21's sum over orders and its count of lines then differ by one induction on a list.
+- Exact sums of 64-bit products don't need 128-bit additions in the loop. Adding the low and the high 32 bits of each product apart
+  keeps both sums below 2^42 for 1024 rows, so a plain loop runs in vector lanes: variance of 10 M rows on 1 thread 2.5 to 0.73 ms.

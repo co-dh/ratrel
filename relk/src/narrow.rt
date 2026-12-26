@@ -7,7 +7,7 @@ use crate::pod::Elt;
 use crate::simd512::scaled;
 
 ghost { from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
-ghost { from Rattle.relk.specs.Narrow use asking, held, narrowing, products, raised };
+ghost { from Rattle.relk.specs.Narrow use Within, asking, held, narrowing, products, raised };
 ghost { from RattleAssembly.State use size16, size32, size8 };
 ghost { from Rattle.relk.specs.Enc use total as added };
 ghost { from native.List use drop, get_or, length, take };
@@ -84,14 +84,23 @@ pub enum Lanes<'a> {
     W(&'a [u32]),
 }
 
-/// The first `n` residuals of block `b`. None where they have no bits or more than 32, or the rows aren't whole words of 64.
+/// The first `n` residuals of block `b`. None where they have more than 32 bits, or the rows aren't whole words of 64.
 pub fn narrowed<'a>(c: &Coc, b: usize, n: usize, room: &'a mut Room) -> Option<Lanes<'a>>
     requires block { b < c.now.meta.mblk }
     ensures { (l : _) → result ≡ Some l → held l ≡ specs.span (specs.resOf (specs.of c.now) b) 0 n }
 {
     let w = c.meta.w(b);
     let p = c.pack.split_at(c.meta.off[b] as usize).1;
-    if w == 0 || w == 31 || w > 32 || n > BLK || n % 64 != 0 || p.len() < 128 || n * w as usize / 8 + 9 > p.len() {
+    if n > BLK || n % 64 != 0 {
+        return None;
+    }
+    // A column that is sorted has many blocks of one value.
+    if w == 0 {
+        let out = room.b.split_at_mut(n).0;
+        out.copy_from_slice(&[0; BLK][..n]);
+        return Some(Lanes::B(out));
+    }
+    if w == 31 || w > 32 || p.len() < 128 || n * w as usize / 8 + 9 > p.len() {
         return None;
     }
     if w <= 8 {
@@ -122,24 +131,27 @@ fn summed<T: Elt>(xs: &[T]) -> u64
     s
 }
 
-/// The sum of the products of the bits, modulo 2^128.
+/// The sum of the products of the bits. Their halves are added up apart, so 64 bits hold both sums and the loop runs in vector lanes.
 fn dotted<T: Elt, U: Elt>(xs: &[T], ys: &[U]) -> u128
-    requires { length xs.now ≡ length ys.now }
-    ensures { result ≡ added (products (map T-Elt.bits_of xs.now) (map U-Elt.bits_of ys.now)) % 2 ^ 128 }
+    requires rows { (length xs.now ≡ length ys.now) × (length xs.now ≤ 1024) }
+    requires narrow { Within 32 T-Elt.bits_of xs.now × Within 32 U-Elt.bits_of ys.now }
+    ensures { result ≡ added (products (map T-Elt.bits_of xs.now) (map U-Elt.bits_of ys.now)) }
 {
-    let mut s = 0u128;
+    let (mut low, mut high) = (0u64, 0u64);
     let mut i = 0;
     while i < xs.len() {
-        s = s.wrapping_add(xs[i].bits() as u128 * ys[i].bits() as u128);
+        let p = xs[i].bits() * ys[i].bits();
+        low += p & 0xffff_ffff;
+        high += p >> 32;
         i += 1;
     }
-    s
+    low as u128 + ((high as u128) << 32)
 }
 
 /// `dotted` of the bits and the residuals from `lo` to `hi`.
 fn against<T: Elt>(xs: &[T], ys: &Lanes, lo: usize, hi: usize) -> u128
-    requires { (lo ≤ hi) × (hi ≤ length (held ys.now)) × (length xs.now ≡ hi - lo) }
-    ensures { result ≡ added (products (map T-Elt.bits_of xs.now) (drop lo (take hi (held ys.now)))) % 2 ^ 128 }
+    requires { (lo ≤ hi) × (hi ≤ 1024) × (hi ≤ length (held ys.now)) × (length xs.now ≡ hi - lo) × Within 32 T-Elt.bits_of xs.now }
+    ensures { result ≡ added (products (map T-Elt.bits_of xs.now) (drop lo (take hi (held ys.now)))) }
 {
     match ys {
         Lanes::B(y) => dotted(xs, &y[lo..hi]),
@@ -182,10 +194,10 @@ impl Lanes<'_> {
         }
     }
 
-    /// The sum of the products with the residuals of `ys` from `lo` to `hi`, modulo 2^128.
+    /// The sum of the products with the residuals of `ys` from `lo` to `hi`.
     pub fn dot(&self, ys: &Lanes, lo: usize, hi: usize) -> u128
-        requires { (lo ≤ hi) × (hi ≤ length (held self.now)) × (hi ≤ length (held ys.now)) }
-        ensures { result ≡ added (products (drop lo (take hi (held self.now))) (drop lo (take hi (held ys.now)))) % 2 ^ 128 }
+        requires { (lo ≤ hi) × (hi ≤ 1024) × (hi ≤ length (held self.now)) × (hi ≤ length (held ys.now)) }
+        ensures { result ≡ added (products (drop lo (take hi (held self.now))) (drop lo (take hi (held ys.now)))) }
     {
         match self {
             Lanes::B(x) => against(&x[lo..hi], ys, lo, hi),
