@@ -834,3 +834,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - The same instructions may take 10 to 18 % more cycles at another place in the binary: `cd price` never calls the changed kernel, and
   went 6.4 -> 7.4 ms in one build and 7.3 -> 6.1 ms in the next. Compare `perf stat -e instructions:u,cycles:u` and the function's
   `objdump` before you look for a cause in the code.
+- A test that only comes before the exact one needs one half of a proof: a row that would be kept keeps its bit. Then a set of
+  keys needs no ranks, no key that is there once, and no rising keys inside a block (`relcol/src/band.rt`).

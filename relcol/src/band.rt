@@ -1,0 +1,173 @@
+//! A test of a chain's packed keys that stands before its steps. A lookup that every row left has to answer lets no row through whose
+//! key is not one of the rows that the table's own tests keep. Lines and orders both lie by rising order key, so a stretch of the lines asks
+//! for the orders of a few blocks: these are tested once, the keys of those that are kept are bits of a small set, and the lines are
+//! tested against it as they lie packed. A line that it drops is unpacked in no column and looked up nowhere.
+
+use crate::climb::Near;
+use crate::cost::{climbed, marked};
+use crate::flow::counted;
+use crate::kept::{Kept, Lent, Seen};
+use crate::left::{among, left};
+use crate::nums::Due;
+use crate::picks::meet;
+use relk::coc::Coc;
+use relk::pod::{self, NoRoom};
+use relk::BLK;
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from native.List use length };
+ghost { from std.Bool use true };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// A range has fewer numbers than this, so that its set stays in the second cache.
+const WIDE: usize = 1 << 20;
+
+/// So many blocks of the chain have one range: the blocks of the table at its two ends are read for the next range again.
+const STRETCH: usize = 64;
+
+/// A lookup that finds a row for each row that a chain leaves: what stands in `a` is the key, in `ks`, of a row that `of` keeps.
+#[derive(Drop)]
+pub struct Lead {
+    pub a: Due,
+    pub ks: Due,
+    pub of: Kept,
+}
+
+/// `Lead` as one part reads it, with the keys of one range.
+#[derive(Drop)]
+pub struct Band<'a> {
+    pub of: &'a Lead,
+    a: Coc<'a>,
+    ks: Coc<'a>,
+    keep: Seen<'a>,
+    near: Near<'a>,
+    /// Which numbers from `lo` to `hi` are keys of rows that are kept. Bit 0 is for `lo`, and a bit may be set for a number that is no key.
+    set: Vec<u64>,
+    lo: i64,
+    hi: i64,
+    /// The first block of the chain that no range was made for.
+    to: usize,
+    /// How many rows in a block of the table were kept where a range was made last.
+    kept: usize,
+    xs: [i64; 1024],
+    ghost packed: { specs.Packed (specs.evaluated of.now.a) a × specs.Packed (specs.evaluated of.now.ks) ks },
+    ghost same: { (keep ≡ of.now.of) × (near.at.of.now ≡ specs.evaluated of.now.ks) × (length (specs.evaluated of.now.ks) ≡ specs.tested of.now.of) },
+    ghost size: { length set ≡ 16384 },
+    ghost held: { specs.Held-keys (specs.evaluated of.now.ks) (specs.keeps of.now.of) lo hi set },
+}
+
+/// Sets the bit of each number that has one, where that of `least` is the first.
+fn noted(xs: &[i64], least: i64, set: &mut [u64])
+    ensures same { length set.new ≡ length set.old }
+    ensures more { (q : ℕ) → specs.bit set.old q ≡ true → specs.bit set.new q ≡ true }
+    ensures each {
+        (i : ℕ) → i < length xs.now → specs.beyond least (specs.num xs.now i) < 64 * length set.old
+          → specs.bit set.new (specs.beyond least (specs.num xs.now i)) ≡ true
+    }
+{
+    let mut i = 0;
+    while i < xs.len() {
+        let k = xs[i].cast_unsigned().wrapping_sub(least.cast_unsigned()) as usize;
+        if k / 64 < set.len() {
+            set[k / 64] |= 1 << (k % 64);
+        }
+        i += 1;
+    }
+}
+
+/// Two numbers that those of the blocks `from` up to `to` lie between, as the metadata tells. No answer rests on it.
+pub fn span(c: &Coc, from: usize, to: usize) -> Option<(i64, i64)>
+    requires { to ≤ c.now.meta.mblk }
+{
+    let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+    let mut b = from;
+    while b < to {
+        lo = lo.min(c.meta.base[b]);
+        hi = hi.max(c.meta.top(b)?);
+        b += 1;
+    }
+    Some((lo, hi))
+}
+
+impl<'a> Band<'a> {
+    /// None where a column isn't packed, or the blocks of the table don't rise as the metadata tells.
+    pub fn of(of: &'a Lead) -> Result<Option<Band<'a>>, NoRoom>
+        ensures { (band : _) → result ≡ Ok (some band) → band.of ≡ of }
+    {
+        let (Due::Leaf(xs), Some(a), Some(ks)) = (&of.ks, of.a.coc(), of.ks.coc()) else { return Ok(None) };
+        if xs.len() != of.of.len() {
+            return Ok(None);
+        }
+        let Some(near) = Near::of(xs) else { return Ok(None) };
+        let set = pod::words("band", "the keys of a range", WIDE / 64)?;
+        Ok(Some(Band { of, a, ks, keep: of.of.seen(), near, set, lo: 0, hi: -1, to: 0, kept: 0, xs: [0; 1024] }))
+    }
+
+    /// What the lookups cost of those of `n` rows whose key is thought not to be kept.
+    fn spared(&self, n: usize) -> usize {
+        climbed(n.saturating_mul(BLK.saturating_sub(self.kept)) / BLK, 1)
+    }
+
+    /// The keys for the blocks of the chain from `b` on, of which about `z` rows are left. The range is empty where it would be too wide
+    /// or cost more than the lookups.
+    fn next(&mut self, b: usize, z: usize, t: &mut Lent)
+        requires { b < self.old.a.meta.mblk }
+        ensures { self.new.of ≡ self.old.of }
+    {
+        let to = (b + STRETCH).min(self.a.meta.mblk);
+        (self.lo, self.hi, self.to) = (0, -1, to);
+        let Some((lo, hi)) = span(&self.a, b, to) else { return };
+        let wide = hi.wrapping_sub(lo).cast_unsigned();
+        if hi < lo || wide >= WIDE as u64 {
+            return;
+        }
+        let n = self.of.of.len();
+        let (from, end) = self.near.homes(lo, hi);
+        let (long, more) = (to.saturating_sub(b), end.saturating_sub(from));
+        if self.spared(z.saturating_mul(long)) <= marked(more.saturating_mul(self.kept), wide as usize, long.saturating_add(more).saturating_mul(BLK), 1) {
+            return;
+        }
+        self.set[..wide as usize / 64 + 1].fill(0);
+        let mut kept = 0usize;
+        let mut d = from;
+        while d < end {
+            let nb = (n - d * BLK).min(BLK);
+            let mut ws = [0u64; 16];
+            if self.keep.marks(d, nb, &mut ws, t) {
+                let m = left(&self.ks, d, nb, &ws, None, &mut self.xs, t);
+                noted(&self.xs[..m], lo, &mut self.set);
+                kept = kept.wrapping_add(m);
+            }
+            d += 1;
+        }
+        (self.lo, self.hi, self.kept) = (lo, hi, kept / more.max(1));
+    }
+
+    /// Clears the bits in `ws` of rows of block `b` whose key is that of no row that is kept.
+    pub fn clear(&mut self, b: usize, nb: usize, ws: &mut [u64], t: &mut Lent)
+        requires rows { (0 < nb) × (nb ≡ min (length (specs.evaluated self.old.of.now.a) - 1024 * b) 1024) }
+        requires room { length ws.old ≡ 16 }
+        ensures same { (self.new.of ≡ self.old.of) × (length ws.new ≡ 16) }
+        ensures less { (j : ℕ) → specs.bit ws.new j ≡ true → specs.bit ws.old j ≡ true }
+        ensures stay {
+            (j r : ℕ) → j < nb → specs.keeps self.old.of.now.of r ≡ true
+              → specs.num (specs.evaluated self.old.of.now.ks) r ≡ specs.num (specs.evaluated self.old.of.now.a) (b * 1024 + j)
+              → specs.bit ws.new j ≡ specs.bit ws.old j
+        }
+    {
+        let z = counted(ws);
+        if self.spared(z) <= marked(0, 0, nb, 1) {
+            return;
+        }
+        if b >= self.to {
+            self.next(b, z, t);
+        }
+        let Some(top) = self.a.meta.top(b) else { return };
+        if self.a.meta.base[b] < self.lo || self.hi < top {
+            return;
+        }
+        let mut us = [0u64; 16];
+        among(&self.a, b, nb, self.lo, &self.set, &mut us, t);
+        meet(ws, &us);
+    }
+}
