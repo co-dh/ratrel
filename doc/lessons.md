@@ -937,3 +937,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Count a row's number, don't read it** — a hash table of all rows kept the list 0, 1, 2, … beside its seats, and each row found paid a
   second miss of the cache for it: 10 M rows against 1 M strewn keys took 840 M cycles, now 620. The values are a stored column, which
   counts such a list.
+- A time that is the same on 1 and on 8 threads, and the same for 3 rows as for 10, is fixed work. Sort the trace by what each step depends
+  on: half of the 1.7 ms of a top ten were steps of all rows (a bit for each member, a weight added at each row) that a constant column
+  or a line answers in one step.
+- Compare a draft only with a draft of the same base. A proved build runs 20 to 30 % faster than a draft on a join of 1 ms, and a draft
+  of an older base showed query 4 slower by a commit that was only missing.
