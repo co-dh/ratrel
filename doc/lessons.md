@@ -658,6 +658,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - When many rows of a block are wanted one by one, unpack it: reading the starts of runs from `r` broke even at 25 runs
   a block, and sums of runs gained nothing where over 32 runs end in a block. There, add the block's rows up once and take a
   run's sum as a difference of two: for runs of four rows, TPC-H's query 18 went from 58 to 46 ms (one thread, scale 1).
+- Do the same in lanes where the numbers are small: a mask of the rows whose key changes, running sums in 16-bit lanes, and
+  the sums squeezed out by the mask. A block without a run over the bar then ends after one maximum. Query 18 went from
+  87 to 25 ms on one thread and from 20 to 13 on 8 (scale 10). Prove it as an instance of the pass by rows, so that the
+  proofs of the seams between blocks and between threads stay.
 - Take a variance or a correlation from sums of the residuals: with rows `u + s r` and `v + t q` counted from each side's
   least number, `Σxy = n u v + u t Σq + v s Σr + s t Σrq`. Casting each row to a float and adding took 36 ms for 10^7
   prices, the residuals 2.4, and the result rounds once. Refuse by the metadata before reading a block.
