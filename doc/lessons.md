@@ -927,5 +927,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A table that is asked for after a pass takes the rows that the pass kept** — the grid of a shared piece and the table of the same piece
   lay in two cells, and the table was made by a second anti join: the sum per key of 10 M unsorted rows without a partner took 1785 M
   cycles on one thread instead of 993. All readers of the pairs go through one function that looks at the grid first.
+  Pick those columns, but don't write them out: a reader of one column paid for all, and query 5 went from 3.1 to 4.9 G instructions.
+  Only the 22 queries showed it, for each shape that the change was made for had become faster.
 - **Compare an unproved build with an unproved build of main, never with main's proved one** — it runs the plain body of each `asm fn` that
   wasn't put in, and query 10 looked 20 % slower for that alone; built alike the two are level.
