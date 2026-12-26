@@ -539,12 +539,19 @@ for word in "${programs[@]}"; do
         done
     done
     # How often a run asks each piece, from the whole program down. One that keeps its pairs asks its own parts once.
+    beside=()
     uses[root]=1 sought[root]=1
     for ((n = root; n >= 0; n--)); do
         entry=${text[n]:-} times=${uses[n]:-0} often=${sought[n]:-0}
         # A sort or converse, or what is made of one, is kept too where one use may ask it twice. To make another table for that costs
         # more than the images.
         [[ $entry != @(Listing|Shared)* || $entry == *'(Tab '* ]] || times=$often
+        # Rows beside their images ask the converse behind these which of them has one, and then for the images: it is kept.
+        if [[ $entry == *'(Both (Dom '* || ( -n ${beside[n]:-} && $entry != Listing*'(Conv '* ) ]]; then
+            [[ ! $entry =~ .*@([0-9]+) ]] || beside[BASH_REMATCH[1]]=1
+        elif [[ -n ${beside[n]:-} ]] && ((times == 1)); then
+            times=2
+        fi
         # The rows of an order are sorted only where a run asks for them, so what reads its sources alone goes by a cell.
         if ((times == 1)) && [[ $entry == Listing*'(Asc '* ]]; then once[n]=rank times=2; fi
         if ((times > 1)) && [[ $entry != Named* && $entry != *'(Tab '* ]]; then kept[n]="Kept<K$n>" times=1 often=1; fi
