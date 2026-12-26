@@ -906,3 +906,5 @@ table, one thread, proved builds, unless a line says otherwise.
   while they held the program's tables, which are variables in the theorem. The answer never computed there and query 13's theorem was
   refused, although `compile.sh` printed the right pieces and `//codecol` was proved. Take the marked program `m` beside the program, as
   `lean` and `rowwise` do, and prove `//codecol/tpch/text:tpch_text_1` after a change of a rewrite (2 minutes).
+- Look at the profile before building what a gap seems to ask for. The ten greatest of 10 M rows took 4.2 ms and were to get blocks opened by
+  their max; `order.rt` did that already, in 1 % of the time. The time went to walking a falling line, `from - i`, to see that it falls.
