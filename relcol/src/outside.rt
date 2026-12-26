@@ -1,0 +1,86 @@
+//! The rows of a table that a mask drops. Of what a row is asked they are the complement, whatever a lookup asks for: a table has no
+//! row for the key, two of its rows have it, or the row that has it fails a test. So one pass marks the rows that stay, with the
+//! lookups that a semi join has, and each word of the marks is turned.
+
+use crate::calc::COST_NEAR;
+use crate::failed::Failed;
+use crate::flow::Flow;
+use crate::grid::{Grid, Mask, Side};
+use crate::kept::Kept;
+use crate::maker::flowed;
+use crate::parts::{joined, Parts};
+use crate::picks::Picks;
+use crate::split::others;
+use relk::pod::NoRoom;
+use relk::pool::MAX_THREADS;
+use relk::BLK;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌ };
+ghost { from std.Bool use not, ◌&&◌ };
+ghost { from std.Path use ◌≡◌ };
+
+/// The rows that `of` leaves, a bit for each.
+#[derive(Clone, Copy)]
+struct Passing<'a> {
+    of: &'a Flow,
+}
+
+impl Parts<Vec<u64>> for Passing<'_> {
+    ghost rows = { λ s. specs.tested s.of.now.keep };
+    ghost sums = { λ s. specs.PartBits (specs.arrives s.of.now.keep s.of.now.steps) (specs.tested s.of.now.keep) };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<u64>>, NoRoom> {
+        let Some(mut run) = self.of.run()? else { return Ok(None) };
+        let mut words = Vec::new();
+        let mut row = from;
+        while row < to {
+            let (b, nb) = (row / BLK, (to - row).min(BLK));
+            let Some(ws) = run.passing(b, nb) else { return Ok(None) };
+            words.extend_from_slice(&ws[..nb.div_ceil(64)]);
+            row += nb;
+        }
+        Ok(Some(words))
+    }
+
+    fn join(&self, c: &mut Vec<u64>, d: &Vec<u64>) -> bool {
+        c.extend_from_slice(d);
+        true
+    }
+}
+
+/// The rows that `keep` keeps, a bit for each. None where no pass can tell.
+fn passing(keep: &Mask, threads: u32) -> Result<Option<Arc<Picks>>, Failed>
+    requires { specs.tested keep.now < 2 ^ 62 }
+    ensures {
+        (p : _) → result ≡ Ok (Some p) → (p.n ≡ specs.tested keep.now) × ((i : ℕ) → i < p.n → specs.pick p i ≡ specs.keeps keep.now i)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Mask::Own(k) = keep {
+        return Ok(Some(k.picks(threads)?));
+    }
+    // The pass has to be asked for something: a number that stands at every row costs nothing.
+    let number = [Side::Same(0)];
+    let Some(of) = flowed(keep, &number, threads)? else { return Ok(None) };
+    let n = of.keep.len();
+    let Some(words) = joined(&Passing { of: &of }, n, MAX_THREADS as usize, COST_NEAR, threads)? else { return Ok(None) };
+    Ok(Some(Arc::new(Picks::of(n, words)?)))
+}
+
+/// The rows of `g` that `m` drops. None where no pass can tell.
+pub fn outside(g: Grid, m: &Mask, threads: u32) -> Result<Option<Grid>, Failed>
+    requires { specs.tested m.now ≡ specs.tested g.keep }
+    ensures {
+        (h : _) → result ≡ Ok (Some h)
+          → (h.xs ≡ g.xs) × (specs.tested h.keep ≡ specs.tested g.keep)
+            × ((i : ℕ) → i < specs.tested g.keep → specs.keeps h.keep i ≡ (specs.keeps g.keep i && not (specs.keeps m.now i)))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some(p) = passing(m, threads)? else { return Ok(None) };
+    // A column of which all rows stay is taken whole.
+    if p.count == 0 {
+        return Ok(Some(g));
+    }
+    Ok(Some(Grid { xs: g.xs, keep: g.keep.met(Mask::Own(Kept::Picked(others(&p)?))) }))
+}

@@ -911,3 +911,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Ask which columns a filter copies before giving it threads** — a composition gathered every column of the table for its second
   test, a text that nothing reads too. Two tests need one pass and no copy: TPC-H's query 19 fell from 37 to 26 ms on 1 thread. Only
   tests are put together so: a lookup builds its table for the pass and once more for the plain way, 19 % more work in query 13.
+
+- **A difference fails wherever its second part fails, also on a row that the first part drops, so ask both parts on all rows** — asking the
+  second one only on the rows that are left looks like less work, but its contract can't be proved, since the relation is strict there.
+- The rows without an image are the complement of the domain: one pass marks what the semi join keeps, and the bits are turned. An anti
+  join listed the keys that were left and looked them up again: a sum over 10 M rows took 12.0 ms on unsorted keys, now 2.3.
+- A trait method with a default body can't carry `total_if`, so a generated wrapper can't show that it ends. Give it no default and let a
+  macro write it with its clauses, as `no_core!`; and prove one generated package when `compile.sh` changes, for `//codecol` has none.
