@@ -1019,3 +1019,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A sum over a join needs no pair of rows** — its value is, for each key, one table's sum times the other's count. Where both tables have a
   key in many rows, the pairs were listed: 415 ms on 8 threads for the count of 10 M rows by 100 keys against 1000 rows. Grouping both tables
   first takes 2.7. Group both and not the long one only: 30 against 44 ms on one thread with 10^6 keys.
+- **A lookup in runs answers with runs, and the rows' order is never written** — keys sought in a table of 50 runs whose symbol numbers don't
+  ascend had the order of all 10 M rows packed, unpacked and written once more, all but the first on one thread: 34 ms, most of it page faults
+  and copies. Each key is now sought among the runs, and runs that are neighbours become one: 0.67 ms, as where the symbols ascend. Ask what
+  form the answer has before you make the reader of a large intermediate column faster.
+- **Ask for the shape that a way can't serve, not for one that hints at the shape it can** — `falls` (a block's least number below that of the
+  block before) missed the runs of 100 rows, since most blocks of a mixed table hold a low key: 93 ms. `!rises` finds them: 47 ms.
