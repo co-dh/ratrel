@@ -840,3 +840,5 @@ table, one thread, proved builds, unless a line says otherwise.
   weighed as 60 M, and gave each of 8 threads its own cells: query 10 took 88 ms. 64 blocks spread over the table tell the rows
   left within 6 % for 0.7 ms, and with the sort the query takes 36 ms. Count the pass too: with cells for one thread, one
   thread runs all of it.
+- A price has to be that of the way really taken, and only of what the choice spares. A join on two sorted columns was priced as a table,
+  though it walks through both: 3.5 -> 38 ms. The table of the keys counted as spared, though both ways make it: 12 -> 22 ms.
