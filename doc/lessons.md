@@ -506,6 +506,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - `dom q` and then `q` on the same ranks ran the selection twice. `Order` keeps the rows of the ranks that it found, and
   that alone gained nothing: `kept::rank` made a new order for each ask. A breakpoint on the selection showed both calls,
   and the stack of each named the piece that made the order. `median` went from 80 to 10 ms, as fast as `stat.g50`.
+- A try that may end in None must not do the work of the other way first. `written` asked an order for its whole table to
+  make a grid, 60 ms for the first 10 of 10^7 rows, and the table way that followed asked for ten ranks. The piece's `reads`
+  tells beforehand that it goes by an order.
 - With few keys, compare each key once and let all the sums share its bits: `masked::sum_picked` adds a block up under them.
   TPC-H Q1 (4 keys, scale 1, one thread) went from 75.9 to 60.7 ms. At 8 threads it stayed at 22 ms, because one thread
   makes the bits. In `bench/masked` the sums by bits win at 8 keys and lose at 12, so `tally::keyed` stops at 8.

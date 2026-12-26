@@ -217,9 +217,9 @@ piece_codecol() { # N ENTRY
         case $2 in
         Listing*)
             made=$rows chain="chain(&held.g$1, &held.k$1, &$rows, &$rows, g, by)" pairs="pairs(&held.g$1, &held.k$1, &$rows, &$rows, by)"
-            run="${once[$1]:-look}(&held.k$1, &$rows, xs, by)" table="${once[$1]:+rank_}list(&held.k$1, &$rows, by)"
+            run="look(&held.k$1, &$rows, xs, by)" table="list(&held.k$1, &$rows, by)"
             reads="reads(&held.k$1, &$rows, by)" hull="hull(&held.k$1, &$rows, h, by)" edge="edge(&held.k$1, &$rows, by)"
-            [[ -n ${once[$1]:-} ]] || any="any(&held.k$1, &$rows, xs, by)"
+            any="any(&held.k$1, &$rows, xs, by)"
             ;;
         Shared*)
             run="share(&held.k$1, &Whole($rows), xs, by)" table="list(&held.k$1, &Whole($rows), by)"
@@ -291,14 +291,14 @@ opened_codecol() { # N ENTRY
     local clause at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge grids=1 chains=1
     # The cell's word is this piece's, of the tables that the run holds.
     if [[ -n ${kept[$1]:-} ]]; then
-        table=${once[$1]:+rank_}list
+        table=list
         opened "$listed-table-$table-requires" grind_qf
         opened "$listed-grid-grid-requires-clause-same" grind_qf
         opened "$listed-grid-grid-requires-clause-own" grind_qf
         opened "$listed-grid-grid-requires-clause-one" grind_qf
         case $2 in
         Listing*)
-            run=${once[$1]:-look} hull=hull edge=edge
+            run=look hull=hull edge=edge
             for it in chain pairs; do
                 for clause in same own one; do opened "$at-$it-$it-requires-clause-$clause" grind_qf; done
             done
@@ -503,7 +503,7 @@ for word in "${programs[@]}"; do
     # A piece names those before it. One that is cut twice is written once.
     declare -A same=()
     words_are=
-    number=() text=() uses=() sought=() kept=() once=() paired=()
+    number=() text=() uses=() sought=() kept=() paired=()
     for ((i = ${#entries[@]} - 1, n = 0; i >= 0; i--, n++)); do
         entry=${entries[i]}
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${number[BASH_REMATCH[1]]}}; done
@@ -558,7 +558,7 @@ for word in "${programs[@]}"; do
             times=2
         fi
         # The rows of an order are sorted only where a run asks for them, so what reads its sources alone goes by a cell.
-        if ((times == 1)) && [[ $entry == Listing*'(Asc '* ]]; then once[n]=rank times=2; fi
+        if ((times == 1)) && [[ $entry == Listing*'(Asc '* ]]; then times=2; fi
         if ((times > 1)) && [[ $entry != Named* && $entry != *'(Tab '* ]]; then kept[n]="Kept<K$n>" times=1 often=1; fi
         [[ -z ${kept[n]:-} && $entry != @(Tabled|Listing)* ]] || paired[n]=1
         # A fold asks its step again for every round, and the table of the groups asks for the pairs and then for their images.
