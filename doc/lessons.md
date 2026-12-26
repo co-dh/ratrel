@@ -793,6 +793,9 @@ table, one thread, proved builds, unless a line says otherwise.
   again for each thread that starts: thread starts read 28 ms with inheritance and 19 ms without (22 TPC-H queries).
 - Before you call 3% a regression, compare the code of the hot function and its address mod 64 in both builds
   (`objdump -d`): `sd` was 3% slower where `unpack_add` began at 32 instead of 0, with equal instructions.
+- Compare a way with the cheapest of all others, not with the next one, and time its step on several real columns: 50 keys were
+  compared with each block because hashing cost a little more, while the set of bits cost a hundredth, and one block compared was
+  put at 900 cycles where columns of 1 to 8 bits take 300 to 550.
 
 ## Working beside other lanes
 - Develop in a private copy and publish once it builds. Before you publish a shared file, compare it with the version

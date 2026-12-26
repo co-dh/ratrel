@@ -1,14 +1,14 @@
 //! Which rows of a column are equal to a row of another. The places of those aren't listed: there can be as many for each row as
 //! the other has.
 use crate::bitset::{light, met};
-use crate::cost::{compared, hashed, marked, read};
+use crate::cost::{compared, hashed, marked, read, span, unpacked};
 use crate::col::{size, Col};
 use crate::few::KEYS;
 use crate::failed::{full, Failed};
 use crate::hashed::seats;
 use crate::look::inside;
 use crate::matching::{apart, is, matching, nothing, settled};
-use crate::nums::{Nums, Stored};
+use crate::nums::{Due, Nums, Stored};
 use crate::picks::{self, equal, narrowed, Picks};
 use crate::rare::rare;
 use crate::runs::{steps, Runs};
@@ -68,14 +68,14 @@ fn once(b: &Col, x: &Col, threads: u32) -> Result<Runs, Failed>
 }
 
 /// `hit` of few numbers, each compared with whole blocks of `c`, of which `p` picks the rows: a block without one is passed over.
-/// None where the numbers are too many for it.
-fn passed(ks: &Stored, c: &Stored, p: Arc<Picks>, threads: u32) -> Result<Option<Runs>, NoRoom>
+/// None where that costs more than `most`.
+fn passed(ks: &Stored, c: &Stored, p: Arc<Picks>, most: usize, threads: u32) -> Result<Option<Runs>, NoRoom>
     requires { length c.now ≡ p.n }
     ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Hit (specs.long ks.now) (specs.long (map (specs.num c.now) (specs.places p))) out }
     total_if { 2 < this-call.lock_limit }
 {
     let m = ks.len();
-    if m == 0 || compared(m, p.n, threads) > hashed(m, p.count, threads) {
+    if m == 0 || compared(m, p.n, threads) > most {
         return Ok(None);
     }
     let c = Nums::Stored(c.share());
@@ -89,13 +89,14 @@ fn passed(ks: &Stored, c: &Stored, p: Arc<Picks>, threads: u32) -> Result<Option
 }
 
 /// `passed` of a column that is stored, or of rows picked from one: those would be computed again for each number otherwise.
-fn few(ks: &Stored, xs: &Nums, threads: u32) -> Result<Option<Runs>, NoRoom>
+fn few(ks: &Stored, xs: &Nums, most: usize, threads: u32) -> Result<Option<Runs>, NoRoom>
     ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Hit (specs.long ks.now) (specs.long xs.now) out }
     total_if { 2 < this-call.lock_limit }
 {
     match xs {
-        Nums::Stored(c) => passed(ks, c, Arc::new(Picks::all(c.len())), threads),
-        Nums::At { xs: c, p } => passed(ks, c, p.clone(), threads),
+        Nums::Stored(c) => passed(ks, c, Arc::new(Picks::all(c.len())), most, threads),
+        // The other ways read the picked rows alone, from blocks that they unpack first.
+        Nums::At { xs: c, p } => passed(ks, c, p.clone(), most.saturating_add(unpacked(p.n, threads)), threads),
         _ => Ok(None),
     }
 }
@@ -103,8 +104,9 @@ fn few(ks: &Stored, xs: &Nums, threads: u32) -> Result<Option<Runs>, NoRoom>
 /// The numbers that a bit may be kept for, against the rows that ask.
 pub(crate) const SPARSE: usize = 64;
 
-/// `hit` of at most `most` numbers: only the blocks that may hold one are read. None where they are more, or lie in more blocks.
-pub fn scarce(b: &Col, xs: &Nums, most: usize, threads: u32) -> Result<Option<Runs>, Failed>
+/// `hit` of few numbers: only the blocks that may hold one are read. None where that costs more than `most`, with `left` for the rows of
+/// each block that is read.
+pub fn scarce(b: &Col, xs: &Nums, most: usize, left: usize, threads: u32) -> Result<Option<Runs>, Failed>
     requires { specs.Fine b.now }
     ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Hit b.now (specs.long xs.now) out }
     total_if { 2 < this-call.lock_limit }
@@ -115,7 +117,7 @@ pub fn scarce(b: &Col, xs: &Nums, most: usize, threads: u32) -> Result<Option<Ru
     let Col::Long(ks) = &set(b, None, threads)? else {
         return Ok(None);
     };
-    let Some(r) = rare(&ks.whole(threads)?, xs, most)? else {
+    let Some(r) = rare(&ks.whole(threads)?, xs, most, left)? else {
         return Ok(None);
     };
     Ok(Some(Runs::Picked { p: Arc::new(Picks::all(r.n)), r: Arc::new(r) }))
@@ -139,7 +141,7 @@ pub fn dense(b: &Col, xs: &Nums, left: usize, threads: u32) -> Result<Option<Run
     let n = size(b);
     let hash = hashed(n, xs.len(), threads);
     let set = if bits < 64 { marked(n, 1 << bits, xs.len(), threads) } else { usize::MAX };
-    if let Some(ends) = scarce(b, xs, set.min(hash), threads)? {
+    if let Some(ends) = scarce(b, xs, set.min(hash), 0, threads)? {
         return Ok(Some(ends));
     }
     if let Lay::Field(_, least, _) = &l {
@@ -169,7 +171,10 @@ fn known(b: &Col, xs: &Nums, threads: u32) -> Result<Runs, Failed>
     // The set of many costs more than the bits, and tells no more.
     if m <= BLK {
         if let Col::Long(ks) = &set(b, None, threads)? {
-            if let Some(ends) = few(&ks.stored(threads)?, xs, threads)? {
+            let ks = ks.stored(threads)?;
+            let (d, n) = (ks.len(), xs.len());
+            let most = marked(d, span(Due::Leaf(ks.share()).span()), n, threads).min(hashed(d, n, threads));
+            if let Some(ends) = few(&ks, xs, most, threads)? {
                 return Ok(ends);
             }
         }
