@@ -1050,6 +1050,13 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Keys in no order fill a set on every thread too** — each thread marks a set of its own and the sets are joined by OR, while they are small
   against the rows: a semi join with 10 M strewn keys below 15 M took 30 ms, and 3.8 with 8 threads. Price the clearing and the joining of each set, or a set of
   12 MB is made eight times for nothing.
+- **Add up a block of one run whole, under the mask** — the block's metadata says that its key doesn't change, so no row's key is read and the
+  masked lanes go to one cell. 10 M ticks by symbol: fr.signed went from 32.4 to 8.3 ms on one thread, fr.farPart from 24.5 to 4.7.
+- **Give a pass over a cut table its slots and a mask, never a copy of its rows** — the kernels then read the packed blocks and their
+  metadata as they do for a file that isn't cut. 10 M ticks cut into 468 symbols: fr.signed went from 52.3 to 8.3 ms on one thread, and
+  with 4 rows in each block of 1024 the slots still won, 2.2 against 13.4.
+- **When a new way changes no time, print which way each program takes** — the first draft was never reached, because the row numbers
+  beside the cut columns are a line of numbers and not picked. A trace of the calls in gdb found it at once.
 - **Test a bit before you store it only in a small set** — there the test is foretold wrongly once a bit at most. In a large one it is a coin
   flip while the set fills, and a plain store was 1.7 times faster. Neighbours that share a word are gathered and stored once.
 - **Before a new way for a join, ask which side the planner starts from** — lines with their order went over the rows of the lines and took
