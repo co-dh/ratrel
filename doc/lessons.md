@@ -908,3 +908,6 @@ table, one thread, proved builds, unless a line says otherwise.
   `lean` and `rowwise` do, and prove `//codecol/tpch/text:tpch_text_1` after a change of a rewrite (2 minutes).
 - Look at the profile before building what a gap seems to ask for. The ten greatest of 10 M rows took 4.2 ms and were to get blocks opened by
   their max; `order.rt` did that already, in 1 % of the time. The time went to walking a falling line, `from - i`, to see that it falls.
+- **Ask which columns a filter copies before giving it threads** — a composition gathered every column of the table for its second
+  test, a text that nothing reads too. Two tests need one pass and no copy: TPC-H's query 19 fell from 37 to 26 ms on 1 thread. Only
+  tests are put together so: a lookup builds its table for the pass and once more for the plain way, 19 % more work in query 13.
