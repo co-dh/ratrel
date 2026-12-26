@@ -527,6 +527,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - A rule that a table is made by one pass must fire for images too: the total in TPC-H 11's bar and the average in 22's stand
   inside a filter, which asks for images, so the fold ran as it is written and stored each column. A pass for one key costs
   no more than those columns: ask it first, and look the row up in its table. 11: 12.4 → 7.4 ms (scale 10, 8 threads).
+- A calculated column in a pass is a step, not a column: read as a column it is worked out for all 1024 rows of a block, also
+  where a set leaves 40 of them. Split it into registers, which hold only the rows left. Behind its end a column reads as 0, so
+  the split asks first whether the word makes 0 of 0 and 0.
 - A program that ends in `fold ≫ f` missed the one pass by group, because the recogniser wants the fold last. Move `f` out of the
   fold's way by a law for any `f` (`codecol/specs/Regroup.antt`), not by a kernel for each `f`: the average by size went
   from 112 to 19 ms on one thread and from 69 to 7 on eight.
