@@ -954,3 +954,7 @@ table, one thread, proved builds, unless a line says otherwise.
   a sum over a join made the bits of 10 M rows only to find that it had no column to pick, 62 M instructions instead of 53.
   A cell is keyed by a type of its own (`TestKey`), since no proof recurs through `KeyedOnce`; a variant that only wraps a test has
   the value of that test, so no size falls, and the cell is a field of the variants instead.
+- **Ask the metadata before the threads start** — "are all numbers one?" ran on 8 threads over a sorted column of symbols, whose second block
+  already differs, and the bits of the symbols were set row by row, though 96 % of the blocks have one symbol: the average for each of 468
+  symbols over 10 M rows took 2.6 ms on 8 threads and takes 0.54. `perf` showed the threads only as time in the kernel; counting the
+  threads that a run starts showed them.
