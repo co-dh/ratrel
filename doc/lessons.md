@@ -585,6 +585,12 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   `valueCounts` of `distinct x`: `distinct` numbers its rows by where they came first, which costs a sort, a search and a second
   sort that the count throws away. Take the groups in their own order, `asc (ran (x ≫ a))`, where the answer is sorted
   anyway. TPC-H 16's grouping and sort: 8.9 → 3.5 ms.
+- To count the distinct images of each key, write key and image as one word and sort once: a key's count is the length of
+  its run. The program as written lists the images of each key as a set of its own. The kernel stands on the pair of the
+  keys and the counts, since one pass gives both columns. TPC-H 16 at scale 10: 54.8 → 28.7 ms; `distinctCounts` on 10^7
+  ticks: 144 → 4.0 ms by size, and 283 → 70 ms where nearly no pair of price and time repeats.
+- TPC-H 11 still goes twice over partsupp, once for the parts' sums and once for the total. The total can be the sum of the
+  parts' sums only where no sum leaves 64 bits, which the program doesn't know; it would save 2 or 3 ms at most.
 - Write the table whose order must last first in an `innerJoin`: the rows come in the order of the first table. With
   the customers first, the orders of TPC-H's query 7 lay by customer, and the join with the lines had to sort both
   sides. With the orders first, behind a `semiJoin` that leaves 121,324 of 1,500,000, the query takes 128 instead of
