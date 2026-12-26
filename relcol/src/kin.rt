@@ -1,0 +1,475 @@
+//! Sums over the runs of a key that rises from row to row, in one pass over the blocks. Only the last run may go on: into the next block,
+//! and from one thread's part of the rows into the next. A run whose sum lies below a bar is dropped as soon as it is whole.
+
+use crate::calc::{kept, COST_NEAR};
+use crate::col::Col;
+use crate::failed::Failed;
+use crate::flow::Flow;
+use crate::grid::{Mask, Side};
+use crate::maker::flowed;
+use crate::nums::{Nums, Stored};
+use crate::parts::{joined, Parts};
+use crate::tally::{grown, widest};
+use core::cmp::Ordering;
+use relk::pod::NoRoom;
+use relk::pool::MAX_THREADS;
+use relk::BLK;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use magnitude, ℤ, ◌+ℤ◌ };
+ghost { from Rattle.core.specs.Traits.Cmp use Less, is_eq };
+ghost { from native.List use drop, get_or, length, replicate, take };
+ghost { from std.Bool use cond, true };
+ghost { from std.List use List, [], map, ◌++◌, ◌∷◌ };
+ghost { from std.Logic use ◌≢◌ };
+ghost { from std.Path use ◌≡◌ };
+
+/// The rows of a block and the place behind them.
+const CUTS: usize = BLK + 1;
+
+/// A run: its keys, and the sums of its rows so far.
+#[derive(Drop)]
+struct Open {
+    keys: Vec<i64>,
+    sums: Vec<i64>,
+}
+
+/// The runs of some rows. The first and the last of them may go on, so they are whole and untested in `ends`: none, one run, or the
+/// first and the last. The others that pass are a list for each key and for each sum. No sum of some rows is beyond its `rooms`.
+#[derive(Drop)]
+struct Kin {
+    ends: Vec<Open>,
+    keys: Vec<Vec<i64>>,
+    sums: Vec<Vec<i64>>,
+    rooms: Vec<u64>,
+}
+
+/// What sum `i` of a run has to reach.
+#[derive(Clone, Copy)]
+struct Bar {
+    i: usize,
+    least: i64,
+}
+
+fn copy_of(xs: &[i64]) -> Vec<i64>
+    ensures { result ≡ xs.now }
+{
+    let mut out = Vec::new();
+    out.extend_from_slice(xs);
+    out
+}
+
+fn lists(n: usize) -> Vec<Vec<i64>>
+    ensures { result ≡ replicate n [] }
+{
+    let mut out = Vec::new();
+    while out.len() < n {
+        out.push(Vec::new());
+    }
+    out
+}
+
+/// One more number for each list.
+fn put(xs: &[i64], lists: &mut Vec<Vec<i64>>)
+    ensures same { length lists.new ≡ length lists.old }
+    ensures each { (j : ℕ) → j < length lists.old → j < length xs.now → get_or lists.new j [] ≡ get_or lists.old j [] ++ [ specs.num xs.now j ] }
+{
+    let mut i = 0;
+    while i < xs.len() && i < lists.len() {
+        lists[i].push(xs[i]);
+        i += 1;
+    }
+}
+
+/// Each list and the one of `more` behind it.
+fn longer(more: &[Vec<i64>], lists: &mut Vec<Vec<i64>>)
+    ensures same { length lists.new ≡ length lists.old }
+    ensures each { (j : ℕ) → j < length lists.old → j < length more.now → get_or lists.new j [] ≡ get_or lists.old j [] ++ get_or more.now j [] }
+{
+    let mut i = 0;
+    while i < more.len() && i < lists.len() {
+        lists[i].extend_from_slice(&more[i]);
+        i += 1;
+    }
+}
+
+impl Bar {
+    /// Whether the run stays. A sum that there is not has nothing to reach.
+    fn lets(&self, sums: &[i64]) -> bool
+        ensures { result ≡ specs.lets self.now.i self.now.least sums.now }
+    {
+        self.i >= sums.len() || self.least <= sums[self.i]
+    }
+}
+
+impl Kin {
+    /// The last run is whole, unless it is the first one too.
+    fn close(&mut self, bar: Bar)
+        ensures same { self.new.rooms ≡ self.old.rooms }
+        ensures runs {
+            (k n : ℕ) (gs : List _) → specs.Broad k n gs → specs.Has-runs bar.i bar.least k n (specs.outer gs) (specs.inner gs) self.old
+              → specs.Has-runs bar.i bar.least k n (take 1 gs) (drop 1 gs) self.new
+        }
+    {
+        if self.ends.len() == 2 {
+            if let Some(run) = self.ends.pop() {
+                if bar.lets(&run.sums) {
+                    put(&run.keys, &mut self.keys);
+                    put(&run.sums, &mut self.sums);
+                }
+            }
+        }
+    }
+
+    /// Adds to the last run.
+    fn add(&mut self, sums: &[i64])
+        ensures same { (self.new.keys ≡ self.old.keys) × (self.new.sums ≡ self.old.sums) × (self.new.rooms ≡ self.old.rooms) }
+        ensures last {
+            (hs : List _) (g : _) → self.old.ends ≡ hs ++ [ g ] → length g.sums ≡ length sums.now
+              → ((v : ℕ) → v < length sums.now → magnitude (specs.num g.sums v +ℤ specs.num sums.now v) < 2 ^ 63)
+              → self.new.ends ≡ hs ++ [ record { keys = g.keys; sums = specs.each-plus g.sums sums.now } ]
+        }
+    {
+        let n = self.ends.len();
+        if n == 0 {
+            return;
+        }
+        let run = &mut self.ends[n - 1];
+        let mut i = 0;
+        while i < sums.len() && i < run.sums.len() {
+            run.sums[i] = run.sums[i].wrapping_add(sums[i]);
+            i += 1;
+        }
+    }
+
+    /// One more run, which may be the rest of the last one. False where its keys lie below those of the last.
+    fn meet(&mut self, run: Open, bar: Bar) -> bool
+        ensures same { self.new.rooms ≡ self.old.rooms }
+        ensures runs {
+            (k n : ℕ) (gs : List _) → result ≡ true → specs.Broad k n (gs ++ [ run ]) → ((v : ℕ) → v < n → specs.heft v (gs ++ [ run ]) < 2 ^ 63)
+              → specs.Mounts gs → specs.Has-runs bar.i bar.least k n (specs.outer gs) (specs.inner gs) self.old
+              → specs.Mounts (specs.run-on-to gs [ run ])
+                × specs.Has-runs bar.i bar.least k n (specs.outer (specs.run-on-to gs [ run ])) (specs.inner (specs.run-on-to gs [ run ])) self.new
+        }
+    {
+        let how = match self.ends.last() {
+            Some(last) => run.keys.cmp(&last.keys),
+            None => Ordering::Greater,
+        };
+        match how {
+            Ordering::Less => return false,
+            Ordering::Equal => self.add(&run.sums),
+            Ordering::Greater => {
+                self.close(bar);
+                self.ends.push(run);
+            }
+        }
+        true
+    }
+}
+
+/// Room for what is told of the rows of a block.
+#[derive(Drop)]
+struct Room {
+    /// 1 where a row has the keys of the row before.
+    same: [u8; BLK],
+    /// Where each run starts, and the end of the last.
+    at: [u32; CUTS],
+    /// The sums of each column over the rows before each.
+    upto: Vec<[i64; CUTS]>,
+    /// The runs that pass: where each starts, and its end.
+    from: [u32; BLK],
+    to: [u32; BLK],
+}
+
+/// Which of the first `z` rows has the keys of the row before. False where a key falls.
+fn compared(ks: &[[i64; BLK]], z: usize, same: &mut [u8; BLK]) -> bool
+    requires { z ≤ 1024 }
+    ensures {
+        result ≡ true → (p : ℕ) → 0 < p → p < z
+          → (specs.row-turn ks.now p ≢ Less) × (get_or same.new p 0 ≡ cond (is_eq (specs.row-turn ks.now p)) 1 0)
+    }
+{
+    same.fill(1);
+    let (mut i, mut falls) = (0, 0u8);
+    while i < ks.len() {
+        let k = &ks[i];
+        let mut p = 1;
+        while p < z {
+            falls |= same[p] & (k[p] < k[p - 1]) as u8;
+            same[p] &= (k[p] == k[p - 1]) as u8;
+            p += 1;
+        }
+        i += 1;
+    }
+    falls == 0
+}
+
+/// Where the runs of the first `z` rows start, and behind them `z`. The number of the runs.
+fn cuts(same: &[u8; BLK], z: usize, at: &mut [u32; CUTS]) -> usize
+    requires { (0 < z) × (z ≤ 1024) × ((p : ℕ) → 0 < p → p < z → get_or same.now p 0 ≤ 1) }
+    ensures few { result ≤ z }
+    ensures cut {
+        (ks : _) → ((p : ℕ) → 0 < p → p < z → (specs.row-turn ks p ≢ Less) × (get_or same.now p 0 ≡ cond (is_eq (specs.row-turn ks p)) 1 0))
+          → specs.Cut-at ks z result at.new
+    }
+{
+    at[0] = 0;
+    let (mut n, mut p) = (1usize, 1);
+    while p < z {
+        at[n] = p as u32;
+        n += (same[p] ^ 1) as usize;
+        p += 1;
+    }
+    at[n] = z as u32;
+    n
+}
+
+/// The sum of the numbers before each place. It wraps, and so does the difference of two, which is what lies between them if that fits.
+fn running(v: &[i64], out: &mut [i64; CUTS])
+    requires { length v.now ≤ 1024 }
+    ensures { specs.Sums-upto v.now out.new (length v.now) }
+{
+    out[0] = 0;
+    let (mut sum, mut p) = (0i64, 0);
+    while p < v.len() {
+        sum = sum.wrapping_add(v[p]);
+        out[p + 1] = sum;
+        p += 1;
+    }
+}
+
+/// The run of the rows `from .. to`.
+fn run_of(ks: &[[i64; BLK]], upto: &[[i64; CUTS]], from: usize, to: usize) -> Open
+    requires { (from < 1024) × (to ≤ 1024) }
+    ensures {
+        (result.keys ≡ specs.registers ks.now from) × (result.sums ≡ map (λ u. specs.apart-at u from to) upto.now)
+    }
+{
+    let (mut keys, mut sums) = (Vec::new(), Vec::new());
+    while keys.len() < ks.len() {
+        keys.push(ks[keys.len()][from]);
+    }
+    while sums.len() < upto.len() {
+        sums.push(upto[sums.len()][to].wrapping_sub(upto[sums.len()][from]));
+    }
+    Open { keys, sums }
+}
+
+/// Where the runs start and end that pass, of those behind the first of `n` and before the last. How many they are.
+fn sift(at: &[u32; CUTS], n: usize, upto: &[[i64; CUTS]], bar: Bar, from: &mut [u32; BLK], to: &mut [u32; BLK]) -> usize
+    requires { (n ≤ 1024) × ((j : ℕ) → j ≤ n → get_or at.now j 0 ≤ 1024) }
+    ensures few { result ≤ 1024 }
+    ensures picked {
+        let ix = specs.picks (specs.span-lets bar.i bar.least at.now upto.now) 1 (n - 2) in
+        (take result from.new ≡ map (λ j. get_or at.now j 0) ix) × (take result to.new ≡ map (λ j. get_or at.now (suc j) 0) ix)
+    }
+{
+    let (mut m, mut j) = (0usize, 1);
+    while j + 1 < n {
+        from[m] = at[j];
+        to[m] = at[j + 1];
+        m += (bar.i >= upto.len() || bar.least <= upto[bar.i][at[j + 1] as usize].wrapping_sub(upto[bar.i][at[j] as usize])) as usize;
+        j += 1;
+    }
+    m
+}
+
+/// The keys of the runs that start at `from`.
+fn put_keys(ks: &[[i64; BLK]], from: &[u32], lists: &mut Vec<Vec<i64>>)
+    requires { (q : ℕ) → q < length from.now → get_or from.now q 0 < 1024 }
+    ensures same { length lists.new ≡ length lists.old }
+    ensures each {
+        (j : ℕ) → j < length lists.old → j < length ks.now
+          → get_or lists.new j [] ≡ get_or lists.old j [] ++ specs.range (λ q. specs.num (get_or ks.now j []) (get_or from.now q 0)) 0 (length from.now)
+    }
+{
+    let mut i = 0;
+    while i < ks.len() && i < lists.len() {
+        let mut q = 0;
+        while q < from.len() {
+            lists[i].push(ks[i][from[q] as usize]);
+            q += 1;
+        }
+        i += 1;
+    }
+}
+
+/// The sums of the runs from `from` to `to`.
+fn put_sums(upto: &[[i64; CUTS]], from: &[u32], to: &[u32], lists: &mut Vec<Vec<i64>>)
+    requires { (length to.now ≡ length from.now) × ((q : ℕ) → q < length from.now → (get_or from.now q 0 ≤ 1024) × (get_or to.now q 0 ≤ 1024)) }
+    ensures same { length lists.new ≡ length lists.old }
+    ensures each {
+        (j : ℕ) → j < length lists.old → j < length upto.now
+          → get_or lists.new j []
+            ≡ get_or lists.old j [] ++ specs.range (λ q. specs.apart-at (get_or upto.now j []) (get_or from.now q 0) (get_or to.now q 0)) 0 (length from.now)
+    }
+{
+    let mut i = 0;
+    while i < upto.len() && i < lists.len() {
+        let mut q = 0;
+        while q < from.len() {
+            lists[i].push(upto[i][to[q] as usize].wrapping_sub(upto[i][from[q] as usize]));
+            q += 1;
+        }
+        i += 1;
+    }
+}
+
+/// The `z` rows left of a block, whose keys are `ks` and whose numbers are `vs`. False where a key falls or a sum may pass an `i64`.
+fn block(ks: &[[i64; BLK]], vs: &[[i64; BLK]], z: usize, bar: Bar, r: &mut Room, c: &mut Kin) -> bool
+    requires { (length vs.now ≡ length c.old.rooms) × (length r.old.upto ≡ length vs.now) × (z ≤ 1024) }
+    ensures same { length r.new.upto ≡ length r.old.upto }
+    ensures runs {
+        (rows : List _) → result ≡ true → specs.Broad (length ks.now) (length vs.now) rows
+          → specs.Kept-runs bar.i bar.least (length ks.now) (length vs.now) rows c.old
+          → specs.Kept-runs bar.i bar.least (length ks.now) (length vs.now) (rows ++ specs.range (specs.lone-run ks.now vs.now) 0 z) c.new
+    }
+{
+    if z == 0 {
+        return true;
+    }
+    if !compared(ks, z, &mut r.same) {
+        return false;
+    }
+    let n = cuts(&r.same, z, &mut r.at);
+    let mut i = 0;
+    while i < vs.len() {
+        let Some(room) = grown(c.rooms[i], widest(&vs[i][..z]), z) else { return false };
+        c.rooms[i] = room;
+        running(&vs[i][..z], &mut r.upto[i]);
+        i += 1;
+    }
+    if !c.meet(run_of(ks, &r.upto, 0, r.at[1] as usize), bar) {
+        return false;
+    }
+    if n > 1 {
+        c.close(bar);
+        let m = sift(&r.at, n, &r.upto, bar, &mut r.from, &mut r.to);
+        put_keys(ks, &r.from[..m], &mut c.keys);
+        put_sums(&r.upto, &r.from[..m], &r.to[..m], &mut c.sums);
+        c.ends.push(run_of(ks, &r.upto, r.at[n - 1] as usize, z));
+    }
+    true
+}
+
+/// The rows that `of` leaves. The first `k` registers that its end asks are the keys, the others are added up.
+#[derive(Drop)]
+struct Rising<'a> {
+    of: &'a Flow,
+    k: usize,
+    bar: Bar,
+    ghost few: { k ≤ length of.now.outs },
+    ghost small: { specs.tested of.now.keep < 4611686018427387904 },
+}
+
+impl Parts<Kin> for Rising<'_> {
+    ghost rows = { λ s. specs.tested s.of.now.keep };
+    ghost sums = { λ s. specs.Runs-in s.of.now.keep s.of.now.steps s.of.now.outs s.k s.bar.i s.bar.least };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Kin>, NoRoom> {
+        let Some(mut run) = self.of.run()? else { return Ok(None) };
+        let n = self.of.outs.len() - self.k;
+        let mut c = Kin { ends: Vec::new(), keys: lists(self.k), sums: lists(n), rooms: Vec::new() };
+        let mut r = Room { same: [0; BLK], at: [0; CUTS], upto: Vec::new(), from: [0; BLK], to: [0; BLK] };
+        while c.rooms.len() < n {
+            c.rooms.push(0);
+            r.upto.push([0; CUTS]);
+        }
+        let mut row = from;
+        while row < to {
+            let (b, nb) = (row / BLK, (to - row).min(BLK));
+            let Some(z) = run.block(b, nb) else { return Ok(None) };
+            if !block(&run.ends[..self.k], &run.ends[self.k..], z, self.bar, &mut r, &mut c) {
+                return Ok(None);
+            }
+            row += nb;
+        }
+        Ok(Some(c))
+    }
+
+    /// The first run of `d` may be the rest of the last one of `c`.
+    fn join(&self, c: &mut Kin, d: &Kin) -> bool {
+        let mut i = 0;
+        while i < c.rooms.len() && i < d.rooms.len() {
+            let Some(room) = grown(c.rooms[i], d.rooms[i], 1) else { return false };
+            c.rooms[i] = room;
+            i += 1;
+        }
+        if d.ends.len() == 0 {
+            return true;
+        }
+        if !c.meet(Open { keys: copy_of(&d.ends[0].keys), sums: copy_of(&d.ends[0].sums) }, self.bar) {
+            return false;
+        }
+        if d.ends.len() == 2 {
+            c.close(self.bar);
+            longer(&d.keys, &mut c.keys);
+            longer(&d.sums, &mut c.sums);
+            c.ends.push(Open { keys: copy_of(&d.ends[1].keys), sums: copy_of(&d.ends[1].sums) });
+        }
+        true
+    }
+}
+
+/// The runs of the rows that `of` leaves that `bar` lets stay: a list for each of the first `k` registers that the end asks, which are
+/// the keys, and for the sum of each other. None where the keys of a row lie below those of the row before, a sum may pass an `i64`, or a
+/// column that a step climbs doesn't rise.
+fn risen(of: &Flow, k: usize, bar: Bar, threads: u32) -> Result<Option<(Vec<Vec<i64>>, Vec<Vec<i64>>)>, NoRoom>
+    requires { specs.tested of.now.keep < 4611686018427387904 }
+    ensures {
+        (at : _) → result ≡ Ok (Some at)
+          → (0 < k) × (k ≤ length of.now.outs) × specs.Unshared-in of.now.keep of.now.steps 0 (specs.tested of.now.keep)
+            × specs.Risen-by of.now.keep of.now.steps of.now.outs k bar.i bar.least at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if k == 0 || k > of.outs.len() {
+        return Ok(None);
+    }
+    let Some(mut c) = joined(&Rising { of, k, bar }, of.keep.len(), MAX_THREADS as usize, COST_NEAR, threads)? else { return Ok(None) };
+    let (mut keys, mut sums) = (lists(k), lists(of.outs.len() - k));
+    c.close(bar);
+    if c.ends.len() > 0 && bar.lets(&c.ends[0].sums) {
+        put(&c.ends[0].keys, &mut keys);
+        put(&c.ends[0].sums, &mut sums);
+    }
+    longer(&c.keys, &mut keys);
+    longer(&c.sums, &mut sums);
+    Ok(Some((keys, sums)))
+}
+
+/// `grouped` for keys that rise from row to row. None where they don't, a sum may pass an `i64`, or a side is not made in a chain.
+pub fn by_runs(keep: &Mask, key: &Side, vs: &[Side], i: usize, least: i64, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
+    requires few { specs.tested keep.now < 4611686018427387904 }
+    requires stood { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
+    ensures {
+        (at : _) → result ≡ Ok (Some at)
+          → (c : specs.Col) × (zs : List (List ℤ)) × (length zs ≡ length vs.now) × specs.Grouped-by keep.now key.now vs.now c zs
+            × specs.Over (specs.at-least least) i c zs at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    // The bar would read a sum that there is not as 0.
+    if i >= vs.len() && least > 0 {
+        return Ok(None);
+    }
+    let mut outs = Vec::new();
+    key.leaves(&mut outs);
+    let k = outs.len();
+    let mut j = 0;
+    while j < vs.len() {
+        outs.push(vs[j].share());
+        j += 1;
+    }
+    let Some(of) = flowed(keep, &outs, threads)? else { return Ok(None) };
+    let Some((keys, sums)) = risen(&of, k, Bar { i, least }, threads)? else { return Ok(None) };
+    let (mut cs, mut zs) = (Vec::new(), Vec::new());
+    while cs.len() < keys.len() {
+        cs.push(Col::Long(Nums::Stored(kept(&keys[cs.len()], threads)?)));
+    }
+    while zs.len() < sums.len() {
+        zs.push(kept(&sums[zs.len()], threads)?);
+    }
+    let (c, _) = key.rebuilt(&cs, keys[0].len());
+    Ok(Some((c, zs)))
+}
