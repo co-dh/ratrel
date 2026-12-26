@@ -1062,3 +1062,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Before a new way for a join, ask which side the planner starts from** — lines with their order went over the rows of the lines and took
   45 ms on 8 threads; orders with their lines wrote the whole join on one thread first and took 954, though both keys ascend and the fast way
   was there. A way that writes nothing is tried before one that writes: 102 ms, and no new kernel.
+- **A hash for each thread, as large as its part of the last cache, comes before a sort** — keys that lie too far apart for a cell each were
+  sorted, however few there were: 10 M ticks by price took 18.6 ms on 8 threads, and now 8.8. On keys that lie close it loses to cells, 285
+  against 172 ms by part, so `cost::shares` is asked first, and the hash runs only where it refuses the cells.

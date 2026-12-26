@@ -16,20 +16,28 @@ ghost { from native.List use get_elem?, get_or, length };
 ghost { from std.Option use some };
 ghost { from std.Path use ◌≡◌ };
 
-/// The number of cells for `keys`. None where a cell's number may be no `u32`, or a key takes no number or some beyond an `i64`.
-pub fn cells(keys: &[(i64, usize)]) -> Option<usize>
-    ensures { (n : ℕ) → result ≡ Some n → (n ≡ specs.cells-of keys.now) × specs.Ranges keys.now }
+/// The number of cells for `keys`. None where these are 2 ^ 63 or more, or a key takes no number or some beyond an `i64`.
+pub fn wide(keys: &[(i64, usize)]) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → (n ≡ specs.cells-of keys.now) × specs.Wide keys.now }
 {
     let (mut n, mut i) = (1usize, keys.len());
     while i > 0 {
         i -= 1;
         let (lo, m) = keys[i];
         n = n.checked_mul(m)?;
-        if m == 0 || n > u32::MAX as usize || lo > i64::MAX - m as i64 {
+        if m == 0 || n > i64::MAX as usize || lo > i64::MAX - m as i64 {
             return None;
         }
     }
     Some(n)
+}
+
+/// `wide` where a cell's number is an `u32` too.
+pub fn cells(keys: &[(i64, usize)]) -> Option<usize>
+    ensures { (n : ℕ) → result ≡ Some n → (n ≡ specs.cells-of keys.now) × specs.Ranges keys.now }
+{
+    let n = wide(keys)?;
+    if n > u32::MAX as usize { None } else { Some(n) }
 }
 
 /// `n` cells without a row for each of so many columns.
@@ -129,6 +137,28 @@ fn scatter(at: &[u32], vs: &[i64], c: &mut Added) -> bool
     true
 }
 
+/// The first rows of the columns `vs`, each in its cell. False where a sum may pass an `i64`.
+pub(crate) fn place(at: &[u32], vs: &[[i64; BLK]], c: &mut Sums) -> bool
+    requires { (length vs.now ≡ length c.old.all) × (length at.now ≤ 1024) }
+    requires inside { (p : ℕ) → p < length at.now → get_or at.now p 0 < length c.old.marks }
+    requires room { (i : ℕ) (d : _) → get_elem? c.old.all i ≡ some d → length d.at ≡ length c.old.marks }
+    ensures {
+        (kept hit vals : _) (from w nb : ℕ) → result ≡ true → from + (w + nb) < 2 ^ 63 → specs.Squeezed kept vals (from + w) nb vs.now (length at.now)
+          → ((x p : ℕ) → x < length c.old.marks → p < length at.now → specs.in-cell at.now x p ≡ hit x (get_or (specs.picks kept (from + w) nb) p 0))
+          → specs.In-cells kept hit (length c.old.marks) vals from w c.old → specs.In-cells kept hit (length c.old.marks) vals from (w + nb) c.new
+    }
+{
+    let mut i = 0;
+    while i < vs.len() {
+        if !scatter(at, &vs[i][..at.len()], &mut c.all[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    mark(at, &mut c.marks, &mut c.order);
+    true
+}
+
 /// The `z` rows left of a block, whose keys are `ks` and whose numbers are `vs`, a column each: every row is added to the cell of its
 /// keys. False where a row has no cell or a sum may pass an `i64`. `at` is room for the rows' cells.
 pub fn put(keys: &[(i64, usize)], ks: &[[i64; BLK]], vs: &[[i64; BLK]], z: usize, at: &mut [u32; BLK], c: &mut Sums) -> bool
@@ -147,15 +177,7 @@ pub fn put(keys: &[(i64, usize)], ks: &[[i64; BLK]], vs: &[[i64; BLK]], z: usize
     if !number(keys, ks, z, at) {
         return false;
     }
-    let mut i = 0;
-    while i < vs.len() {
-        if !scatter(&at[..z], &vs[i][..z], &mut c.all[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    mark(&at[..z], &mut c.marks, &mut c.order);
-    true
+    place(&at[..z], vs, c)
 }
 
 /// The number that a key has in each cell, from `lo` on, where `rest` is what the keys before leave of the cells' numbers and `under`
@@ -163,7 +185,7 @@ pub fn put(keys: &[(i64, usize)], ks: &[[i64; BLK]], vs: &[[i64; BLK]], z: usize
 fn name(rest: &mut [usize], lo: i64, under: usize) -> Result<Vec<i64>, NoRoom>
     requires { 0 < under }
     requires small {
-        (p : ℕ) → p < length rest.old → (get_or rest.old p 0 / under < 2 ^ 32) × (lo +ℤ pos (get_or rest.old p 0 / under + 1) ≤ℤ pos (2 ^ 63))
+        (p : ℕ) → p < length rest.old → (get_or rest.old p 0 / under < 2 ^ 63) × (lo +ℤ pos (get_or rest.old p 0 / under + 1) ≤ℤ pos (2 ^ 63))
     }
     ensures {
         (out : _) → result ≡ Ok out → (length out ≡ length rest.old) × (length rest.new ≡ length rest.old)
@@ -182,7 +204,7 @@ fn name(rest: &mut [usize], lo: i64, under: usize) -> Result<Vec<i64>, NoRoom>
 
 /// For each key its number in each of some of the `n` cells. Cells in the order of their numbers are in that of their keys.
 pub fn named(ix: &[usize], n: usize, keys: &[(i64, usize)]) -> Result<Vec<Vec<i64>>, NoRoom>
-    requires { specs.Ranges keys.now × (n ≡ specs.cells-of keys.now) × ((p : ℕ) → p < length ix.now → get_or ix.now p 0 < n) }
+    requires { specs.Wide keys.now × (n ≡ specs.cells-of keys.now) × ((p : ℕ) → p < length ix.now → get_or ix.now p 0 < n) }
     ensures {
         (names : _) → result ≡ Ok names
           → (length names ≡ length keys.now)
@@ -202,24 +224,22 @@ pub fn named(ix: &[usize], n: usize, keys: &[(i64, usize)]) -> Result<Vec<Vec<i6
     Ok(names)
 }
 
-/// The cells with a row in the order of their first rows, a column for each key and for each sum.
-pub fn grouped(c: &Sums, keys: &[(i64, usize)], threads: u32) -> Result<Vec<Col>, Failed>
-    requires { specs.Ranges keys.now × (length c.now.marks ≡ specs.cells-of keys.now) }
-    requires room {
-        ((i : ℕ) (d : _) → get_elem? c.now.all i ≡ some d → length d.at ≡ specs.cells-of keys.now)
-          × ((p : ℕ) → p < length c.now.order → get_or c.now.order p 0 < specs.cells-of keys.now)
-    }
+/// The cells with a row in the order of their first rows, a column for each key and for each sum. `ix` is the number that the keys of each
+/// make, below `n`.
+pub fn grouped(c: &Sums, ix: &[usize], n: usize, keys: &[(i64, usize)], threads: u32) -> Result<Vec<Col>, Failed>
+    requires { specs.Wide keys.now × (n ≡ specs.cells-of keys.now) × ((p : ℕ) → p < length ix.now → get_or ix.now p 0 < n) }
+    requires room { (i p : ℕ) (d : _) → get_elem? c.now.all i ≡ some d → p < length c.now.order → get_or c.now.order p 0 < length d.at }
     ensures {
         (out : _) → result ≡ Ok out
           → (length out ≡ length keys.now + length c.now.all)
             × ((i : ℕ) (x : _) → i < length keys.now → get_elem? out i ≡ some x
-              → specs.Reads-at (λ y. specs.num (specs.name-of keys.now y) i) c.now.order x)
+              → specs.Reads-at (λ y. specs.num (specs.name-of keys.now y) i) ix.now x)
             × ((i : ℕ) (d : _) (x : _) → get_elem? c.now.all i ≡ some d → get_elem? out (length keys.now + i) ≡ some x
               → specs.Reads-at (specs.num d.at) c.now.order x)
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let (mut xs, mut i) = (named(&c.order, c.marks.len(), keys)?, 0);
+    let (mut xs, mut i) = (named(ix, n, keys)?, 0);
     while i < c.all.len() {
         xs.push(picked(&c.all[i].at, &c.order)?);
         i += 1;

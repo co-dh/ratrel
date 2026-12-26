@@ -1,0 +1,249 @@
+//! Sums by keys that lie too far apart for a cell for each number that they may take: a hash gives each key that comes a cell of its own.
+//! Each thread has its own hash, which is to stay in its part of the last cache.
+
+use crate::caches::last;
+use crate::calc::COST_NEAR;
+use crate::cells::{add, Added, Sums};
+use crate::flow::Flow;
+use crate::parts::{joined, Parts};
+use crate::scatter::{blank, place};
+use relk::pod::{self, NoRoom};
+use relk::BLK;
+use relk_sort::join::{Keys, Table};
+ghost { from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use get_elem?, get_or, length };
+ghost { from std.Bool use true };
+ghost { from std.List use [], ◌++◌, ◌∷◌ };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// The bytes that a key takes: two to four slots, its name and a sum.
+const KEY: usize = 64;
+
+/// The numbers that came, each once, and the place of each.
+#[derive(Drop)]
+struct Names {
+    table: Table,
+    all: [Vec<u64>; 1],
+}
+
+impl Names {
+    fn new() -> Result<Names, NoRoom>
+        ensures { (n : _) → result ≡ Ok n → specs.Names-in n × (specs.named-words n ≡ []) }
+    {
+        Ok(Names { table: Table::new(BLK / 2)?, all: [Vec::new()] })
+    }
+
+    /// A table with twice the slots.
+    fn grown(&self) -> Result<Table, NoRoom>
+        requires { (length self.now.all ≡ 1) × (length (specs.named-words self.now) < 2 ^ 32) × specs.Once-each (specs.named-words self.now) }
+        ensures {
+            (t : _) → result ≡ Ok t
+              → (2 * length (specs.named-words self.now) < 2 ^ t.bits) × specs.In-table self.now.all t (length (specs.named-words self.now))
+        }
+    {
+        let m = self.all[0].len();
+        let mut t = Table::new(2 * m)?;
+        let mut j = 0;
+        while j < m {
+            t.insert(&Keys { vs: &self.all }, j, false);
+            j += 1;
+        }
+        Ok(t)
+    }
+
+    /// One more number, that has no place yet.
+    #[inline(never)]
+    fn note(&mut self, w: u64) -> Result<(), NoRoom>
+        requires { specs.Names-in self.old × (length (specs.named-words self.old) + 1 < 2 ^ 32) }
+        requires fresh { (x : ℕ) → x < length (specs.named-words self.old) → get_or (specs.named-words self.old) x 0 ≡ w → ⊥ }
+        ensures { (u : _) → result ≡ Ok u → specs.Names-in self.new × (specs.named-words self.new ≡ specs.named-words self.old ++ (w ∷ [])) }
+    {
+        let m = self.all[0].len();
+        if 2 * m >= self.table.slots.len() {
+            self.table = self.grown()?;
+        }
+        self.all[0].push(w);
+        self.table.insert(&Keys { vs: &self.all }, m, false);
+        Ok(())
+    }
+
+    /// The place of each number. False where there are more than `most`.
+    fn seat(&mut self, ws: &[u64], at: &mut [u32], most: usize) -> Result<bool, NoRoom>
+        requires { specs.Names-in self.old × (length (specs.named-words self.old) ≤ most) × (most < 2 ^ 32) × (length at.old ≡ length ws.now) }
+        ensures {
+            result ≡ Ok true → specs.Names-in self.new × (length (specs.named-words self.new) ≤ most) × (length at.new ≡ length ws.now)
+              × specs.More-names (specs.named-words self.old) (specs.named-words self.new) × specs.Placed-at (specs.named-words self.new) ws.now at.new (length ws.now)
+              × ((b : ℕ) → specs.All-under b (specs.named-words self.old) → specs.All-under b ws.now → specs.All-under b (specs.named-words self.new))
+        }
+    {
+        let mut j = 0;
+        while j < ws.len() {
+            let r = self.table.seat(ws[j]);
+            at[j] = if r == 0 {
+                let m = self.all[0].len();
+                if m >= most {
+                    return Ok(false);
+                }
+                self.note(ws[j])?;
+                m as u32
+            } else {
+                (r - 1) as u32
+            };
+            j += 1;
+        }
+        Ok(true)
+    }
+}
+
+/// The next digit of each row's number: the place of its key among the `n` from `lo` on. False where a key is none of them.
+fn digit(ks: &[i64], lo: i64, n: usize, ws: &mut [u64]) -> bool
+    requires rows { (length ks.now ≡ length ws.old) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) }
+    requires small { (j : ℕ) → j < length ws.old → get_or ws.old j 0 * n + n < 2 ^ 63 }
+    ensures same { length ws.new ≡ length ws.old }
+    ensures digits { result ≡ true → specs.Digits ks.now lo n ws.old ws.new (length ws.old) }
+{
+    let (mut all, mut j) = (true, 0);
+    while j < ws.len() {
+        let d = ks[j].wrapping_sub(lo).cast_unsigned();
+        all &= d < n as u64;
+        ws[j] = ws[j].wrapping_mul(n as u64).wrapping_add(d);
+        j += 1;
+    }
+    all
+}
+
+/// `scatter::number` for more cells than an `u32` counts.
+fn number(keys: &[(i64, usize)], ks: &[[i64; BLK]], z: usize, ws: &mut [u64; BLK]) -> bool
+    requires { specs.Wide keys.now × (length ks.now ≡ length keys.now) × (z ≤ 1024) }
+    ensures {
+        result ≡ true → (p : ℕ) → p < z
+          → (get_or ws.new p 0 < specs.cells-of keys.now)
+            × ((x : ℕ) → x < specs.cells-of keys.now → specs.named-as (specs.name-of keys.now x) ks.now p ≡ specs.in-cell ws.new x p)
+    }
+{
+    ws[..z].fill(0);
+    let mut i = 0;
+    while i < keys.len() {
+        if !digit(&ks[i][..z], keys[i].0, keys[i].1, &mut ws[..z]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `xs`, each put in its place `at`.
+fn spread<T: Copy>(xs: &[T], at: &[u32], out: &mut [T])
+    requires { length at.now ≤ length xs.now }
+    requires inside { (y : ℕ) → y < length at.now → get_or at.now y 0 < length out.old }
+    ensures { specs.Spread-to at.now (length at.now) xs.now out.old out.new }
+{
+    let mut y = 0;
+    while y < at.len() {
+        out[at[y] as usize] = xs[y];
+        y += 1;
+    }
+}
+
+/// The cells of `d` with other numbers: cell `y` is `at[y]` of `n`.
+fn moved(d: &Sums, at: &[u32], n: usize) -> Result<Sums, NoRoom>
+    requires { (length at.now ≤ length d.now.marks) × ((y : ℕ) → y < length at.now → get_or at.now y 0 < n) }
+    requires sums { (i : ℕ) (a : _) → get_elem? d.now.all i ≡ some a → length at.now ≤ length a.at }
+    requires order { (p : ℕ) → p < length d.now.order → get_or d.now.order p 0 < length at.now }
+    ensures { (c : _) → result ≡ Ok c → specs.Moved-cells at.now n d.now c }
+{
+    let mut all = Vec::new();
+    while all.len() < d.all.len() {
+        let c = &d.all[all.len()];
+        let mut sums = pod::zeroed("strewn", "the sums of the cells", n)?;
+        spread(&c.at, at, &mut sums);
+        all.push(Added { at: sums, room: c.room });
+    }
+    let mut marks = pod::zeroed("strewn", "the marks of the cells", n)?;
+    spread(&d.marks, at, &mut marks);
+    let mut order = pod::room("strewn", "the order of the cells", d.order.len())?;
+    let mut p = 0;
+    while p < d.order.len() {
+        order.push(at[d.order[p]] as usize);
+        p += 1;
+    }
+    Ok(Sums { all, marks, order })
+}
+
+/// The keys of some rows by the numbers that their digits make, and the sums of each in the cell of its place.
+#[derive(Drop)]
+struct Strewn {
+    names: Names,
+    c: Sums,
+}
+
+/// The rows that `of` leaves. The first registers that its end asks are the keys, the others are added up, for `most` keys at most.
+#[derive(Drop)]
+struct Strewing<'a> {
+    of: &'a Flow,
+    keys: &'a [(i64, usize)],
+    most: usize,
+    ghost wide: { specs.Wide keys.now },
+    ghost few: { length keys.now ≤ length of.now.outs },
+    ghost small: { (specs.tested of.now.keep < 4611686018427387904) × (most < 2 ^ 32) },
+}
+
+impl Parts<Strewn> for Strewing<'_> {
+    ghost rows = { λ s. specs.tested s.of.now.keep };
+    ghost sums = { λ s r w c. specs.Strewn-in s.of.now.keep s.of.now.steps s.of.now.outs s.keys.now s.most r w c.names c.c };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Strewn>, NoRoom> {
+        let Some(mut run) = self.of.run()? else { return Ok(None) };
+        let k = self.keys.len();
+        let (mut names, mut c) = (Names::new()?, blank(self.of.outs.len() - k, self.most)?);
+        let (mut ws, mut at) = ([0u64; BLK], [0u32; BLK]);
+        let mut row = from;
+        while row < to {
+            let (b, nb) = (row / BLK, (to - row).min(BLK));
+            row += nb;
+            let Some(z) = run.made(b, nb) else { return Ok(None) };
+            let z = run.packed(z);
+            if !number(self.keys, &run.ends[..k], z, &mut ws)
+                || !names.seat(&ws[..z], &mut at[..z], self.most)?
+                || !place(&at[..z], &run.ends[k..], &mut c)
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Strewn { names, c }))
+    }
+
+    /// False too where the cells have no room.
+    fn join(&self, c: &mut Strewn, d: &Strewn) -> bool {
+        let ws = &d.names.all[0];
+        let Ok(mut at) = pod::zeroed("strewn", "the places of the keys", ws.len()) else { return false };
+        if !matches!(c.names.seat(ws, &mut at, self.most), Ok(true)) {
+            return false;
+        }
+        match moved(&d.c, &at, self.most) {
+            Ok(d) => add(&mut c.c, &d),
+            Err(_) => false,
+        }
+    }
+}
+
+/// The sums of the rows that `of` leaves for each key that comes, and for each cell of their order the number of its key. None where a
+/// thread would have more keys than its part of the last cache holds, a row has a key outside `keys` or a sum may pass an `i64`. Neither
+/// is it told where the joined cells have no room: what the caller does then says so if it has none either.
+pub fn strewn(of: &Flow, keys: &[(i64, usize)], threads: u32) -> Result<Option<(Sums, Vec<usize>)>, NoRoom>
+    requires { (specs.tested of.now.keep < 4611686018427387904) × specs.Wide keys.now × (length keys.now ≤ length of.now.outs) }
+    ensures { (r : _) → result ≡ Ok (Some r) → specs.Read-in of.now.keep of.now.steps of.now.outs keys.now r.1 r.0 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let most = (last() / threads.max(1) as usize / KEY).min(u32::MAX as usize);
+    let Some(s) = joined(&Strewing { of, keys, most }, of.keep.len(), usize::MAX, COST_NEAR, threads)? else { return Ok(None) };
+    let mut ix = pod::room("strewn", "the numbers of the keys", s.c.order.len())?;
+    let mut p = 0;
+    while p < s.c.order.len() {
+        ix.push(s.names.all[0][s.c.order[p]] as usize);
+        p += 1;
+    }
+    Ok(Some((s.c, ix)))
+}
