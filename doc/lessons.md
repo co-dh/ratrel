@@ -1068,6 +1068,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Where each thread's hash is full, start over by parts of the keys** — each thread then reads all keys and keeps those of its part, so nothing
   is joined: 1 M strewn keys in 10 M rows took 260 ms on 8 threads, and now 42. At most one pass of a hash that fits the cache is lost, 34 against
   21 ms where the hash fills only at the last rows. Handing the full hashes on instead saved that, and cost every other run up to 11 ms.
+- **A second pass costs its tests again, so price it before the first** — starting over by parts was measured on keys read straight from a
+  column. Behind ten steps of tests and lookups each of 8 threads repeated them: 60 G instructions for 6 G, and a grouping of 60 M lines
+  went from 31 ms to 173. `cost::again` weighs the pass and the rows that it leaves against a sort. Sums by runs, which stop at the first
+  key that falls, come before any hash.
 - **Turn a number so that an empty cell loses every comparison** — a least number in a cell needs a start that no value has, and an `i64` has none
   to spare. As `v ^ i64::MAX` for the least and `v ^ i64::MIN` for the greatest, both ways keep the greater `u64` and start from the zeros that
   `calloc` gives. Whether a cell has a row is told by its mark, never by its value. A greatest number by `time % 100`: 82 ms -> 11.
