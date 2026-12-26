@@ -736,6 +736,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - Before a kernel writes the places it finds, ask whether they are a set that already has a form. The lines a test left for
   the orders of a query are each found once and in order, so the places are that picking itself. Query 5 wrote 1.8 million
   of them and read them back, 8.5 ms on one thread, to say the same.
+- Test a pair by one of its parts before the two are packed into one key: a row whose first number is not sought needs no key. Query
+  20 sought 8,508 pairs of a part and a supplier in 9.1 million rows, and packed all of these to find that out.
 
 ## Measuring
 - Time an `asm fn` only in a proved `rattle_binary` (`bench/decode`, `bench/engines`), because `unproved.sh`, its demos
