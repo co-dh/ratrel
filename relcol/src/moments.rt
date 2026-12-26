@@ -1,11 +1,13 @@
 //! Variance, covariance and correlation of integers, by exact sums: from the residuals of the blocks, no row decoded.
-use crate::calc::{kept, made};
+use crate::calc::{fetched, kept, made};
 use crate::cast::answered;
 use crate::col::{size, Col};
+use crate::cost;
 use crate::failed::{missing, Failed};
 use crate::folds::{Numbered, Rows, Told};
 use crate::grade::bounds;
 use crate::nums::{Nums, Stored};
+use crate::parts::{joined, Parts};
 use crate::picks::{alike, Picks};
 use crate::reduce::{bare, silent};
 use crate::runs::Runs;
@@ -205,6 +207,51 @@ impl Statistics<'_> {
         };
         Some(Shown::All(xs, ys))
     }
+
+    /// Adds the rows `from .. to` to `ms`, the sums of the lists from `first` on, a block at a time: a short list would load its block
+    /// again.
+    fn add(&self, from: usize, to: usize, first: usize, ms: &mut [Moments]) -> Option<()>
+        requires lists { first + length ms.old < length self.now.ends.now }
+        requires rows { (get_or self.now.ends.now first 0 ≤ from) × (from ≤ to) × (to ≤ get_or self.now.ends.now (first + length ms.old) 0) }
+        requires none { (k : ℕ) → get_or ms.old k specs.blank-sums ≡ specs.blank-sums }
+        ensures some { result ≡ Some tt → specs.Shared self.now first from to ms.new × (length ms.new ≡ length ms.old) }
+        ensures none { result ≡ None → ⊥ }
+    {
+        let c = self.other().low;
+        let (mut xb, mut yb) = ([0i64; BLK], [0i64; BLK]);
+        let (mut xr, mut yr) = (Room::new(), Room::new());
+        let (mut j, mut at) = (0, from);
+        while at < to {
+            let g = at / BLK;
+            let rows = self.shown(g, &mut xb, &mut yb, &mut xr, &mut yr)?;
+            let stop = at + (to - at).min(BLK - at % BLK);
+            while at < stop {
+                let end = self.ends[first + j + 1];
+                if end <= at {
+                    j += 1;
+                    continue;
+                }
+                let upto = end.min(stop);
+                ms[j] = plus(&ms[j], &rows.sums(self.x.low, c, at - g * BLK, upto - g * BLK));
+                at = upto;
+            }
+        }
+        Some(())
+    }
+
+    /// The answers of the lists from `first` on, from their sums.
+    fn told(&self, first: usize, ms: &[Moments], buf: &mut [i64])
+        requires lists { (first + length ms.now < length self.now.ends.now) × (length ms.now ≤ length buf.old) }
+        requires all { specs.Shared self.now first 0 (length (specs.items self.now.x)) ms.now }
+        ensures same { length buf.new ≡ length buf.old }
+        ensures told { (k : ℕ) → k < length ms.now → specs.num buf.new k ≡ specs.num (specs.answers self.now) (first + k) }
+    {
+        let mut k = 0;
+        while k < ms.len() {
+            buf[k] = answer(self.k, &ms[k]);
+            k += 1;
+        }
+    }
 }
 
 /// The statistic whose sums these are, or a number below every rank.
@@ -225,37 +272,70 @@ pub(crate) fn answer(k: Stat, m: &Moments) -> i64
 impl Producer<i64> for Statistics<'_> {
     ghost rows = { specs.answers };
 
-    // The rows are read a block at a time, not a list at a time: a short list would load its block again.
     fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
-        let c = self.other().low;
-        let (mut xb, mut yb) = ([0i64; BLK], [0i64; BLK]);
-        let (mut xr, mut yr) = (Room::new(), Room::new());
-        let last = self.ends[lo + nb];
-        let (mut j, mut at, mut m) = (0, self.ends[lo], NONE);
-        while at < last {
-            let g = at / BLK;
-            let rows = self.shown(g, &mut xb, &mut yb, &mut xr, &mut yr)?;
-            let stop = at + (last - at).min(BLK - at % BLK);
-            while at < stop {
-                let end = self.ends[lo + j + 1];
-                let to = end.min(stop);
-                m = plus(&m, &rows.sums(self.x.low, c, at - g * BLK, to - g * BLK));
-                at = to;
-                if at == end {
-                    buf[j] = answer(self.k, &m);
-                    m = NONE;
-                    j += 1;
-                }
-            }
-        }
-        while j < nb {
-            buf[j] = answer(self.k, &m);
-            m = NONE;
-            j += 1;
-        }
+        let mut ms = [NONE; BLK];
+        self.add(self.ends[lo], self.ends[lo + nb], lo, &mut ms[..nb])?;
+        self.told(lo, &ms[..nb], buf);
         Some(&buf[..nb])
     }
 }
+
+/// Whether sums are so small that two of them add up.
+fn low(m: &Moments) -> bool
+    ensures { result ≡ true → (m.now.n < 2 ^ 63) × (m.now.x < 2 ^ 63) × (m.now.y < 2 ^ 63) × (m.now.xx < 2 ^ 127) × (m.now.xy < 2 ^ 127) × (m.now.yy < 2 ^ 127) }
+{
+    m.n < 1 << 63 && m.x < 1 << 63 && m.y < 1 << 63 && m.xx < 1 << 127 && m.xy < 1 << 127 && m.yy < 1 << 127
+}
+
+// The rows cut between the threads, each of which has sums for all lists.
+impl Parts<Vec<Moments>> for Statistics<'_> {
+    ghost rows = { λ s. length (specs.items s.x) };
+    ghost sums = { λ s from m ms. (suc (length ms) ≡ length s.ends.now) × specs.Shared s 0 from (from + m) ms };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<Moments>>, NoRoom> {
+        let lists = self.ends.len() - 1;
+        let mut ms = pod::room("statistic", "the sums of the lists", lists)?;
+        while ms.len() < lists {
+            ms.push(NONE);
+        }
+        Ok(match self.add(from, to, 0, ms.as_mut_slice()) {
+            Some(()) => Some(ms),
+            None => None,
+        })
+    }
+
+    fn join(&self, c: &mut Vec<Moments>, d: &Vec<Moments>) -> bool {
+        let mut k = 0;
+        while k < c.len() && k < d.len() {
+            if !low(&c[k]) || !low(&d[k]) {
+                return false;
+            }
+            c[k] = plus(&c[k], &d[k]);
+            k += 1;
+        }
+        true
+    }
+}
+
+/// The answers from the sums of all lists.
+#[derive(Clone, Copy)]
+struct Summed<'a> {
+    of: &'a Statistics<'a>,
+    ms: &'a [Moments],
+    ghost all: { (suc (length ms.now) ≡ length of.now.ends.now) × specs.Shared of.now 0 0 (length (specs.items of.now.x)) ms.now },
+}
+
+impl Producer<i64> for Summed<'_> {
+    ghost rows = { λ s. specs.answers s.of.now };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        self.of.told(lo, &self.ms[lo..lo + nb], buf);
+        Some(&buf[..nb])
+    }
+}
+
+/// What a row of one side costs and of two, 0.25 and 0.7 ns, as `hands` counts it.
+const COST: (u32, u32) = (7, 20);
 
 /// The most members that a list has.
 fn longest(ends: &[usize]) -> usize
@@ -367,5 +447,14 @@ fn over(k: Stat, ends: &[usize], a: &Stored, b: &Stored, threads: u32) -> Result
             return Err(Failed::Wide(Wide { side: "second", n, range: y.range }));
         }
     }
-    made(&Statistics { k, ends, x, y }, ends.len() - 1, threads)
+    let (lists, rows) = (ends.len() - 1, a.len());
+    let of = Statistics { k, ends, x, y };
+    let cost = if of.y.is_none() { COST.0 } else { COST.1 };
+    if rows < 4611686018427387904 && cost::rowed(cost, rows, lists, threads) {
+        if let Some(ms) = joined(&of, rows, threads as usize, cost, threads)? {
+            return made(&Summed { of: &of, ms: &ms }, lists, threads);
+        }
+    }
+    let each = (rows / lists.max(1)).saturating_add(1).saturating_mul(cost as usize).min(1 << 31) as u32;
+    fetched(&of, lists, each, threads)
 }

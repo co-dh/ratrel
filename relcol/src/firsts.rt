@@ -51,7 +51,7 @@ fn note(ws: &[u64], lo: usize, marks: &mut [u64], out: &mut Vec<usize>)
     }
 }
 
-/// Whether so many of the first `lo` rows stay that a sort of them all is as fast: a quarter. The rows of a day repeat its prices more
+/// Whether so many of a part's first `lo` rows stay that a sort of them all is as fast: a quarter. The rows of a day repeat its prices more
 /// often than those of a year, so the first rows tell enough.
 fn many(lo: usize, stay: usize) -> bool { lo >= 65536 && stay > lo / 4 }
 
@@ -75,16 +75,17 @@ fn least(l: &Lay, bits: u32, from: usize, to: usize) -> Result<Vec<usize>, NoRoo
     Ok(out)
 }
 
-/// What a row costs to read and to look for among the marks, 0.7 ns, for each of the 8 bytes that `joined` takes a row for.
-const COST: u32 = 20;
+/// What a row costs to read and to look for among the marks or the slots, 0.7 and 0.5 ns, for each of the 8 bytes that `joined` takes
+/// a row for.
+const COST: (u32, u32) = (20, 14);
 
-/// The rows of a layout, each part with marks of its own.
+/// The rows of a layout, each part with marks or slots of its own.
 #[derive(Clone, Copy)]
 struct Rows<'a> {
     l: &'a Lay,
     bits: u32,
     n: usize,
-    ghost well: { specs.Well l.now × (bits ≡ specs.bits l.now) × (bits < 64) },
+    ghost well: { specs.Well l.now × (bits ≡ specs.bits l.now) × (bits ≤ 64) },
     ghost size: { n ≡ specs.size (specs.laid l.now) },
 }
 
@@ -93,7 +94,7 @@ impl Parts<Vec<usize>> for Rows<'_> {
     ghost sums = { λ s from m out. specs.Sifts (specs.code s.l.now) from (from + m) out };
 
     fn part(&self, from: usize, to: usize) -> Result<Option<Vec<usize>>, NoRoom> {
-        Ok(Some(least(self.l, self.bits, from, to)?))
+        if near(self.bits, self.n) { Ok(Some(least(self.l, self.bits, from, to)?)) } else { few(self.l, from, to) }
     }
 
     fn join(&self, c: &mut Vec<usize>, d: &Vec<usize>) -> bool {
@@ -108,8 +109,9 @@ fn sift(ws: &[u64], lo: usize, slots: &mut [u64], out: &mut Vec<usize>)
     requires rows { lo + length ws.now < 2 ^ 64 }
     ensures same { length slots.new ≡ length slots.old }
     ensures more {
-        (f : ℕ → ℕ) → ((j : ℕ) → j < length ws.now → get_or ws.now j 0 ≡ f (lo + j)) → specs.Seen-in f lo slots.old → specs.Sifted f lo out.old
-          → specs.Seen-in f (lo + length ws.now) slots.new × specs.Sifted f (lo + length ws.now) out.new
+        (f : ℕ → ℕ) → ((j : ℕ) → j < length ws.now → get_or ws.now j 0 ≡ f (lo + j)) → specs.Seen-in f lo slots.old
+          → specs.Seen-in f (lo + length ws.now) slots.new
+            × ((before : List ℕ) → specs.Sifted f lo (before ++ out.old) → specs.Sifted f (lo + length ws.now) (before ++ out.new))
     }
 {
     let mut j = 0;
@@ -124,24 +126,24 @@ fn sift(ws: &[u64], lo: usize, slots: &mut [u64], out: &mut Vec<usize>)
     }
 }
 
-/// The rows of a layout without most of those whose word a row before them has. None where too many stay.
-fn few(l: &Lay, n: usize) -> Result<Option<Vec<usize>>, Failed>
+/// The rows `from .. to` of a layout without most of those whose word a row before them has. None where too many stay.
+fn few(l: &Lay, from: usize, to: usize) -> Result<Option<Vec<usize>>, NoRoom>
     requires well { specs.Well l.now }
     requires bits { specs.bits l.now ≤ 64 }
-    requires size { n ≡ specs.size (specs.laid l.now) }
-    ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Sifted (specs.code l.now) n out }
+    requires rows { (from ≤ to) × (to ≤ specs.size (specs.laid l.now)) }
+    ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Sifts (specs.code l.now) from to out }
 {
     // A slot that no word has filled holds one that belongs in another.
     let mut slots = vec![0u64; 65536];
     slots[0] = 1;
-    let mut out = pod::room::<usize>("relcol", "the first rows", n)?;
-    let mut lo = 0;
-    while lo < n {
-        if many(lo, out.len()) {
+    let mut out = pod::room::<usize>("relcol", "the first rows", to - from)?;
+    let mut lo = from;
+    while lo < to {
+        if many(lo - from, out.len()) {
             return Ok(None);
         }
         let mut words = [0u64; BLK];
-        let nb = (n - lo).min(BLK);
+        let nb = (to - lo).min(BLK);
         codes(l, 0, lo, &mut words[..nb]);
         sift(&words[..nb], lo, &mut slots, &mut out);
         lo += nb;
@@ -164,16 +166,13 @@ fn found(l: &Lay, bits: u32, n: usize, threads: u32) -> Result<Option<Vec<usize>
     ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Sifted (specs.code l.now) n out }
     total_if { 2 < this-call.lock_limit }
 {
-    if near(bits, n) {
-        // Each part may let all words through once more, and these rows are sorted: they stay under a 32nd of all rows.
-        if n < 4611686018427387904 {
-            if let Some(out) = joined(&Rows { l, bits, n }, n, n / 32 >> bits, COST, threads)? {
-                return Ok(Some(out));
-            }
-        }
-        return Ok(Some(least(l, bits, 0, n)?));
+    if n >= 4611686018427387904 {
+        return Ok(None);
     }
-    few(l, n)
+    // Each part may let all words through once more, and these rows are sorted: they stay under a 32nd of all rows. How many words the
+    // slots will meet isn't known, but a part with more than a quarter of its rows gives up.
+    let (most, cost) = if near(bits, n) { (n / 32 >> bits, COST.0) } else { (n, COST.1) };
+    Ok(joined(&Rows { l, bits, n }, n, most, cost, threads)?)
 }
 
 /// The column that `c` picks its rows from, where it picks the same of all its numbers.
