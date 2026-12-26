@@ -217,23 +217,23 @@ piece_codecol() { # N ENTRY
         case $2 in
         Listing*)
             made=$rows chain="chain(&held.g$1, &held.k$1, &$rows, &$rows, g, by)" pairs="pairs(&held.g$1, &held.k$1, &$rows, &$rows, by)"
-            run="look(&held.k$1, &$rows, xs, by)" table="list(&held.k$1, &$rows, by)"
+            run="look(&held.k$1, &$rows, xs, by)" table="list(&held.g$1, &held.k$1, &$rows, by)"
             reads="reads(&held.k$1, &$rows, by)" hull="hull(&held.k$1, &$rows, h, by)" edge="edge(&held.k$1, &$rows, by)"
             any="any(&held.k$1, &$rows, xs, by)"
             ;;
         Shared*)
-            run="share(&held.k$1, &Whole($rows), xs, by)" table="list(&held.k$1, &Whole($rows), by)"
+            run="share(&held.g$1, &held.k$1, &Whole($rows), xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.k$1, &Whole($rows), h, by)"
             edge="share_edge(&held.k$1, &Whole($rows), by)"
             ;;
-        *) table="list(&held.k$1, &Whole($rows), by)" ;;
+        *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
         esac
         grid="grid(&held.g$1, &held.k$1, &$rows, &$made, by)"
     fi
-    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n\n        fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
-        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows" "$bound" "$chain" "$bound" "$pairs"
-    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
-        "$1" "$bound" "$table" "$lefts" "$bound" "$edge" "$rights" "$bound" "$grid"
+    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n\n        fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn met(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.met(g, by) }\n\n        fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows" "$bound" "$chain" "$bound" "$rows" "$bound" "$pairs"
+    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn starts(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.starts(by) }\n    }\n' \
+        "$1" "$bound" "$table" "$lefts" "$bound" "$edge" "$rights" "$bound" "$grid" "$bound" "$rows"
 }
 
 # The tables of one run, and a cell for the pairs of each piece that keeps them.
@@ -318,14 +318,14 @@ opened_codecol() { # N ENTRY
     # That its parts are those of the program as it is written, which lies in the pieces before it.
     if [[ $2 =~ \(Own\ \(?(Chained|Columns|Common|Distinct|Firsts|Forked|Matches|Products|Rolled|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
-        for it in hull any core chain pairs; do opened "$at-$it-returns" grind_qf; done
+        for it in hull any core chain met pairs; do opened "$at-$it-returns" grind_qf; done
         # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* ]] || chains=$grids
-        for it in run reads hull any core; do opened_parts "$at-$it" "$2"; done
+        for it in run reads hull any core met; do opened_parts "$at-$it" "$2"; done
         for it in chain pairs; do opened_parts "$at-$it" "$2" "$chains"; done
         [[ $2 != Named* ]] || return 0
-        for it in table lefts edge rights grid; do
+        for it in table lefts edge rights grid starts; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] || continue
             opened "$listed-$it-returns" grind_qf
             opened_parts "$listed-$it" "$2" $([[ $it != grid ]] || echo "$grids")
@@ -337,9 +337,11 @@ opened_codecol() { # N ENTRY
     opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
     opened "$at-core-returns" "λ is. let said = known.core.ensures.value is in first_of (assumption, grind_qf)"
     opened "$at-chain-returns" "λ h is. let said = known.chain.ensures.value h is in first_of (assumption, grind_qf)"
+    opened "$at-met-returns" "λ k is. let said = known.met.ensures.value k is in first_of (assumption, grind_qf)"
     opened "$at-pairs-returns" "λ h is x. let said = known.pairs.ensures.value h is x in first_of (assumption, grind_qf)"
     [[ $2 != Named* ]] || return 0
     opened "$listed-grid-returns" "λ h is. let said = known.grid.ensures.value h is in first_of (assumption, grind_qf)"
+    opened "$listed-starts-returns" "λ h is. let said = known.starts.ensures.value h is in first_of (assumption, grind_qf)"
     opened "$listed-table-returns" "λ c is. let said = known.$table.ensures.value c is in first_of (assumption, grind_qf)"
     [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. let said = known.lefts.ensures.value x is in first_of (assumption, grind_qf)"
     [[ -n ${kept[$1]:-} ]] || opened "$listed-rights-returns" "λ x is. let said = known.rights.ensures.value x is in first_of (assumption, grind_qf)"

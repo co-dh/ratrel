@@ -878,3 +878,8 @@ table, one thread, proved builds, unless a line says otherwise.
   already: where the lookup in them is the relation's meaning for every value, they answer, and only the plan had to know it.
 - A number that the caller chooses is a table `one ⟶ long` among a program's frames, not a constant in its spec: the proof then
   holds for every number. Run the caller too: a helper that refused every such table by a check passed its proof.
+- A filter that declines a grid because a key has many rows may only need to know whether there is one. `dom (r >> s)` asks for no
+  image, so one answer for each row is enough and the rows stay in the pass (`Rows::met`): 3.0 -> 2.0 ms for the trades of the
+  symbols with a large one.
+- Time a change to what every program shares on TPC-H too, not only on the frames. To gather each kept table once was level on the 12
+  frame programs, and took query 5 from 67 ms to 7.6 s.
