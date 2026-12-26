@@ -827,3 +827,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - Size a table by its keys before you share it. Query 7 made a table of 4,194,304 places three times for keys up to 1.5 million,
   as the range came from the widths of blocks. To keep the first table for the next lookup needed a type and an argument, and
   saved 2 % of the cycles. To read the least and the greatest key saved as many, with three lines.
+- The same instructions may take 10 to 18 % more cycles at another place in the binary: `cd price` never calls the changed kernel, and
+  went 6.4 -> 7.4 ms in one build and 7.3 -> 6.1 ms in the next. Compare `perf stat -e instructions:u,cycles:u` and the function's
+  `objdump` before you look for a cause in the code.

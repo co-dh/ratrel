@@ -2,11 +2,11 @@
 //! the greatest of its rows'. Only the last run may go on: into the next block, and from one thread's part of the rows into the next. A
 //! run that fails a test is dropped as soon as it is whole.
 
-use crate::asked::{last, next, told, words, Asked};
 use crate::calc::{kept, COST_NEAR};
 use crate::col::Col;
 use crate::failed::Failed;
 use crate::flow::{counted, Flow};
+use crate::folds512::{go_on, greatests_on, leasts_on, sums_on};
 use crate::grid::{Mask, Side};
 use crate::kept::Seen;
 use crate::maker::flowed;
@@ -75,7 +75,7 @@ pub struct Plan<'a> {
 
 /// Two numbers of a run as one. A sum wraps.
 #[inline(always)]
-fn put_on(way: Keep, a: i64, b: i64) -> i64
+pub(crate) fn put_on(way: Keep, a: i64, b: i64) -> i64
     ensures { result ≡ specs.put-word way a b }
 {
     match way {
@@ -213,39 +213,6 @@ impl Plan<'_> {
             i += 1;
         }
         true
-    }
-
-    /// Whether the ways are those of the numbers that `told` gives.
-    fn by_five(&self) -> bool
-        ensures {
-            result ≡ true → (specs.way-at self.now.ways.now 0 ≡ Least) × (specs.way-at self.now.ways.now 1 ≡ Greatest) × (specs.way-at self.now.ways.now 2 ≡ Least)
-              × (specs.way-at self.now.ways.now 3 ≡ Greatest) × (specs.way-at self.now.ways.now 4 ≡ Sum)
-        }
-    {
-        matches!(self.way(0), Keep::Least)
-            && matches!(self.way(1), Keep::Greatest)
-            && matches!(self.way(2), Keep::Least)
-            && matches!(self.way(3), Keep::Greatest)
-            && matches!(self.way(4), Keep::Sum)
-    }
-
-    /// Whether the numbers of a run are those that `told` gives, and a run stays only where a row asks.
-    fn asks(&self) -> bool
-        ensures { result ≡ true → specs.Asks-five self.now.ways.now self.now.tests.now }
-    {
-        if !self.by_five() {
-            return false;
-        }
-        let mut i = 0;
-        while i < self.tests.len() {
-            if let Some((n, least)) = self.tests[i].floor() {
-                if n == 4 && least > 0 {
-                    return true;
-                }
-            }
-            i += 1;
-        }
-        false
     }
 
     /// Whether all numbers are sums, and a test asks one of them for so much or more. Without such a test `refuses` can't tell anything.
@@ -415,16 +382,23 @@ fn ran_on(way: Keep, same: &[u8; BLK], v: &[i64], out: &mut [i64; BLK])
     requires { length v.now ≤ 1024 }
     ensures { specs.Ran-on way same.now v.now out.new (length v.now) }
 {
-    if v.len() == 0 {
-        return;
-    }
-    let (mut a, mut p) = (v[0], 1);
-    out[0] = a;
-    while p < v.len() {
-        a = if same[p] == 0 { v[p] } else { put_on(way, a, v[p]) };
-        out[p] = a;
-        p += 1;
-    }
+    let turns = v.len() - v.len() % 8;
+    let done = match way {
+        Keep::Last => 0,
+        Keep::Sum => {
+            sums_on(&same[..turns], &v[..turns], &mut out[..turns]);
+            turns
+        }
+        Keep::Least => {
+            leasts_on(&same[..turns], &v[..turns], &mut out[..turns]);
+            turns
+        }
+        Keep::Greatest => {
+            greatests_on(&same[..turns], &v[..turns], &mut out[..turns]);
+            turns
+        }
+    };
+    go_on(way, same, v, done, out);
 }
 
 /// Number `row` of each list.
@@ -559,68 +533,6 @@ fn whole(key: &Coc, vs: &[Coc], b: usize, plan: Plan, t: &mut Tight, c: &mut Kin
     }
     c.close(plan);
     c.ends.push(Open { keys: one(key.get(b * BLK + BLK - 1)), sums: lasts(&t.before, &t.all, m) });
-    Some(true)
-}
-
-/// The runs of block `b` from the one that starts at `first` to the one before the last, which starts at `end`. Only those are read that
-/// have a row that asks, as no other stays.
-fn middles(key: &Coc, b: usize, t: &Asked, late: &[u64; 16], ask: &[u64; 16], first: usize, end: usize, plan: Plan, c: &mut Kin)
-    requires key { (b < key.now.meta.mblk) × (key.now.meta.lg ≡ 10) × (b * 1024 + 1024 ≤ key.now.meta.n) }
-    requires plan { specs.Asks-five plan.ways.now plan.tests.now }
-    requires ends { (first < 1024) × specs.Next-on t.now.heads 0 first × specs.Last-on t.now.heads 1023 end }
-    ensures same {
-        (c.new.ends ≡ c.old.ends) × (c.new.rooms ≡ c.old.rooms) × (length c.new.keys ≡ length c.old.keys) × (length c.new.sums ≡ length c.old.sums)
-    }
-    ensures runs {
-        (x : List ℤ) (vs : List (List ℤ)) → specs.Block-of key.now b x → specs.Heads x t.now.heads
-          → ((j : ℕ) → j < 1024 → specs.registers vs j ≡ specs.five-at (specs.number-of t.now.s) late.now ask.now j)
-          → specs.More-runs plan.tests.now (specs.between plan.ways.now x vs t.now.heads (specs.counts (specs.bit t.now.heads) end)) c.old c.new
-    }
-{
-    let mut at = first;
-    loop {
-        let i = next(ask, at);
-        if i >= end {
-            return;
-        }
-        let (lo, hi) = (last(&t.heads, i), next(&t.heads, i + 1));
-        let nums = told(&t.s, late, ask, lo, hi);
-        if plan.lets(&nums) {
-            put(&[key.get(b * BLK + lo)], &mut c.keys);
-            put(&nums, &mut c.sums);
-        }
-        at = hi;
-    }
-}
-
-/// `block` for all rows of block `b` where the numbers of a run are the least and the greatest of `s`, the same of its rows in `late`, and
-/// how many of its rows are in `ask`. None, with `c` as it was, where that is not what is asked, or a run may stay with no such row.
-fn asked(key: &Coc, s: &Coc, b: usize, late: &[u64; 16], ask: &[u64; 16], plan: Plan, t: &mut Asked, c: &mut Kin) -> Option<bool>
-    requires key { (b < key.now.meta.mblk) × (key.now.meta.lg ≡ 10) × (b * 1024 + 1024 ≤ key.now.meta.n) }
-    requires s { (b < s.now.meta.mblk) × (s.now.meta.lg ≡ 10) }
-    ensures none { result ≡ None → c.new ≡ c.old }
-    ensures runs {
-        (x : List ℤ) (vs : List (List ℤ)) (rows : List _) → result ≡ Some true → specs.Block-of key.now b x
-          → ((j : ℕ) → j < 1024 → specs.registers vs j ≡ specs.five-at (specs.block-row s.now b) late.now ask.now j)
-          → specs.Broad 1 5 rows → specs.Kept-runs plan.ways.now plan.tests.now 1 5 rows c.old
-          → specs.Kept-runs plan.ways.now plan.tests.now 1 5 (rows ++ specs.range (specs.lone-run (x ∷ []) vs) 0 1024) c.new
-    }
-{
-    if c.rooms.len() != 5 || !plan.asks() || !words(s, b, &mut t.s) || !heads(key, b, &mut t.news, &mut t.heads) {
-        return None;
-    }
-    let Some(room) = grown(c.rooms[4], 1, BLK) else { return Some(false) };
-    c.rooms[4] = room;
-    let first = next(&t.heads, 0);
-    if !c.meet(Open { keys: one(key.get(b * BLK)), sums: copy_of(&told(&t.s, late, ask, 0, first)) }, plan) {
-        return Some(false);
-    }
-    if first < BLK {
-        c.close(plan);
-        let end = last(&t.heads, BLK - 1);
-        middles(key, b, t, late, ask, first, end, plan, c);
-        c.ends.push(Open { keys: one(key.get(b * BLK + end)), sums: copy_of(&told(&t.s, late, ask, end, BLK)) });
-    }
     Some(true)
 }
 
