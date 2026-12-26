@@ -2,16 +2,19 @@
 use crate::calc::COST_NEAR;
 use crate::failed::Failed;
 use crate::flow::counted;
-use crate::nums::Nums;
+use crate::kept::Lent;
+use crate::left::among;
+use crate::nums::{Nums, Stored};
 use crate::parts::{apart, joined, Parts};
 use crate::picks::Picks;
 use crate::words::{codes, flat, lies, mixed, Lay};
+use relk::coc::Coc;
 use relk::enc::Producer;
 use relk::pod::{self, NoRoom};
 use relk::pool::{hands, COST_MATH};
 use relk::BLK;
 ghost { from Rattle.relk.specs.Cols use ceil };
-ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { from native.Bits use test_bit };
 ghost { from native.Bool use ltb };
 ghost { from native.List use get_or, length };
@@ -325,13 +328,36 @@ pub(crate) fn looked(xs: &[i64], least: i64, marks: &[u64], out: &mut [u64])
     }
 }
 
-/// The rows of `met`, a part of them on each thread.
+/// The rows of `met`, a part of them on each thread. `c` is the packed column, where the numbers are one: its blocks aren't unpacked.
 #[derive(Drop)]
 struct Meets<'a> {
     xs: &'a Nums,
+    c: Option<Coc<'a>>,
+    ghost packed: { (x : _) → c ≡ Some x → specs.Packed xs.now x },
     least: i64,
     marks: &'a [u64],
     left: usize,
+}
+
+impl Meets<'_> {
+    /// A bit in `out` for each row found of the block that starts at `lo`, and none behind them. False where the block can't be read.
+    fn block(&self, lo: usize, nb: usize, out: &mut [u64], t: &mut Lent) -> bool
+        requires rows { (lo ≡ lo / 1024 * 1024) × (lo < length self.now.xs.now) × (nb ≡ min (length self.now.xs.now - lo) 1024) }
+        requires room { length out.old ≡ 16 }
+        ensures same { length out.new ≡ 16 }
+        ensures bits {
+            result ≡ true → (j : ℕ) → j < 1024 → specs.bit out.new j
+              ≡ (ltb j nb && specs.bit self.now.marks.now (specs.beyond self.now.least (specs.num self.now.xs.now (lo + j))))
+        }
+    {
+        if let Some(c) = &self.c {
+            among(c, lo / BLK, nb, self.least, self.marks, out, t);
+            return true;
+        }
+        let Some(x) = self.xs.block(lo / BLK, lo, nb, &mut t.rows) else { return false };
+        looked(x, self.least, self.marks, out);
+        true
+    }
 }
 
 impl Parts<Vec<u64>> for Meets<'_> {
@@ -341,7 +367,7 @@ impl Parts<Vec<u64>> for Meets<'_> {
     fn part(&self, from: usize, to: usize) -> Result<Option<Vec<u64>>, NoRoom> {
         let most = self.xs.len() / 16;
         let mut words = pod::room("relcol", "the bits of the rows", (to - from).div_ceil(64))?;
-        let mut room = [0i64; BLK];
+        let (mut t, mut ws) = (Lent::new(), [0u64; 16]);
         let mut count = 0usize;
         let mut lo = from;
         while lo < to {
@@ -350,16 +376,11 @@ impl Parts<Vec<u64>> for Meets<'_> {
                 return Ok(None);
             }
             let nb = (to - lo).min(BLK);
-            let Some(x) = self.xs.block(lo / BLK, lo, nb, room.as_mut_slice()) else {
+            if !self.block(lo, nb, &mut ws, &mut t) {
                 return Ok(None);
-            };
-            let mut j = 0;
-            while j < nb.div_ceil(64) {
-                let w = lits(&x[j * 64..(j * 64 + 64).min(nb)], self.least, self.marks);
-                count = count.saturating_add(w.count_ones() as usize);
-                words.push(w);
-                j += 1;
             }
+            count = count.saturating_add(counted(&ws));
+            words.extend_from_slice(&ws[..nb.div_ceil(64)]);
             lo += nb;
         }
         Ok(Some(words))
@@ -373,22 +394,19 @@ impl Parts<Vec<u64>> for Meets<'_> {
 
 /// Whether `met` would find too many rows, as far as 16 blocks tell that lie evenly apart: at most one in 64. No answer rests on it.
 /// Without it 8 threads were started for 10 M rows of one key, which all stay, and a join on it took 1.4 ms, not 0.5.
-fn crowded(xs: &Nums, least: i64, marks: &[u64], left: usize) -> bool {
-    let m = xs.len() / BLK;
+fn crowded(of: &Meets) -> bool {
+    let m = of.xs.len() / BLK;
     if m < 1024 {
         return false;
     }
-    let (mut room, mut ws, mut count) = ([0i64; BLK], [0u64; 16], 0usize);
+    let (mut t, mut ws, mut count) = (Lent::new(), [0u64; 16], 0usize);
     for i in 0..16usize {
         let b = (m / 16).saturating_mul(i);
-        if b < m {
-            if let Some(x) = xs.block(b, b * BLK, BLK, room.as_mut_slice()) {
-                looked(x, least, marks, &mut ws);
-                count = count.saturating_add(counted(&ws));
-            }
+        if b < m && of.block(b * BLK, BLK, &mut ws, &mut t) {
+            count = count.saturating_add(counted(&ws));
         }
     }
-    count > BLK + 16 * BLK / left.max(1)
+    count > BLK + 16 * BLK / of.left.max(1)
 }
 
 /// The rows whose bit is set, where that of `least` is the first. None where a row can't be read, or
@@ -402,10 +420,12 @@ pub fn met(xs: &Nums, least: i64, marks: &[u64], left: usize, threads: u32) -> R
     total_if { 2 < this-call.lock_limit }
 {
     let n = xs.len();
-    if crowded(xs, least, marks, left) {
+    let c = if let Nums::Stored(Stored::For(c)) = xs { Some(c.coc()) } else { None };
+    let of = Meets { xs, c, least, marks, left };
+    if crowded(&of) {
         return Ok(None);
     }
-    let Some(words) = joined(&Meets { xs, least, marks, left }, n, n, COST_MATH.wrapping_add(xs.cost()), threads)? else {
+    let Some(words) = joined(&of, n, n, COST_MATH.wrapping_add(xs.cost()), threads)? else {
         return Ok(None);
     };
     let r = Picks::of(n, words)?;

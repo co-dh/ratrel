@@ -979,3 +979,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Give a new trait method no default body where a caller has `never_panics`** — a default says neither that it ends nor that it doesn't
   panic, so each caller has to show it. Write it in every impl, by a macro where all are alike, and last in the trait: proofs name methods
   by position.
+- **Time the filter apart from the join before blaming the join** — the count of a join of 10 M rows with 50 keys took 28 ms on one thread, and
+  the look-ups were not the cost: 26 went into asking each unpacked row whether its key is among the 50. The packed test existed, but only for
+  sets that have 32 more words behind a block's least key, so a small set fell out of it. Such a set is now copied into 32 words: 3.6 ms.
