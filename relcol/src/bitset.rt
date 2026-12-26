@@ -1,13 +1,14 @@
 //! The distinct words of a layout's rows by one bit for each word that there can be, where those are few against the rows.
+use crate::calc::COST_NEAR;
 use crate::failed::Failed;
 use crate::flow::counted;
 use crate::nums::Nums;
-use crate::parts::{joined, Parts};
+use crate::parts::{apart, joined, Parts};
 use crate::picks::Picks;
 use crate::words::{codes, lies, Lay};
 use relk::enc::Producer;
 use relk::pod::{self, NoRoom};
-use relk::pool::COST_MATH;
+use relk::pool::{hands, COST_MATH};
 use relk::BLK;
 ghost { from Rattle.relk.specs.Cols use ceil };
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
@@ -118,15 +119,131 @@ pub fn beside(marks: &[u64]) -> Option<(usize, usize)>
     if past(marks, b, false) < marks.len() * 64 { None } else { Some((a, b - a)) }
 }
 
+/// The marks of some rows whose words don't fall, from word `at` of the set on, with their first and last word.
+#[derive(Drop)]
+struct Span {
+    at: usize,
+    marks: Vec<u64>,
+    first: u64,
+    last: u64,
+    climbs: bool,
+}
+
+/// The rows of `light`, each part of them marked in the words between its ends only.
+#[derive(Clone, Copy)]
+struct Lights<'a> {
+    l: &'a Lay,
+    n: usize,
+    ghost whole: { specs.Well l.now × (specs.bits l.now < 64) × (n ≡ specs.size (specs.laid l.now)) },
+}
+
+impl Parts<Span> for Lights<'_> {
+    ghost rows = { λ s. s.n };
+    ghost sums = { λ s. specs.Span-lit (specs.code s.l.now) };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Span>, NoRoom> {
+        if from == to {
+            return Ok(Some(Span { at: 0, marks: Vec::new(), first: 0, last: 0, climbs: true }));
+        }
+        let (first, last) = (word(self.l, from), word(self.l, to - 1));
+        if last < first {
+            return Ok(None);
+        }
+        let (at, top) = (first as usize / 64, last as usize / 64);
+        let mut marks = pod::words("relcol", "the marks of a set", top - at + 1)?;
+        let (mut climbs, mut before) = (true, first);
+        let mut lo = from;
+        while lo < to {
+            let mut words = [0u64; BLK];
+            let nb = (to - lo).min(BLK);
+            codes(self.l, 0, lo, &mut words[..nb]);
+            let (strict, up, _) = lies(&words[..nb], !0);
+            if !up || words[0] < before || last < words[nb - 1] {
+                return Ok(None);
+            }
+            climbs = climbs && strict && (lo == from || before < words[0]);
+            before = words[nb - 1];
+            let mut j = 0;
+            while j < nb {
+                words[j] -= at as u64 * 64;
+                j += 1;
+            }
+            mark(&words[..nb], &mut marks);
+            lo += nb;
+        }
+        Ok(Some(Span { at, marks, first, last, climbs }))
+    }
+
+    /// The spans are put together by `spread`, where they lie.
+    fn join(&self, _c: &mut Span, _d: &Span) -> bool { false }
+}
+
+/// The word of one row.
+fn word(l: &Lay, i: usize) -> u64
+    requires { specs.Well l.now × (specs.bits l.now ≤ 64) × (i < specs.size (specs.laid l.now)) }
+    ensures { result ≡ specs.code l.now i }
+{
+    let mut w = [0u64; 1];
+    codes(l, 0, i, &mut w);
+    w[0]
+}
+
+/// Adds the bits of `part`, whose first word is word `at` of `marks`.
+fn over(marks: &mut [u64], at: usize, part: &[u64])
+    requires { at + length part.now ≤ length marks.old }
+    ensures same { length marks.new ≡ length marks.old }
+    ensures more { specs.Laid-over marks.old marks.new part.now at (length part.now) }
+{
+    let mut j = 0;
+    while j < part.len() {
+        marks[at + j] |= part[j];
+        j += 1;
+    }
+}
+
+/// `light` on all threads. None where the words fall somewhere, or one thread does.
+fn spread(l: &Lay, bits: u32, n: usize, threads: u32) -> Result<Option<(bool, Vec<u64>)>, Failed>
+    requires well { specs.Well l.now }
+    requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
+    requires size { n ≡ specs.size (specs.laid l.now) }
+    ensures rise { (out : _) → result ≡ Ok (Some out) → out.0 ≡ true → (k : ℕ) → suc k < n → specs.code l.now k < specs.code l.now (suc k) }
+    ensures set { (out : _) → result ≡ Ok (Some out) → specs.Lit (specs.code l.now) n out.1 × (64 * length out.1 < 2 ^ 64) }
+    ensures long { (out : _) → result ≡ Ok (Some out) → length out.1 ≡ ceil (2 ^ bits) 6 }
+    total_if { 2 < this-call.lock_limit }
+{
+    if n >= 1 << 62 || hands(threads, n, COST_NEAR, 8) < 2 {
+        return Ok(None);
+    }
+    let Some(spans) = apart(&Lights { l, n }, n, n, COST_NEAR, threads)? else { return Ok(None) };
+    let mut marks = pod::words("relcol", "the marks of a set", (1usize << bits).div_ceil(64))?;
+    let (mut climbs, mut last, mut some) = (true, 0, false);
+    let mut k = 0;
+    while k < spans.len() {
+        let s = &spans[k];
+        if !s.marks.is_empty() {
+            climbs = climbs && s.climbs && (!some || last < s.first);
+            last = s.last;
+            some = true;
+            over(&mut marks, s.at, &s.marks);
+        }
+        k += 1;
+    }
+    Ok(Some((climbs, marks)))
+}
+
 /// The marks of the words of the rows, and whether the rows' own words ascend.
-pub fn light(l: &Lay, bits: u32, n: usize) -> Result<(bool, Vec<u64>), Failed>
+pub fn light(l: &Lay, bits: u32, n: usize, threads: u32) -> Result<(bool, Vec<u64>), Failed>
     requires well { specs.Well l.now }
     requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
     requires size { n ≡ specs.size (specs.laid l.now) }
     ensures rise { (out : _) → result ≡ Ok out → out.0 ≡ true → (k : ℕ) → suc k < n → specs.code l.now k < specs.code l.now (suc k) }
     ensures set { (out : _) → result ≡ Ok out → specs.Lit (specs.code l.now) n out.1 × (64 * length out.1 < 2 ^ 64) }
     ensures long { (out : _) → result ≡ Ok out → length out.1 ≡ ceil (2 ^ bits) 6 }
+    total_if { 2 < this-call.lock_limit }
 {
+    if let Some(all) = spread(l, bits, n, threads)? {
+        return Ok(all);
+    }
     let mut marks = pod::words("relcol", "the marks of a set", (1usize << bits).div_ceil(64))?;
     let (mut climbs, mut last) = (true, 0);
     let mut lo = 0;
