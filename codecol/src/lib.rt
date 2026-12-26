@@ -10,7 +10,7 @@ use rel::Table;
 use relcol::caches::Caches;
 use relcol::col::{copy, gather, size, Col};
 use relcol::failed::{full, missing, Failed};
-use relcol::grid::Grid;
+use relcol::grid::{Asked, Grid};
 use relcol::image::Image;
 use relcol::hull::{of, same as alike, Hull};
 use relcol::nodes;
@@ -21,6 +21,7 @@ use relcol::sought::{hit, mixed};
 use relcol::tab::Tab;
 use relcol::tables::{onward, twins};
 use relcol::written::laid;
+use std::sync::Arc;
 
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
 ghost { from Rattle.rel.specs.Untyped use Tm };
@@ -74,11 +75,26 @@ pub use words::{App, At, Call, Cons, Last, Range, SplitAt};
 /// be as our writer left them. No answer depends on the first two, and a program whose answer rests on the third says so.
 #[derive(Drop)]
 pub struct By {
-    pub read: Vec<SetOnce<Read>>,
+    pub read: Arc<Vec<SetOnce<Read>>>,
     pub threads: u32,
-    pub files: Vec<Image>,
+    pub files: Arc<Vec<Image>>,
     /// Only there because the prices of the ways need the sizes of the caches, which it says were read.
     pub caches: Caches,
+    /// Whether a chain may write a table of images to look them up. No answer depends on it.
+    pub writes: bool,
+}
+
+impl By {
+    pub fn of(cells: usize, threads: u32, files: Vec<Image>, caches: Caches) -> By {
+        let mut read = Vec::new();
+        while read.len() < cells {
+            read.push(SetOnce::new());
+        }
+        By { read: Arc::new(read), threads, files: Arc::new(files), caches, writes: true }
+    }
+
+    /// The same, for a try that has another way behind it.
+    pub fn trying(&self) -> By { By { read: self.read.clone(), threads: self.threads, files: self.files.clone(), caches: self.caches, writes: false } }
 }
 
 /// How a program comes to its images. No answer depends on it.
@@ -144,6 +160,10 @@ pub trait Rows: Drop {
         requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
         ensures shape { (at : List ℕ × cols.Col) → result ≡ Ok (Some at) → cols.Shaped (cols.size xs.now) at.0 at.1 }
         ensures value { (at : List ℕ × cols.Col) → result ≡ Ok (Some at) → cols.Trusted by.now.files → cols.Answers (raw.run (word self.now)) xs.now at.0 at.1 };
+
+    /// How the images of the rows of a grid are found in a table where a row may have many of them. None says nothing.
+    fn asks(&self, g: Grid, by: &By) -> Result<Option<Asked>, Failed>
+        ensures { (q : _) → result ≡ Ok (Some q) → cols.Fetches (raw.run (word self.now)) g.keep g.xs q };
 }
 
 /// A compiled relation that lists its pairs.
@@ -237,8 +257,18 @@ macro_rules! no_core { () => {
 } }
 pub(crate) use no_core;
 
+/// `asks` of a program that finds no images in a table with a row for a left end that has none.
+macro_rules! no_asks { () => {
+    fn asks(&self, _g: relcol::grid::Grid, _by: &By) -> Result<Option<relcol::grid::Asked>, Failed>
+        total_if { ⊤ }
+        panics_only_if { ⊥ }
+    { Ok(None) }
+} }
+pub(crate) use no_asks;
+
 /// `chain` of a program whose images aren't known to stand on the rows that they are asked for.
 macro_rules! no_chain { () => {
+    crate::no_asks! {}
     fn chain(&self, _g: relcol::grid::Grid, _by: &By) -> Result<Option<relcol::grid::Grid>, Failed>
         total_if { ⊤ }
         panics_only_if { ⊥ }
@@ -262,6 +292,7 @@ pub(crate) use no_met;
 
 /// `chains` of a program that has a `chain` of its own.
 macro_rules! may_chain { () => {
+    crate::no_asks! {}
     fn chains(&self) -> bool
         total_if { ⊤ }
         panics_only_if { ⊥ }
@@ -574,6 +605,13 @@ impl Rows for Lt {
     no_trusting! {}
 }
 
+/// `asks` of a program that may keep its pairs: in these where they are at hand.
+pub fn sought<S: Rows>(kept: Option<Grid>, s: &S, g: Grid, by: &By) -> Result<Option<Asked>, Failed>
+    requires { (h : _) → kept ≡ Some h → (x : Val) → raw.run (S-Rows.word s.now) x ≡ some (raw.spread (raw.look x) (cols.lines h.keep h.xs)) }
+    ensures { (q : _) → result ≡ Ok (Some q) → cols.Fetches (raw.run (S-Rows.word s.now)) g.keep g.xs q }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → S-Rows.asks-total_if call s g by) }
+{ if let Some(table) = kept { Ok(Some(Asked { keys: g, table, fill: None })) } else { s.asks(g, by) } }
+
 /// Which rows two tests leave, one after the other, in one pass over the rows: no column is copied for the second to read. Where only
 /// the first can be read so, the second is asked at the rows that it leaves. Other programs aren't put together: a lookup that both
 /// ways build is paid twice. None says nothing.
@@ -643,6 +681,22 @@ impl<R: Rows, S: Rows> Rows for Comp<R, S> {
             return Ok(None);
         };
         Ok(Some(Grid { xs: g.xs, keep: k.keep }))
+    }
+
+    fn asks(&self, g: Grid, by: &By) -> Result<Option<Asked>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → R-Rows.chain-total_if call s g by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → S-Rows.chain-total_if call s g by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → S-Rows.pairs-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → R-Rows.asks-total_if call s g by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → S-Rows.asks-total_if call s g by) }
+    {
+        if let Some(h) = self.0.chain(g.share(), by)? {
+            if let Some(q) = self.1.asks(h.share(), by)? {
+                return Ok(Some(q));
+            }
+            return Ok(if let Some(table) = self.1.pairs(by)? { Some(Asked { keys: h, table, fill: None }) } else { None });
+        }
+        // What follows the table is done once for each of its rows.
+        let Some(Asked { keys, table, fill: None }) = self.0.asks(g, by)? else { return Ok(None) };
+        let (Some(l), Some(r)) = (table.share().outl(), table.outr()) else { return Ok(None) };
+        let Some(m) = self.1.chain(r, by)? else { return Ok(None) };
+        Ok(Some(Asked { keys, table: l.beside(m), fill: None }))
     }
 
     // On the rows of the right part's table where its keys and the left part's right ends rise, or else on those of the left part's.
@@ -806,7 +860,7 @@ impl<R: Rows> Rows for Dom<R> {
 
     fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.pairs-total_if call s by) }
-    { Ok(if let Some(h) = self.0.pairs(by)? { h.twins() } else { None }) }
+    { Ok(if let Some(h) = self.0.pairs(by)? { h.twins(by.threads) } else { None }) }
 
     fn reads(&self, by: &By) -> Result<Reads, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) }
@@ -967,7 +1021,7 @@ impl<R: Listed> Listed for Dom<R> {
         if let Some(h) = self.0.starts(by)? {
             return Ok(Some(h));
         }
-        Ok(if let Some(h) = self.0.grid(by)? { h.twins() } else { None })
+        Ok(if let Some(h) = self.0.grid(by)? { h.twins(by.threads) } else { None })
     }
 
     no_starts! {}
@@ -1062,7 +1116,7 @@ impl<R: Listed, S: Rows> Listed for Comp<R, S> {
         let Some(k) = self.1.met(r, by)? else {
             return Ok(None);
         };
-        Ok(Grid { xs: h.xs, keep: k.keep }.twins())
+        Ok(Grid { xs: h.xs, keep: k.keep }.twins(by.threads))
     }
 }
 

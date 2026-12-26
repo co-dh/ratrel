@@ -989,3 +989,8 @@ table, one thread, proved builds, unless a line says otherwise.
   a limit kept the threads away where keys were many: 10 M rows by price ran on one thread. A later part hands its rows' words on, the
   join looks them up in the first part's bits, and the pass runs on all threads: 6.0 -> 2.0 to 2.6 ms. The words have to be handed on: read
   again from the packed column, one row at a time, they made the join slower than the whole pass had been, 12.4 ms.
+- **A table of all keys pays only where many are asked for** — for a left join whose key has several rows on the right, a table of the right side's
+  rows by key turned 641 ms into 105. In TPC-H's query 5 the same table, of 60 M rows for 456 k orders, turned 55 ms into 80. So `cost.rt` holds
+  the two counts of the run against each other and leaves few keys to the sieve.
+- **A try that has another way behind it must not write** — asking a program whether it can answer in one way made it write a table of images, and
+  then the other way was taken. `By::trying` hands the try a `By` that writes no table.

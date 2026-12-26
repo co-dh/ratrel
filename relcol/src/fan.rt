@@ -1,0 +1,230 @@
+//! Rows spread over places of their own: one for each row of a table that has the row's key. What tells the places are the table's
+//! starts, and a count for each block of rows. The pairs are made a block at a time, so no array has a number for each of them.
+use crate::calc::{fetched, COST_NEAR};
+use crate::cost::fans;
+use crate::col::room;
+use crate::failed::{full, Failed};
+use crate::look::{place, tabled, walked_runs};
+use crate::nums::{Nums, Stored};
+use crate::parts::{joined, Parts};
+use crate::places::Places;
+use crate::runs::run_at;
+use crate::starts::Starts;
+use relk::enc::Producer;
+use relk::pod::{self, NoRoom};
+use relk::pool::MAX_THREADS;
+use relk::BLK;
+use std::sync::Arc;
+
+ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌^◌ };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from native.List use get_or, length };
+ghost { from std.Path use ◌≡◌ };
+ghost { from std.List use List };
+
+/// Where a row's places lie among the sorted rows of the table.
+#[derive(Drop)]
+enum Runs {
+    /// A key in `xs`, sought among the starts.
+    Keys { xs: Stored, st: Starts, least: i64, most: i64 },
+    Ends { ends: Arc<Vec<usize>> },
+}
+
+/// The places of each of `n` rows in the sorted rows `order` of a table with `rows` rows.
+#[derive(Drop)]
+struct Fan {
+    runs: Runs,
+    order: Places,
+    n: usize,
+    rows: usize,
+    /// A row without a match has a place too, where no row of the table stands.
+    all: bool,
+    /// The places before each block of rows, then their number.
+    cuts: Vec<usize>,
+    ghost reads: { specs.One-each runs n },
+    ghost inside: { specs.All-inside runs order rows n },
+    ghost cut: { specs.Block-cuts (specs.breadth runs all) n cuts },
+    ghost few: { (n < 2 ^ 62) × (rows < 2 ^ 62) × (specs.before (specs.breadth runs all) n < 2 ^ 62) },
+}
+
+impl Runs {
+    /// The places of the `nb` rows from `lo` on, which start a block.
+    #[inline(always)]
+    fn read(&self, lo: usize, nb: usize, out: &mut [(usize, usize); 1024])
+        requires { (n : ℕ) × specs.One-each self.now n × (lo + nb ≤ n) × (nb ≤ 1024) }
+        ensures { (i : ℕ) → i < nb → get_or out.new i (0, 0) ≡ specs.places-for self.now (lo + i) }
+    {
+        let mut i = 0;
+        match self {
+            Runs::Keys { xs, st, least, most } => {
+                let mut room = [0i64; BLK];
+                let ks = xs.blocks();
+                let ks = ks.range(lo, nb, room.as_mut_slice());
+                'keys: while i < nb {
+                    out[i] = place(st, *least, *most, ks[i]);
+                    i += 1;
+                }
+            }
+            Runs::Ends { ends } => {
+                'ends: while i < nb {
+                    out[i] = (ends[lo + i], ends[lo + i + 1]);
+                    i += 1;
+                }
+            }
+        }
+    }
+}
+
+/// How many places a run gives.
+#[inline(always)]
+fn broad(all: bool, at: (usize, usize)) -> usize
+    ensures { result ≡ specs.broad all at }
+{
+    let w = at.1.saturating_sub(at.0);
+    if all { w.max(1) } else { w }
+}
+
+/// How many places each block of rows has.
+#[derive(Drop)]
+struct Counts<'a> {
+    runs: &'a Runs,
+    n: usize,
+    all: bool,
+    ghost reads: { specs.One-each runs.now n },
+}
+
+impl Parts<Vec<usize>> for Counts<'_> {
+    ghost rows = { λ s. s.n };
+    ghost sums = { λ s. specs.Block-sums (specs.breadth s.runs.now s.all) s.n };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<usize>>, NoRoom> {
+        let mut out = pod::room("fan", "the places of each block", (to - from).div_ceil(BLK))?;
+        let mut at = [(0usize, 0usize); BLK];
+        let mut lo = from;
+        while lo < to {
+            let nb = (to - lo).min(BLK);
+            self.runs.read(lo, nb, &mut at);
+            let mut n: usize = 0;
+            let mut i = 0;
+            while i < nb {
+                n = n.saturating_add(broad(self.all, at[i]));
+                i += 1;
+            }
+            out.push(n);
+            lo += nb;
+        }
+        Ok(Some(out))
+    }
+
+    fn join(&self, c: &mut Vec<usize>, d: &Vec<usize>) -> bool {
+        c.extend_from_slice(d);
+        true
+    }
+}
+
+/// The sums before each of `ms` and behind the last. None where they may pass what a grid's rows are.
+fn summed(ms: &[usize]) -> Result<Option<Vec<usize>>, NoRoom>
+    ensures {
+        (cuts : List ℕ) → result ≡ Ok (Some cuts)
+          → (length cuts ≡ suc (length ms.now)) × ((c : ℕ) → c < length cuts → get_or cuts c 0 ≡ specs.before (λ u. get_or ms.now u 0) c)
+              × (specs.before (λ u. get_or ms.now u 0) (length ms.now) < 2 ^ 62)
+    }
+{
+    let mut cuts = pod::room("fan", "the places before each block", ms.len() + 1)?;
+    let mut at: usize = 0;
+    cuts.push(0);
+    let mut u = 0;
+    while u < ms.len() {
+        if ms[u] >= (1 << 62) - at {
+            return Ok(None);
+        }
+        at += ms[u];
+        cuts.push(at);
+        u += 1;
+    }
+    Ok(Some(cuts))
+}
+
+/// For each row of `xs` the rows of `ks` that have its key, one behind the other: the row of `xs` that each place belongs to, and the
+/// row of `ks`. With `all` a row that meets none has a place too, with the number of the rows of `ks`. None where few keys are sought,
+/// or where those of the table lie too far apart for its starts.
+pub fn fanned(ks: &Nums, xs: &Nums, all: bool, threads: u32) -> Result<Option<(Stored, Stored)>, Failed>
+    ensures { (at : List ℤ × List ℤ) → result ≡ Ok (Some at) → specs.Fanned ks.now xs.now all at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (n, rows) = (xs.len(), ks.len());
+    if rows == 0 || rows >= 1 << 62 || n >= 1 << 62 || !fans(n, rows) {
+        return Ok(None);
+    }
+    let (runs, order) = if let Some((ends, at)) = walked_runs(ks, xs, threads)? {
+        (Runs::Ends { ends: ends.whole()? }, at)
+    } else {
+        let Some((order, st, least, most)) = tabled(ks, rows + n, threads)? else { return Ok(None) };
+        (Runs::Keys { xs: xs.stored(threads)?, st, least, most }, order)
+    };
+    let Some(ms) = joined(&Counts { runs: &runs, n, all }, n, MAX_THREADS as usize, COST_NEAR, threads)? else { return Ok(None) };
+    let Some(cuts) = summed(&ms)? else { return Ok(None) };
+    let len = cuts[cuts.len() - 1];
+    if !room(len, 1) {
+        return Err(full("fan", "the places", len));
+    }
+    let f = Fan { runs, order: order.ready()?, n, rows, all, cuts };
+    let own = fetched(&Side { of: &f, own: true }, len, COST_NEAR, threads)?;
+    Ok(Some((own, fetched(&Side { of: &f, own: false }, len, COST_NEAR, threads)?)))
+}
+
+/// One side of the pairs: with `own` the row that each place belongs to, or else the row of the table there.
+#[derive(Clone, Copy)]
+struct Side<'a> {
+    of: &'a Fan,
+    own: bool,
+}
+
+impl Producer<i64> for Side<'_> {
+    ghost rows = { λ s. let f = s.of.now in specs.side-rows f.runs f.order f.n f.rows f.all s.own };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let f = self.of;
+        let mut c = run_at(&f.cuts, lo);
+        let mut at = [(0usize, 0usize); BLK];
+        // The places before the block that are passed over, then the ones written.
+        let mut skip = lo - f.cuts[c];
+        let mut j = 0;
+        while j < nb {
+            let from = c * BLK;
+            let m = (f.n - from).min(BLK);
+            f.runs.read(from, m, &mut at);
+            let mut i = 0;
+            while i < m && j < nb {
+                let (p, _q) = at[i];
+                let k = broad(f.all, at[i]);
+                if skip >= k {
+                    skip -= k;
+                } else {
+                    let first = j;
+                    let z = (j + (k - skip)).min(nb);
+                    if self.own {
+                        'own: while j < z {
+                            buf[j] = (from + i) as i64;
+                            j += 1;
+                        }
+                    } else if at[i].1 <= p {
+                        buf[j] = f.rows as i64;
+                        j += 1;
+                    } else {
+                        'found: while j < z {
+                            buf[j] = f.order.get(p + skip + (j - first)) as i64;
+                            j += 1;
+                        }
+                    }
+                    skip = 0;
+                }
+                i += 1;
+            }
+            c += 1;
+        }
+        Some(&buf[..nb])
+    }
+
+    fn konst(&self, b: usize) -> Option<i64> { None }
+}

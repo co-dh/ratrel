@@ -16,7 +16,9 @@ use crate::offers::Offers;
 use crate::picks::{compared, Picks};
 use crate::ranks::{near, ranked, Ranks};
 use crate::rare::rare;
+use crate::fan::fanned;
 use crate::runs::Runs;
+use crate::written::laid;
 use core::marker::Model;
 use crate::rule::Rule;
 use rel::{Obj, Op, QAtomicType, Value};
@@ -28,14 +30,15 @@ ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.rel.specs.Kernel.Op as verbs };
 ghost { from Rattle.rel.specs.Run.Has use has };
 ghost { use Rattle.rel.specs.Values as values };
-ghost { from Rattle.rel.specs.Values use Val, fits, int, members, nil };
+ghost { from Rattle.core.specs.Traits.Cmp use Equal, Less };
+ghost { from Rattle.rel.specs.Values use Val, fits, int, members, nil, order };
 ghost { use Rattle.rel.specs.Words as words };
 ghost { from Rattle.rel.specs.Words use apply, said };
 ghost { from RattleIntegers.Integer use pos, ℤ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use cond, false, true, ◌&&◌ };
 ghost { from std.List use List };
-ghost { from std.Option use some };
+ghost { from std.Option use Option, some };
 ghost { from std.Path use ◌≡◌ };
 
 /// What stands at each row.
@@ -93,6 +96,9 @@ pub struct Found {
     pub table: Made,
     /// Whether a later row of the source is seen to find a later row, or the same.
     pub abreast: bool,
+    /// Of rows with the same number in this column, a later one is seen to find a later row.
+    pub within: Option<Stored>,
+    pub ghost laddered: { (own : List ℤ) → within ≡ Some own → specs.Laddered (record { xs = xs; ks = ks; of = of }) own },
     pub ghost fit: { specs.Stood of ks },
     pub ghost few: { specs.tested of < 2 ^ 62 },
     pub ghost made: { specs.Gives-rows ks of table },
@@ -169,7 +175,7 @@ impl Model for Key {
 
 impl Model for Found {
     ghost Value = { specs.Finder };
-    ghost Found = { λ xs ks of table abreast. record { xs = xs; ks = ks; of = of } };
+    ghost Found = { λ xs ks of table abreast within. record { xs = xs; ks = ks; of = of } };
 }
 
 impl Model for Side {
@@ -421,7 +427,14 @@ impl Side {
     pub fn rises(&self, threads: u32) -> bool
         ensures { result ≡ true → (ks : specs.Test) → specs.Stood ks self.now → specs.Upward ks self.now }
         total_if { 2 < this-call.lock_limit }
-    { self.climbs() || matches!(self, Side::Due(Due::Leaf(k)) if strict(k, false, threads)) }
+    {
+        self.climbs()
+            || match self {
+                Side::Due(Due::Leaf(k)) => strict(k, false, threads),
+                Side::Pair(l, r) => l.unfallen() && turned(l, r),
+                _ => false,
+            }
+    }
 
     /// Whether no kept row has a smaller value than one before it.
     fn unfallen(&self) -> bool
@@ -875,7 +888,7 @@ impl Found {
         total_if { 2 < this-call.lock_limit }
     {
         let Some(table) = made(&ks, &of, xs.len(), threads)? else { return Ok(None) };
-        Ok(Some(Found { xs, ks, of, table, abreast: false }))
+        Ok(Some(Found { xs, ks, of, table, abreast: false, within: None }))
     }
 
     /// What gives the row of a key.
@@ -914,6 +927,11 @@ impl Found {
         let Some((lo, hi)) = a.span() else { return false };
         *from <= lo && (hi as i128) < *from as i128 + *n as i128
     }
+
+    /// Whether of two rows that find the same in `f` the later one is seen to find a later row here.
+    fn turns(&self, f: &Found) -> bool
+        ensures { result ≡ true → (own : List ℤ) × (f.now.xs ≡ specs.stand-long own) × specs.Laddered self.now own }
+    { matches!((&f.xs, &self.within), (Key::One(Due::Leaf(a)), Some(b)) if a.is(b)) }
 
     /// What its making has shown, which the value alone doesn't say.
     pub fn fits(&self)
@@ -969,7 +987,9 @@ impl Found {
 
 impl Mask {
     /// Whether each row stays by its form, so that the metadata of the blocks may answer for them.
-    pub fn all(&self) -> bool { matches!(self, Mask::Own(k) if matches!(*k, Kept::All(_))) }
+    pub fn all(&self) -> bool
+        ensures { result ≡ true → (i : ℕ) → i < specs.tested self.now → specs.keeps self.now i ≡ true }
+    { matches!(self, Mask::Own(k) if matches!(*k, Kept::All(_))) }
 
     pub fn share(&self) -> Mask
         ensures { result ≡ self.now }
@@ -1182,7 +1202,97 @@ impl Mask {
     { if self.compares(&a, &b, less) { self } else { Mask::Less { p: Box::new(self), a, b, less } } }
 }
 
+/// What finds the rows whose numbers stand in `x` where there is one.
+fn finder(x: &Side) -> Option<&Found>
+    ensures { (f : _) → result ≡ Some f → specs.Tracks f.now x.now }
+{
+    match x {
+        Side::At { f, y } if y.itself() => {
+            f.fits();
+            Some(&**f)
+        }
+        Side::Else { m, a, .. } => {
+            let f = finder(a)?;
+            if let Mask::Finding { p, f: g } = &**m { if p.all() && g.is(f) { Some(f) } else { None } } else if m.all() { Some(f) } else { None }
+        }
+        Side::Pair(a, b) => if let Side::Same(_) = &**a { finder(b) } else { None },
+        _ => None,
+    }
+}
+
+/// Whether `l` has the rows that are found by a key, and of those that find the same a later one has more in `r`.
+fn turned(l: &Side, r: &Side) -> bool
+    ensures {
+        result ≡ true → (ks : specs.Test) → specs.Stood ks (specs.stand-pair l.now r.now) → (i j : ℕ) → i < j → specs.keeps ks i ≡ true → specs.keeps ks j ≡ true
+          → order (specs.stood-at l.now i) (specs.stood-at l.now j) ≡ Equal → order (specs.stood-at r.now i) (specs.stood-at r.now j) ≡ Less
+    }
+{
+    let (Side::At { f, y }, Some(g)) = (l, finder(r)) else { return false };
+    f.fits();
+    y.itself() && g.turns(f)
+}
+
+/// What finds the images of rows, many for one row: each asks for its key among the left ends of a table, and one without a match has
+/// `fill`, if there is one.
+#[derive(Drop)]
+pub struct Asked {
+    pub keys: Grid,
+    pub table: Grid,
+    pub fill: Option<Side>,
+}
+
+/// The one column of numbers of the rows left.
+fn column(xs: &Side, keep: &Mask, threads: u32) -> Result<Option<Nums>, Failed>
+    requires { specs.Stood keep.now xs.now × (specs.tested keep.now < 2 ^ 62) }
+    ensures { (c : List ℤ) → result ≡ Ok (Some c) → specs.lines keep.now xs.now ≡ specs.range (λ i. int (specs.num c i)) 0 (length c) }
+    total_if { 2 < this-call.lock_limit }
+{
+    Ok(match laid(xs, keep, threads)? { Some(Col::Long(c)) => Some(c), _ => None })
+}
+
+/// The rows of a table by their numbers.
+fn numbered(xs: Stored, n: usize, threads: u32) -> Result<Option<Found>, Failed>
+    requires { n < 2 ^ 62 }
+    ensures { (f : _) → result ≡ Ok (Some f) → f ≡ specs.by-place xs n }
+    total_if { 2 < this-call.lock_limit }
+{ Found::of(Key::One(Due::Leaf(xs)), Key::One(Due::Leaf(Stored::Pos { from: 0, down: false, n })), Kept::All(n), threads) }
+
 impl Grid {
+    /// Each pair of `self` with every image of its left end, on rows of their own.
+    pub fn opened(self, q: Asked, threads: u32) -> Result<Option<Grid>, Failed>
+        ensures {
+            (h : _) → result ≡ Ok (Some h) → (f : Val → Option (List Val)) (ls : specs.Test) (x : specs.Stand)
+              → specs.Leads (raw.run raw.outl) self.keep self.xs ls x → specs.Fetches f ls x q → raw.each (raw.beside f) (specs.lines self.keep self.xs) ≡ some (specs.lines h.keep h.xs)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let (Mask::Own(Kept::All(n)), Mask::Own(Kept::All(m))) = (&self.keep, &q.table.keep) else { return Ok(None) };
+        let (n, m) = (*n, *m);
+        let Side::Pair(l, r) = self.xs else { return Ok(None) };
+        let Side::Pair(k, w) = q.table.xs else { return Ok(None) };
+        let still = match &q.fill {
+            Some(y) => y.fixed(),
+            None => true,
+        };
+        if !still || !q.keys.keep.all() || q.keys.keep.len() != n {
+            return Ok(None);
+        }
+        let Some(ks) = column(&k, &q.table.keep, threads)? else { return Ok(None) };
+        let Some(xs) = column(&q.keys.xs, &q.keys.keep, threads)? else { return Ok(None) };
+        let Some((own, out)) = fanned(&ks, &xs, q.fill.is_some(), threads)? else { return Ok(None) };
+        let all = own.len();
+        let Some(f) = numbered(out, m, threads)? else { return Ok(None) };
+        let f = Arc::new(Found { within: Some(own.share()), ..f });
+        let Some(o) = numbered(own, n, threads)? else { return Ok(None) };
+        let o = Arc::new(Found { abreast: true, ..o });
+        let mut g = Grid { xs: over(*w, &f), keep: Mask::Own(Kept::All(all)).has(&f) };
+        if let Some(y) = q.fill {
+            let Some(h) = g.filled(Mask::Own(Kept::All(all)), y) else { return Ok(None) };
+            g = h;
+        }
+        Ok(Some(Grid { xs: pair(over(*l, &o), pair(over(*r, &o), g.xs)), keep: g.keep }))
+    }
+
     pub fn share(&self) -> Grid
         ensures { (result.xs ≡ self.now.xs) × (result.keep ≡ self.now.keep) }
     {
@@ -1429,28 +1539,30 @@ impl Grid {
     }
 
     /// The left ends, each once, beside themselves.
-    pub fn twins(self) -> Option<Grid>
+    pub fn twins(self, threads: u32) -> Option<Grid>
         ensures {
             (h : _) → result ≡ Some h
               → specs.lines h.keep h.xs
                   ≡ raw.spread raw.twin (members (raw.gather (raw.spread raw.left (specs.lines self.keep self.xs)) nil))
         }
+        total_if { 2 < this-call.lock_limit }
     {
         let Side::Pair(x, _) = self.xs else { return None };
-        if !x.climbs() {
+        if !x.rises(threads) {
             return None;
         }
         Some(Grid { xs: pair(x.share(), *x), keep: self.keep })
     }
 
     /// The left ends behind their numbers: those of the rows that the mask keeps, so no row is counted.
-    pub fn ranked(self, a: &Obj) -> Option<Grid>
+    pub fn ranked(self, a: &Obj, threads: u32) -> Option<Grid>
         ensures {
             (h : _) → result ≡ Some h → specs.lines h.keep h.xs ≡ raw.graded a.now (specs.lines self.keep self.xs)
         }
+        total_if { 2 < this-call.lock_limit }
     {
         let Side::Pair(x, _) = self.xs else { return None };
-        if !x.climbs() || !x.within(a) {
+        if !x.rises(threads) || !x.within(a) {
             return None;
         }
         Some(Grid { xs: pair(Side::Rank(Arc::new(self.keep.share())), *x), keep: self.keep })
@@ -1529,7 +1641,7 @@ impl Grid {
         }
         let Some(of) = self.keep.settled(threads)? else { return Ok(None) };
         let (xs, ks) = (Key::One(Due::Leaf(xs)), Key::One(Due::Leaf(ks)));
-        let f = Arc::new(Found { xs, ks, of, table: Made::Rising, abreast: true });
+        let f = Arc::new(Found { xs, ks, of, table: Made::Rising, abreast: true, within: None });
         let keep = k.keep.has(&f);
         Ok(Some(Grid { xs: pair(over(*l, &f), *y), keep }))
     }
@@ -1598,7 +1710,7 @@ impl Grid {
             return Ok(None);
         }
         let Some(of) = h.keep.marked(threads)? else { return Ok(None) };
-        let f = Arc::new(Found { xs, ks, of, table: Made::Unknown, abreast: false });
+        let f = Arc::new(Found { xs, ks, of, table: Made::Unknown, abreast: false, within: None });
         Ok(Some(Grid { xs: self.xs, keep: self.keep.has(&f) }))
     }
 
