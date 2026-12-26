@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# Takes ANTT RT WORDS PROOFS SPECS CRATE MACHINE PROGRAM,.. LISTED,.. LIBRARY=SOURCES.., and compiles each program of SPECS' specs:
+# Takes ANTT CACHE RT WORDS PROOFS SPECS CRATE MACHINE PROGRAM,.. LISTED,.. LIBRARY=SOURCES.., and compiles each program of SPECS' specs:
 # `pieces` cuts its term, each piece becomes a Rattle type in RT, and WORDS says which term the piece is. Both read the same
 # text, RT by the macros of MACHINE and WORDS by code's `Terms`. MACHINE is `code`, which runs on a value, or `codecol`, which
 # runs on columns: it gives the program's table, or the images of a column of values where the program's pairs can't be listed.
 # PROGRAM/frame is a program with one parameter, a table, and each further /frame is one more. On `code` that is a type which
 # holds its tables as sets, and the function of its name makes a value of it. One of LISTED gives its table too.
 # A program's code stands in a module of its own, which imports only the libraries, so that no program's name is in its scope.
+# CACHE holds the libraries as antt has elaborated them. With an empty SPECS, it is written instead, and nothing is compiled.
 # Nothing here is trusted: each function's contract names the program, so a wrong one is refused when CRATE is proved.
 set -euo pipefail
-antt=$PWD/$1 rt=$PWD/$2 words=$PWD/$3 proofs=$PWD/$4 specs=$5 crate=$6 machine=$7
-IFS=, read -ra programs <<< "$8"
-IFS=, read -ra tabled <<< "$9"
-shift 9
+antt=$PWD/$1 cache=$PWD/$2 rt=$PWD/$3 words=$PWD/$4 proofs=$PWD/$5 specs=$6 crate=$7 machine=$8
+IFS=, read -ra programs <<< "$9"
+IFS=, read -ra tabled <<< "${10}"
+shift 10
 case $machine in
 # A static's proof computes the word that it keeps. The proofs of columns open a word at a time.
 code) kernels=⊥ known=plain opacity=abbrev general='generals (' ;;
@@ -86,7 +87,8 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
     codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
     esac
-    printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\nuse Rattle.%s.specs as specs\n' "$specs"
+    printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
+    [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
     for word in "${programs[@]}"; do
         parameters "$word"
         applied=specs.$name type= closing= binders= tables= values= standing=
@@ -114,9 +116,11 @@ printed() { # NAME
     "$antt" nf --process-memory 8GiB --whole "$work/listed/Lib.antt" "$1" 2> "$work/nf.log" || { cat "$work/nf.log" >&2; exit 1; }
 }
 
+[[ -z $specs ]] || find "$cache" -name '*.oantt' -exec ln -sft "$work/cache" {} +
 export ANTT_CACHE_DIR=$work/cache
 cd "$work/listing"
 said=$("$antt" check --process-memory 8GiB "$work/listed/Lib.antt" 2>&1) || { echo "$said" >&2; exit 1; }
+[[ -n $specs ]] || { find "$work/cache" -name '*.oantt' -exec mv -t "$cache" {} +; exit; }
 
 printf '%s\nfrom Rattle.code.specs.Terms use Listing, Named, Tabled, %s\nfrom Rattle.rel.specs.Untyped use Tm\nfrom std.List use [], ◌∷◌\n' "$imports" "$constructors" > "$words"
 case $machine in

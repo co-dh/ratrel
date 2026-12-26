@@ -79,7 +79,8 @@ def rel_tied(name, programs):
         deps = [programs, "//pilot", "//rel", "//rel_laws", "//rel_typed", "@rattle//library/std"],
     )
 
-def _compiled_impl(ctx):
+# Runs tools/compile.sh, for the programs of `_compiled` or for what `_elaborated` keeps of the libraries.
+def _compile(ctx, cache, names, inputs, outputs, mnemonic, message):
     logic = ctx.attr._logic[LogicInfo]
     layout = ["%s=%s" % (name, root.dirname) for name, root in logic.roots.items()]
     files = []
@@ -88,17 +89,25 @@ def _compiled_impl(ctx):
         root = sorted(specs, key = lambda it: len(it.path))[0]
         layout.append("Rattle.%s.specs=%s" % (name, root.dirname))
         files += specs
-    outputs = [ctx.actions.declare_file(it) for it in ["src/lib.rt", "specs/Lib.antt", "proofs/Lib.antt"]]
     ctx.actions.run(
         executable = ctx.executable._script,
-        arguments = [ctx.executable._antt.path] + [it.path for it in outputs] +
-                    [ctx.attr.specs, ctx.attr.crate, ctx.attr.machine, ",".join(ctx.attr.programs), ",".join(ctx.attr.listed)] + layout,
-        inputs = depset(files, transitive = [logic.sources]),
+        arguments = [ctx.executable._antt.path, cache.path] + names + layout,
+        inputs = depset(files + inputs, transitive = [logic.sources]),
         tools = [ctx.executable._antt],
         outputs = outputs,
-        mnemonic = "RelCompile",
-        progress_message = "Compiling the programs of %{label}",
+        mnemonic = mnemonic,
+        progress_message = message,
     )
+
+def _elaborated_impl(ctx):
+    cache = ctx.actions.declare_directory(ctx.label.name)
+    _compile(ctx, cache, ["", "", "", "", "", ctx.attr.machine, "", ""], [], [cache], "RelElaborate", "Elaborating the libraries of %{label}")
+    return [DefaultInfo(files = depset([cache]))]
+
+def _compiled_impl(ctx):
+    outputs = [ctx.actions.declare_file(it) for it in ["src/lib.rt", "specs/Lib.antt", "proofs/Lib.antt"]]
+    names = [it.path for it in outputs] + [ctx.attr.specs, ctx.attr.crate, ctx.attr.machine, ",".join(ctx.attr.programs), ",".join(ctx.attr.listed)]
+    _compile(ctx, ctx.file.libraries, names, [ctx.file.libraries], outputs, "RelCompile", "Compiling the programs of %{label}")
     return [
         DefaultInfo(files = depset(outputs[:1])),
         OutputGroupInfo(specs = depset(outputs[1:2]), proofs = depset(outputs[2:])),
@@ -110,21 +119,27 @@ _FLAG = str(Label("//tools:part"))
 _in_part = transition(implementation = lambda settings, attr: {_FLAG: attr.part}, inputs = [], outputs = [_FLAG])
 _in_none = transition(implementation = lambda settings, attr: {_FLAG: 0}, inputs = [], outputs = [_FLAG])
 
+_COMPILES = {
+    "crates": attr.label_keyed_string_dict(doc = "The files of each crate whose specs the script reads, with dependencies first."),
+    "machine": attr.string(mandatory = True, values = ["code", "codecol"]),
+    # Every part shares one antt.
+    "_antt": attr.label(default = "@@rattle++antt_src+antt_src//:antt", executable = True, cfg = _in_none),
+    "_logic": attr.label(default = "@rattle//bazel:logic"),
+    "_script": attr.label(default = "//tools:compile.sh", allow_single_file = True, executable = True, cfg = "exec"),
+}
+
+_elaborated = rule(implementation = _elaborated_impl, cfg = _in_none, attrs = _COMPILES)
+
 _compiled = rule(
     implementation = _compiled_impl,
     cfg = _in_part,
-    attrs = {
+    attrs = _COMPILES | {
         "part": attr.int(),
         "crate": attr.string(mandatory = True),
-        "crates": attr.label_keyed_string_dict(doc = "The files of each crate whose specs the script reads, with dependencies first."),
+        "libraries": attr.label(mandatory = True, allow_single_file = True, doc = "The machine's `_elaborated`."),
         "programs": attr.string_list(mandatory = True),
         "listed": attr.string_list(doc = "The programs that give their table too."),
-        "machine": attr.string(mandatory = True, values = ["code", "codecol"]),
         "specs": attr.string(mandatory = True, doc = "The crate whose specs define the programs."),
-        # Every part shares one antt.
-        "_antt": attr.label(default = "@@rattle++antt_src+antt_src//:antt", executable = True, cfg = _in_none),
-        "_logic": attr.label(default = "@rattle//bazel:logic"),
-        "_script": attr.label(default = "//tools:compile.sh", allow_single_file = True, executable = True, cfg = "exec"),
     },
 )
 
@@ -134,6 +149,20 @@ def _joined_impl(ctx):
     return [DefaultInfo(files = depset([output]))]
 
 _joined = rule(implementation = _joined_impl, attrs = {"parts": attr.string_list(mandatory = True)})
+
+def _libraries(machine):
+    return {
+        "@rattle//library/core:core_files": "core",
+        "//pilot:pilot_files": "pilot",
+        "//rel:rel_files": "rel",
+        "//rel_typed:rel_typed_files": "rel_typed",
+        "//code:code_files": "code",
+    } | ({"//relcol:relcol_files": "relcol", "//codecol:codecol_files": "codecol"} if machine == "codecol" else {})
+
+def rel_elaborated():
+    """The libraries of each machine as antt has elaborated them, once for all crates of `rel_code`."""
+    for machine in ["code", "codecol"]:
+        _elaborated(name = "elaborated_" + machine, crates = _libraries(machine), machine = machine, visibility = ["//visibility:public"])
 
 # The theorem of a crate holds the proofs of all its programs at once, and one on columns has about a hundred.
 _MOST = 12
@@ -165,14 +194,8 @@ def _crate(name, specs, programs, listed, machine, part):
     _compiled(
         name = name + ".source",
         crate = name,
-        crates = {
-            "@rattle//library/core:core_files": "core",
-            "//pilot:pilot_files": "pilot",
-            "//rel:rel_files": "rel",
-            "//rel_typed:rel_typed_files": "rel_typed",
-            "//code:code_files": "code",
-            specs + "_files": crate,
-        } | ({"//relcol:relcol_files": "relcol", "//codecol:codecol_files": "codecol"} if machine == "codecol" else {}),
+        crates = _libraries(machine) | {specs + "_files": crate},
+        libraries = "//tools:elaborated_" + machine,
         listed = listed,
         machine = machine,
         part = part,
