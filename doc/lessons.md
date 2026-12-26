@@ -885,4 +885,7 @@ table, one thread, proved builds, unless a line says otherwise.
   frame programs, and took query 5 from 67 ms to 7.6 s.
 - **Force every order of a filter's tests before blaming their shares** — counting a test's share among the rows that the tests before
   it leave won nothing in seven filters over real ticks and in TPC-H's query 12. What was wrong was a price: `bid < ask`, true of 28 %
-  of the rows, takes about 10 cycles a row in a loop with a branch, not the half a cycle of its price, and asked first it doubles 14 ms.
+  of the rows, took about 10 cycles a row in a loop with a branch, not the half a cycle of its price, and asked first it doubled 14 ms. A kernel that
+  compares 64 rows at a time made the price true.
+- An unproved draft runs the Rattle body of a new `asm fn`, and grafting says "0 not" though no donor has the new one: look for its
+  name among those put in. Before a proved program has it, assemble the listing with `gcc -c` and give its bytes as a donor.
