@@ -1045,3 +1045,6 @@ table, one thread, proved builds, unless a line says otherwise.
   its residuals are those of `key`. The picked rows of `key` are stored as lanes, and the line is their blocks' numbers moved.
 - **Give a column of two numbers to the writer as bits** — the tags of a left join were written as 10 M `i64`s and then packed to one bit a row,
   half of the program's time on one thread. A block of 0 and 1 is its bitmap.
+- **Write "this or that by a test" as the sum of two columns, each 0 at the other's rows** — a case whose second value varies was refused by the
+  pass, so both images were built as lists and joined: 41 ms for a signed sum by symbol over 10 M rows, 32 as one pass (8 threads: 17 and 7).
+  Neither term is ever added to anything but 0, so the sum needs no room that the chosen number doesn't.
