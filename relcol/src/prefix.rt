@@ -4,6 +4,7 @@
 use relk::pod::{self, NoRoom};
 use crate::failed::Failed;
 use crate::folds::{front, Numbered};
+use crate::cost;
 use crate::calc::{kept, made, offered, COST_NEAR};
 use crate::tally::span;
 use crate::col::{append, size, take, Col};
@@ -383,13 +384,98 @@ fn ordered(es: &[Edge]) -> bool
     true
 }
 
-/// What `op` makes of the last `w` rows of its key at each row, made when a block is read: a block needs its own rows and at
-/// most those of the block before it. A block is refused where an `i64` doesn't hold one of its sums.
+/// What `op` makes of the rows of key `k` from each of the rows `vs` on, up to a row behind them: `sum` is that of those behind `vs`.
+/// With `ONE` all have the key.
+#[inline(always)]
+fn back<const ONE: bool>(op: Keep, ks: &[i64], k: i64, vs: &[i64], sum: i64, out: &mut [i64]) -> Option<()>
+    requires { (length out.old ≤ suc (length vs.now)) × (ONE ≡ false → length ks.now ≡ length vs.now) }
+    ensures length { length out.new ≡ length out.old }
+    ensures rows {
+        (u : _) → result ≡ Some u → (t : ℕ) → t < length out.old → specs.num out.new t ≡ specs.backed op ONE ks.now k vs.now sum t (length vs.now - t)
+    }
+{
+    let mut acc = sum;
+    let mut t = vs.len();
+    if t < out.len() {
+        out[t] = acc;
+    }
+    while t > out.len() {
+        t -= 1;
+        if ONE || ks[t] == k {
+            acc = put_word(op, vs[t], acc)?;
+        }
+    }
+    while t > 0 {
+        t -= 1;
+        if ONE || ks[t] == k {
+            acc = put_word(op, vs[t], acc)?;
+        }
+        out[t] = acc;
+    }
+    Some(())
+}
+
+/// What `op` makes of the rows `vs` of a key up to each. Those of the first one's key go on from what `out` has.
+#[inline(always)]
+fn fore<const ONE: bool>(op: Keep, ks: &[i64], vs: &[i64], out: &mut [i64]) -> Option<()>
+    requires { (length out.old ≡ length vs.now) × (ONE ≡ false → length ks.now ≡ length vs.now) }
+    ensures length { length out.new ≡ length out.old }
+    ensures rows {
+        (u : _) → result ≡ Some u → (j : ℕ) → j < length vs.now
+          → specs.num out.new j ≡ specs.met op ONE ks.now vs.now (specs.num out.old j) j
+    }
+{
+    let mut sum = neutral(op);
+    let mut j = 0;
+    while j < vs.len() {
+        sum = put_word(op, if ONE || j == 0 || ks[j - 1] == ks[j] { sum } else { neutral(op) }, vs[j])?;
+        out[j] = if ONE || ks[j] == ks[0] { put_word(op, out[j], sum)? } else { sum };
+        j += 1;
+    }
+    Some(())
+}
+
+/// Whether the metadata shows that an `i64` holds what `op` makes of any `w` rows.
+fn slight(op: Keep, w: usize, vs: &Stored) -> bool
+    requires { (0 < w) × (w < 2 ^ 63) × (length vs.now < 2 ^ 63) }
+    ensures { result ≡ true → specs.Small-windows op w vs.now }
+{
+    match op {
+        Keep::Last => false,
+        Keep::Sum => {
+            let most = i64::MAX / w as i64;
+            let mut b = 0;
+            while b < vs.len().div_ceil(BLK) {
+                let Some((l, h)) = ends(vs, b, (vs.len() - b * BLK).min(BLK)) else { return false };
+                if l < -most || h > most {
+                    return false;
+                }
+                b += 1;
+            }
+            true
+        }
+        Keep::Least | Keep::Greatest => {
+            vs.fits();
+            true
+        }
+    }
+}
+
+/// What `op` makes of the last `w` rows of its key at each row, made when a block is read. A block is refused where an `i64`
+/// doesn't hold one of its sums. The edges are those of another operation where no window reaches over a block.
 #[derive(Clone, Copy)]
 struct Rolling<'a> {
     of: Ranked<'a>,
     w: usize,
-    ghost some: { 0 < w },
+    es: &'a [Edge],
+    quick: bool,
+    slight: bool,
+    ghost some: { (0 < w) × (w < 2 ^ 63) },
+    ghost edges: {
+        (length es.now ≡ of.units) × ((how : _) × ((1024 < w → how ≡ of.op) × ((b : ℕ) (e : _) → get_elem? es.now b ≡ some e
+          → specs.Edged how of.ks.now of.ps.now of.vs.now of.off (b * 1024) (min (b * 1024 + 1024) of.m) e)))
+    },
+    ghost small: { slight ≡ true → specs.Small-windows of.op w of.vs.now },
 }
 
 impl Rolling<'_> {
@@ -419,7 +505,81 @@ impl Rolling<'_> {
         true
     }
 
-    /// The number at row `i`, from the window's first row on: O(w), for a block with several keys, wide numbers or a `w` over a block.
+    /// Block `b` in stretches of `w` rows: a window is the end of one stretch and the start of the next. O(1) for a row and
+    /// O(w / 1024) for a block, whatever its keys.
+    fn made<const ONE: bool>(&self, b: usize, lo: usize, nb: usize, out: &mut [i64]) -> Option<()>
+        requires at { (lo ≡ b * 1024) × (lo < self.now.of.m) × (nb ≡ min (self.now.of.m - lo) 1024) }
+        requires room { length out.old ≡ nb }
+        requires small { self.now.slight ≡ true }
+        requires one { ONE ≡ true → (i : ℕ) → lo ≤ i → suc i < lo + nb → specs.num self.now.of.ks.now i ≡ specs.num self.now.of.ks.now (suc i) }
+        ensures length { length out.new ≡ nb }
+        ensures rows {
+            (u : _) → result ≡ Some u → (j : ℕ) → j < nb
+              → specs.num out.new j ≡ specs.tail self.now.of.op self.now.of.ks.now self.now.of.vs.now self.now.w (lo + j)
+        }
+    {
+        let (of, w) = (self.of, self.w);
+        let (mut r0, mut r1) = ([0i64; BLK], [0i64; BLK]);
+        let vs = read(of.vs, lo, nb, r1.as_mut_slice());
+        let ks = if ONE { vs } else { read(of.ks, lo, nb, r0.as_mut_slice()) };
+        let mut a = 0;
+        while a < nb {
+            let n = w.min(nb - a);
+            let part = &mut out[a..a + n];
+            if a == 0 {
+                self.behind(b, lo, part)?;
+            } else {
+                let from = a + 1 - w;
+                back::<ONE>(of.op, &ks[from..a], ks[a], &vs[from..a], neutral(of.op), part)?;
+            }
+            fore::<ONE>(of.op, &ks[a..a + n], &vs[a..a + n], part)?;
+            a += n;
+        }
+        Some(())
+    }
+
+    /// What the windows of the first rows of block `b` have in the blocks before it. A block that lies in a window gives its sum.
+    fn behind(&self, b: usize, lo: usize, out: &mut [i64]) -> Option<()>
+        requires at { (lo ≡ b * 1024) × (lo < self.now.of.m) }
+        requires room { (length out.old ≤ self.now.w) × (length out.old ≤ 1024) }
+        requires small { self.now.slight ≡ true }
+        ensures length { length out.new ≡ length out.old }
+        ensures rows {
+            (u : _) → result ≡ Some u → (j : ℕ) → j < length out.old
+              → specs.num out.new j ≡ specs.earlier self.now.of.op self.now.of.ks.now self.now.of.vs.now self.now.w lo j
+        }
+    {
+        let (of, w) = (self.of, self.w);
+        let (mut r0, mut r1) = ([0i64; BLK], [0i64; BLK]);
+        let mut acc = neutral(of.op);
+        let (mut c, mut to, mut on) = (b, out.len(), self.es[b].joins);
+        while on && to > 0 {
+            c -= 1;
+            let e = self.es[c];
+            // The windows of rows `j .. to` start in block `c`, or right behind it.
+            let j = (c * BLK + w).saturating_sub(lo + 1).min(to);
+            if j < to {
+                let at = lo + 1 + j - w;
+                let n = c * BLK + BLK - at;
+                let v = read(of.vs, at, n, r1.as_mut_slice());
+                if e.fresh {
+                    let k = read(of.ks, at, n, r0.as_mut_slice());
+                    back::<false>(of.op, k, of.ks.get(c * BLK + BLK - 1), v, acc, &mut out[j..to])?;
+                } else {
+                    back::<true>(of.op, v, 0, v, acc, &mut out[j..to])?;
+                }
+            }
+            to = j;
+            if to > 0 {
+                acc = put_word(of.op, i64::try_from(e.sum).ok()?, acc)?;
+                on = e.joins && !e.fresh;
+            }
+        }
+        out[..to].fill(acc);
+        Some(())
+    }
+
+    /// The number at row `i`, from the window's first row on: O(w), for sums that the metadata doesn't show to be small.
     fn walked(&self, i: usize) -> Option<i64>
         requires { i < self.now.of.m }
         ensures { (z : ℤ) → result ≡ Some z → specs.Window self.now.of.op (some self.now.w) self.now.of.ks.now self.now.of.vs.now i z }
@@ -448,9 +608,15 @@ impl Producer<i64> for Rolling<'_> {
     };
 
     fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
-        let mut out = [0i64; 2 * BLK];
-        if self.doubled(b, lo, nb, out.as_mut_slice()) {
-            buf[..nb].copy_from_slice(&out[BLK..BLK + nb]);
+        if self.quick {
+            let mut out = [0i64; 2 * BLK];
+            if self.doubled(b, lo, nb, out.as_mut_slice()) {
+                buf[..nb].copy_from_slice(&out[BLK..BLK + nb]);
+                return Some(&buf[..nb]);
+            }
+        }
+        if self.slight {
+            if self.es[b].fresh { self.made::<false>(b, lo, nb, &mut buf[..nb])? } else { self.made::<true>(b, lo, nb, &mut buf[..nb])? }
             return Some(&buf[..nb]);
         }
         let mut j = 0;
@@ -479,12 +645,16 @@ fn along(of: Ranked<'_>, last: Option<usize>, threads: u32) -> Result<Option<Sto
 {
     of.vs.fits();
     let mut es = pod::vec_of("prefix", "the edges of the blocks", of.units, Edge { ok: false, joins: false, fresh: false, sum: 0 })?;
-    run_map(threads, &mut es, of.units, 1, COST_ARITH, 32 * BLK, &of);
+    // Windows of up to a block ask no block for its number, and the metadata tells a sum at once.
+    let short = match last { Some(w) => w <= BLK, None => false };
+    let told = Ranked { op: if short { Keep::Sum } else { of.op }, ..of };
+    run_map(threads, &mut es, of.units, 1, COST_ARITH, 32 * BLK, &told);
     if let Some(w) = last {
         if w == 0 || !ordered(&es) {
             return Ok(None);
         }
-        return offered(&Rolling { of, w }, of.m, COST_NEAR, threads);
+        let w = w.min(of.m.max(1));
+        return offered(&Rolling { of, w, es: &es, quick: cost::doubles(w), slight: slight(of.op, w, of.vs) }, of.m, COST_NEAR, threads);
     }
     let Some(carry) = of.carried(&es)? else {
         return Ok(None);

@@ -636,9 +636,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   walked 93,775 words for each column, so query 19 went 104 → 184 million instructions once its join kept bits. Where
   fewer rows than blocks are left, `settled` reads them at once: 102 million. Count the instructions of all queries, not
   only those that a change is meant for.
-- Make the windows of w rows by the binary digits of w: those of a + b rows are those of a rows, b rows back, joined with those
-  of b. It takes any associative join, no carry between blocks and one loop over lanes (`segments/src/rolling.rt`), where a
-  difference of running sums takes only a join with an inverse and van Herk's two scans took 1.3 to 2.4 times as long for w = 3 to 100.
+- Make windows of w rows by two scans over stretches of w rows (van Herk, Gil-Werman): a window is the end of one stretch and the start
+  of the next, so a row costs two joins whatever w and the keys are, any associative join does, and a block that lies in a window gives its
+  sum unread. Doubling by the binary digits of w (`segments/src/rolling.rt`) is faster only for a few rows of one key, w = 2, 3, 7
+  (`cost::doubles`), and the walk over each window is for sums that the metadata doesn't show to be small.
 - Say a window as the last w of the rows up to one, `rolling = cumAgg of rtake w ≫ f`: running sums and windows are then one
   program and one kernel, by key or not. 10 million rows, one thread, w = 3: 835 → 27 ms; w = 20 by sym 29 ms.
 - A running greatest moves one way, so a block whose greatest is not above the number that it starts from is that number in each
