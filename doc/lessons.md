@@ -1041,3 +1041,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A smaller set isn't a faster one** — distinct pairs clear a set of all prices on each thread. Slots with tags, a few KB that never need
   clearing, gave the same answers and took 10 % longer on one thread, 5 more instructions for each row that differs from the last, and
   gained nothing on 8.
+- **Store the rows that a line is of, not the line** — `key + 1` on the picked rows was worked out row by row as `i64`s and packed again, though
+  its residuals are those of `key`. The picked rows of `key` are stored as lanes, and the line is their blocks' numbers moved.
+- **Give a column of two numbers to the writer as bits** — the tags of a left join were written as 10 M `i64`s and then packed to one bit a row,
+  half of the program's time on one thread. A block of 0 and 1 is its bitmap.
