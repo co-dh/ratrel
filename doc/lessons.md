@@ -842,3 +842,7 @@ table, one thread, proved builds, unless a line says otherwise.
   thread runs all of it.
 - A price has to be that of the way really taken, and only of what the choice spares. A join on two sorted columns was priced as a table,
   though it walks through both: 3.5 -> 38 ms. The table of the keys counted as spared, though both ways make it: 12 -> 22 ms.
+- A count that is only compared with 0 is a mark, and a mark is a byte: 27,305 counts of 8 bytes are 218 KB, their marks
+  27 KB, which the first-level cache holds. Each row left of a block touches its cell's count beside its sum, so on one
+  thread the sums of price and size by 27,305 keys go from 22 to 17 ms. The proof asked no count either: only which cells
+  have a row.
