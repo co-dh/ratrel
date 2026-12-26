@@ -985,3 +985,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A filter stays a test of the rows' numbers until a reader asks for its bits** — a join whose keys come from a constant table answered with
   the ends of the images of all 10 M rows, so its reader unpacked every block to learn which rows stay, also where it adds up 4,000 of them.
   The keys are made into a set instead, and the test goes along with the other tests of the pass: the sum by a wide key 4.7 -> 3.0 ms.
+- **Drop what the parts have twice when they are joined, don't limit the parts** — each thread let the first row of every key through again, so
+  a limit kept the threads away where keys were many: 10 M rows by price ran on one thread. A later part hands its rows' words on, the
+  join looks them up in the first part's bits, and the pass runs on all threads: 6.0 -> 2.0 to 2.6 ms. The words have to be handed on: read
+  again from the packed column, one row at a time, they made the join slower than the whole pass had been, 12.4 ms.

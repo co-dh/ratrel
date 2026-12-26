@@ -1,6 +1,6 @@
 //! The first row of each key in one pass: by one bit for each word that a key can have, or by a slot for the last word of each hash,
-//! which lets some later rows through. Only these rows are then put in order. A thread has bits of its own, so it lets the first row
-//! of each key in its part through.
+//! which lets some later rows through. Only these rows are then put in order. A thread has bits of its own, and
+//! the rows whose word an earlier thread has too go when the parts are joined.
 use crate::col::{gather, picked, size, take, Col};
 use crate::failed::{missing, Failed};
 use crate::fresh::fresh;
@@ -23,14 +23,15 @@ use relk::BLK;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
-ghost { from std.List use List, ◌++◌ };
+ghost { from std.List use List, map, ◌++◌ };
 ghost { from Rattle.rel.specs.Run.Core use Obj };
 ghost { from Rattle.rel.specs.Untyped use Tm, follow, spread, table };
 ghost { from std.Option use some };
 ghost { use Rattle.rel.specs.Untyped as raw };
 
-/// Marks the bits that the words name, and lists the rows, from `lo` on, that are the first to name one.
-fn note(ws: &[u64], lo: usize, marks: &mut [u64], out: &mut Vec<usize>)
+/// Marks the bits that the words name, and lists the rows, from `lo` on, that are the first to name one, with their words where `keep`
+/// asks for these.
+fn note(ws: &[u64], lo: usize, keep: bool, marks: &mut [u64], out: &mut Vec<usize>, names: &mut Vec<u64>)
     requires inside { (j : ℕ) → j < length ws.now → get_or ws.now j 0 < 64 * length marks.old }
     requires rows { lo + length ws.now < 2 ^ 64 }
     ensures same { length marks.new ≡ length marks.old }
@@ -38,6 +39,7 @@ fn note(ws: &[u64], lo: usize, marks: &mut [u64], out: &mut Vec<usize>)
         (f : ℕ → ℕ) → ((j : ℕ) → j < length ws.now → get_or ws.now j 0 ≡ f (lo + j)) → specs.Lit-only f lo marks.old
           → specs.Lit-only f (lo + length ws.now) marks.new
             × ((before : List ℕ) → specs.Sifted f lo (before ++ out.old) → specs.Sifted f (lo + length ws.now) (before ++ out.new))
+            × (keep ≡ true → names.old ≡ map f out.old → names.new ≡ map f out.new)
     }
 {
     let mut j = 0;
@@ -47,6 +49,9 @@ fn note(ws: &[u64], lo: usize, marks: &mut [u64], out: &mut Vec<usize>)
         if marks[k / 64] >> (k % 64) & 1 == 0 {
             marks[k / 64] |= 1 << (k % 64);
             out.push(lo + j);
+            if keep {
+                names.push(ws[j]);
+            }
         }
         j += 1;
     }
@@ -56,37 +61,84 @@ fn note(ws: &[u64], lo: usize, marks: &mut [u64], out: &mut Vec<usize>)
 /// often than those of a year, so the first rows tell enough.
 fn many(lo: usize, stay: usize) -> bool { lo >= 65536 && stay > lo / 4 }
 
-/// The first of the rows `from .. to` of a layout that has each word, ascending.
-fn least(l: &Lay, bits: u32, from: usize, to: usize) -> Result<Vec<usize>, NoRoom>
+/// Rows of a part, ascending, their words but in the first part, and the marks of these.
+#[derive(Drop)]
+struct Marked {
+    rows: Vec<usize>,
+    names: Vec<u64>,
+    marks: Vec<u64>,
+}
+
+/// The first of the rows `from .. to` of a layout that has each word.
+fn least(l: &Lay, bits: u32, from: usize, to: usize) -> Result<Marked, NoRoom>
     requires well { specs.Well l.now }
     requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
     requires rows { (from ≤ to) × (to ≤ specs.size (specs.laid l.now)) }
-    ensures { (out : List ℕ) → result ≡ Ok out → specs.Sifts (specs.code l.now) from to out }
+    ensures { (out : _) → result ≡ Ok out → specs.Part-of (specs.code l.now) from to out }
 {
     let mut marks = pod::words("relcol", "the marks of the keys", (1usize << bits).div_ceil(64))?;
     let mut out = pod::room::<usize>("relcol", "the first rows", to - from)?;
+    // The rows of the first part all stay, so only a later part tells its words.
+    let keep = from > 0;
+    let mut names = pod::room::<u64>("relcol", "the words of the first rows", if keep { to - from } else { 0 })?;
     let mut lo = from;
     while lo < to {
         let mut words = [0u64; BLK];
         let nb = (to - lo).min(BLK);
         codes(l, 0, lo, &mut words[..nb]);
-        note(&words[..nb], lo, &mut marks, &mut out);
+        note(&words[..nb], lo, keep, &mut marks, &mut out, &mut names);
         lo += nb;
     }
-    Ok(out)
+    Ok(Marked { rows: out, names, marks })
+}
+
+/// The rows of a layout with few bits, each part with marks of its own. A row whose word an earlier part has goes when they are joined.
+#[derive(Clone, Copy)]
+struct Near<'a> {
+    l: &'a Lay,
+    bits: u32,
+    n: usize,
+    ghost well: { specs.Well l.now × (bits ≡ specs.bits l.now) × (bits < 64) },
+    ghost size: { n ≡ specs.size (specs.laid l.now) },
+}
+
+impl Parts<Marked> for Near<'_> {
+    ghost rows = { λ s. s.n };
+    ghost sums = { λ s from m out. specs.Part-of (specs.code s.l.now) from (from + m) out };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Marked>, NoRoom> { Ok(Some(least(self.l, self.bits, from, to)?)) }
+
+    fn join(&self, c: &mut Marked, d: &Marked) -> bool {
+        // No false here comes about: the first part has a row, and the others tell all their words, for which the marks have room.
+        if c.rows.is_empty() || d.names.len() != d.rows.len() {
+            return false;
+        }
+        let mut j = 0;
+        while j < d.rows.len() {
+            let k = d.names[j] as usize;
+            if k / 64 >= c.marks.len() {
+                return false;
+            }
+            if c.marks[k / 64] >> (k % 64) & 1 == 0 {
+                c.marks[k / 64] |= 1 << (k % 64);
+                c.rows.push(d.rows[j]);
+            }
+            j += 1;
+        }
+        true
+    }
 }
 
 /// What a row costs to read and to look for among the marks or the slots, 0.7 and 0.5 ns, for each of the 8 bytes that `joined` takes
 /// a row for.
 const COST: (u32, u32) = (20, 14);
 
-/// The rows of a layout, each part with marks or slots of its own.
+/// The rows of a layout with many bits, each part with slots of its own.
 #[derive(Clone, Copy)]
 struct Rows<'a> {
     l: &'a Lay,
-    bits: u32,
     n: usize,
-    ghost well: { specs.Well l.now × (bits ≡ specs.bits l.now) × (bits ≤ 64) },
+    ghost well: { specs.Well l.now × (specs.bits l.now ≤ 64) },
     ghost size: { n ≡ specs.size (specs.laid l.now) },
 }
 
@@ -94,9 +146,7 @@ impl Parts<Vec<usize>> for Rows<'_> {
     ghost rows = { λ s. s.n };
     ghost sums = { λ s from m out. specs.Sifts (specs.code s.l.now) from (from + m) out };
 
-    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<usize>>, NoRoom> {
-        if near(self.bits, self.n) { Ok(Some(least(self.l, self.bits, from, to)?)) } else { few(self.l, from, to) }
-    }
+    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<usize>>, NoRoom> { few(self.l, from, to) }
 
     fn join(&self, c: &mut Vec<usize>, d: &Vec<usize>) -> bool {
         c.extend_from_slice(d);
@@ -170,10 +220,14 @@ fn found(l: &Lay, bits: u32, n: usize, threads: u32) -> Result<Option<Vec<usize>
     if n >= 4611686018427387904 {
         return Ok(None);
     }
-    // Each part may let all words through once more, and these rows are sorted: they stay under a 32nd of all rows. How many words the
-    // slots will meet isn't known, but a part with more than a quarter of its rows gives up.
-    let (most, cost) = if near(bits, n) { (n / 32 >> bits, COST.0) } else { (n, COST.1) };
-    Ok(joined(&Rows { l, bits, n }, n, most, cost, threads)?)
+    if near(bits, n) {
+        let Some(all) = joined(&Near { l, bits, n }, n, n, COST.0, threads)? else {
+            return Ok(None);
+        };
+        return Ok(Some(all.rows));
+    }
+    // How many words the slots will meet isn't known, but a part with more than a quarter of its rows gives up.
+    Ok(joined(&Rows { l, n }, n, n, COST.1, threads)?)
 }
 
 /// The column that `c` picks its rows from, where it picks the same of all its numbers.
