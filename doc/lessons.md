@@ -994,3 +994,7 @@ table, one thread, proved builds, unless a line says otherwise.
   the two counts of the run against each other and leaves few keys to the sieve.
 - **A try that has another way behind it must not write** — asking a program whether it can answer in one way made it write a table of images, and
   then the other way was taken. `By::trying` hands the try a `By` that writes no table.
+- **Sort the runs, not the rows, where equal rows stand together** — a table by symbol whose symbol numbers don't ascend had all of its 10 M
+  rows sorted, though it is 50 runs. The blocks' levels list the runs, the runs are sorted, and the rows' order follows from them: 59 -> 31 ms,
+  and the first row of each key 3.4 -> 0.15 ms, where only the runs are read. The listing stops when the runs are many for the rows, or when a
+  key has shown up twice by the time the runs have doubled, so a strewn key costs one block.
