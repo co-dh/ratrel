@@ -1065,6 +1065,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A hash for each thread, as large as its part of the last cache, comes before a sort** — keys that lie too far apart for a cell each were
   sorted, however few there were: 10 M ticks by price took 18.6 ms on 8 threads, and now 8.8. On keys that lie close it loses to cells, 285
   against 172 ms by part, so `cost::shares` is asked first, and the hash runs only where it refuses the cells.
+- **Where each thread's hash is full, start over by parts of the keys** — each thread then reads all keys and keeps those of its part, so nothing
+  is joined: 1 M strewn keys in 10 M rows took 260 ms on 8 threads, and now 42. At most one pass of a hash that fits the cache is lost, 34 against
+  21 ms where the hash fills only at the last rows. Handing the full hashes on instead saved that, and cost every other run up to 11 ms.
 - **Turn a number so that an empty cell loses every comparison** — a least number in a cell needs a start that no value has, and an `i64` has none
   to spare. As `v ^ i64::MAX` for the least and `v ^ i64::MIN` for the greatest, both ways keep the greater `u64` and start from the zeros that
   `calloc` gives. Whether a cell has a row is told by its mark, never by its value. A greatest number by `time % 100`: 82 ms -> 11.
