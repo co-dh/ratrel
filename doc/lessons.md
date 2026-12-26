@@ -948,3 +948,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A part that starts inside a run rebuilds its state from the run's start, and claims it only for the rows from there** — the set of bits
   started with the leading part of the row before its thread's first one, so the lower rows in that block looked like a fall, the part gave
   up and the slow way answered: right answers, 4.0 instead of 1.6 ms. Time the form that is proved too, not only the draft before it.
+- **A test that several readers share leaves its bits for the next one** — a shared filter was passed on as its tests, so each reader that
+  needed all rows made them again: three passes over the 60 M rows of query 19, 717 M instructions instead of 491. The cell lies in the
+  test, not in the piece that is shared, because each reader picks other columns by it. And decide what needs no bits before they are made:
+  a sum over a join made the bits of 10 M rows only to find that it had no column to pick, 62 M instructions instead of 53.
+  A cell is keyed by a type of its own (`TestKey`), since no proof recurs through `KeyedOnce`; a variant that only wraps a test has
+  the value of that test, so no size falls, and the cell is a field of the variants instead.

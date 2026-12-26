@@ -7,6 +7,7 @@ use crate::left::{among, among_few};
 use crate::nums::Due;
 use crate::picks::{meet, none, Picks};
 use core::marker::Model;
+use core::sync::{KeyedOnce, Suits};
 use relk::pod::NoRoom;
 use relk::coc::Coc;
 use relk::codec::{mask_fill, res_mask_cmp};
@@ -45,29 +46,64 @@ pub enum Kept {
     /// The rows that an earlier chain picked.
     Picked(Arc<Picks>),
     /// The rows where `a` lies from `lo` to `hi`. A column under a function has an answer in every row, so a test reads any.
-    Within { a: Due, lo: i64, hi: i64 },
+    Within { a: Due, lo: i64, hi: i64, bits: Bits, ghost asked: { (b : _) → bits ≡ Some b → b ≡ specs.ranged (specs.evaluated a) lo hi } },
     /// The rows where `a` is a key of `set`, which says of each number from `least` on whether it is one. `Kept::member` makes it.
     Member {
         a: Due,
         least: i64,
         set: Arc<Picks>,
+        bits: Bits,
+        ghost asked: { (b : _) → bits ≡ Some b → b ≡ specs.member (specs.evaluated a) least (specs.side-of set) },
         ghost apart: { (specs.full set ≡ false) × (least +ℤ pos set.n ≤ℤ pos (2 ^ 63)) },
     },
     /// The rows that both keep.
     Both {
         p: Box<Kept>,
         q: Box<Kept>,
+        bits: Bits,
+        ghost asked: { (b : _) → bits ≡ Some b → b ≡ specs.twice p q },
         ghost same: { specs.tested q ≡ specs.tested p },
     },
 }
 
-impl Model for Kept {
+/// Where a test that several readers ask for leaves a bit for each row, once one of them needs them all.
+pub type Bits = Option<Arc<KeyedOnce<TestKey, Answers>>>;
+
+/// What a `Kept` asks, as the key of its `Bits`: no proof recurs through a cell.
+#[derive(Drop)]
+#[total]
+pub enum TestKey {
+    All(usize),
+    Picked(Arc<Picks>),
+    Within { a: Due, lo: i64, hi: i64 },
+    Member { a: Due, least: i64, set: Arc<Picks> },
+    Both { p: Box<TestKey>, q: Box<TestKey> },
+}
+
+/// A bit for each row that a test was made at.
+#[derive(Drop)]
+pub struct Answers(Arc<Picks>);
+
+impl Suits<TestKey> for Answers {
+    ghost suits = { λ k it. (it.field-0.n ≡ specs.tested k) × ((i : ℕ) → i < it.field-0.n → specs.pick it.field-0 i ≡ specs.keeps k i) };
+}
+
+impl Model for TestKey {
     ghost Value = { specs.Test };
     ghost All = { specs.every };
     ghost Picked = { λ p. specs.marked (specs.side-of p) };
     ghost Within = { λ a lo hi. specs.ranged (specs.evaluated a) lo hi };
     ghost Member = { λ a least set. specs.member (specs.evaluated a) least (specs.side-of set) };
     ghost Both = { λ p q. specs.twice p q };
+}
+
+impl Model for Kept {
+    ghost Value = { specs.Test };
+    ghost All = { specs.every };
+    ghost Picked = { λ p. specs.marked (specs.side-of p) };
+    ghost Within = { λ a lo hi bits. specs.ranged (specs.evaluated a) lo hi };
+    ghost Member = { λ a least set bits. specs.member (specs.evaluated a) least (specs.side-of set) };
+    ghost Both = { λ p q bits. specs.twice p q };
 }
 
 /// `Kept` as one part reads it. A stored column is opened from seven pieces, which costs as much as the test of a block, so a
@@ -191,12 +227,12 @@ impl Kept {
         ensures keys { (i : ℕ) → specs.keeps result i ≡ specs.keeps (specs.member (specs.evaluated a) least (specs.side-of set)) i }
     {
         if !set.full() {
-            return Kept::Member { a, least, set };
+            return Kept::Member { a, least, set, bits: None };
         }
         a.fits();
         match set.n.checked_sub(1) {
-            Some(more) => Kept::Within { a, lo: least, hi: least.wrapping_add((more as u64).cast_signed()) },
-            None => Kept::Within { a, lo: 1, hi: 0 },
+            Some(more) => Kept::Within { a, lo: least, hi: least.wrapping_add((more as u64).cast_signed()), bits: None },
+            None => Kept::Within { a, lo: 1, hi: 0, bits: None },
         }
     }
 
@@ -213,6 +249,31 @@ impl Kept {
         }
     }
 
+    fn key(&self) -> TestKey
+        ensures { result ≡ self.now }
+    {
+        match self {
+            Kept::All(n) => TestKey::All(*n),
+            Kept::Picked(p) => TestKey::Picked(p.clone()),
+            Kept::Within { a, lo, hi, .. } => TestKey::Within { a: a.share(), lo: *lo, hi: *hi },
+            Kept::Member { a, least, set, .. } => TestKey::Member { a: a.share(), least: *least, set: set.clone() },
+            Kept::Both { p, q, .. } => TestKey::Both { p: Box::new(p.key()), q: Box::new(q.key()) },
+        }
+    }
+
+    /// The same tests, made once for all readers that need every row.
+    pub fn once(self) -> Kept
+        ensures { result ≡ self }
+    {
+        let cell = Some(Arc::new(KeyedOnce::new(&self.key())));
+        match self {
+            Kept::Within { a, lo, hi, bits: None } => Kept::Within { a, lo, hi, bits: cell },
+            Kept::Member { a, least, set, bits: None } => Kept::Member { a, least, set, bits: cell },
+            Kept::Both { p, q, bits: None } => Kept::Both { p, q, bits: cell },
+            k => k,
+        }
+    }
+
     /// The rows with a bit each, for a reader that needs them all.
     pub fn picks(&self, threads: u32) -> Result<Arc<Picks>, NoRoom>
         ensures {
@@ -226,8 +287,20 @@ impl Kept {
             Kept::Picked(p) => return Ok(p.clone()),
             _ => {}
         }
+        let bits = match self {
+            Kept::Within { bits, .. } | Kept::Member { bits, .. } | Kept::Both { bits, .. } => bits.as_ref(),
+            _ => None,
+        };
+        if let Some(told) = bits.and_then(|b| b.get()) {
+            return Ok(told.0.clone());
+        }
         let n = self.len();
-        Ok(Arc::new(Picks::of(n, made(&self.seen(), n, n.div_ceil(BLK), threads)?)?))
+        let p = Arc::new(Picks::of(n, made(&self.seen(), n, n.div_ceil(BLK), threads)?)?);
+        if let Some(b) = bits {
+            // Where another thread was first, its bits are these.
+            let _spare = b.set(Answers(p.clone()));
+        }
+        Ok(p)
     }
 
     /// What a part reads the rows through.
@@ -237,9 +310,9 @@ impl Kept {
         match self {
             Kept::All(n) => Seen::All(*n),
             Kept::Picked(p) => Seen::Picked(&**p),
-            Kept::Within { a, lo, hi } => Seen::Within { a, c: a.coc(), lo: *lo, hi: *hi },
-            Kept::Member { a, least, set } => Seen::Member { a, c: a.coc(), least: *least, set: &**set },
-            Kept::Both { p, q } => Seen::Both { p: Box::new(p.seen()), q: Box::new(q.seen()) },
+            Kept::Within { a, lo, hi, .. } => Seen::Within { a, c: a.coc(), lo: *lo, hi: *hi },
+            Kept::Member { a, least, set, .. } => Seen::Member { a, c: a.coc(), least: *least, set: &**set },
+            Kept::Both { p, q, .. } => Seen::Both { p: Box::new(p.seen()), q: Box::new(q.seen()) },
         }
     }
 }

@@ -332,6 +332,20 @@ impl Side {
         })
     }
 
+    /// Whether `picked` gives columns, which takes no bit of the rows to tell. No answer rests on it.
+    fn stands(&self, keep: &Mask) -> bool
+        requires { specs.Stood keep.now self.now }
+    {
+        if self.counts(keep) {
+            return true;
+        }
+        match self {
+            Side::Pair(a, b) => a.stands(keep) && b.stands(keep),
+            Side::One | Side::Due(_) | Side::Other(_) => self.whole(keep.len()).is_some(),
+            _ => false,
+        }
+    }
+
     /// What stands at the rows that `keep` keeps, which are `p`, as columns. None where something is left to calculate or to look up.
     fn picked(&self, keep: &Mask, p: &Arc<Picks>, threads: u32) -> Result<Option<Col>, Failed>
         requires stood { specs.Stood keep.now self.now × (specs.tested keep.now < 2 ^ 62) }
@@ -590,7 +604,7 @@ fn firsts(k: &Stored, of: &Kept, threads: u32) -> Result<Option<(i64, Arc<Picks>
     total_if { 2 < this-call.lock_limit }
 {
     match of {
-        Kept::Member { a: Due::Leaf(b), least, set } if k.is(b) => Ok(Some((*least, set.clone()))),
+        Kept::Member { a: Due::Leaf(b), least, set, .. } if k.is(b) => Ok(Some((*least, set.clone()))),
         Kept::All(_) => {
             let Some(r) = ranked(&Nums::Stored(k.share()), k.len(), threads)? else { return Ok(None) };
             Ok(Some((r.least, r.p)))
@@ -730,9 +744,9 @@ pub fn share(k: &Kept) -> Kept
     match k {
         Kept::All(n) => Kept::All(*n),
         Kept::Picked(p) => Kept::Picked(p.clone()),
-        Kept::Within { a, lo, hi } => Kept::Within { a: a.share(), lo: *lo, hi: *hi },
-        Kept::Member { a, least, set } => Kept::Member { a: a.share(), least: *least, set: set.clone() },
-        Kept::Both { p, q } => Kept::Both { p: Box::new(share(p)), q: Box::new(share(q)) },
+        Kept::Within { a, lo, hi, bits } => Kept::Within { a: a.share(), lo: *lo, hi: *hi, bits: bits.clone() },
+        Kept::Member { a, least, set, bits } => Kept::Member { a: a.share(), least: *least, set: set.clone(), bits: bits.clone() },
+        Kept::Both { p, q, bits } => Kept::Both { p: Box::new(share(p)), q: Box::new(share(q)), bits: bits.clone() },
     }
 }
 
@@ -748,9 +762,9 @@ pub fn same(k: &Kept, l: &Kept) -> bool
     match (k, l) {
         (Kept::All(m), Kept::All(n)) => *m == *n,
         (Kept::Picked(p), Kept::Picked(q)) => Arc::ptr_eq(p, q),
-        (Kept::Within { a, lo, hi }, Kept::Within { a: b, lo: from, hi: to }) => a.is(b) && *lo == *from && *hi == *to,
-        (Kept::Member { a, least, set }, Kept::Member { a: b, least: from, set: q }) => a.is(b) && *least == *from && alike(set, q),
-        (Kept::Both { p, q }, Kept::Both { p: r, q: s }) => same(p, r) && same(q, s),
+        (Kept::Within { a, lo, hi, .. }, Kept::Within { a: b, lo: from, hi: to, .. }) => a.is(b) && *lo == *from && *hi == *to,
+        (Kept::Member { a, least, set, .. }, Kept::Member { a: b, least: from, set: q, .. }) => a.is(b) && *least == *from && alike(set, q),
+        (Kept::Both { p, q, .. }, Kept::Both { p: r, q: s, .. }) => same(p, r) && same(q, s),
         _ => false,
     }
 }
@@ -761,9 +775,9 @@ fn narrower(k: &Kept, l: &Kept) -> bool
 {
     match (k, l) {
         (_, Kept::All(n)) => k.len() <= *n,
-        (_, Kept::Both { p, q }) => narrower(k, p) && narrower(k, q),
-        (Kept::Both { p, q }, _) => narrower(p, l) || narrower(q, l),
-        (Kept::Within { a, lo, hi }, Kept::Within { a: b, lo: from, hi: to }) => a.is(b) && *from <= *lo && *hi <= *to,
+        (_, Kept::Both { p, q, .. }) => narrower(k, p) && narrower(k, q),
+        (Kept::Both { p, q, .. }, _) => narrower(p, l) || narrower(q, l),
+        (Kept::Within { a, lo, hi, .. }, Kept::Within { a: b, lo: from, hi: to, .. }) => a.is(b) && *from <= *lo && *hi <= *to,
         _ => same(k, l),
     }
 }
@@ -775,16 +789,22 @@ fn tighter(k: &mut Kept, l: &Kept) -> bool
     ensures none { result ≡ false → k.new ≡ k.old }
 {
     match (k, l) {
-        (Kept::Within { a, lo, hi }, Kept::Within { a: b, lo: from, hi: to }) => {
+        (Kept::Within { a, lo, hi, bits }, Kept::Within { a: b, lo: from, hi: to, .. }) => {
             if !a.is(b) {
                 return false;
             }
-            (*lo, *hi) = ((*lo).max(*from), (*hi).min(*to));
+            (*lo, *hi, *bits) = ((*lo).max(*from), (*hi).min(*to), None);
             true
         }
         (Kept::Picked(p), Kept::Picked(q)) => Arc::ptr_eq(p, q),
         (k @ Kept::Member { .. }, l @ Kept::Member { .. }) => same(k, l),
-        (Kept::Both { p, q }, l) => tighter(p, l) || tighter(q, l),
+        (Kept::Both { p, q, bits }, l) => {
+            let done = tighter(p, l) || tighter(q, l);
+            if done {
+                *bits = None;
+            }
+            done
+        }
         _ => false,
     }
 }
@@ -794,14 +814,18 @@ pub fn met(mut k: Kept, l: Kept) -> Kept
     requires { specs.tested l ≡ specs.tested k }
     ensures { specs.Overlap k l result }
 {
+    if let Kept::All(_) = k {
+        return l;
+    }
+    // What others are told of `k` stays with it where `l` drops no more.
+    if narrower(&k, &l) {
+        return k;
+    }
     match l {
         Kept::All(_) => k,
-        Kept::Both { p, q } => met(met(k, *p), *q),
+        Kept::Both { p, q, .. } => met(met(k, *p), *q),
         l => {
-            if let Kept::All(_) = k {
-                return l;
-            }
-            if tighter(&mut k, &l) { k } else { Kept::Both { p: Box::new(k), q: Box::new(l) } }
+            if tighter(&mut k, &l) { k } else { Kept::Both { p: Box::new(k), q: Box::new(l), bits: None } }
         }
     }
 }
@@ -1200,12 +1224,25 @@ impl Grid {
         }
     { if let Mask::Own(Kept::All(n)) = &self.keep { self.xs.whole(*n) } else { None } }
 
+    /// The same rows, where several readers ask for them: the tests of the table's own columns are made once for all that need every row.
+    pub fn once(self) -> Grid
+        ensures { result ≡ self }
+    {
+        match self.keep {
+            Mask::Own(k) => Grid { xs: self.xs, keep: Mask::Own(k.once()) },
+            keep => Grid { xs: self.xs, keep },
+        }
+    }
+
     /// The rows that are left, picked from the columns that stand there. None where rows still have to be looked up, or a side is no column.
     pub fn columns(&self, threads: u32) -> Result<Option<Col>, Failed>
         ensures { (c : specs.Col) → result ≡ Ok (Some c) → specs.Tables (some (specs.lines self.now.keep self.now.xs)) c }
         total_if { 2 < this-call.lock_limit }
     {
         let Mask::Own(k) = &self.keep else { return Ok(None) };
+        if !self.xs.stands(&self.keep) {
+            return Ok(None);
+        }
         self.xs.picked(&self.keep, &k.picks(threads)?, threads)
     }
 
@@ -1268,12 +1305,12 @@ impl Grid {
                 (Side::Due(a), Side::Same(c)) => {
                     a.fits();
                     let (lo, hi) = if less { (i64::MIN, c.checked_sub(1)?) } else { (*c, i64::MAX) };
-                    Kept::Within { a: a.share(), lo, hi }
+                    Kept::Within { a: a.share(), lo, hi, bits: None }
                 }
                 (Side::Same(c), Side::Due(a)) => {
                     a.fits();
                     let (lo, hi) = if less { (c.checked_add(1)?, i64::MAX) } else { (i64::MIN, *c) };
-                    Kept::Within { a: a.share(), lo, hi }
+                    Kept::Within { a: a.share(), lo, hi, bits: None }
                 }
                 (x, y) => {
                     let (a, b) = (x.told()?, y.told()?);
@@ -1450,7 +1487,7 @@ impl Grid {
                 (Side::One, Side::One) => self.keep,
                 (Side::Due(d), Side::Due(x)) => {
                     let v = d.get(0);
-                    self.keep.with(Kept::Within { a: x.share(), lo: v, hi: v })
+                    self.keep.with(Kept::Within { a: x.share(), lo: v, hi: v, bits: None })
                 }
                 _ => return Ok(None),
             };
