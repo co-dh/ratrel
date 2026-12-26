@@ -1,13 +1,16 @@
 //! One pass over the blocks of a table for a chain that ends in a table: the rows that it leaves, a list for each number that is
 //! asked of them.
 
-use crate::calc::COST_NEAR;
+use crate::calc::{made, COST_NEAR};
+use crate::failed::Failed;
 use crate::flow::Flow;
-use crate::parts::{joined, Parts};
+use crate::nums::Stored;
+use crate::parts::{apart, Parts};
+use relk::enc::Producer;
 use relk::pod::NoRoom;
 use relk::pool::MAX_THREADS;
 use relk::BLK;
-ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from native.List use length, take };
 ghost { from std.List use map };
 ghost { from std.Logic use ◌⊎◌ };
@@ -54,19 +57,59 @@ impl Parts<Vec<Vec<i64>>> for Arrived<'_> {
         Ok(Some(out))
     }
 
-    fn join(&self, c: &mut Vec<Vec<i64>>, d: &Vec<Vec<i64>>) -> bool {
-        let mut i = 0;
-        while i < c.len() && i < d.len() {
-            c[i].extend_from_slice(&d[i]);
-            i += 1;
+    // The parts stay apart.
+    fn join(&self, _c: &mut Vec<Vec<i64>>, _d: &Vec<Vec<i64>>) -> bool { false }
+}
+
+/// List `i` of each part, one behind the other. A thread copies only what a block has of a second part: all parts in one list were
+/// 38 MB of one thread's copying in query 16 of TPC-H, 8 of its 39 ms.
+#[derive(Clone, Copy)]
+struct Behind<'a> {
+    parts: &'a [Vec<Vec<i64>>],
+    i: usize,
+    ghost has: { specs.In-all parts.now i },
+}
+
+impl Producer<i64> for Behind<'_> {
+    ghost rows = { λ s. specs.behind s.parts.now s.i };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let (mut k, mut at, mut have) = (0, lo, 0);
+        while have < nb {
+            let l = &self.parts[k][self.i];
+            if at >= l.len() {
+                at -= l.len();
+                k += 1;
+                continue;
+            }
+            if nb <= l.len() - at && have == 0 {
+                return Some(&l[at..at + nb]);
+            }
+            let m = (nb - have).min(l.len() - at);
+            buf[have..have + m].copy_from_slice(&l[at..at + m]);
+            at += m;
+            have += m;
         }
-        true
+        Some(&buf[..nb])
     }
 }
 
-/// The registers that the end of `of` asks at the rows that it leaves, a list each. None where a number may be no `i64`, or a
+/// How many numbers list `i` has in all parts.
+fn count(parts: &[Vec<Vec<i64>>], i: usize) -> usize
+    requires { specs.In-all parts.now i × (length (specs.behind parts.now i) < 2 ^ 62) }
+    ensures { result ≡ length (specs.behind parts.now i) }
+{
+    let (mut n, mut k) = (0, 0);
+    while k < parts.len() {
+        n += parts[k][i].len();
+        k += 1;
+    }
+    n
+}
+
+/// The registers that the end of `of` asks at the rows that it leaves, a column each. None where a number may be no `i64`, or a
 /// column that a step climbs doesn't rise.
-pub fn arrived(of: &Flow, threads: u32) -> Result<Option<Vec<Vec<i64>>>, NoRoom>
+pub fn arrived(of: &Flow, threads: u32) -> Result<Option<Vec<Stored>>, Failed>
     requires { specs.tested of.now.keep < 4611686018427387904 }
     ensures {
         (ls : _) → result ≡ Ok (Some ls)
@@ -76,5 +119,11 @@ pub fn arrived(of: &Flow, threads: u32) -> Result<Option<Vec<Vec<i64>>>, NoRoom>
     }
     total_if { 2 < this-call.lock_limit }
 {
-    joined(&Arrived { of }, of.keep.len(), MAX_THREADS as usize, COST_NEAR, threads)
+    let Some(parts) = apart(&Arrived { of }, of.keep.len(), MAX_THREADS as usize, COST_NEAR, threads)? else { return Ok(None) };
+    let mut ls = Vec::new();
+    while ls.len() < of.outs.len() {
+        let i = ls.len();
+        ls.push(made(&Behind { parts: &parts, i }, count(&parts, i), threads)?);
+    }
+    Ok(Some(ls))
 }

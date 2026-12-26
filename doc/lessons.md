@@ -892,3 +892,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Trace the steps before pricing a lookup** — rows that wait for a hash were thought dear because each program asks it again. A trace
   of `either` (half of 10 M fills are left) showed one build of 0.3 ms and one pass of 16 ms on 8 threads; the other 100 ms went to a
   list of groups for ids that rise anyway (34), one thread joining the parts of the others (29), and writing the columns again (11).
+- A pass on all threads followed by a join on one is as slow as the join. Query 16 put 1.2 M rows of 4 lists behind one another on the
+  calling thread, 8 of its 37 ms; the parts stay apart now and the packing threads read across them.
