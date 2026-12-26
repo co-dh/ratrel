@@ -167,7 +167,7 @@ END
 
 {
     printf 'from RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\n\nfrom Rattle.core.specs.Lemmas.Auto use auto\n'
-    [[ $machine == code ]] || printf 'use Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as words\nuse Rattle.%s.specs as programs\nfrom Rattle.codecol.specs.Regroup use ready-same\nfrom std.List use [], ◌∷◌\nfrom Rattle.relcol.specs.Lemmas.Passing use passes\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Untyped use Gives\nuse Rattle.rel.specs.Typed as typed\nfrom Rattle.rel.specs.Values use members\nfrom Rattle.relcol.specs use Answers\nuse Rattle.relcol.specs as cols\nfrom std.Path use ap₂, refl, subst, ◌∙◌\n' "$crate" "$crate" "$specs"
+    [[ $machine == code ]] || printf 'use Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as words\nuse Rattle.%s.specs as programs\nfrom Rattle.codecol.specs.Regroup use ready-same\nfrom std.List use [], ◌∷◌\nfrom Rattle.relcol.specs.Lemmas.Passing use passes\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Untyped use Gives\nuse Rattle.rel.specs.Typed as typed\nfrom Rattle.rel.specs.Values use members\nfrom Rattle.relcol.specs use Answers, ok-injective\nuse Rattle.relcol.specs as cols\nfrom std.Option use some-injective\nfrom std.Path use ap₂, refl, subst, ◌∙◌\n' "$crate" "$crate" "$specs"
     printf '\npub ruleset default_tactic = (auto)\n'
 } > "$proofs"
 
@@ -205,8 +205,24 @@ piece_code() { # N ENTRY
 }
 
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
+# Whether the ends that a file stores of its blocks can decide an answer of this piece: an order's ranks or a greatest member, asked
+# through compositions and pairs alone. Then `trusting` differs from `run`, and a program with such a root says so in its contract.
+capping_codecol() { # ENTRY
+    local rest=$1 at to
+    while [[ $rest =~ \([^()]*\) ]]; do
+        at=${BASH_REMATCH[0]} to=_
+        case $at in
+        '(Asc '* | '(Peak '* | '(Own ^)' | '(Comp '*^* | '(Both '*^*) to=^ ;;
+        '(W'[0-9]* | '(Ref '*) [[ ! $at =~ W([0-9]+) || -z ${capped[BASH_REMATCH[1]]:-} ]] || to=^ ;;
+        esac
+        rest=${rest/"$at"/"$to"}
+    done
+    [[ $rest == *^ ]]
+}
+
 piece_codecol() { # N ENTRY
-    local rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= pairs= grid= made= chains=
+    local rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= pairs= grid= made= chains= trusting= listing=
+    ! capping_codecol "$2" || capped[$1]=1
     run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)"
     if [[ -n ${kept[$1]:-} ]]; then
@@ -231,10 +247,22 @@ piece_codecol() { # N ENTRY
         esac
         grid="grid(&held.g$1, &held.k$1, &$rows, &$made, by)"
     fi
-    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n\n        fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn met(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.met(g, by) }\n\n        fn chains(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
-        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows" "$bound" "$chain" "$bound" "$rows" "$bound" "$chains" "$bound" "$pairs"
-    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn starts(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.starts(by) }\n    }\n' \
-        "$1" "$bound" "$table" "$lefts" "$bound" "$edge" "$rights" "$bound" "$grid" "$bound" "$rows"
+    if [[ -n ${capped[$1]:-} ]]; then
+        trusting="$rows.trusting(xs, by)" listing="$rows.listing(by)"
+        if [[ -n ${kept[$1]:-} ]]; then
+            listing='Ok(None)'
+            [[ $run != @(look|share)\(* ]] || trusting="Ok(Some(trusted_$run?))"
+        fi
+        printf -v trusting '\n\n        fn trusting(&self, xs: &Col, by: &By) -> Result<Option<(Runs, Col)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }' "$bound" "$trusting"
+        printf -v listing '\n\n        fn listing(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }' "$bound" "$listing"
+    else
+        trusting=$'\n\n        fn trusting(&self, _xs: &Col, _by: &By) -> Result<Option<(Runs, Col)>, Failed>\n            total_if { ⊤ }\n            panics_only_if { ⊥ }\n        { Ok(None) }'
+        listing=$'\n\n        fn listing(&self, _by: &By) -> Result<Option<Col>, Failed>\n            total_if { ⊤ }\n            panics_only_if { ⊥ }\n        { Ok(None) }'
+    fi
+    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n\n        fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn met(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.met(g, by) }\n\n        fn chains(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$trusting" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows" "$bound" "$chain" "$bound" "$rows" "$bound" "$chains" "$bound" "$pairs"
+    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn starts(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.starts(by) }\n    }\n' \
+        "$1" "$bound" "$table" "$listing" "$lefts" "$bound" "$edge" "$rights" "$bound" "$grid" "$bound" "$rows"
 }
 
 # The tables of one run, and a cell for the pairs of each piece that keeps them.
@@ -286,6 +314,25 @@ opened_parts() { # AT ENTRY [TIMES]
     done
 }
 
+# What the ends that a file stores decide, for a piece that such an end can decide at all.
+opened_trusting() { # N ENTRY ROWS LISTED RUN
+    local clause close='in first_of (assumption, grind_qf)'
+    [[ -n ${capped[$1]:-} ]] || return 0
+    if [[ -n ${kept[$1]:-} && $5 != run ]]; then
+        for clause in same one; do opened "$3-trusting-trusted_$5-requires-clause-$clause" grind_qf; done
+        [[ $5 != share ]] || opened "$3-trusting-trusted_share-requires-clause-tabled" tt "$words_are"
+        opened "$3-trusting-returns" "record {
+  shape = λ at is. subst (λ at. cols.Shaped (cols.size known.args.xs.now) at.0 at.1) (some-injective _ _ (ok-injective _ _ is)) (known.trusted_$5.ensures.shape known.in_ok-trusted_$5.field-0 known.in_ok-trusted_$5.is);
+  value = λ at is trusted. let said = known.trusted_$5.ensures.value known.in_ok-trusted_$5.field-0 known.in_ok-trusted_$5.is trusted $close; }"
+    else
+        opened "$3-trusting-returns" "record { shape = known.trusting.ensures.shape; value = λ at is trusted. let said = known.trusting.ensures.value at is trusted $close; }"
+    fi
+    opened_parts "$3-trusting" "$2"
+    [[ -z ${kept[$1]:-} && $2 != Named* ]] || return 0
+    opened "$4-listing-returns" "record { fine = known.listing.ensures.fine; value = λ c is trusted. let said = known.listing.ensures.value c is trusted $close; }"
+    opened_parts "$4-listing" "$2"
+}
+
 # The call's fact is the goal by computation alone. Where the piece makes an object or a constant, that call's equation is left to a
 # tactic.
 opened_codecol() { # N ENTRY
@@ -326,6 +373,7 @@ opened_codecol() { # N ENTRY
     # That its parts are those of the program as it is written, which lies in the pieces before it.
     if [[ $2 =~ \(Own\ \(?(Cases|Chained|Columns|Common|Distinct|Either|Filled|Firsts|Forked|Matches|Products|Rolled|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
+        opened_trusting "$1" "$2" "$at" "$listed" "$run"
         for it in hull any core chain met pairs; do opened "$at-$it-returns" grind_qf; done
         # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
         [[ -z ${kept[$1]:-} ]] || grids=2
@@ -341,6 +389,7 @@ opened_codecol() { # N ENTRY
         done
         return 0
     fi
+    opened_trusting "$1" "$2" "$at" "$listed" "$run"
     opened "$at-run-returns" "λ at is. let said = known.$run.ensures.value at is in first_of (assumption, grind_qf)"
     opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
     opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
@@ -449,13 +498,17 @@ program_codecol() { # N ENTRY
         asked='asof!asof' trusted=' trusted' within=" → cols.Trusted by.now.files$within" call="${bound/self.0/"&held"} asof!($2, by)"
         opened "$name$tail-program-asof!asof-requires" "(tt, tt, tt)" "$words_are"
     fi >> "$proofs"
+    if [[ -n ${capped[$1]:-} ]]; then
+        trusted=' trusted' within=" → cols.Trusted by.now.files$within" call=trusted_$call asked=trusted_run
+    fi
     if [[ $2 == Tabled* ]]; then
         printf '\n    /// The table of `%s`.\n    pub fn program(%sby: &By) -> Result<Tab, Failed>\n        ensures { (out : Val) → result ≡ Ok out%s → raw.Gives (raw.table (typed.erase %s)) (values.members out) }\n        total_if { 2 < this-call.lock_limit }\n    { %s %s }\n' \
         "$name" "$taken" "$within" "$typed" "$made" "$call"
     else
         asked=batch given_out=at
-        printf '\n    /// The images of every row under `%s`, whose pairs have no end.\n    pub fn program(%sxs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n        requires { cols.Fine xs.now }\n        ensures { (at : List ℕ × cols.Col) → result ≡ Ok at%s → cols.Answers (raw.run (typed.erase %s)) xs.now at.0 at.1 }\n        total_if { 2 < this-call.lock_limit }\n    { %s batch(&%s, xs, by) }\n' \
-            "$name" "$taken" "$within" "$typed" "$made" "$rows"
+        [[ -z ${capped[$1]:-} ]] || asked=trusted
+        printf '\n    /// The images of every row under `%s`, whose pairs have no end.\n    pub fn program(%sxs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n        requires { cols.Fine xs.now }\n        ensures { (at : List ℕ × cols.Col) → result ≡ Ok at%s → cols.Answers (raw.run (typed.erase %s)) xs.now at.0 at.1 }\n        total_if { 2 < this-call.lock_limit }\n    { %s %s(&%s, xs, by) }\n' \
+            "$name" "$taken" "$within" "$typed" "$made" "$asked" "$rows"
     fi
     printf '}\n#[allow(non_snake_case)]\npub use %s::program as %s;\n' "$name$tail" "$name"
     for i in "${frames[@]}"; do printf '#[allow(non_snake_case)]\npub use %s::takes_%s as %s_%s;\n' "$name$tail" "$i" "$name" "$i"; done
@@ -514,7 +567,7 @@ for word in "${programs[@]}"; do
     # A piece names those before it. One that is cut twice is written once.
     declare -A same=()
     words_are=
-    number=() text=() uses=() sought=() kept=() paired=()
+    number=() text=() uses=() sought=() kept=() paired=() capped=()
     for ((i = ${#entries[@]} - 1, n = 0; i >= 0; i--, n++)); do
         entry=${entries[i]}
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${number[BASH_REMATCH[1]]}}; done

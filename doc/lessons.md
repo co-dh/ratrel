@@ -966,3 +966,8 @@ table, one thread, proved builds, unless a line says otherwise.
   before the tests are thinned out made the deviation by symbol 1.6 times as fast, and the maximum of the averages by symbol 1.6 times as slow
   on one thread: its new way unpacked each block in which a symbol changes, 38 % of its time. The way was repaired, not the rule limited:
   such a block is added up from one change to the next, and the choice between runs and rows is made in `cost.rt` from the block's spread.
+- **A block's greatest row says more than its width** — the width says only "below 2^width above the base", so the ten greatest of 60 M rows
+  could rule out no block whose width allowed a greater one: 48 ms. By the maximum that the file stores of each block it takes 2.2.
+- **Give a new trait method no default body where a caller has `never_panics`** — a default says neither that it ends nor that it doesn't
+  panic, so each caller has to show it. Write it in every impl, by a macro where all are alike, and last in the trait: proofs name methods
+  by position.

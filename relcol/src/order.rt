@@ -3,6 +3,7 @@ use crate::calc::shift;
 use crate::failed::{full, Failed};
 use crate::grade::strict;
 use crate::hull::Hull;
+use crate::image::{among as opened, within, Image};
 use crate::keys::around;
 use crate::look::ascends;
 use crate::col::{copy, size, take, Col};
@@ -15,14 +16,17 @@ use crate::words::{codes, lay, read, sorted, squeeze, Lay};
 use core::sync::SetOnce;
 use relk::bits::less;
 use relk::pod::{self, NoRoom, Scr};
+use relk::sink::Enc;
 use relk::BLK;
-use std::sync::ArcSlice;
+use std::sync::{Arc, ArcSlice};
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from Rattle.rel.specs.Untyped use follow };
 ghost { from Rattle.rel.specs.Values use Val };
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.core.specs.Numbers.Unsigned use div_ceil };
-ghost { from RattleIntegers.Integer use ℤ };
+ghost { from Rattle.relk.specs.Codec use Signed64 };
+ghost { from Rattle.relk.specs.Column use residual };
+ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
 ghost { from RattleOwnership.References use RefValue };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use Bool, true };
@@ -49,24 +53,52 @@ pub(crate) fn distinct(c: &Col, threads: u32) -> bool
     }
 }
 
-/// Two words that those of a block's rows lie between, by the numbers of its blocks.
-fn ends(l: &Lay, b: usize, nb: usize) -> (u64, u64)
+/// The columns of a layout that are among `files`.
+fn told(l: &Lay, files: &[Image], out: &mut Vec<Arc<Enc>>)
+    ensures { specs.Trusted files.now → specs.All-capped out.old → specs.All-capped out.new }
+{
+    match l {
+        Lay::Field(Nums::Stored(Stored::For(c)), _, _) => {
+            if opened(c, files) {
+                out.push(c.clone());
+            }
+        }
+        Lay::Beside(x, y, _) => {
+            told(x, files, out);
+            told(y, files, out);
+        }
+        _ => {}
+    }
+}
+
+/// `v` as a number of a field from `least` on, or the nearest that the field can have: it keeps the order.
+#[inline(always)]
+fn clamped(v: i64, least: i64, mask: u64) -> u64
+    ensures most { result ≤ mask }
+    ensures low { (x : ℤ) → Signed64 x → least ≤ℤ x → residual least x ≤ mask → v ≤ℤ x → result ≤ residual least x }
+    ensures high { (x : ℤ) → Signed64 x → least ≤ℤ x → residual least x ≤ mask → x ≤ℤ v → residual least x ≤ result }
+{
+    if v <= least { 0 } else { less(v, least).min(mask) }
+}
+
+/// Two words that those of a block's rows lie between, by the numbers of its blocks, where the columns `told` are as they say.
+fn ends(l: &Lay, b: usize, nb: usize, told: &[Arc<Enc>]) -> (u64, u64)
     requires well { specs.Well l.now }
     requires inside { (0 < nb) × (nb ≤ 1024) × (1024 * b + nb ≤ specs.size (specs.laid l.now)) }
     requires room { specs.bits l.now < 64 }
-    ensures { specs.Bound result l.now b nb }
+    ensures { specs.Bound (specs.All-capped told.now) result l.now b nb }
 {
     match l {
         Lay::Bare(_) => (0, 0),
         Lay::Field(xs, least, bits) => {
             let mask = (1u64 << *bits) - 1;
-            match xs.ends(b, nb) {
-                Some((lo, hi)) => (if lo <= *least { 0 } else { less(lo, *least) }, less(hi, *least).min(mask)),
+            match xs.ends_told(b, nb, told) {
+                Some((lo, hi)) => (clamped(lo, *least, mask), clamped(hi, *least, mask)),
                 None => (0, mask),
             }
         }
         Lay::Beside(x, y, bits) => {
-            let ((p, q), (r, s)) = (ends(x, b, nb), ends(y, b, nb));
+            let ((p, q), (r, s)) = (ends(x, b, nb, told), ends(y, b, nb, told));
             ((p << *bits) + r, (q << *bits) + s)
         }
     }
@@ -74,16 +106,16 @@ fn ends(l: &Lay, b: usize, nb: usize) -> (u64, u64)
 
 /// The blocks, each beside the least number that ranks a row of it: the most promising ones first, so that most of the others can
 /// be left out however the rows lie. The best `k` rows lie in `k` blocks or fewer, so the blocks after the first `k` are in no order.
-fn turns(l: &Lay, n: usize, k: usize, last: bool, all: u64) -> Result<Vec<(u64, usize)>, NoRoom>
+fn turns(l: &Lay, n: usize, k: usize, last: bool, all: u64, told: &[Arc<Enc>]) -> Result<Vec<(u64, usize)>, NoRoom>
     requires well { specs.Well l.now }
     requires size { (n ≡ specs.size (specs.laid l.now)) × (n < 4611686018427387904) }
     requires room { (specs.bits l.now < 64) × (all ≡ 2 ^ specs.bits l.now - 1) }
-    ensures { (out : _) → result ≡ Ok out → specs.Turns out (λ i. specs.by-end last all (specs.code l.now i)) n (div_ceil n 1024) }
+    ensures { (out : _) → result ≡ Ok out → specs.Turns (specs.All-capped told.now) out (λ i. specs.by-end last all (specs.code l.now i)) n (div_ceil n 1024) }
 {
     let mut out = pod::room("order", "the turns of the blocks", n.div_ceil(BLK))?;
     let mut b = 0;
     while b < n.div_ceil(BLK) {
-        let (lo, hi) = ends(l, b, (n - b * BLK).min(BLK));
+        let (lo, hi) = ends(l, b, (n - b * BLK).min(BLK), told);
         out.push((if last { all - hi } else { lo }, b));
         b += 1;
     }
@@ -153,20 +185,21 @@ fn settle(few: &mut Vec<u64>, k: usize, top: u64) -> u64
 }
 
 /// The words of the first `k` ranks, or with `last` those of the last ones from the end on. Only the blocks that may have one of
-/// them are read.
-fn best(l: &Lay, bits: u32, n: usize, k: usize, last: bool) -> Result<Vec<u64>, NoRoom>
+/// them are read. They are words of the rows in any case, and those of the ranks where the columns `told` are as they say.
+fn best(l: &Lay, bits: u32, n: usize, k: usize, last: bool, told: &[Arc<Enc>]) -> Result<Vec<u64>, NoRoom>
     requires well { specs.Well l.now }
     requires size { (n ≡ specs.size (specs.laid l.now)) × (n < 4611686018427387904) }
     requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
     requires apart { specs.Apart (specs.code l.now) n }
     requires some { (0 < k) × (k ≤ n) }
-    ensures {
-        (out : _) → result ≡ Ok out → (length out ≡ k) × ((v : ℕ → ℕ) → specs.Rising v n → specs.Same-set (specs.code l.now) n v n
+    ensures rows { (out : _) → result ≡ Ok out → (p : ℕ) → p < length out → (i : ℕ) × (i < n) × (get_or out p 0 ≡ specs.code l.now i) }
+    ensures ranks {
+        (out : _) → result ≡ Ok out → specs.All-capped told.now → (length out ≡ k) × ((v : ℕ → ℕ) → specs.Rising v n → specs.Same-set (specs.code l.now) n v n
           → (p : ℕ) → p < k → get_or out p 0 ≡ v (specs.rank last n p))
     }
 {
     let all = (1u64 << bits) - 1;
-    let turns = turns(l, n, k, last, all)?;
+    let turns = turns(l, n, k, last, all, told)?;
     let mut few = pod::room("order", "the least words", 2 * k + BLK)?;
     let mut words = [0u64; 1024];
     let mut top = !0;
@@ -220,7 +253,11 @@ fn guess(l: &Lay, n: usize, a: usize, z: usize) -> Result<(u64, u64), NoRoom>
 
 /// Counts the words below `lo`, and adds those from there up to `hi`.
 fn count(words: &[u64], lo: u64, hi: u64, few: &mut Vec<u64>) -> usize
-    ensures {
+    ensures most { result ≤ length words.now }
+    ensures fresh {
+        (p : ℕ) → p < length few.new → specs.Listed few.old (get_or few.new p 0) ⊎ ((j : ℕ) × (j < length words.now) × (get_or few.new p 0 ≡ get_or words.now j 0))
+    }
+    ensures around {
         (f : ℕ → ℕ) (m c : ℕ) → ((j : ℕ) → j < length words.now → get_or words.now j 0 ≡ f (m + j)) → specs.Around f lo hi m c few.old
           → specs.Around f lo hi (m + length words.now) (c + result) few.new
     }
@@ -244,7 +281,12 @@ fn close(l: &Lay, m: usize, lo: u64, hi: u64, room: &mut [u64], few: &mut Vec<u6
     requires well { specs.Well l.now }
     requires rows { (length room.old ≤ 1024) × (m + length room.old ≤ specs.size (specs.laid l.now)) }
     requires bits { specs.bits l.now < 64 }
-    ensures {
+    ensures most { result ≤ length room.old }
+    ensures fresh {
+        (p : ℕ) → p < length few.new → specs.Listed few.old (get_or few.new p 0)
+          ⊎ ((i : ℕ) × (i < specs.size (specs.laid l.now)) × (get_or few.new p 0 ≡ specs.code l.now i))
+    }
+    ensures around {
         (c : ℕ) → specs.Around (specs.code l.now) lo hi m c few.old → specs.Around (specs.code l.now) lo hi (m + length room.old) (c + result) few.new
     }
 {
@@ -255,15 +297,19 @@ fn close(l: &Lay, m: usize, lo: u64, hi: u64, room: &mut [u64], few: &mut Vec<u6
 
 /// The words of the ranks from some c up to `z`, and c, which is `a` or less. The words before them are counted, so that only those
 /// close to `a ..= z` are sorted. None where the sample missed one of them.
-fn middle(l: &Lay, n: usize, a: usize, z: usize) -> Result<Option<(Vec<u64>, usize)>, NoRoom>
+fn middle(l: &Lay, n: usize, a: usize, z: usize, told: &[Arc<Enc>]) -> Result<Option<(Vec<u64>, usize)>, NoRoom>
     requires well { specs.Well l.now }
     requires size { (n ≡ specs.size (specs.laid l.now)) × (8192 ≤ n) × (n < 4611686018427387904) }
     requires bits { specs.bits l.now < 64 }
     requires apart { specs.Apart (specs.code l.now) n }
     requires ranks { (a ≤ z) × (z < n) }
-    ensures {
+    ensures rows {
         (out : _) → result ≡ Ok (Some out) → (out.1 ≤ a) × (length out.0 ≡ z + 1 - out.1)
-          × ((v : ℕ → ℕ) → specs.Rising v n → specs.Same-set (specs.code l.now) n v n → (p : ℕ) → p < length out.0 → get_or out.0 p 0 ≡ v (out.1 + p))
+          × ((p : ℕ) → p < length out.0 → (i : ℕ) × (i < n) × (get_or out.0 p 0 ≡ specs.code l.now i))
+    }
+    ensures ranks {
+        (out : _) → result ≡ Ok (Some out) → specs.All-capped told.now → (v : ℕ → ℕ) → specs.Rising v n → specs.Same-set (specs.code l.now) n v n
+          → (p : ℕ) → p < length out.0 → get_or out.0 p 0 ≡ v (out.1 + p)
     }
 {
     let (lo, hi) = guess(l, n, a, z)?;
@@ -274,7 +320,7 @@ fn middle(l: &Lay, n: usize, a: usize, z: usize) -> Result<Option<(Vec<u64>, usi
     while b < n.div_ceil(BLK) {
         let m = b * BLK;
         let nb = (n - m).min(BLK);
-        let (least, most) = ends(l, b, nb);
+        let (least, most) = ends(l, b, nb, told);
         if most < lo {
             below += nb;
         } else if least <= hi {
@@ -294,19 +340,20 @@ fn middle(l: &Lay, n: usize, a: usize, z: usize) -> Result<Option<(Vec<u64>, usi
 }
 
 /// The rows of the ranks that `middle` finds, and the first of these ranks.
-fn enclosed(l: &Lay, n: usize, a: usize, z: usize, threads: u32) -> Result<Option<(Col, usize)>, Failed>
+fn enclosed(l: &Lay, n: usize, a: usize, z: usize, told: &[Arc<Enc>], threads: u32) -> Result<Option<(Col, usize)>, Failed>
     requires fine { specs.Fine (specs.laid l.now) }
     requires well { specs.Well l.now }
     requires size { (n ≡ specs.size (specs.laid l.now)) × (8192 ≤ n) × (n < 4611686018427387904) }
     requires bits { specs.bits l.now < 64 }
     requires apart { specs.Apart (specs.at (specs.laid l.now)) n }
     requires ranks { (a ≤ z) × (z < n) }
-    ensures {
-        (out : specs.Col × ℕ) → result ≡ Ok (Some out) → (out.1 ≤ a) × (z < out.1 + specs.size out.0) × specs.Ranks-from l.now out.0 out.1
+    ensures rows {
+        (out : specs.Col × ℕ) → result ≡ Ok (Some out) → (out.1 ≤ a) × (z < out.1 + specs.size out.0) × specs.Fine out.0 × specs.Rows-of (specs.laid l.now) out.0
     }
+    ensures ranks { (out : specs.Col × ℕ) → result ≡ Ok (Some out) → specs.All-capped told.now → specs.Ranks-from l.now out.0 out.1 }
     total_if { 2 < this-call.lock_limit }
 {
-    let Some((words, from)) = middle(l, n, a, z)? else {
+    let Some((words, from)) = middle(l, n, a, z, told)? else {
         return Ok(None);
     };
     Ok(Some((read(l, 0, &words, threads)?, from)))
@@ -326,7 +373,9 @@ struct Near {
     l: ArcSlice<Lay>,
     c: Col,
     from: usize,
-    ghost is: { specs.Ranks-from (specs.only l) c from },
+    told: Vec<Arc<Enc>>,
+    ghost rows: { specs.Fine c × specs.Rows-of (specs.laid (specs.only l)) c },
+    ghost is: { specs.All-capped told → specs.Ranks-from (specs.only l) c from },
 }
 
 /// The rows `ix` of `x`, which were read.
@@ -374,6 +423,20 @@ fn reach(ix: &Places) -> (usize, usize)
         i += 1;
     }
     (lo, hi)
+}
+
+/// Whether each of `some` is one of `all`.
+fn covered(some: &[Arc<Enc>], all: &[Arc<Enc>]) -> bool
+    ensures { result ≡ true → specs.All-capped all.now → specs.All-capped some.now }
+{
+    let mut i = 0;
+    while i < some.len() {
+        if !within(&some[i], all) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// The places counted from the last row.
@@ -580,31 +643,35 @@ impl Order {
     }
 
     /// The rows of the ranks from some rank up to `hi` or further, and that rank, which is `lo` or less. None as in `middle`.
-    fn span(&self, lo: usize, hi: usize, threads: u32) -> Result<Option<(Col, usize)>, Failed>
+    fn span(&self, lo: usize, hi: usize, told: &[Arc<Enc>], threads: u32) -> Result<Option<(Col, usize)>, Failed>
         requires { (lo ≤ hi) × (hi < self.now.n) × (8192 ≤ self.now.n) }
-        ensures {
+        ensures rows {
             (out : specs.Col × ℕ) → result ≡ Ok (Some out) → (out.1 ≤ lo) × (hi < out.1 + specs.size out.0)
-              × specs.Ranks-from (specs.only self.now.l) out.0 out.1
+              × specs.Fine out.0 × specs.Rows-of (specs.laid (specs.only self.now.l)) out.0
         }
+        ensures ranks { (out : specs.Col × ℕ) → result ≡ Ok (Some out) → specs.All-capped told.now → specs.Ranks-from (specs.only self.now.l) out.0 out.1 }
         total_if { 2 < this-call.lock_limit }
     {
         if let Some(near) = self.near.get() {
-            if ArcSlice::ptr_eq(&near.l, &self.l) && near.from <= lo && hi - near.from < size(&near.c) {
+            if ArcSlice::ptr_eq(&near.l, &self.l) && near.from <= lo && hi - near.from < size(&near.c) && covered(&near.told, told) {
                 return Ok(Some((copy(&near.c), near.from)));
             }
         }
-        let Some((c, from)) = enclosed(&self.l[0], self.n, lo, hi, threads)? else {
+        let Some((c, from)) = enclosed(&self.l[0], self.n, lo, hi, told, threads)? else {
             return Ok(None);
         };
         // Where another thread was first, its rows stay: they only save a reader work.
-        let _ = self.near.set(Near { l: self.l.clone(), c: copy(&c), from });
+        let _ = self.near.set(Near { l: self.l.clone(), c: copy(&c), from, told: told.to_vec() });
         Ok(Some((c, from)))
     }
 
-    /// The rows of these ranks.
-    pub fn at(&self, ix: Places, threads: u32) -> Result<Col, Failed>
+    /// The rows of these ranks, where the columns `told` are as they say, and else some of the rows.
+    fn at(&self, ix: Places, told: &[Arc<Enc>], threads: u32) -> Result<Col, Failed>
         requires { (p : ℕ) → p < length ix → get_or ix p 0 < self.now.n }
-        ensures { (out g : specs.Col) → result ≡ Ok out → specs.Set-of (specs.laid (specs.only self.now.l)) g → specs.Taken g out ix }
+        ensures rows {
+            (out : specs.Col) → result ≡ Ok out → specs.Fine out × (specs.size out ≡ length ix) × specs.Rows-of (specs.laid (specs.only self.now.l)) out
+        }
+        ensures ranks { (out g : specs.Col) → result ≡ Ok out → specs.All-capped told.now → specs.Set-of (specs.laid (specs.only self.now.l)) g → specs.Taken g out ix }
         total_if { 2 < this-call.lock_limit }
     {
         // Three columns of 1e7 rows took 439, 348 and 311 million cycles for the first n / 32 ranks, 596, 1079 and 400 for the sort
@@ -615,15 +682,19 @@ impl Order {
             let l = &self.l[0];
             let (lo, hi) = reach(&ix);
             if hi < most {
-                let c = read(l, 0, &best(l, self.bits, self.n, hi + 1, false)?, threads)?;
-                return Ok(take(&c, ix, threads)?);
+                let few = best(l, self.bits, self.n, hi + 1, false, told)?;
+                if hi < few.len() {
+                    return Ok(take(&read(l, 0, &few, threads)?, ix, threads)?);
+                }
             }
             if self.n - lo <= most {
-                let c = read(l, 0, &best(l, self.bits, self.n, self.n - lo, true)?, threads)?;
-                return Ok(take(&c, Places::Each(from_end(&ix, self.n)?), threads)?);
+                let few = best(l, self.bits, self.n, self.n - lo, true, told)?;
+                if self.n - lo <= few.len() {
+                    return Ok(take(&read(l, 0, &few, threads)?, Places::Each(from_end(&ix, self.n)?), threads)?);
+                }
             }
             if hi - lo < most && self.n >= SAMPLE * 64 {
-                if let Some((c, first)) = self.span(lo, hi, threads)? {
+                if let Some((c, first)) = self.span(lo, hi, told, threads)? {
                     return Ok(take(&c, Places::Each(from(&ix, first)?), threads)?);
                 }
             }
@@ -644,19 +715,21 @@ impl Order {
         counted(Box::new(g))
     }
 
-    /// The images of numbers under that table.
-    pub fn look(&self, xs: &Col, read: &[SetOnce<Read>], threads: u32) -> Result<(Runs, Col), Failed>
+    /// The images of numbers under that table. No block of the columns in `files` is read that lies past the ranks by its stored ends.
+    pub fn look(&self, xs: &Col, read: &[SetOnce<Read>], files: &[Image], threads: u32) -> Result<(Runs, Col), Failed>
         requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
         ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
         ensures value {
-            (at : List ℕ × specs.Col) → result ≡ Ok at → (o : Option (List Val)) → specs.Numbers o (specs.laid (specs.only self.now.l))
-              → specs.Answers (λ x. follow o λ ps. some (raw.spread (raw.look x) ps)) xs.now at.0 at.1
+            (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Trusted files.now → (o : Option (List Val))
+              → specs.Numbers o (specs.laid (specs.only self.now.l)) → specs.Answers (λ x. follow o λ ps. some (raw.spread (raw.look x) ps)) xs.now at.0 at.1
         }
         total_if { 2 < this-call.lock_limit }
     {
         let k = Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n: self.n }));
         let (ends, ix) = matching(&k, xs, threads)?;
-        let c = self.at(ix, threads)?;
+        let mut some = Vec::new();
+        told(&self.l[0], files, &mut some);
+        let c = self.at(ix, &some, threads)?;
         keep(read, &plain(&self.l[0]), &c);
         Ok((ends, c))
     }

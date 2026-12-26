@@ -2,12 +2,15 @@
 use crate::calc::kept;
 use crate::col::{size, Col};
 use crate::failed::{missing, Failed};
+use crate::image::{among, Image};
 use crate::nums::{Nums, Reader, Stored};
-use crate::picks::ends;
+use crate::picks::ends_told;
 use crate::reduce::{bare, silent};
 use crate::runs::Runs;
 use relk::pod::{self, NoRoom};
+use relk::sink::Enc;
 use relk::BLK;
+use std::sync::Arc;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { from RattleIntegers.Integer use pos, ℤ };
@@ -42,16 +45,16 @@ fn over(most: bool, xs: &[i64], v: i64) -> i64
 
 /// The best number that the metadata of block `b` leaves room for.
 #[inline(always)]
-fn bound(most: bool, xs: &Stored, b: usize) -> Option<i64>
+fn bound(most: bool, xs: &Stored, b: usize, told: &[Arc<Enc>]) -> Option<i64>
     requires { b * 1024 < length xs.now }
-    ensures { (e : ℤ) → result ≡ Some e → (i : ℕ) → i < length xs.now → i / 1024 ≡ b → specs.Under most (specs.num xs.now i) e }
+    ensures { (e : ℤ) → result ≡ Some e → specs.All-capped told.now → (i : ℕ) → i < length xs.now → i / 1024 ≡ b → specs.Under most (specs.num xs.now i) e }
 {
-    let (lo, hi) = ends(xs, b, (xs.len() - b * BLK).min(BLK))?;
+    let (lo, hi) = ends_told(xs, b, (xs.len() - b * BLK).min(BLK), told)?;
     Some(if most { hi } else { lo })
 }
 
 /// A row of the block that may hold the best of `lo..hi`: read first, it rules out most of the others.
-fn likely(most: bool, xs: &Stored, lo: usize, hi: usize) -> usize
+fn likely(most: bool, xs: &Stored, lo: usize, hi: usize, told: &[Arc<Enc>]) -> usize
     requires { (lo < hi) × (hi ≤ length xs.now) }
     ensures { (lo ≤ result) × (result < hi) }
 {
@@ -59,7 +62,7 @@ fn likely(most: bool, xs: &Stored, lo: usize, hi: usize) -> usize
     let mut best = if most { i64::MIN } else { i64::MAX };
     let mut b = lo / BLK;
     while b < hi.div_ceil(BLK) {
-        if let Some(e) = bound(most, xs, b) {
+        if let Some(e) = bound(most, xs, b, told) {
             if e != best && better(most, best, e) == e {
                 best = e;
                 at = lo.max(b * BLK);
@@ -71,19 +74,19 @@ fn likely(most: bool, xs: &Stored, lo: usize, hi: usize) -> usize
 }
 
 /// The best of the rows `lo..hi`. No block is read whose metadata says that it holds no better one.
-fn peak<'a>(most: bool, xs: &Stored, read: &mut Reader<'a>, lo: usize, hi: usize) -> i64
+fn peak<'a>(most: bool, xs: &Stored, read: &mut Reader<'a>, lo: usize, hi: usize, told: &[Arc<Enc>]) -> i64
     requires rows { (lo < hi) × (hi ≤ length xs.now) }
     requires same { specs.elements read.old.xs ≡ xs.now }
-    ensures best { specs.Peak most xs.now lo hi result }
+    ensures best { specs.All-capped told.now → specs.Peak most xs.now lo hi result }
     ensures same { read.new.xs ≡ read.old.xs }
 {
-    let at = likely(most, xs, lo, hi);
+    let at = likely(most, xs, lo, hi, told);
     let first = read.rest(at);
     let mut m = over(most, &first[..first.len().min(hi - at)], first[0]);
     let mut q = lo;
     while q < hi {
         let b = q / BLK;
-        let past = match bound(most, xs, b) {
+        let past = match bound(most, xs, b, told) {
             Some(e) => better(most, e, m) == m,
             None => false,
         };
@@ -100,9 +103,10 @@ fn peak<'a>(most: bool, xs: &Stored, read: &mut Reader<'a>, lo: usize, hi: usize
 }
 
 /// The best member of each list that has one.
-fn each(most: bool, ends: &[usize], xs: &Stored) -> Result<(Vec<usize>, Vec<i64>), NoRoom>
+fn each(most: bool, ends: &[usize], xs: &Stored, told: &[Arc<Enc>]) -> Result<(Vec<usize>, Vec<i64>), NoRoom>
     requires { specs.Cuts ends.now (length xs.now) }
-    ensures { (out : _) → result ≡ Ok out → specs.Runs (pos 0) (specs.peak-row most ends.now xs.now) out.0 out.1 (length ends.now - 1) }
+    ensures same { (out : _) → result ≡ Ok out → specs.Cuts out.0 (length out.1) × (length out.0 ≡ length ends.now) }
+    ensures best { (out : _) → result ≡ Ok out → specs.All-capped told.now → specs.Runs (pos 0) (specs.peak-row most ends.now xs.now) out.0 out.1 (length ends.now - 1) }
 {
     let mut new = pod::room("est", "the ends of the lists", ends.len())?;
     let mut out = pod::room("est", "the best members", ends.len())?;
@@ -111,7 +115,7 @@ fn each(most: bool, ends: &[usize], xs: &Stored) -> Result<(Vec<usize>, Vec<i64>
     let mut i = 0;
     while i < ends.len() - 1 {
         if ends[i] < ends[i + 1] {
-            out.push(peak(most, xs, &mut read, ends[i], ends[i + 1]));
+            out.push(peak(most, xs, &mut read, ends[i], ends[i + 1], told));
         }
         new.push(out.len());
         i += 1;
@@ -119,15 +123,24 @@ fn each(most: bool, ends: &[usize], xs: &Stored) -> Result<(Vec<usize>, Vec<i64>
     Ok((new, out))
 }
 
-/// `Λ ∋ ≫ est lt`, the least member of each list, or with `most` `Λ ∋ ≫ est geq`, the greatest.
-pub fn peaks(most: bool, xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
+/// `Λ ∋ ≫ est lt`, the least member of each list, or with `most` `Λ ∋ ≫ est geq`, the greatest. No block of a column in `files` is
+/// read that holds no better one by its stored ends.
+pub fn peaks(most: bool, xs: &Col, files: &[Image], threads: u32) -> Result<(Runs, Col), Failed>
     requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
-    ensures { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Answers (raw.run (specs.peaking most)) xs.now at.0 at.1 }
+    ensures shape { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Shaped (specs.size xs.now) at.0 at.1 }
+    ensures value { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Trusted files.now → specs.Answers (raw.run (specs.peaking most)) xs.now at.0 at.1 }
     total_if { 2 < this-call.lock_limit }
 {
     if let Col::List(ends, c) = xs {
         if let Col::Long(ks) = &**c {
-            let (new, out) = each(most, &ends.whole()?, &ks.stored(threads)?)?;
+            let xs = ks.stored(threads)?;
+            let mut told = Vec::new();
+            if let Stored::For(c) = &xs {
+                if among(c, files) {
+                    told.push(c.clone());
+                }
+            }
+            let (new, out) = each(most, &ends.whole()?, &xs, &told)?;
             return Ok((Runs::of(new), Col::Long(Nums::Stored(kept(&out, threads)?))));
         }
         // The members of lists that are all empty don't tell their object.

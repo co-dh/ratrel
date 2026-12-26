@@ -1,7 +1,7 @@
 //! What one run keeps: the pairs of a relation that the program names more than once, listed at the first use.
 
 use crate::tables::sources;
-use crate::{edged, keyed, Asc, By, Conv, Hull, Listed, Reads, Rows};
+use crate::{edged, keyed, trusted, Asc, By, Conv, Hull, Listed, Reads, Rows};
 use core::marker::PhantomData;
 use core::sync::{KeyedOnce, Suits};
 use relcol::col::{copy, size, Col};
@@ -10,6 +10,7 @@ use relcol::grid::Grid;
 use relcol::hull::numbered;
 use relcol::nodes;
 use relcol::nums::{Nums, Stored};
+use relcol::image::Image;
 use relcol::order::Order;
 use relcol::runs::Runs;
 use relcol::sets::placed;
@@ -120,22 +121,23 @@ impl<R: Listed> Searched for Asc<R> {
 }
 
 impl Pairs {
-    fn look(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+    fn look(&self, xs: &Col, files: &[Image], by: &By) -> Result<(Runs, Col), Failed>
         requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
         requires fine { (c : cols.Col) → self.now ≡ Table c → cols.Fine c }
         ensures table {
             (at : List ℕ × cols.Col) (c : cols.Col) → result ≡ Ok at → self.now ≡ Table c → (o : Option (List Val)) → cols.Tables o c
               → cols.Answers (λ x. follow o λ ps. some (raw.spread (raw.look x) ps)) xs.now at.0 at.1
         }
+        ensures shape { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Shaped (cols.size xs.now) at.0 at.1 }
         ensures ranks {
-            (at : List ℕ × cols.Col) (r : _) → result ≡ Ok at → self.now ≡ Ranks r → (o : Option (List Val)) → cols.Numbers o (cols.laid (cols.only r.l))
+            (at : List ℕ × cols.Col) (r : _) → result ≡ Ok at → self.now ≡ Ranks r → cols.Trusted files.now → (o : Option (List Val)) → cols.Numbers o (cols.laid (cols.only r.l))
               → cols.Answers (λ x. follow o λ ps. some (raw.spread (raw.look x) ps)) xs.now at.0 at.1
         }
         total_if { 2 < this-call.lock_limit }
     {
         match self {
             Pairs::Table(c) => nodes::look(c, xs, &by.read, by.threads),
-            Pairs::Ranks(o) => o.look(xs, &by.read, by.threads),
+            Pairs::Ranks(o) => o.look(xs, &by.read, files, by.threads),
         }
     }
 
@@ -179,12 +181,31 @@ pub fn look<K, W: Keyed<K>, M: Searched>(drawn: &KeyedOnce<K, Drawn<W>>, cell: &
     requires one { drawn.now ≡ cell.now }
     ensures { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Answers (raw.run (M-Makes.term m.now)) xs.now at.0 at.1 }
     total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{ looked(drawn, cell, m, xs, &[], by) }
+
+/// `look` by what the files say of their columns' blocks.
+pub fn trusted_look<K, W: Keyed<K>, M: Searched>(drawn: &KeyedOnce<K, Drawn<W>>, cell: &KeyedOnce<K, Kept<W>>, m: &M, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+    requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+    requires same { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    requires one { drawn.now ≡ cell.now }
+    ensures shape { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Shaped (cols.size xs.now) at.0 at.1 }
+    ensures value { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Trusted by.now.files → cols.Answers (raw.run (M-Makes.term m.now)) xs.now at.0 at.1 }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{ looked(drawn, cell, m, xs, &by.files, by) }
+
+fn looked<K, W: Keyed<K>, M: Searched>(drawn: &KeyedOnce<K, Drawn<W>>, cell: &KeyedOnce<K, Kept<W>>, m: &M, xs: &Col, files: &[Image], by: &By) -> Result<(Runs, Col), Failed>
+    requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+    requires same { M-Makes.term m.now ≡ W-Keyed.term cell.now }
+    requires one { drawn.now ≡ cell.now }
+    ensures shape { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Shaped (cols.size xs.now) at.0 at.1 }
+    ensures value { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Trusted files.now → cols.Answers (raw.run (M-Makes.term m.now)) xs.now at.0 at.1 }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → M-Makes.make-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
 {
     if let Some(kept) = cell.get() {
-        return kept.pairs.look(xs, by);
+        return kept.pairs.look(xs, files, by);
     }
     let pairs = made(drawn, m, by)?;
-    let out = pairs.look(xs, by);
+    let out = pairs.look(xs, files, by);
     // Where another thread was first, its copy holds the same pairs.
     let _spare = cell.set(Kept { pairs, of: PhantomData });
     out
@@ -198,17 +219,37 @@ pub fn share<K, W: Keyed<K>, R: Listed>(drawn: &KeyedOnce<K, Drawn<W>>, cell: &K
     requires one { drawn.now ≡ cell.now }
     ensures { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Answers (raw.run (R-Rows.word m.now.field-0)) xs.now at.0 at.1 }
     total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → R-Rows.run-total_if call s xs by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{ if let Some(at) = shared(drawn, cell, m, xs, by)? { Ok(at) } else { m.0.run(xs, by) } }
+
+/// `share` by what the files say of their columns' blocks.
+pub fn trusted_share<K, W: Keyed<K>, R: Listed>(drawn: &KeyedOnce<K, Drawn<W>>, cell: &KeyedOnce<K, Kept<W>>, m: &Whole<R>, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+    requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+    requires same { R-Rows.word m.now.field-0 ≡ W-Keyed.term cell.now }
+    requires tabled { cols.Tabled (R-Rows.word m.now.field-0) }
+    requires one { drawn.now ≡ cell.now }
+    ensures shape { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Shaped (cols.size xs.now) at.0 at.1 }
+    ensures value { (at : List ℕ × cols.Col) → result ≡ Ok at → cols.Trusted by.now.files → cols.Answers (raw.run (R-Rows.word m.now.field-0)) xs.now at.0 at.1 }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → R-Rows.run-total_if call s xs by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → R-Rows.trusting-total_if call s xs by) × ((w : W) → W-Drop.drop-total_if this-call w) }
+{ if let Some(at) = shared(drawn, cell, m, xs, by)? { Ok(at) } else { trusted(&m.0, xs, by) } }
+
+fn shared<K, W: Keyed<K>, R: Listed>(drawn: &KeyedOnce<K, Drawn<W>>, cell: &KeyedOnce<K, Kept<W>>, m: &Whole<R>, xs: &Col, by: &By) -> Result<Option<(Runs, Col)>, Failed>
+    requires { cols.Fine xs.now × (cols.size xs.now < 4611686018427387904) }
+    requires same { R-Rows.word m.now.field-0 ≡ W-Keyed.term cell.now }
+    requires tabled { cols.Tabled (R-Rows.word m.now.field-0) }
+    requires one { drawn.now ≡ cell.now }
+    ensures { (at : List ℕ × cols.Col) → result ≡ Ok (Some at) → cols.Answers (raw.run (R-Rows.word m.now.field-0)) xs.now at.0 at.1 }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((w : W) → W-Drop.drop-total_if this-call w) }
 {
     // Only the ranks that the rows ask for are sorted, where the pairs aren't listed yet.
     if cell.get().is_none() && m.0.reads(by)?.late {
-        return m.0.run(xs, by);
+        return Ok(None);
     }
     if let Some(c) = spare(list(drawn, cell, m, by))? {
         if let Some(at) = nodes::found(&c, xs, &by.read, by.threads)? {
-            return Ok(at);
+            return Ok(Some(at));
         }
     }
-    m.0.run(xs, by)
+    Ok(None)
 }
 
 /// The table, by the same cell.
