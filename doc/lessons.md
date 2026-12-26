@@ -852,3 +852,6 @@ table, one thread, proved builds, unless a line says otherwise.
   block ends no higher than the last begins" holds for a column of one key, and also for `price%100`, whose blocks all begin
   at 50: the sums of 50 keys went from 3.7 to 5.4 ms, because the runs were tried before the cells. Where the metadata can
   tell the case exactly, ask that: every block has the same one number.
+
+- **To judge a limit that chooses between two ways, build it at both extremes and count user instructions on one thread first** — because
+  the count doesn't move with the load of the machine, so it shows the few cases where the way changes, and only those need times.
