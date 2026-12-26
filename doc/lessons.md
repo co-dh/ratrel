@@ -846,3 +846,5 @@ table, one thread, proved builds, unless a line says otherwise.
   27 KB, which the first-level cache holds. Each row left of a block touches its cell's count beside its sum, so on one
   thread the sums of price and size by 27,305 keys go from 22 to 17 ms. The proof asked no count either: only which cells
   have a row.
+- A method that doesn't pay may be a method that isn't used: on dense ticks with 6 keys the set of keys was 6 % slower because its price
+  was too high by the factor 7 and it was declined block by block. Count how often it runs before you look for its cost.
