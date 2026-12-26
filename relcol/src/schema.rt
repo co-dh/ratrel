@@ -1,25 +1,98 @@
 //! A schema: the names and the objects of a table's columns, as rel's Schema.lean has them.
+use crate::facts::{Climb, Facts};
 use rel::Obj;
 
-/// The columns of a side in their order, each a name and an object, and how its rows are cut into blocks: None, one after another.
+/// The columns of a side in their order, each a name and an object, and what is declared of its rows: None, nothing.
 #[derive(Drop, Clone)]
-pub struct Schema(pub Vec<(String, Obj)>, pub Option<Cut>);
+pub struct Schema(pub Vec<(String, Obj)>, pub Option<Told>);
 
-/// Each value of the column `by` has blocks of its own, and there the column `up` doesn't fall. The rows stand like that already:
-/// the writer refuses others and sorts none.
+/// What is declared of the rows of a table. The rows are like that already: the writer refuses others and sorts none.
 #[derive(Drop, Clone)]
-pub struct Cut {
-    pub by: String,
-    pub up: String,
+pub struct Told {
+    /// The column each value of which has blocks of its own.
+    pub slots: Option<usize>,
+    pub facts: Facts,
 }
 
-impl Cut {
-    pub fn shown(&self) -> String {
-        format!("cut by '{}' with '{}' ascending", self.by, self.up)
+/// The words that a fact begins with, before the names of its columns.
+const SLOTS: &str = "slots";
+const PARTED: &str = "parted";
+const KEY: &str = "key";
+/// A climb by `strict`, then `down`.
+const CLIMBS: [[&str; 2]; 2] = [["up", "down"], ["strictly up", "strictly down"]];
+
+impl Told {
+    /// The facts in words over the columns `names`: each its kind and its columns.
+    pub fn words(&self, names: &[&str]) -> Vec<Vec<String>> {
+        let name = |c: usize| String::from(names.get(c).copied().unwrap_or("?"));
+        let mut out = Vec::new();
+        if let Some(c) = self.slots {
+            out.push(vec![String::from(SLOTS), name(c)]);
+        }
+        for c in &self.facts.parted {
+            out.push(vec![String::from(PARTED), name(*c)]);
+        }
+        for u in &self.facts.climbs {
+            let mut one = vec![String::from(CLIMBS[u.strict as usize][u.down as usize]), name(u.col)];
+            if let Some(w) = u.within {
+                one.push(name(w));
+            }
+            out.push(one);
+        }
+        for ks in &self.facts.keys {
+            let mut one = vec![String::from(KEY)];
+            for k in ks {
+                one.push(name(*k));
+            }
+            out.push(one);
+        }
+        out
     }
 
-    pub fn same(&self, other: &Cut) -> bool {
-        self.by == other.by && self.up == other.up
+    /// The converse of `words`.
+    pub fn of(words: &[Vec<String>], names: &[&str]) -> Result<Told, String> {
+        let mut out = Told { slots: None, facts: Facts { parted: Vec::new(), climbs: Vec::new(), keys: Vec::new() } };
+        for one in words {
+            let mut cs = Vec::new();
+            for name in one.iter().skip(1) {
+                match names.iter().position(|n| *n == name.as_str()) {
+                    Some(c) => cs.push(c),
+                    None => return Err(format!("'{}' is declared, and there is no column '{}'", one.join(" "), name)),
+                }
+            }
+            let kind = one.first().map_or("", |k| k.as_str());
+            let mut climb = None;
+            for strict in [false, true] {
+                for down in [false, true] {
+                    if CLIMBS[strict as usize][down as usize] == kind {
+                        climb = Some((strict, down));
+                    }
+                }
+            }
+            match (climb, kind, cs.as_slice()) {
+                (Some((strict, down)), _, [col]) => out.facts.climbs.push(Climb { col: *col, within: None, strict, down }),
+                (Some((strict, down)), _, [col, w]) => out.facts.climbs.push(Climb { col: *col, within: Some(*w), strict, down }),
+                (None, SLOTS, [c]) if out.slots.is_none() => out.slots = Some(*c),
+                (None, PARTED, [c]) => out.facts.parted.push(*c),
+                (None, KEY, [_, ..]) => out.facts.keys.push(cs),
+                _ => return Err(format!("'{}' is no fact of a table's rows", one.join(" "))),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The columns that the declaration names.
+    pub fn columns(&self) -> Vec<usize> {
+        let mut out = self.facts.parted.clone();
+        out.extend(self.slots);
+        for u in &self.facts.climbs {
+            out.push(u.col);
+            out.extend(u.within);
+        }
+        for ks in &self.facts.keys {
+            out.extend_from_slice(ks);
+        }
+        out
     }
 }
 
@@ -61,12 +134,17 @@ impl Schema {
                 }
             }
         }
-        if let Some(c) = &self.1 {
-            for name in [c.by.as_str(), c.up.as_str()] {
-                match self.lookup(name) {
-                    Some(Obj::Atom(_)) => {}
-                    Some(a) => return Err(format!("schema {} is {}, and '{}' is {}, no atom", self.shown(), c.shown(), name, render(a, false))),
-                    None => return Err(format!("schema {} is {}, and has no column '{}'", self.shown(), c.shown(), name)),
+        if let Some(t) = &self.1 {
+            for c in t.columns() {
+                match self.0.get(c) {
+                    Some((_, Obj::Atom(_))) => {}
+                    Some((name, a)) => return Err(format!("schema {} says something of '{}', which is {}, no atom", self.shown(), name, render(a, false))),
+                    None => return Err(format!("schema {} says something of a column {}, which it doesn't have", self.shown(), c)),
+                }
+            }
+            if let Some(c) = t.slots {
+                if !t.facts.parted.contains(&c) {
+                    return Err(format!("schema {} gives each value of a column blocks of its own and doesn't say that it is parted", self.shown()));
                 }
             }
         }

@@ -1002,6 +1002,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A grid that one kernel only can go through is made for that kernel only** — the grid of all pairs of two tables was given to whoever asked for
   rows. TPC-H queries 8 and 17 ask for the join of 200 K parts with 6 M lines as a table, so 1.2 * 10^12 pairs went to the row-wise way, which
   has no `None`: 15 ms became hours. Now `By::crosses` says that the one who asks adds the pairs up, and nothing that writes rows takes them.
+- **Ask what a pass finds out, and whether somebody knew it already** — a count of distinct parts for each supplier made a set of 8 M pairs only to
+  learn that no pair comes twice, which is what a key says. A table now declares its facts once (`parted`, `up`, `strictly up`, `key`), the
+  writer checks them, a reader asks `facts.rt`: 103 -> 10 ms, and counting 60 M order lines by line number 344 -> 12. What isn't declared is
+  unknown, not false: such a table goes the old way, 97 -> 91 ms.
 - **Sort the runs, not the rows, where equal rows stand together** — a table by symbol whose symbol numbers don't ascend had all of its 10 M
   rows sorted, though it is 50 runs. The blocks' levels list the runs, the runs are sorted, and the rows' order follows from them: 59 -> 31 ms,
   and the first row of each key 3.4 -> 0.15 ms, where only the runs are read. The listing stops when the runs are many for the rows, or when a

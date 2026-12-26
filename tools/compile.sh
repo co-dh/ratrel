@@ -209,8 +209,8 @@ piece_code() { # N ENTRY
 }
 
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
-# Whether the ends that a file stores of its blocks can decide an answer of this piece: an order's ranks or a greatest member, asked
-# through compositions and pairs alone. Then `trusting` differs from `run`, and a program with such a root says so in its contract.
+# Whether what a file stores of its blocks and its rows can decide an answer of this piece: an order's ranks, a greatest member or a
+# count of distinct images, asked through compositions and pairs alone. Then `trusting` differs from `run`, and a program with such a root says so in its contract.
 # So does the pass of a `Forked` (marked `~`) over rows that a comparison (marked `?`) leaves. Only its `listing` uses the ends, which a
 # piece that keeps its pairs in a cell doesn't have.
 capping_codecol() { # N ENTRY
@@ -219,7 +219,7 @@ capping_codecol() { # N ENTRY
     while [[ $rest =~ \([^()]*\) ]]; do
         at=${BASH_REMATCH[0]} to=_ by=
         case $at in
-        '(Asc '* | '(Peak '* | '(Own ^)' | '(Comp '*^* | '(Both '*^*) to=^ ;;
+        '(Asc '* | '(Peak '* | '(Distinct '* | '(Own ^)' | '(With ^'* | '(Comp '*^* | '(Both '*^*) to=^ ;;
         '(Forked '* | '(Own %)') to=% ;;
         '(With % '*) [[ $at != *'?'* ]] || to='~' ;;
         '(With ~'* | '(Comp '*~* | '(Both '*~*) to='~' ;;

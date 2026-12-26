@@ -1,0 +1,255 @@
+//! What is known of the rows of some columns beside what stands in them. specs/Facts.antt says each fact of the rows and as a relation.
+use crate::col::Col;
+use crate::image::Image;
+use crate::nums::{Nums, Stored};
+use crate::picks::{alike, Picks};
+use relk::sink::Enc;
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌ };
+ghost { from native.List use get_elem?, get_or, length };
+ghost { from std.Bool use true };
+ghost { from std.List use List };
+ghost { from std.Option use some };
+ghost { from Rattle.relk.types use sink-Enc as sink_Enc };
+
+/// A column whose rows ascend, or descend, never the same number twice where `strict`: in the whole table, or among the rows with
+/// one number in the column `within`.
+#[derive(Drop, Clone)]
+pub struct Climb {
+    pub col: usize,
+    pub within: Option<usize>,
+    pub strict: bool,
+    pub down: bool,
+}
+
+/// Columns are named by their places. What isn't said is unknown, not false.
+#[derive(Drop, Clone)]
+pub struct Facts {
+    /// The rows of one number in such a column stand together.
+    pub parted: Vec<usize>,
+    pub climbs: Vec<Climb>,
+    /// No two rows are the same in all columns of a key.
+    pub keys: Vec<Vec<usize>>,
+}
+
+/// The columns of one table of files, the slots that have a row, all where None, and what the files are trusted for.
+#[derive(Drop, Clone)]
+pub struct Known {
+    pub cols: Vec<Arc<Enc>>,
+    pub live: Option<Arc<Picks>>,
+    pub facts: Facts,
+}
+
+/// The new place of each column of `ks`, None where one has none.
+fn moved(ks: &[usize], to: &[Option<usize>]) -> Option<Vec<usize>> {
+    let mut out = Vec::with_capacity(ks.len());
+    for k in ks {
+        out.push((*to.get(*k)?)?);
+    }
+    Some(out)
+}
+
+impl Facts {
+    /// The facts after column `c` went to the place `to[c]`. One that names a column without a place isn't known any more.
+    pub fn after(&self, to: &[Option<usize>]) -> Facts {
+        let place = |c: usize| to.get(c).copied().flatten();
+        let mut out = Facts { parted: Vec::new(), climbs: Vec::new(), keys: Vec::new() };
+        for p in &self.parted {
+            if let Some(p) = place(*p) {
+                out.parted.push(p);
+            }
+        }
+        for u in &self.climbs {
+            let within = match u.within {
+                None => Some(None),
+                Some(w) => place(w).map(Some),
+            };
+            if let (Some(col), Some(within)) = (place(u.col), within) {
+                out.climbs.push(Climb { col, within, strict: u.strict, down: u.down });
+            }
+        }
+        for ks in &self.keys {
+            if let Some(ks) = moved(ks, to) {
+                out.keys.push(ks);
+            }
+        }
+        out
+    }
+}
+
+/// The columns of numbers of `c`, which are the same in two rows that are equal.
+fn leaves(c: &Col, out: &mut Vec<Nums>)
+    requires { specs.Fine c.now }
+    ensures { (d : specs.Col) → specs.Side-of c.now d → specs.All-leaves d out.old → specs.All-leaves d out.new }
+{
+    match c {
+        Col::Long(xs) => out.push(xs.share()),
+        Col::Pair(a, b) => {
+            leaves(a, out);
+            leaves(b, out);
+        }
+        _ => {}
+    }
+}
+
+/// The rows that `xs` takes of the packed column `e`: all where the inner one is None. None where it is of another column.
+fn picked(xs: &Nums, e: &Arc<Enc>) -> Option<Option<Arc<Picks>>>
+    ensures { (p : _) → result ≡ some p → (xs.now ≡ specs.rows-with e.now p) × specs.Covers-picks p e.now.n }
+{
+    match xs {
+        Nums::Stored(Stored::For(c)) if Arc::ptr_eq(c, e) => Some(None),
+        Nums::At { xs: Stored::For(c), p } if Arc::ptr_eq(c, e) => Some(Some(p.clone())),
+        _ => None,
+    }
+}
+
+/// Whether `xs` is the rows `p` of `e`.
+fn is_of(xs: &Nums, e: &Arc<Enc>, p: &Option<Arc<Picks>>) -> bool
+    ensures { result ≡ true → xs.now ≡ specs.rows-with e.now p.now }
+{
+    match (picked(xs, e), p) {
+        (Some(None), None) => true,
+        (Some(Some(q)), Some(p)) => alike(&q, p),
+        _ => false,
+    }
+}
+
+/// Whether each of the rows `p` is one of `live`.
+fn under(p: &Option<Arc<Picks>>, live: &Option<Arc<Picks>>) -> bool
+    ensures { result ≡ true → (n i : ℕ) → specs.Covers-picks p.now n → specs.On-in p.now n i → specs.On-in live.now n i }
+{
+    match (p, live) {
+        (_, None) => true,
+        (Some(p), Some(live)) => Arc::ptr_eq(p, live) || p.under(live),
+        _ => false,
+    }
+}
+
+impl Known {
+    /// Whether `leaves` have the rows of all columns of a key, taken from the same rows of the table.
+    fn has(&self, leaves: &[Nums], key: &[usize]) -> bool
+        ensures {
+            result ≡ true
+              → (d : specs.Col) → specs.All-leaves d leaves.now
+              → specs.Row-alone (specs.On-in self.now.live (specs.slots-of self.now)) (specs.row-key (specs.fact-num self.now) key.now)
+              → specs.Apart (specs.at d) (specs.size d)
+        }
+    {
+        if key.is_empty() || key[0] >= self.cols.len() {
+            return false;
+        }
+        let first = &self.cols[key[0]];
+        if first.n > self.cols[0].n {
+            return false;
+        }
+        let mut i = 0;
+        while i < leaves.len() {
+            if let Some(p) = picked(&leaves[i], first) {
+                return under(&p, &self.live) && self.holds(leaves, key, &p);
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Whether the rows `p` of each column of `key` are among `leaves`.
+    fn holds(&self, leaves: &[Nums], key: &[usize], p: &Option<Arc<Picks>>) -> bool
+        ensures { result ≡ true → specs.Picked-key self.now.cols leaves.now key.now p.now (length key.now) }
+    {
+        let mut k = 0;
+        while k < key.len() {
+            if key[k] >= self.cols.len() {
+                return false;
+            }
+            let e = &self.cols[key[k]];
+            let mut i = 0;
+            while i < leaves.len() && !is_of(&leaves[i], e, p) {
+                i += 1;
+            }
+            if i >= leaves.len() {
+                return false;
+            }
+            k += 1;
+        }
+        true
+    }
+
+    /// Whether the facts say that no two rows of `leaves` are the same.
+    fn alone(&self, leaves: &[Nums]) -> bool
+        ensures {
+            result ≡ true → (d : specs.Col) → specs.All-leaves d leaves.now → specs.Known-holds (some self.now)
+              → specs.Apart (specs.at d) (specs.size d)
+        }
+    {
+        let mut i = 0;
+        while i < self.facts.keys.len() {
+            if self.has(leaves, &self.facts.keys[i]) {
+                return true;
+            }
+            i += 1;
+        }
+        let mut i = 0;
+        while i < self.facts.climbs.len() {
+            let u = &self.facts.climbs[i];
+            if u.strict {
+                let whole = match u.within {
+                    Some(w) => self.has(leaves, &[u.col, w]),
+                    None => self.has(leaves, &[u.col]),
+                };
+                if whole {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Whether `t` ascends in the rows of each number of `k`, both in the slots that `p` picks.
+    pub(crate) fn sorted(&self, t: &Arc<Enc>, k: &Arc<Enc>, p: &Picks) -> bool
+        ensures {
+            result ≡ true → specs.Known-holds (some self.now) → specs.Climbs-within (specs.unpacked t.now) (some (k.now, p.now))
+        }
+    {
+        let Some(live) = &self.live else { return false };
+        if !live.same(p) {
+            return false;
+        }
+        let mut i = 0;
+        while i < self.facts.climbs.len() {
+            let u = &self.facts.climbs[i];
+            if !u.down && u.col < self.cols.len() && Arc::ptr_eq(&self.cols[u.col], t) {
+                match u.within {
+                    None => return true,
+                    Some(w) => {
+                        if w < self.cols.len() && Arc::ptr_eq(&self.cols[w], k) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
+/// Whether the facts of `files` say that no two rows are the same in both `a` and `b`. No row is read.
+pub(crate) fn alone(a: &Col, b: &Col, files: &[Image]) -> bool
+    requires { specs.Fine (specs.pair a.now b.now) }
+    ensures { result ≡ true → specs.Trusted files.now → specs.Apart (specs.at (specs.pair a.now b.now)) (specs.size a.now) }
+{
+    let mut xs = Vec::new();
+    leaves(a, &mut xs);
+    leaves(b, &mut xs);
+    let mut i = 0;
+    while i < files.len() {
+        if let Some(t) = &files[i].table {
+            if t.alone(&xs) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}

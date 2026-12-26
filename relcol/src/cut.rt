@@ -2,6 +2,7 @@
 //! the rows of another. specs/Cut.antt says which slot has which row.
 use crate::calc::kept;
 use crate::col::{size, take, Col};
+use crate::facts::{Climb, Facts};
 use crate::failed::Failed;
 use crate::nums::Nums;
 use crate::picks::{lit, Picks};
@@ -13,8 +14,9 @@ use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use ℕ, suc, ◌*◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from RattleIntegers.Integer use pos };
-ghost { from native.List use get_or, length };
-ghost { from std.List use List, map };
+ghost { from native.List use get_elem?, get_or, length };
+ghost { from std.List use List, map, [] };
+ghost { from std.Option use some };
 ghost { from std.Path use ◌≡◌ };
 
 /// The slots that a segment of `n` rows leaves without one.
@@ -140,41 +142,44 @@ fn blocks(ns: &[usize], n: usize) -> usize
     out
 }
 
-/// The number of each segment: `by` in its first row.
-fn heads(by: &[i64], ns: &[usize]) -> Vec<i64>
-    requires { specs.rows-in ns.now ≡ length by.now }
-    ensures { result ≡ map (λ i. get_or by.now i (pos 0)) (specs.firsts 0 ns.now) }
+/// The first number and the first row of each run of equal numbers.
+fn heads(by: &[i64]) -> (Vec<i64>, Vec<usize>)
+    ensures runs { (i : ℕ) → i < length by.now → (specs.run-at by.now i < length result.0) × (specs.num result.0 (specs.run-at by.now i) ≡ specs.num by.now i) }
+    ensures rows { length result.1 ≡ length result.0 }
 {
-    let mut out = Vec::new();
-    let mut r = 0;
-    let mut s = 0;
-    while s < ns.len() {
-        out.push(if r < by.len() { by[r] } else { 0 });
-        r += ns[s];
-        s += 1;
+    let (mut vals, mut rows) = (Vec::new(), Vec::new());
+    let mut i = 0;
+    while i < by.len() {
+        if i == 0 || by[i] != by[i - 1] {
+            vals.push(by[i]);
+            rows.push(i);
+        }
+        i += 1;
     }
-    out
+    (vals, rows)
 }
 
-/// The place of a number that is there twice. `at` are the places of the distinct numbers, ascending by them, as `distinct`
-/// gives them; that they ascend is checked here, which costs less than a proof from its contract.
-fn again(xs: &[i64], at: &[usize]) -> Result<Option<usize>, NoRoom>
-    requires { (k : ℕ) → k < length at.now → get_or at.now k 0 < length xs.now }
-    ensures none { result ≡ Ok None → specs.Apart-all xs.now }
-    ensures some { (i : ℕ) → result ≡ Ok (Some i) → i < length xs.now }
+/// The first row that is equal to one before it.
+fn again(c: &Col, threads: u32) -> Result<Option<usize>, Failed>
+    requires { specs.Fine c.now }
+    ensures none { result ≡ Ok None → specs.Apart (specs.at c.now) (specs.size c.now) }
+    ensures some { (i : ℕ) → result ≡ Ok (Some i) → i < specs.size c.now }
+    total_if { 2 < this-call.lock_limit }
 {
-    let mut rank = pod::zeroed::<usize>("cut", "the places of the values", xs.len())?;
+    let n = size(c);
+    if n == 0 {
+        return Ok(None);
+    }
+    let at = distinct(c, threads)?.whole()?;
+    let mut first = pod::zeroed::<bool>("cut", "the first rows of the values", n)?;
     let mut k = 0;
     while k < at.len() {
-        if k > 0 && xs[at[k - 1]] >= xs[at[k]] {
-            return Ok(Some(at[k]));
-        }
-        rank[at[k]] = k;
+        first[at[k]] = true;
         k += 1;
     }
     let mut i = 0;
-    while i < rank.len() {
-        if rank[i] >= at.len() || at[rank[i]] != i {
+    while i < n {
+        if !first[i] {
             return Ok(Some(i));
         }
         i += 1;
@@ -182,14 +187,23 @@ fn again(xs: &[i64], at: &[usize]) -> Result<Option<usize>, NoRoom>
     Ok(None)
 }
 
-/// The first row below the one before it that has the same number of `by`.
-pub fn falls(by: &[i64], up: &[i64]) -> Option<usize>
-    requires { length up.now ≡ length by.now }
-    ensures { result ≡ None → specs.Sorted-in by.now up.now }
+/// The first row whose number of `xs` doesn't stand to the one before it as `u` says, where the two have one number of `by`.
+fn falls(by: Option<&[i64]>, xs: &[i64], u: &Climb) -> Option<usize>
+    requires { elim by [ None ↦ Unit {0} | Some by ↦ length by.now ≡ length xs.now ] }
+    ensures {
+        result ≡ None → (i : ℕ) → suc i < length xs.now
+          → elim by [ None ↦ Unit {0} | Some by ↦ specs.num by.now i ≡ specs.num by.now (suc i) ]
+          → specs.goes u.now.strict u.now.down (specs.num xs.now i) (specs.num xs.now (suc i))
+    }
 {
     let mut i = 1;
-    while i < by.len() {
-        if by[i - 1] == by[i] && up[i] < up[i - 1] {
+    while i < xs.len() {
+        let same = match by {
+            Some(by) => by[i - 1] == by[i],
+            None => true,
+        };
+        let (a, b) = if u.down { (xs[i], xs[i - 1]) } else { (xs[i - 1], xs[i]) };
+        if same && (b < a || u.strict && b == a) {
             return Some(i);
         }
         i += 1;
@@ -197,13 +211,99 @@ pub fn falls(by: &[i64], up: &[i64]) -> Option<usize>
     None
 }
 
+/// A fact that the rows of a table break, and the first row that does.
+#[derive(Drop)]
+pub enum Broken {
+    /// This row has a number of the parted column that stood before, but not in the row before.
+    Parted(usize, usize),
+    Climb(Climb, usize),
+    /// This row has the key of one before it.
+    Key(Vec<usize>, usize),
+    /// The rows of one number of the column `within` aren't declared to stand together.
+    Loose(Climb),
+    /// The column is no column of numbers with a number in each row.
+    Absent(usize),
+}
+
+/// The rows of column `c`, None where there aren't `n` numbers.
+fn column(xs: &[Vec<i64>], c: usize, n: usize) -> Option<&[i64]>
+    ensures { (x : _) → result ≡ Some x → (x.now ≡ get_or xs.now c []) × (length x.now ≡ n) }
+{
+    if c < xs.len() && xs[c].len() == n { Some(xs[c].as_slice()) } else { None }
+}
+
+/// Whether `c` is one of `ks`.
+fn named(ks: &[usize], c: usize) -> bool
+    ensures { result ≡ true → (m : ℕ) × (get_elem? ks.now m ≡ some c) }
+{
+    let mut i = 0;
+    while i < ks.len() {
+        if ks[i] == c {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// The first fact of `t` that doesn't hold in the `n` rows of the columns `xs`, of which those that `t` doesn't name may be left out.
+pub fn broken(t: &Facts, xs: &[Vec<i64>], n: usize, threads: u32) -> Result<Option<Broken>, Failed>
+    ensures { result ≡ Ok None → specs.Facts-hold (λ i. i < n) (λ c i. specs.num (get_or xs.now c []) i) t.now }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut i = 0;
+    while i < t.parted.len() {
+        let c = t.parted[i];
+        let Some(by) = column(xs, c, n) else { return Ok(Some(Broken::Absent(c))) };
+        let (vals, rows) = heads(by);
+        if let Some(r) = again(&Col::Long(Nums::Stored(kept(&vals, threads)?)), threads)? {
+            return Ok(Some(Broken::Parted(c, rows[r])));
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < t.climbs.len() {
+        let u = &t.climbs[i];
+        let Some(up) = column(xs, u.col, n) else { return Ok(Some(Broken::Absent(u.col))) };
+        let by = match u.within {
+            None => None,
+            Some(w) => {
+                if !named(&t.parted, w) {
+                    return Ok(Some(Broken::Loose(u.clone())));
+                }
+                match column(xs, w, n) {
+                    Some(by) => Some(by),
+                    None => return Ok(Some(Broken::Absent(w))),
+                }
+            }
+        };
+        if let Some(r) = falls(by, up, u) {
+            return Ok(Some(Broken::Climb(u.clone(), r)));
+        }
+        i += 1;
+    }
+    let mut i = 0;
+    while i < t.keys.len() {
+        let mut all = Col::One(n);
+        let mut k = 0;
+        while k < t.keys[i].len() {
+            let c = t.keys[i][k];
+            let Some(x) = column(xs, c, n) else { return Ok(Some(Broken::Absent(c))) };
+            let x = Col::Long(Nums::Stored(kept(x, threads)?));
+            all = if k == 0 { x } else { Col::Pair(Box::new(all), Box::new(x)) };
+            k += 1;
+        }
+        if let Some(r) = again(&all, threads)? {
+            return Ok(Some(Broken::Key(t.keys[i].clone(), r)));
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
 /// Why rows can't be written as a cut table.
 #[derive(Drop)]
 pub enum Uncut {
-    /// This number of the parted column has rows in two places.
-    Twice(i64),
-    /// The sorted column in this row is below the row before, which is of the same segment.
-    Falls(usize),
     /// The segments take `blocks` blocks, where `of` hold the rows one after another.
     Sparse { blocks: usize, of: usize },
     Failed(Failed),
@@ -221,27 +321,18 @@ impl From<NoRoom> for Uncut {
     }
 }
 
-/// The rows of each segment and the slots of the rows `x`, whose parted column is `by` and whose sorted one is `up`. Segments that
-/// take more than twice the blocks of the uncut rows are refused: every pass over the table would pay for the empty slots.
-pub fn cut(x: &Col, by: &[i64], up: &[i64], threads: u32) -> Result<(Vec<usize>, Col), Uncut>
+/// The rows of each segment and the slots of the rows `x`, whose parted column is `by`. Segments that take more than twice the
+/// blocks of the uncut rows are refused: every pass over the table would pay for the empty slots.
+pub fn cut(x: &Col, by: &[i64], threads: u32) -> Result<(Vec<usize>, Col), Uncut>
     requires fine { specs.Fine x.now }
-    requires rows { (length by.now ≡ specs.size x.now) × (length up.now ≡ length by.now) }
+    requires rows { length by.now ≡ specs.size x.now }
     ensures {
         (ns : List ℕ) (y : specs.Col) → result ≡ Ok (ns, y)
-          → (ns ≡ specs.lengths-of-runs by.now) × specs.Segmented by.now up.now × specs.Taken x.now y (specs.filled-slots 0 ns)
+          → (ns ≡ specs.lengths-of-runs by.now) × specs.Taken x.now y (specs.filled-slots 0 ns)
     }
     total_if { 2 < this-call.lock_limit }
 {
-    if let Some(i) = falls(by, up) {
-        return Err(Uncut::Falls(i));
-    }
     let ns = runs(by);
-    let firsts = heads(by, &ns);
-    let once = distinct(&Col::Long(Nums::Stored(kept(&firsts, threads)?)), threads)?.whole()?;
-    if let Some(i) = again(&firsts, &once)? {
-        return Err(Uncut::Twice(firsts[i]));
-    }
-    // after the search for rows apart, which make short segments too
     let (blocks, of) = (blocks(&ns, by.len()), by.len().div_ceil(BLK));
     if blocks > 2 * of {
         return Err(Uncut::Sparse { blocks, of });
