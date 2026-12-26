@@ -859,3 +859,6 @@ table, one thread, proved builds, unless a line says otherwise.
   of its places, so a hash table could not stand for it, and joins on ids in 2^40 listed their pairs: 190 ms, now 9.
 - A lookup that gets cheaper can make its rows wait in the grid, and a later test on them may then have no block step: q19 went
   from 30 ms to 2 s. Time filters over both tables after a join, and a result that two programs read, not only the join itself.
+
+- **A frame that is slower in every round may still not run the changed code: look at the profile before you mend the change** — the
+  frame `cd price` went from 7.0 to 8.0 ms with a new price that it never asks; a loop of four bytes had moved to another address.
