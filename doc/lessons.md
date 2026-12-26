@@ -922,8 +922,11 @@ table, one thread, proved builds, unless a line says otherwise.
   the program as it is written did the whole join again: 34.9 ms became 83.6 where no row of 10 M is left, and is 42.0 now.
 - **Where only the answer yes or no is asked of a lookup, price a set of the keys against the step that finds the row** — the tests of the
   small table are then made once for each of its rows, and a packed block reads its bits without being unpacked: a sum over the rows of
-  10 M that have a partner went from 8.4 to 1.2 ms on skewed keys. The table for the rows is still made before, since it shows that no two
-  rows have one key; 1 M keys that lie close pay 3 ms for that.
+  10 M that have a partner went from 8.4 to 1.2 ms on skewed keys.
+- **Ask for a set before anything makes a table** — a set of bits is cheaper than a table of the same keys in each step, but the pass chose
+  between the two after the table was there, which only showed that no two rows have one key. `dom` needs no such proof, so it asks for
+  the set first: an anti join against 1 M keys that lie close took 7.7 ms and takes 2.8. A function of `cost.rt` had nothing to weigh
+  there: keys that rise make no table either, and leaving those to the pass changed no query.
 - **A table that is asked for after a pass takes the rows that the pass kept** — the grid of a shared piece and the table of the same piece
   lay in two cells, and the table was made by a second anti join: the sum per key of 10 M unsorted rows without a partner took 1785 M
   cycles on one thread instead of 993. All readers of the pairs go through one function that looks at the grid first.
