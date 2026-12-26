@@ -1,5 +1,6 @@
 //! Places in a column, for a reader that takes its rows.
 use relk::pod::{self, NoRoom};
+use crate::calc::kept;
 use crate::failed::Failed;
 use crate::nums::{Nums, Stored};
 use crate::picks::{places_of, Picks};
@@ -20,6 +21,8 @@ pub enum Places {
     Each(Vec<usize>),
     /// The places as numbers, in the form that the column was looked up in.
     Of(Nums),
+    /// The same as a sort leaves them. Readers take them at random: packed, `gr` of 10 M rows takes 40 ms on 8 threads, and so 23.
+    Rows(Arc<Vec<i64>>),
     /// The rows that a picking leaves: a reader copies them by runs, where numbers would be written and read one by one.
     Picked(Arc<Picks>),
 }
@@ -29,6 +32,7 @@ impl Model for Places {
     ghost Span = { specs.rows_from };
     ghost Each = { λ ix. ix };
     ghost Of = { specs.counted };
+    ghost Rows = { specs.counted };
     ghost Picked = { specs.places };
 }
 
@@ -53,6 +57,15 @@ fn more(out: &mut Vec<usize>, xs: &[i64])
         out.push(xs[i].cast_unsigned() as usize);
         i += 1;
     }
+}
+
+/// The places that these numbers are.
+fn listed(xs: &[i64]) -> Result<Vec<usize>, NoRoom>
+    ensures { (out : _) → result ≡ Ok out → out ≡ specs.counted xs.now }
+{
+    let mut out = pod::room("places", "the places", xs.len())?;
+    more(&mut out, xs);
+    Ok(out)
 }
 
 /// The places that these numbers are, for a reader that takes them in any order. The numbers are read a block at a time.
@@ -116,6 +129,7 @@ impl Places {
             Places::Span(lo, hi) => hi.saturating_sub(*lo),
             Places::Each(ix) => ix.len(),
             Places::Of(xs) => xs.len(),
+            Places::Rows(xs) => xs.len(),
             Places::Picked(p) => p.count,
         }
     }
@@ -128,6 +142,7 @@ impl Places {
             Places::Span(lo, _hi) => *lo + i,
             Places::Each(ix) => ix[i],
             Places::Of(xs) => xs.get(i).cast_unsigned() as usize,
+            Places::Rows(xs) => xs[i].cast_unsigned() as usize,
             Places::Picked(p) => p.place(i),
         }
     }
@@ -144,17 +159,30 @@ impl Places {
             }
             Places::Each(ix) => Ok(ix),
             Places::Of(xs) => counted(&xs),
+            Places::Rows(xs) => listed(&xs),
             Places::Picked(p) => places_of(&p),
         }
     }
 
     /// The same places, for a reader that takes them one by one or in runs out of order: numbers are decoded once, where a row
     /// at a time would cost its block's header each.
-    pub fn ready(self) -> Result<Places, NoRoom>
+    pub fn ready(self, threads: u32) -> Result<Places, NoRoom>
         ensures { (out : List ℕ) → result ≡ Ok out → out ≡ self }
+        total_if { (threads ≤ 1) ⊎ (2 < this-call.lock_limit) }
     {
         match self {
-            Places::Of(xs) => Ok(Places::Each(counted(&xs)?)),
+            Places::Of(xs) => Ok(Places::Rows(xs.whole(threads)?)),
+            all => Ok(all),
+        }
+    }
+
+    /// The same places as a column, for a reader that takes a block at a time.
+    pub fn packed(self, threads: u32) -> Result<Places, Failed>
+        ensures { (out : List ℕ) → result ≡ Ok out → out ≡ self }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match self {
+            Places::Rows(xs) => Ok(Places::Of(Nums::Stored(kept(&xs, threads)?))),
             all => Ok(all),
         }
     }
@@ -184,6 +212,11 @@ impl Places {
             Places::Each(ix) => extend("places", ix, lo, hi)?,
             Places::Of(xs) => {
                 let mut out = counted(xs)?;
+                extend("places", &mut out, lo, hi)?;
+                *self = Places::Each(out);
+            }
+            Places::Rows(xs) => {
+                let mut out = listed(xs)?;
                 extend("places", &mut out, lo, hi)?;
                 *self = Places::Each(out);
             }

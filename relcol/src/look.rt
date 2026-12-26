@@ -1,14 +1,14 @@
 //! The rows of a table that have a key, for many keys at once.
 use crate::failed::{full, Failed};
 use crate::apart::{by_parts, laid, parts, strung};
-use crate::calc::{offered, COST_NEAR};
+use crate::calc::{fetched, offered, COST_NEAR};
 use crate::cost;
 use crate::grade;
-use crate::nums::{Nums, Stored};
+use crate::nums::{Nums, Reader, Stored};
 use crate::picks::{self, compared, Picks};
 use crate::col::room;
 use crate::places::{numbered, Places};
-use crate::runs::{steps, Runs};
+use crate::runs::{run_at, steps, Runs};
 use crate::starts::Starts;
 use crate::through::{through, By};
 use crate::walk::{rises, walked};
@@ -30,7 +30,7 @@ ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌-ℤ◌, ◌≤�
 ghost { from native.Bits use test_bit };
 ghost { from native.List use get_or, length, replicate };
 ghost { from std.Bool use false, true };
-ghost { from std.List use List, ◌++◌ };
+ghost { from std.List use List, map, ◌++◌ };
 
 /// How many of the sorted keys are below `v`.
 fn below(st: &Starts, least: i64, most: i64, v: usize) -> usize
@@ -334,31 +334,6 @@ fn begun(at: &mut Vec<usize>, vals: &mut Vec<i64>, any: bool, xs: &Blocks<i64>, 
     each(at, vals, any, lo, xs.view(b, buf))
 }
 
-/// Adds the places that `order` has from `lo` to `hi`.
-fn taken(out: &mut Places, order: &Places, lo: usize, hi: usize) -> Result<(), NoRoom>
-    requires inside { (lo ≤ hi) × (hi ≤ length order.now) }
-    requires below { (k : ℕ) → k < length order.now → get_or order.now k 0 < length order.now }
-    requires small { length order.now < 9223372036854775808 }
-    ensures { (u : ⊤) → result ≡ Ok u → out.new ≡ out.old ++ specs.range (λ k. get_or order.now k 0) lo (hi - lo) }
-{
-    if let Places::Span(from, _to) = order {
-        return out.add(*from + lo, *from + hi);
-    }
-    // Most runs of a join are a row or two, so a call of `add` for each row costs more than the row.
-    if let (Places::Each(ix), Places::Each(from)) = (&mut *out, order) {
-        pod::more("look", "the places", ix, hi - lo)?;
-        ix.extend_from_copies(&from[lo..hi]);
-        return Ok(());
-    }
-    let mut k = lo;
-    while k < hi {
-        let p = order.get(k);
-        out.add(p, p + 1)?;
-        k += 1;
-    }
-    Ok(())
-}
-
 /// Puts `p` at each number up to `v` that has no place yet.
 #[inline(always)]
 fn upto(st: &mut Vec<usize>, v: usize, p: usize)
@@ -454,108 +429,6 @@ fn parted(at: &[usize], vals: &[i64], least: i64, most: i64) -> Result<Option<Ve
     }
     upto(&mut st, span + 1, at[g]);
     Ok(Some(st))
-}
-
-/// The rows of the keys `xs` after those of the keys before them.
-fn probe(ends: &mut Vec<usize>, out: &mut Places, order: &Places, st: &Starts, least: i64, most: i64, xs: &[i64]) -> Result<(), NoRoom>
-    requires table { (ks : List ℤ) × specs.Table ks order.now st.now least most }
-    requires small { length order.now < 9223372036854775808 }
-    ensures {
-        (u : ⊤) → result ≡ Ok u → (ks : List ℤ) → specs.Table ks order.now st.now least most → (all : List ℤ) (lo : ℕ)
-          → ((j : ℕ) → j < length xs.now → specs.num all (lo + j) ≡ specs.num xs.now j)
-          → specs.Looked ks all ends.old out.old lo → specs.Looked ks all ends.new out.new (lo + length xs.now)
-    }
-{
-    let mut i = 0;
-    while i < xs.len() {
-        let (a, b) = place(st, least, most, xs[i]);
-        taken(out, order, a, b)?;
-        ends.push(out.len());
-        i += 1;
-    }
-    Ok(())
-}
-
-/// The rows of one key, `count` times, after those of the keys before it.
-fn again(ends: &mut Vec<usize>, out: &mut Places, order: &Places, st: &Starts, least: i64, most: i64, x: i64, count: usize) -> Result<(), NoRoom>
-    requires table { (ks : List ℤ) × specs.Table ks order.now st.now least most }
-    requires small { length order.now < 9223372036854775808 }
-    ensures {
-        (u : ⊤) → result ≡ Ok u → (ks : List ℤ) → specs.Table ks order.now st.now least most → (all : List ℤ) (lo : ℕ)
-          → ((j : ℕ) → j < count → specs.num all (lo + j) ≡ x)
-          → specs.Looked ks all ends.old out.old lo → specs.Looked ks all ends.new out.new (lo + count)
-    }
-{
-    let (a, b) = place(st, least, most, x);
-    let mut i = 0;
-    while i < count {
-        taken(out, order, a, b)?;
-        ends.push(out.len());
-        i += 1;
-    }
-    Ok(())
-}
-
-/// The keys are read a block at a time, so that they stay in the near cache; a block of one key is looked up once.
-fn rows(order: &Places, st: &Starts, least: i64, most: i64, xs: &Stored) -> Result<(Vec<usize>, Places), NoRoom>
-    requires table { (ks : List ℤ) × specs.Table ks order.now st.now least most }
-    requires long { length xs.now < 9223372036854775808 }
-    requires small { length order.now < 9223372036854775808 }
-    ensures {
-        (out : _) → result ≡ Ok out → (ks : List ℤ) → specs.Table ks order.now st.now least most → specs.Looked ks xs.now out.0 out.1 (length xs.now)
-    }
-{
-    let mut ends = pod::room("look", "the ends", xs.len() + 1)?;
-    let mut out = Places::Span(0, 0);
-    ends.push(0);
-    let xs = xs.blocks();
-    let mut room = Scr::<i64>::new();
-    let buf = room.uninit(xs.g.blk());
-    let mut b = 0;
-    while b < xs.g.nblk() {
-        let nb = xs.g.span(b).1;
-        if let Some(x) = level(&xs, b) {
-            again(&mut ends, &mut out, order, st, least, most, x, nb)?;
-        } else {
-            probe(&mut ends, &mut out, order, st, least, most, xs.view(b, buf))?;
-        }
-        b += 1;
-    }
-    Ok((ends, out))
-}
-
-/// How many rows the keys `xs` have.
-fn met(st: &Starts, least: i64, most: i64, xs: &[i64]) -> usize
-    requires { length st.now ≡ magnitude (most -ℤ least) + 2 }
-{
-    let mut n: usize = 0;
-    let mut i = 0;
-    while i < xs.len() {
-        let (a, b) = place(st, least, most, xs[i]);
-        n = n.saturating_add(b.saturating_sub(a));
-        i += 1;
-    }
-    n
-}
-
-/// Whether there is memory for the places that `rows` gives: three words each, as the vector grows beside the one that it leaves.
-/// They are counted only where as many as the longest group for each key would not fit.
-fn fits(st: &Starts, least: i64, most: i64, xs: &Stored) -> Result<(), Failed>
-    requires { length st.now ≡ magnitude (most -ℤ least) + 2 }
-{
-    if room(xs.len().saturating_mul(st.widest()), 3) {
-        return Ok(());
-    }
-    let xs = xs.blocks();
-    let mut near = Scr::<i64>::new();
-    let buf = near.uninit(xs.g.blk());
-    let mut n: usize = 0;
-    let mut b = 0;
-    while b < xs.g.nblk() {
-        n = n.saturating_add(met(st, least, most, xs.view(b, buf)));
-        b += 1;
-    }
-    if room(n, 3) { Ok(()) } else { Err(full("look", "the places", n)) }
 }
 
 /// The one row of a table that has a key, or the table's length where none has it. A key of more rows refuses its block.
@@ -875,21 +748,77 @@ fn by_runs(ks: &Stored, xs: &Stored, threads: u32) -> Result<Option<(Runs, Place
     if let Some(ends) = offered(&Strays { xs: &sought, st: &st, least, most }, xs.len(), 2 * COST_NEAR, threads)? {
         return Ok(Some((Runs::Stored(ends), Places::Span(0, 0))));
     }
+    let Some((cuts, ends, from)) = found(&st, least, most, xs, &all, &rows)? else { return Ok(None) };
+    Ok(Some((Runs::of(cuts), laid(&ends, &from, threads)?)))
+}
+
+/// Where the places that each key finds end, and those places as runs, where the sorted keys stand at the places of the runs `all` from
+/// `rows` on. None where a number of 64 bits can't count them.
+fn found(st: &Starts, least: i64, most: i64, xs: &Stored, all: &[usize], rows: &[usize]) -> Result<Option<(Vec<usize>, Vec<usize>, Vec<usize>)>, NoRoom>
+    requires few { length xs.now < 9223372036854775808 }
+    requires strung { specs.Strung all.now rows.now }
+    requires table { (ks : List ℤ) × (f : ℕ → ℕ) × specs.Table ks (map f (specs.counted (specs.moved all.now rows.now))) st.now least most }
+    ensures strung { (t : List ℕ × List ℕ × List ℕ) → result ≡ Ok (Some t) → specs.Strung t.1 t.2 }
+    ensures below {
+        (t : List ℕ × List ℕ × List ℕ) → result ≡ Ok (Some t) → (n : ℕ) → specs.Below n (specs.counted (specs.moved all.now rows.now))
+          → specs.Below n (specs.counted (specs.moved t.1 t.2))
+    }
+    ensures looked {
+        (t : List ℕ × List ℕ × List ℕ) → result ≡ Ok (Some t) → (ks : List ℤ) (f : ℕ → ℕ)
+          → specs.Table ks (map f (specs.counted (specs.moved all.now rows.now))) st.now least most
+          → specs.Looked ks xs.now t.0 (map f (specs.counted (specs.moved t.1 t.2))) (length xs.now)
+    }
+{
     let mut cuts = pod::room("look", "the ends", xs.len() + 1)?;
     let mut ends = pod::room("look", "the places of the runs", 1)?;
     let mut from = Vec::new();
     cuts.push(0);
     ends.push(0);
+    let mut keys = Reader::of(xs);
     let mut i = 0;
     while i < xs.len() {
-        let (a, b) = place(&st, least, most, xs.get(i));
-        if !strung(&mut ends, &mut from, &all, &rows, a, b)? {
+        let (a, b) = place(st, least, most, keys.at(i));
+        if !strung(&mut ends, &mut from, all, rows, a, b)? {
             return Ok(None);
         }
         cuts.push(ends[from.len()]);
         i += 1;
     }
-    Ok(Some((Runs::of(cuts), laid(&ends, &from, threads)?)))
+    Ok(Some((cuts, ends, from)))
+}
+
+/// The numbers that a sort left at the places of runs, one run after another: run `r` starts at place `from[r]` and goes to `ends[r]`.
+#[derive(Clone, Copy)]
+struct Drawn<'a> {
+    order: &'a [i64],
+    ends: &'a [usize],
+    from: &'a [usize],
+    ghost strung: { specs.Strung ends.now from.now },
+    ghost inside: { specs.Below (length order.now) (specs.counted (specs.moved ends.now from.now)) },
+}
+
+impl Producer<i64> for Drawn<'_> {
+    ghost rows = { λ s. map (specs.num s.order.now) (specs.counted (specs.moved s.ends.now s.from.now)) };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut r = run_at(self.ends, lo);
+        let mut j = 0;
+        while j < nb {
+            let hi = (self.ends[r + 1] - lo).min(nb);
+            let p = self.from[r] + (lo + j - self.ends[r]);
+            // A run without a place may start behind the order.
+            if j < hi {
+                buf[j..hi].copy_from_slice(&self.order[p..p + (hi - j)]);
+                j = hi;
+            }
+            r += 1;
+        }
+        Some(&buf[..nb])
+    }
+
+    fn konst(&self, _b: usize) -> Option<i64> {
+        None
+    }
 }
 
 /// `look` by a table of where each key starts.
@@ -902,13 +831,14 @@ fn by_table(ks: &Nums, xs: &Nums, threads: u32) -> Result<Option<(Runs, Places)>
     let Some((order, st, least, most)) = tabled(ks, all, threads)? else {
         return Ok(None);
     };
+    let order = order.ready(threads)?;
     let xs = xs.stored(threads)?;
     // Each place as a key: where all the table's rows have one, the runs are its rows as they are sorted.
     if let Stored::Pos { from: 0, down: false, n: m } = xs {
         if least >= 0 {
             let ends = cuts(&st, least, most, m)?;
             if ends[m] == order.len() {
-                return Ok(Some((Runs::of(ends), order)));
+                return Ok(Some((Runs::of(ends), order.packed(threads)?)));
             }
         }
     }
@@ -916,8 +846,16 @@ fn by_table(ks: &Nums, xs: &Nums, threads: u32) -> Result<Option<(Runs, Places)>
         let (ends, out) = among(order.len(), &Nums::Stored(ix), threads)?;
         return Ok(Some((ends, match out { Places::Of(out) => beside(out), _ => out })));
     }
-    fits(&st, least, most, &xs)?;
-    let order = order.ready()?;
-    let (ends, out) = rows(&order, &st, least, most, &xs)?;
-    Ok(Some((Runs::of(ends), out)))
+    // The sorted keys stand at the places from 0 on, and what a key finds is a run of those, whatever row the order has there.
+    let Some((cuts, ends, from)) = found(&st, least, most, &xs, &[0, order.len()], &[0])? else { return Ok(None) };
+    let n = ends[from.len()];
+    if !room(n, 3) {
+        return Err(full("look", "the places", n));
+    }
+    let out = match &order {
+        Places::Span(0, _to) => laid(&ends, &from, threads)?,
+        Places::Rows(order) => Places::Of(Nums::Stored(fetched(&Drawn { order, ends: &ends, from: &from }, n, COST_NEAR, threads)?)),
+        _ => return Ok(None),
+    };
+    Ok(Some((Runs::of(cuts), out)))
 }

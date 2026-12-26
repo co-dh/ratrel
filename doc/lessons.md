@@ -1028,6 +1028,11 @@ table, one thread, proved builds, unless a line says otherwise.
   ascend had the order of all 10 M rows packed, unpacked and written once more, all but the first on one thread: 34 ms, most of it page faults
   and copies. Each key is now sought among the runs, and runs that are neighbours become one: 0.67 ms, as where the symbols ascend. Ask what
   form the answer has before you make the reader of a large intermediate column faster.
+- **Leave a scratch array as the step before made it, and let its threads touch its pages first** — the rows of 10 M prices by size took 64 ms on
+  8 threads, of which the sort was about 5. The rest was one thread's: zeros for the sort's output, the packed order unpacked again, and
+  the rows copied in the order of the groups. Now the pages come from `pod::zeroed`, the order stays unpacked, and the lookup only says which
+  places of it make up the answer, so all threads write that: 17 ms, and 38 instead of 87 on one thread. Where 8 threads gain little, look
+  in the profile for page faults before you change the algorithm.
 - **Ask for the shape that a way can't serve, not for one that hints at the shape it can** — `falls` (a block's least number below that of the
   block before) missed the runs of 100 rows, since most blocks of a mixed table hold a low key: 93 ms. `!rises` finds them: 47 ms.
 - **A pass is priced by the blocks that it will read, not by its rows** — sums over the runs of a rising key asked for 8 threads for 10 M rows,
