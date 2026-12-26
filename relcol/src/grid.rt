@@ -59,6 +59,8 @@ pub enum Side {
     },
     /// A column that is no numbers, such as a text. A grid carries it along, so that a table that has one is a grid all the same.
     Other(Arc<Col>),
+    /// What stands in `a` at the rows of `m`, and at all others the constant `b`. No step of a pass makes it: `laid` writes it.
+    Else { m: Arc<Mask>, a: Box<Side>, b: Box<Side>, ghost fit: { specs.Stood m a × specs.Steady b } },
 }
 
 /// A number at each row that a step of a pass makes. No number of a row is in it, so a mask that compares two of them holds no mask.
@@ -180,6 +182,7 @@ impl Model for Side {
     ghost Of = { λ k a b. specs.stand-of k a b };
     ghost At = { λ f y. specs.found-at f y };
     ghost Other = { λ c. specs.stand-col c };
+    ghost Else = { λ m a b. specs.stand-else m a b };
 }
 
 /// The rows that `keep` keeps, with what stands there.
@@ -259,6 +262,7 @@ impl Side {
             Side::Of { k, a, b } => Side::Of { k: k.share(), a: Box::new(a.share()), b: Box::new(b.share()) },
             Side::At { f, y } => Side::At { f: f.clone(), y: Box::new(y.share()) },
             Side::Other(c) => Side::Other(c.clone()),
+            Side::Else { m, a, b } => Side::Else { m: m.clone(), a: Box::new(a.share()), b: Box::new(b.share()) },
         }
     }
 
@@ -275,6 +279,7 @@ impl Side {
             (Side::Of { k, a, b }, Side::Of { k: l, a: c, b: d }) => k.is(l) && a.is(c) && b.is(d),
             (Side::At { f, y }, Side::At { f: g, y: z }) => f.is(g) && y.is(z),
             (Side::Other(c), Side::Other(d)) => Arc::ptr_eq(c, d),
+            (Side::Else { m, a, b }, Side::Else { m: n, a: c, b: d }) => m.is(n) && a.is(c) && b.is(d),
             _ => false,
         }
     }
@@ -310,7 +315,7 @@ impl Side {
     }
 
     /// The columns that stand there, where nothing is left to calculate or to look up.
-    fn whole(&self, n: usize) -> Option<Col>
+    pub fn whole(&self, n: usize) -> Option<Col>
         requires { specs.Stood (specs.every n) self.now }
         ensures {
             (c : specs.Col) → result ≡ Some c
@@ -440,7 +445,7 @@ impl Side {
             Side::Pair(a, b) => a.writes() && b.writes(),
             Side::Of { a, b, .. } => self.span().is_some() && a.writes() && b.writes(),
             Side::At { y, .. } => self.span().is_some() && y.writes(),
-            Side::Other(_) => false,
+            Side::Other(_) | Side::Else { .. } => false,
             x => x.span().is_some(),
         }
     }
@@ -450,6 +455,26 @@ impl Side {
         match self {
             Side::At { y, .. } => y.lacks(l),
             x => x.key().is_some() && l.key().is_none() && !l.is(x),
+        }
+    }
+
+    /// Whether one value stands at every row, and it lies in no column.
+    fn fixed(&self) -> bool
+        ensures { result ≡ true → specs.Steady self.now }
+    {
+        match self {
+            Side::One | Side::Same(_) => true,
+            Side::Pair(a, b) => a.fixed() && b.fixed(),
+            _ => false,
+        }
+    }
+
+    /// Whether some rows have another shape than the others, so that `laid` has to write them.
+    pub fn split(&self) -> bool {
+        match self {
+            Side::Else { .. } => true,
+            Side::Pair(a, b) => a.split() || b.split(),
+            _ => false,
         }
     }
 
@@ -513,6 +538,12 @@ impl Side {
                 f.fits();
                 y.within(a)
             }
+            (Side::Else { m: _, a: x, b: y }, a) => x.within(a) && y.within(a),
+            (Side::Pair(t, x), Obj::Sum(a, b)) => match **t {
+                Side::Same(0) => x.within(a),
+                Side::Same(1) => x.within(b),
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -1280,10 +1311,58 @@ impl Grid {
         Some(Grid { xs: Side::Of { k: Rule::Unless(other.0), a: Box::new(test), b: Box::new(x.xs) }, keep: self.keep })
     }
 
+    /// What stands in `self` where its mask keeps a row, and elsewhere the constant `b`, at the rows of `keep`.
+    /// None where `b` is not one value for all rows.
+    pub fn filled(self, keep: Mask, b: Side) -> Option<Grid>
+        requires { specs.tested keep < 2 ^ 62 }
+        ensures {
+            (h : _) → result ≡ Some h
+              → (h.keep ≡ keep)
+                × ((i : ℕ) → specs.keeps keep i ≡ true
+                  → specs.stood-at h.xs i ≡ cond (specs.keeps self.keep i) (specs.stood-at self.xs i) (specs.stood-at b i))
+        }
+    {
+        if !b.fixed() || self.keep.len() != keep.len() {
+            return None;
+        }
+        if self.keep.is(&keep) {
+            return Some(self);
+        }
+        Some(Grid { xs: Side::Else { m: Arc::new(self.keep), a: Box::new(self.xs), b: Box::new(b) }, keep })
+    }
+
+    /// The rows whose value of a sum lies on the right, with that value, and the value on the left that all others have.
+    pub fn sides(self) -> Option<(Grid, Side)>
+        ensures {
+            (h : _) (z : specs.Stand) → result ≡ Some (h, z)
+              → specs.Steady z × specs.Narrower h.keep self.keep
+                × ((i : ℕ) → specs.keeps self.keep i ≡ true
+                  → specs.stood-at self.xs i
+                    ≡ cond (specs.keeps h.keep i) (values.pair (int (pos 1)) (specs.stood-at h.xs i)) (values.pair (int (pos 0)) (specs.stood-at z i)))
+        }
+    {
+        let Side::Else { m, a, b } = self.xs else { return None };
+        let (Side::Pair(s, y), Side::Pair(t, z)) = (*a, *b) else { return None };
+        if !matches!((*s, *t), (Side::Same(1), Side::Same(0))) {
+            return None;
+        }
+        Some((Grid { xs: *y, keep: self.keep.met(m.share()) }, *z))
+    }
+
     /// The word on the two numbers of each row, made when a block of it is read. None where a row may have no answer.
     pub fn worked(self, k: &Op) -> Option<Grid>
         ensures { (h : _) → result ≡ Some h → specs.Leads (apply k.now) self.keep self.xs h.keep h.xs }
     {
+        match k {
+            // A value of a sum is its tag beside the value.
+            Op::Inl => return Some(Grid { xs: pair(Side::Same(0), self.xs), keep: self.keep }),
+            Op::Inr => return Some(Grid { xs: pair(Side::Same(1), self.xs), keep: self.keep }),
+            Op::Unr => {
+                let (Grid { xs, keep }, _other) = self.sides()?;
+                return Some(Grid { xs, keep });
+            }
+            _ => {}
+        }
         let Side::Pair(x, y) = self.xs else { return None };
         let (a, b) = match (*x, *y) {
             (Side::Due(a), Side::Due(b)) => (a, b),

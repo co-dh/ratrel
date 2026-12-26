@@ -1,19 +1,24 @@
 //! The rows that a grid leaves, written as columns: the end of a chain whose rows somebody asks for.
 
 use crate::arrived::arrived;
-use crate::calc::kept;
+use crate::calc::{kept, repeated};
+use crate::calc::works;
 use crate::col::Col;
 use crate::failed::{spare, Failed};
-use crate::grid::{Grid, Mask, Side};
+use crate::grid::{Found, Grid, Key, Mask, Side};
 use crate::maker::flowed;
 use crate::kept::Kept;
 use crate::nums::{Due, Nums, Stored};
+use crate::picks::{narrowed, settled, waiting, Picks};
 use crate::ranks::ranked;
 use crate::rowwise::{columns, left};
+use crate::rule::Rule;
+use crate::split::merge;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use ◌<◌, ◌^◌ };
-ghost { from Rattle.rel.specs.Values use listed };
-ghost { from native.List use length };
+ghost { from Rattle.rel.specs.Values use int, listed };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use true };
 ghost { from std.Path use ◌≡◌ };
 
 /// The numbers of `outs` at the rows that are left, by one pass over the blocks. None where a step has no answer for a block.
@@ -57,6 +62,106 @@ fn marked(k: &Mask, threads: u32) -> Result<Option<Arc<Mask>>, Failed>
     let Some(ls) = passed(k, &[Side::Due(own.share())], threads)? else { return Ok(None) };
     let Some(r) = ranked(&Nums::Stored(ls[0].share()), k.len(), threads)? else { return Ok(None) };
     Ok(Some(Arc::new(Mask::Own(Kept::member(own, r.least, r.p)))))
+}
+
+/// The numbers that stand in `x` at the `n` rows of a table, as a function of its columns. With `f` it stands at the row that each of them
+/// finds, and only the key found is asked for, which is the key sought. None where the other table has to be read.
+fn sought(x: &Side, f: &Option<Arc<Found>>, n: usize, threads: u32) -> Result<Option<Due>, Failed>
+    ensures {
+        (d : _) → result ≡ Ok (Some d)
+          → (length (specs.evaluated d) ≡ n)
+            × ((ks : specs.Test) → specs.Stood ks (specs.read-by f.now x.now) → (i : ℕ) → i < n → specs.keeps ks i ≡ true
+              → specs.stood-at (specs.read-by f.now x.now) i ≡ int (specs.num (specs.evaluated d) i))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    Ok(match (x, f) {
+        (Side::Same(v), _) => Some(Due::Leaf(repeated(*v, n, threads)?.stored(threads)?)),
+        (Side::Due(d), None) => if d.len() == n { Some(d.share()) } else { None },
+        (Side::Due(d), Some(f)) => match (&f.xs, &f.ks) {
+            (Key::One(x), Key::One(k)) if d.is(k) && x.len() == n => Some(x.share()),
+            _ => None,
+        },
+        (Side::Of { k: Rule::By(k), a, b }, f) => {
+            let Some(a) = sought(a, f, n, threads)? else { return Ok(None) };
+            let Some(b) = sought(b, f, n, threads)? else { return Ok(None) };
+            if works(k, &a, &b) { Some(Due::Of { k: k.clone(), a: Box::new(a), b: Box::new(b) }) } else { None }
+        }
+        (Side::At { f, y }, None) => sought(y, &Some(f.clone()), n, threads)?,
+        _ => None,
+    })
+}
+
+/// What stands in `x` at the rows of `q`, as columns that are read only where somebody asks for a row. None where a table has to be read.
+fn lying(x: &Side, q: &Arc<Picks>, threads: u32) -> Result<Option<Col>, Failed>
+    ensures {
+        (c : specs.Col) → result ≡ Ok (Some c)
+          → specs.Fine c × (specs.size c ≡ length (specs.places q.now))
+            × ((ks : specs.Test) → specs.Stood ks x.now → ((i : ℕ) → specs.live q.now i ≡ true → specs.keeps ks i ≡ true)
+              → (p : ℕ) → p < length (specs.places q.now) → specs.at c p ≡ specs.stood-at x.now (get_or (specs.places q.now) p 0))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    Ok(match x {
+        Side::One => Some(Col::One(q.count)),
+        Side::Same(v) => Some(Col::Long(repeated(*v, q.count, threads)?)),
+        Side::Pair(a, b) => {
+            let Some(a) = lying(a, q, threads)? else { return Ok(None) };
+            let Some(b) = lying(b, q, threads)? else { return Ok(None) };
+            Some(Col::Pair(Box::new(a), Box::new(b)))
+        }
+        x => match sought(x, &None, q.n, threads)? {
+            Some(Due::Leaf(xs)) => Some(Col::Long(settled(&xs, q.clone(), threads)?)),
+            Some(d) => Some(Col::Long(waiting(&Arc::new(d), q.clone(), threads)?)),
+            None => None,
+        },
+    })
+}
+
+/// What stands in `x` at the rows of `keep` in their order, where some of them have another shape than the others. Columns that are
+/// stored already are not read. None where a step has no answer.
+pub fn laid(x: &Side, keep: &Mask, threads: u32) -> Result<Option<Col>, Failed>
+    requires { specs.Stood keep.now x.now × (specs.tested keep.now < 2 ^ 62) }
+    ensures {
+        (c : specs.Col) → result ≡ Ok (Some c) → specs.Fine c × (specs.tabled c ≡ listed (specs.lines keep.now x.now))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if let Mask::Own(Kept::All(n)) = keep {
+        if let Some(c) = x.whole(*n) {
+            return Ok(Some(c));
+        }
+        if x.counts(keep) {
+            return Ok(Some(Col::Long(Nums::Stored(Stored::Pos { from: 0, down: false, n: *n }))));
+        }
+    }
+    if x.writes() {
+        return Ok(Some(written(&Grid { xs: x.share(), keep: keep.share() }, threads)?));
+    }
+    match x {
+        Side::Pair(a, b) => {
+            let Some(c) = laid(a, keep, threads)? else { return Ok(None) };
+            let Some(d) = laid(b, keep, threads)? else { return Ok(None) };
+            Ok(Some(Col::Pair(Box::new(c), Box::new(d))))
+        }
+        Side::Else { m, a, b } => {
+            let both = keep.share().met(m.share());
+            let Some(of) = both.settled(threads)? else { return Ok(None) };
+            let Some(all) = keep.settled(threads)? else { return Ok(None) };
+            let on = of.picks(threads)?;
+            let q = narrowed(&*all.picks(threads)?, &on)?;
+            let d = match lying(a, &on, threads)? {
+                Some(d) => d,
+                None => {
+                    let Some(d) = laid(a, &both, threads)? else { return Ok(None) };
+                    d
+                }
+            };
+            let Some(c) = lying(b, &Arc::new(Picks::all(q.n - q.count)), threads)? else { return Ok(None) };
+            merge(&q, &c, &d, threads)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The rows of `g` in their order.
