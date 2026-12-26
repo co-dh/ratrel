@@ -1,0 +1,185 @@
+//! A block whose rows all stay, straight from the lanes to the cells of its keys: no key and no number becomes a column between the two.
+
+use crate::cells::{Added, Sums};
+use crate::flow::counted;
+use crate::fours::Mask;
+use crate::regs::{residual, Form, Lane, Line, Regs, Room};
+use crate::scatter::mark;
+use crate::tally::grown;
+use relk::pod::Elt;
+use relk::BLK;
+ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use drop, get_elem?, get_or, length, take };
+ghost { from std.Bool use Bool, false, true };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// The next digit of each cell: `off + s * r`, by the residuals `r`. False where one isn't below `n`.
+#[inline(never)]
+fn digits<T: Elt>(r: &[T; BLK], off: u32, s: u32, n: u32, at: &mut [u32; BLK]) -> bool
+    requires small { (j : ℕ) → j < 1024 → get_or at.old j 0 * n + n < 2 ^ 32 }
+    requires fits { (j : ℕ) → j < 1024 → (T-Elt.bits_of (get_or r.now j (T-Elt.elt 0)) < 2 ^ 32) × (off + s * T-Elt.bits_of (get_or r.now j (T-Elt.elt 0)) < 2 ^ 32) }
+    ensures {
+        result ≡ true → (j : ℕ) → j < 1024 → (off + s * T-Elt.bits_of (get_or r.now j (T-Elt.elt 0)) < n)
+          × (get_or at.new j 0 ≡ get_or at.old j 0 * n + (off + s * T-Elt.bits_of (get_or r.now j (T-Elt.elt 0))))
+    }
+{
+    let (mut all, mut j) = (true, 0);
+    while j < BLK {
+        let d = off.wrapping_add(s.wrapping_mul((r[j].bits() % (1 << 32)) as u32));
+        // No row leaves the loop, so that it is done in lanes.
+        all &= d < n;
+        at[j] = at[j].wrapping_mul(n).wrapping_add(d);
+        j += 1;
+    }
+    all
+}
+
+/// The next digit of each row's cell. False where a row may have a number that isn't one of the `n` from `lo` on, or in no lane.
+fn digit(rooms: &[Room], x: Line, lo: i64, n: usize, at: &mut [u32; BLK]) -> bool
+    requires sound { specs.In-lane rooms.now x (length rooms.now) }
+    requires small { (j : ℕ) → j < 1024 → get_or at.old j 0 * n + n < 2 ^ 32 }
+    ensures {
+        result ≡ true → (v : List ℤ) → ((j : ℕ) → j < 1024 → specs.num v j ≡ specs.on-line rooms.now x j) → specs.Digits v lo n at.old at.new 1024
+    }
+{
+    let Some(off) = x.b.checked_sub(lo) else { return false };
+    if off < 0 || x.s < 0 || x.s >= 1 << 32 || x.most >= 1 << 32 || n >= 1 << 32 {
+        return false;
+    }
+    let Some(most) = (x.s as u64).checked_mul(x.most) else { return false };
+    let Some(top) = most.checked_add(off as u64) else { return false };
+    if top >= 1 << 32 {
+        return false;
+    }
+    let (off, s, n) = (off as u32, x.s as u32, n as u32);
+    match x.of {
+        Lane::Same => digits(&[0u8; BLK], off, s, n, at),
+        Lane::Bytes(p) => digits(&rooms[p].bytes, off, s, n, at),
+        Lane::Words(p) => digits(&rooms[p].words, off, s, n, at),
+        _ => false,
+    }
+}
+
+/// Each row's number in its cell. False where a sum may pass an `i64`.
+#[inline(never)]
+fn put(rooms: &[Room], x: Line, at: &[u32], c: &mut Added) -> bool
+    requires sound { specs.In-lane rooms.now x (length rooms.now) }
+    requires inside { (length at.now ≤ 1024) × ((j : ℕ) → j < length at.now → get_or at.now j 0 < length c.old.at) }
+    ensures {
+        result ≡ true → (v : List ℤ) → ((j : ℕ) → j < 1024 → specs.num v j ≡ specs.on-line rooms.now x j) → specs.Put-in at.now v (length at.now) c.old c.new
+    }
+{
+    let Some(whole) = x.bound() else { return false };
+    let Some(room) = grown(c.room, whole, 1) else { return false };
+    c.room = room;
+    let mut j = 0;
+    while j < at.len() {
+        let i = at[j] as usize;
+        c.at[i] = c.at[i].wrapping_add(x.b.wrapping_add(x.s.wrapping_mul(residual(rooms, x.of, j) as i64)));
+        j += 1;
+    }
+    true
+}
+
+/// `v` to each row's cell, and `mark` in the same loop: a count reads a row's cell once.
+#[inline(never)]
+fn count(v: i64, at: &[u32], c: &mut [i64], marks: &mut [u8], order: &mut Vec<usize>)
+    requires inside { (j : ℕ) → j < length at.now → (get_or at.now j 0 < length c.old) × (get_or at.now j 0 < length marks.old) }
+    ensures marks { specs.Cell-marks at.now (length at.now) marks.old marks.new order.old order.new }
+    ensures sums { (length c.new ≡ length c.old) × specs.Cell-sums at.now (λ _. v) c.old c.new (length at.now) }
+{
+    let mut j = 0;
+    while j < at.len() {
+        let i = at[j] as usize;
+        if marks[i] == 0 {
+            order.push(i);
+        }
+        marks[i] = 1;
+        c[i] = c[i].wrapping_add(v);
+        j += 1;
+    }
+}
+
+/// `put` and `mark`.
+fn first(rooms: &[Room], x: Line, at: &[u32], c: &mut Added, marks: &mut [u8], order: &mut Vec<usize>) -> bool
+    requires sound { specs.In-lane rooms.now x (length rooms.now) }
+    requires inside {
+        (length at.now ≤ 1024) × ((j : ℕ) → j < length at.now → (get_or at.now j 0 < length c.old.at) × (get_or at.now j 0 < length marks.old))
+    }
+    ensures marks { result ≡ true → specs.Cell-marks at.now (length at.now) marks.old marks.new order.old order.new }
+    ensures sums {
+        result ≡ true → (v : List ℤ) → ((j : ℕ) → j < 1024 → specs.num v j ≡ specs.on-line rooms.now x j) → specs.Put-in at.now v (length at.now) c.old c.new
+    }
+{
+    if let Lane::Same = x.of {
+        let Some(whole) = x.bound() else { return false };
+        let Some(room) = grown(c.room, whole, 1) else { return false };
+        c.room = room;
+        count(x.b, at, &mut c.at, marks, order);
+        return true;
+    }
+    mark(at, marks, order);
+    put(rooms, x, at, c)
+}
+
+/// The first `z` rows in the cells of their keys: the first of the registers `outs` are the keys, and the others are added up. False
+/// where some of the rows aren't `on`, none is added up or a register isn't in a lane, and `c` is as it was. None where a sum may
+/// pass an `i64`.
+pub fn add(regs: &Regs, outs: &[usize], keys: &[(i64, usize)], on: &Mask, z: usize, at: &mut [u32; BLK], c: &mut Sums) -> Option<bool>
+    requires ranges { specs.Ranges keys.now × (length keys.now ≤ length outs.now) × (length c.old.all ≡ length outs.now - length keys.now) }
+    requires sound { specs.Sound regs.now (length regs.now.longs) }
+    requires named { (i r : ℕ) → get_elem? outs.now i ≡ some r → r < length regs.now.longs }
+    requires room {
+        (length c.old.marks ≡ specs.cells-of keys.now) × (z ≤ 1024)
+          × ((i : ℕ) (d : _) → get_elem? c.old.all i ≡ some d → length d.at ≡ specs.cells-of keys.now)
+    }
+    ensures same { result ≡ some false → c.new ≡ c.old }
+    ensures value {
+        (kept : ℕ → Bool) (cols : _) (from w nb : ℕ) → result ≡ some true → from + (w + nb) < 2 ^ 63
+          → specs.Standing kept cols (from + w) nb (specs.reg-cols regs.now outs.now) on.now z
+          → specs.In-cells kept (λ x. specs.named-as (specs.name-of keys.now x) (take (length keys.now) cols)) (specs.cells-of keys.now)
+              (drop (length keys.now) cols) from w c.old
+          → specs.In-cells kept (λ x. specs.named-as (specs.name-of keys.now x) (take (length keys.now) cols)) (specs.cells-of keys.now)
+              (drop (length keys.now) cols) from (w + nb) c.new
+    }
+{
+    let k = keys.len();
+    if k >= outs.len() || counted(on) != z {
+        return Some(false);
+    }
+    let mut i = k;
+    while i < outs.len() {
+        let Form::In(x) = &regs.forms[outs[i]] else { return Some(false) };
+        let Some(whole) = x.bound() else { return Some(false) };
+        // The widest number of the rows is a closer bound than that of the lane.
+        if grown(c.all[i - k].room, whole, 1).is_none() {
+            return Some(false);
+        }
+        i += 1;
+    }
+    at.fill(0);
+    i = 0;
+    while i < k {
+        let Form::In(x) = regs.forms[outs[i]] else { return Some(false) };
+        if !digit(&regs.rooms, x, keys[i].0, keys[i].1, at) {
+            return Some(false);
+        }
+        i += 1;
+    }
+    let at = &at[..z];
+    let Form::In(x) = regs.forms[outs[k]] else { return None };
+    if !first(&regs.rooms, x, at, &mut c.all[0], &mut c.marks, &mut c.order) {
+        return None;
+    }
+    i = k + 1;
+    while i < outs.len() {
+        let Form::In(x) = regs.forms[outs[i]] else { return None };
+        if !put(&regs.rooms, x, at, &mut c.all[i - k]) {
+            return None;
+        }
+        i += 1;
+    }
+    Some(true)
+}

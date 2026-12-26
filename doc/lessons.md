@@ -652,6 +652,11 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   same. Name the fold by its term there, and tie it to the kernel's enum in a module of its own (`relcol/specs/Windows.antt`).
 - Put a restriction of the rows into the key, `cumAggBy (U ≫ ⊤)`, not before the column. `dom (U ≫ x)` starts with a step that
   no kernel can list, even for U = 𝟙, while `dom x` stays the first step and the key is one more column.
+- **Where all rows of a block stay, go from its lanes to the cells, and choose the lane's width outside the loop** — a sum by key wrote each
+  key and number out as an `i64` first, though its residuals lay in bytes: the most frequent of 27 k keys took 13.8 ms on one thread and
+  takes 7.1. A `match` on the lane inside the loop stopped the vectors; one generic loop for each width has them.
+- **Judge "few cells" by the block, not by the table** — a table of 27 k groups has blocks in which each key has one number, and those are
+  one cell: their rows are a dot product and one addition. The test reads only the forms of the keys, so other blocks pay nothing.
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
@@ -803,6 +808,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - Compare a way with the cheapest of all others, not with the next one, and time its step on several real columns: 50 keys were
   compared with each block because hashing cost a little more, while the set of bits cost a hundredth, and one block compared was
   put at 900 cycles where columns of 1 to 8 bits take 300 to 550.
+- **A step that prepares a benchmark must stop when it fails** — the machine code was to be put in a draft from a binary that had been
+  deleted; the message was cut off, the plain bodies ran, and a level query looked 5 times slower. Count the bodies put in, and throw
+  on an exit code or an answer that differs.
 
 ## Working beside other lanes
 - Develop in a private copy and publish once it builds. Before you publish a shared file, compare it with the version
