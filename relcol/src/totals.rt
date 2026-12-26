@@ -1,5 +1,6 @@
 //! The sum of the floats of a list, in the sixteen lanes of rel's `Total`.
 use crate::floats512::rounds;
+use crate::picks::Picks;
 use crate::nums::Nums;
 use core::simd::f64x16;
 use rel::{across, added, fits, floats_of, rank, QAtomicType};
@@ -11,6 +12,7 @@ use relk::BLK;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, min };
 ghost { use Rattle.rel.specs.Kernel.Total as sums };
 ghost { from native.List use get_or, length };
+ghost { from std.List use map };
 
 /// A column read a block at a time, whatever its form, with one block of it in memory.
 #[derive(Drop)]
@@ -22,8 +24,14 @@ pub struct Rows<'a> {
     spare: [i64; BLK],
     /// The block that `buf` holds.
     k: usize,
+    /// The slots that the rows are some of.
+    slots: Option<(Nums, &'a Picks)>,
+    /// The block of slots that `buf` holds instead.
+    s: usize,
     ghost long: { n ≡ length xs.now },
     ghost held: { (j : ℕ) → j < 1024 → 1024 * k + j < n → specs.num buf j ≡ specs.num xs.now (1024 * k + j) },
+    ghost picked: { (w : _) → slots ≡ Some w → (length w.0 ≡ w.1.now.n) × (xs.now ≡ map (specs.num w.0) (specs.places w.1.now)) },
+    ghost there: { (w : _) → slots ≡ Some w → (j : ℕ) → j < 1024 → 1024 * s + j < w.1.now.n → specs.num buf j ≡ specs.num w.0 (1024 * s + j) },
 }
 
 impl<'a> Rows<'a> {
@@ -31,7 +39,34 @@ impl<'a> Rows<'a> {
         ensures { result.xs.now ≡ xs.now }
     {
         // No block has this number.
-        Rows { xs, n: xs.len(), buf: [0; BLK], spare: [0; BLK], k: usize::MAX }
+        let slots = match xs {
+            Nums::At { xs, p } => Some((Nums::Stored(xs.share()), &**p)),
+            _ => None,
+        };
+        Rows { xs, n: xs.len(), buf: [0; BLK], spare: [0; BLK], k: usize::MAX, slots, s: usize::MAX }
+    }
+
+    /// Loads the block of slots that has the `nb` rows from `at` on beside each other, and says where. None where they lie apart.
+    fn beside(&mut self, at: usize, nb: usize) -> Option<usize>
+        requires { (0 < nb) × (nb ≤ 1024) × (at + nb ≤ length self.old.xs.now) }
+        ensures some { (i : ℕ) → result ≡ Some i → (i + nb ≤ 1024) × ((j : ℕ) → j < nb → specs.num self.new.buf (i + j) ≡ specs.num self.old.xs.now (at + j)) }
+        ensures same { self.new.xs ≡ self.old.xs }
+    {
+        let (xs, p) = match &self.slots { Some((xs, p)) => (xs, *p), None => return None };
+        let i = p.place(at);
+        if i % BLK + nb > BLK || p.place(at + nb - 1) != i + nb - 1 {
+            return None;
+        }
+        let b = i / BLK;
+        if b != self.s {
+            let lo = b * BLK;
+            let m = (p.n - lo).min(BLK);
+            let x = xs.block(b, lo, m, self.spare.as_mut_slice())?;
+            self.buf[..m].copy_from_slice(x);
+            self.s = b;
+            self.k = usize::MAX;
+        }
+        Some(i % BLK)
     }
 
     fn load(&mut self, b: usize)
@@ -44,6 +79,7 @@ impl<'a> Rows<'a> {
             self.buf[..nb].copy_from_slice(x);
         }
         self.k = b;
+        self.s = usize::MAX;
     }
 
     /// Row `i` and those after it in its block.
@@ -67,6 +103,9 @@ impl<'a> Rows<'a> {
         ensures rows { result.now ≡ specs.range (specs.num self.old.xs.now) at nb }
         ensures same { self.new.xs ≡ self.old.xs }
     {
+        if let Some(i) = self.beside(at, nb) {
+            return &self.buf[i..i + nb];
+        }
         let k = self.rest(at).len();
         if nb <= k {
             return &self.rest(at)[..nb];

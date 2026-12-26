@@ -1,9 +1,11 @@
 //! The sums of lists are the same on one thread, where each list is made whole, and on many, where long lists are made by chunks.
 
-use rel::Op;
+use rel::{Op, Stat};
 use relcol::calc::kept;
 use relcol::col::Col;
 use relcol::nums::Nums;
+use relcol::picks::{marked, placed};
+use relcol::products::covaried;
 use relcol::runs::Runs;
 use relcol::verbs::op;
 
@@ -35,4 +37,67 @@ fn long_lists_sum_alike_on_many_threads() {
     let one = sums(&lengths, 1);
     assert!(one.len() == lengths.len());
     assert!(one == sums(&lengths, 8));
+}
+
+fn numbers(at: Option<(Runs, Col)>) -> Vec<i64> {
+    let Some((_, Col::Long(c))) = at else { panic!("no numbers") };
+    (0..c.len()).map(|i| c.get(i)).collect()
+}
+
+/// The statistics of the rows that `mask` picks are the same from the slots and from a column of these rows.
+fn picked_alike(xs: &[i64], ys: &[i64], mask: &[bool]) {
+    let Ok(p) = marked(mask) else { panic!("no picks") };
+    let p = Arc::new(p);
+    let mut columns = Vec::new();
+    for c in [xs, ys] {
+        let rows: Vec<i64> = (0..c.len()).filter(|i| mask[*i]).map(|i| c[i]).collect();
+        let (Ok(slots), Ok(rows)) = (kept(c, 1), kept(&rows, 1)) else { panic!("no column") };
+        columns.push((placed(&slots, Arc::clone(&p)), Nums::Stored(rows)));
+    }
+    let n = p.count;
+    let ends = Arc::new(vec![0, 0, 1, 5, n / 3, n / 3, n / 2 + 1, n - 1, n]);
+    let (x, y) = (&columns[0], &columns[1]);
+    let pairs = |a: &Nums, b: &Nums| Col::List(Runs::Ends(Arc::clone(&ends)), Box::new(Col::Pair(Box::new(Col::Long(a.share())), Box::new(Col::Long(b.share())))));
+    let (slots, rows) = (pairs(&x.0, &y.0), pairs(&x.1, &y.1));
+    for threads in [1, 8] {
+        for k in [Stat::Covariance, Stat::Sample, Stat::Correlation] {
+            let (Ok(a), Ok(b)) = (op(&Op::Stat(k), &slots, threads), op(&Op::Stat(k), &rows, threads)) else { panic!("refused") };
+            assert!(numbers(Some(a)) == numbers(Some(b)));
+        }
+    }
+}
+
+/// One long run of picked rows, segments with empty slots behind them, and rows strewn so far apart that they are copied.
+fn masks(n: usize) -> [Vec<bool>; 3] {
+    [(0..n).map(|i| i > 700 && i < n - 70).collect(), (0..n).map(|i| i % 4096 < 3001).collect(), (0..n).map(|i| i % 3 == 0).collect()]
+}
+
+#[test]
+fn statistics_of_slots_are_those_of_the_rows() {
+    let n = 40000;
+    let (xs, ys): (Vec<i64>, Vec<i64>) = ((0..n as i64).map(|i| i * 7919 % 1009 + 500000).collect(), (0..n as i64).map(|i| i * i % 777 - 300).collect());
+    for mask in masks(n) {
+        picked_alike(&xs, &ys, &mask);
+        // A slot without a row may hold a number that no exact sum takes.
+        let wide: Vec<i64> = (0..n).map(|i| if mask[i] { xs[i] } else { i64::MAX - i as i64 }).collect();
+        picked_alike(&wide, &ys, &mask);
+    }
+}
+
+#[test]
+fn float_statistics_of_slots_are_those_of_the_rows() {
+    let n = 40000;
+    let xs: Vec<i64> = (0..n).map(|i| (0.1 * (i * 7919 % 1009) as f64).to_bits() as i64).collect();
+    for mask in masks(n) {
+        let Ok(p) = marked(&mask) else { panic!("no picks") };
+        let rows: Vec<i64> = (0..n).filter(|i| mask[*i]).map(|i| xs[i]).collect();
+        let (Ok(slots), Ok(rows)) = (kept(&xs, 1), kept(&rows, 1)) else { panic!("no column") };
+        let ends = Arc::new(vec![0, 3, p.count / 2, p.count]);
+        let (slots, rows) = (placed(&slots, Arc::new(p)), Nums::Stored(rows));
+        let pairs = |a: &Nums| Col::List(Runs::Ends(Arc::clone(&ends)), Box::new(Col::Pair(Box::new(Col::Long(a.share())), Box::new(Col::Long(a.share())))));
+        for squares in [false, true] {
+            let (Ok(a), Ok(b)) = (covaried(squares, &pairs(&slots), 8), covaried(squares, &pairs(&rows), 1)) else { panic!("refused") };
+            assert!(numbers(a) == numbers(b));
+        }
+    }
 }
