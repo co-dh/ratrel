@@ -19,6 +19,7 @@ use crate::squeeze512::places;
 use crate::tally::{grown, widest};
 use crate::tight::{firsts, greatest, heads, lasts, summed, Tight};
 use core::cmp::Ordering;
+use core::mem::swap;
 use relk::coc::Coc;
 use relk::narrow;
 use relk::pod::NoRoom;
@@ -301,13 +302,13 @@ impl Kin {
     }
 
     /// One more run, which may be the rest of the last one. False where its keys lie below those of the last.
-    fn meet(&mut self, run: Open, plan: Plan) -> bool
+    fn meet(&mut self, run: &Open, plan: Plan) -> bool
         ensures same { self.new.rooms ≡ self.old.rooms }
         ensures runs {
-            (k n : ℕ) (gs : List _) → result ≡ true → specs.Broad k n (gs ++ [ run ]) → ((v : ℕ) → v < n → specs.way-at plan.ways.now v ≡ Sum → specs.heft v (gs ++ [ run ]) < 2 ^ 63)
+            (k n : ℕ) (gs : List _) → result ≡ true → specs.Broad k n (gs ++ [ run.now ]) → ((v : ℕ) → v < n → specs.way-at plan.ways.now v ≡ Sum → specs.heft v (gs ++ [ run.now ]) < 2 ^ 63)
               → specs.Mounts gs → specs.Has-runs plan.tests.now k n (specs.outer gs) (specs.inner gs) self.old
-              → specs.Mounts (specs.run-on-to plan.ways.now gs [ run ])
-                × specs.Has-runs plan.tests.now k n (specs.outer (specs.run-on-to plan.ways.now gs [ run ])) (specs.inner (specs.run-on-to plan.ways.now gs [ run ])) self.new
+              → specs.Mounts (specs.run-on-to plan.ways.now gs [ run.now ])
+                × specs.Has-runs plan.tests.now k n (specs.outer (specs.run-on-to plan.ways.now gs [ run.now ])) (specs.inner (specs.run-on-to plan.ways.now gs [ run.now ])) self.new
         }
     {
         let how = match self.ends.last() {
@@ -319,11 +320,19 @@ impl Kin {
             Ordering::Equal => self.add(&run.sums, plan),
             Ordering::Greater => {
                 self.close(plan);
-                self.ends.push(run);
+                self.ends.push(Open { keys: copy_of(&run.keys), sums: copy_of(&run.sums) });
             }
         }
         true
     }
+}
+
+/// Room for the run that comes next, and for the rooms with its rows: most blocks go on with the last run, and none of them is to
+/// ask for memory.
+#[derive(Drop)]
+struct Next {
+    run: Open,
+    rooms: Vec<u64>,
 }
 
 /// Room for what is told of the rows of a block.
@@ -407,15 +416,23 @@ fn ran_on(way: Keep, same: &[u8; BLK], v: &[i64], out: &mut [i64; BLK])
     go_on(way, same, v, done, out);
 }
 
-/// Number `row` of each list.
+/// Number `row` of each list, in `out`.
+fn read_row(ls: &[[i64; BLK]], row: usize, out: &mut Vec<i64>)
+    requires { row < 1024 }
+    ensures { out.new ≡ specs.registers ls.now row }
+{
+    out.clear();
+    while out.len() < ls.len() {
+        out.push(ls[out.len()][row]);
+    }
+}
+
 fn row_of(ls: &[[i64; BLK]], row: usize) -> Vec<i64>
     requires { row < 1024 }
     ensures { result ≡ specs.registers ls.now row }
 {
     let mut out = Vec::new();
-    while out.len() < ls.len() {
-        out.push(ls[out.len()][row]);
-    }
+    read_row(ls, row, &mut out);
     out
 }
 
@@ -484,7 +501,7 @@ fn block(ks: &[[i64; BLK]], vs: &[[i64; BLK]], z: usize, plan: Plan, r: &mut Roo
         ran_on(plan.way(i), &r.same, &vs[i][..z], &mut r.upto[i]);
         i += 1;
     }
-    if !c.meet(Open { keys: row_of(ks, 0), sums: row_of(&r.upto, r.at[1] as usize - 1) }, plan) {
+    if !c.meet(&Open { keys: row_of(ks, 0), sums: row_of(&r.upto, r.at[1] as usize - 1) }, plan) {
         return false;
     }
     if n > 1 {
@@ -534,7 +551,7 @@ fn whole(key: &Coc, vs: &[Coc], b: usize, plan: Plan, t: &mut Tight, c: &mut Kin
         c.rooms[j] = room;
         j += 1;
     }
-    if !c.meet(Open { keys: one(key.get(b * BLK)), sums: firsts(&t.before) }, plan) {
+    if !c.meet(&Open { keys: one(key.get(b * BLK)), sums: firsts(&t.before) }, plan) {
         return Some(false);
     }
     c.close(plan);
@@ -544,7 +561,7 @@ fn whole(key: &Coc, vs: &[Coc], b: usize, plan: Plan, t: &mut Tight, c: &mut Kin
 
 /// `block` for all rows of block `b`, none of which is unpacked, where all have the same keys: they are one run. None, with `c` as it was,
 /// where that can't tell or a number isn't a sum.
-fn alike(ls: &[Source], k: usize, b: usize, plan: Plan, room: &mut narrow::Room, c: &mut Kin) -> Option<bool>
+fn alike(ls: &[Source], k: usize, b: usize, plan: Plan, room: &mut narrow::Room, next: &mut Next, c: &mut Kin) -> Option<bool>
     requires { (length ls.now ≡ k + length c.old.rooms) × ((i : ℕ) (s : _) → get_elem? ls.now i ≡ some s → specs.Within-source s b) }
     ensures none { result ≡ None → c.new ≡ c.old }
     ensures runs {
@@ -557,24 +574,27 @@ fn alike(ls: &[Source], k: usize, b: usize, plan: Plan, room: &mut narrow::Room,
     if !all_add(plan.ways) {
         return None;
     }
-    let mut keys = Vec::new();
+    let Next { run, rooms } = next;
+    let Open { keys, sums } = run;
+    keys.clear();
     while keys.len() < k {
         keys.push(ls[keys.len()].one(b)?);
     }
-    let (mut sums, mut rooms) = (Vec::new(), Vec::new());
+    sums.clear();
+    rooms.clear();
     while sums.len() < c.rooms.len() {
         let i = sums.len();
         let (sum, most) = ls[k + i].sum(b, room)?;
         rooms.push(grown(c.rooms[i], most, 1)?);
         sums.push(sum);
     }
-    c.rooms = rooms;
-    Some(c.meet(Open { keys, sums }, plan))
+    swap(&mut c.rooms, rooms);
+    Some(c.meet(run, plan))
 }
 
 /// `block` for all rows of block `b`, none of which is unpacked, where few runs share them: each number is added up from one start of a run
 /// to the next. The first of `ls` is the key. None, with `c` as it was, where that can't tell, the runs may be many or a number isn't a sum.
-fn parted(ls: &[Source], b: usize, plan: Plan, t: &mut Tight, upto: &mut Vec<[i64; BLK]>, c: &mut Kin) -> Option<bool>
+fn parted(ls: &[Source], b: usize, plan: Plan, t: &mut Tight, upto: &mut Vec<[i64; BLK]>, next: &mut Next, c: &mut Kin) -> Option<bool>
     requires sources { (length ls.now ≡ 1 + length c.old.rooms) × ((i : ℕ) (s : _) → get_elem? ls.now i ≡ some s → specs.Within-source s b) }
     requires key { (key : _) → get_elem? ls.now 0 ≡ some (Pack key) → (key.meta.lg ≡ 10) × (b * 1024 + 1024 ≤ key.meta.n) }
     requires room { length upto.old ≡ length c.old.rooms }
@@ -593,16 +613,20 @@ fn parted(ls: &[Source], b: usize, plan: Plan, t: &mut Tight, upto: &mut Vec<[i6
         return None;
     }
     let m = places(&t.heads, &mut t.up);
-    let mut rooms = Vec::new();
+    let Next { run, rooms } = next;
+    rooms.clear();
     while rooms.len() < c.rooms.len() {
         let i = rooms.len();
         let most = ls[1 + i].sums(b, &t.up[..m], &mut t.room, &mut upto[i])?;
         rooms.push(grown(c.rooms[i], most, 1)?);
     }
-    c.rooms = rooms;
+    swap(&mut c.rooms, rooms);
     let (mut q, mut from) = (0, 0);
     while from < BLK {
-        if !c.meet(Open { keys: one(key.get(b * BLK + from)), sums: row_of(upto, q) }, plan) {
+        run.keys.clear();
+        run.keys.push(key.get(b * BLK + from));
+        read_row(upto, q, &mut run.sums);
+        if !c.meet(run, plan) {
             return Some(false);
         }
         from = if q < m { t.up[q] as usize } else { BLK };
@@ -623,7 +647,7 @@ struct Rising<'a> {
 
 impl Rising<'_> {
     /// `alike`, `whole` or `parted` of block `b`, where all its rows arrive: `ls` is what the end asks, and `cs` that where it is packed.
-    fn tight(&self, ls: &Option<Vec<Source>>, cs: &Option<Vec<Coc>>, seen: &Seen, b: usize, nb: usize, t: &mut Tight, upto: &mut Vec<[i64; BLK]>, c: &mut Kin) -> Option<bool>
+    fn tight(&self, ls: &Option<Vec<Source>>, cs: &Option<Vec<Coc>>, seen: &Seen, b: usize, nb: usize, t: &mut Tight, upto: &mut Vec<[i64; BLK]>, next: &mut Next, c: &mut Kin) -> Option<bool>
         requires sources { (l : _) → ls.now ≡ Some l → specs.Sources-of self.now.of.now.steps self.now.of.now.outs (specs.tested self.now.of.now.keep) l }
         requires columns { (l : _) → cs.now ≡ Some l → ls.now ≡ Some (map Pack l) }
         requires rows { (seen.now ≡ self.now.of.now.keep) × (0 < nb) × (b * 1024 + nb ≤ specs.tested self.now.of.now.keep) }
@@ -643,7 +667,7 @@ impl Rising<'_> {
             return None;
         }
         let Some(ls) = ls else { return None };
-        if let Some(on) = alike(ls, self.k, b, self.plan, &mut t.room, c) {
+        if let Some(on) = alike(ls, self.k, b, self.plan, &mut t.room, next, c) {
             return Some(on);
         }
         if self.k != 1 {
@@ -654,7 +678,7 @@ impl Rising<'_> {
                 return Some(on);
             }
         }
-        parted(ls, b, self.plan, t, upto, c)
+        parted(ls, b, self.plan, t, upto, next, c)
     }
 }
 
@@ -672,6 +696,7 @@ impl Parts<Kin> for Rising<'_> {
             r.upto.push([0; BLK]);
         }
         let (ls, seen, mut t) = (self.of.sources(), self.of.keep.seen(), Tight::of(n));
+        let mut next = Next { run: Open { keys: Vec::new(), sums: Vec::new() }, rooms: Vec::new() };
         let cs = match &ls {
             Some(ls) => packed(ls),
             None => None,
@@ -679,7 +704,7 @@ impl Parts<Kin> for Rising<'_> {
         let mut row = from;
         while row < to {
             let (b, nb) = (row / BLK, (to - row).min(BLK));
-            let on = match self.tight(&ls, &cs, &seen, b, nb, &mut t, &mut r.upto, &mut c) {
+            let on = match self.tight(&ls, &cs, &seen, b, nb, &mut t, &mut r.upto, &mut next, &mut c) {
                 Some(on) => on,
                 None => {
                     let Some(z) = run.block(b, nb) else { return Ok(None) };
@@ -705,7 +730,7 @@ impl Parts<Kin> for Rising<'_> {
         if d.ends.len() == 0 {
             return true;
         }
-        if !c.meet(Open { keys: copy_of(&d.ends[0].keys), sums: copy_of(&d.ends[0].sums) }, self.plan) {
+        if !c.meet(&d.ends[0], self.plan) {
             return false;
         }
         if d.ends.len() == 2 {
