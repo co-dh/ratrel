@@ -1048,3 +1048,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Write "this or that by a test" as the sum of two columns, each 0 at the other's rows** — a case whose second value varies was refused by the
   pass, so both images were built as lists and joined: 41 ms for a signed sum by symbol over 10 M rows, 32 as one pass (8 threads: 17 and 7).
   Neither term is ever added to anything but 0, so the sum needs no room that the chosen number doesn't.
+- **Keys in no order fill a set on every thread too** — each thread marks a set of its own and the sets are joined by OR, while they are small
+  against the rows: a semi join with 10 M strewn keys below 15 M took 30 ms, and 3.8 with 8 threads. Price the clearing and the joining of each set, or a set of
+  12 MB is made eight times for nothing.
+- **Test a bit before you store it only in a small set** — there the test is foretold wrongly once a bit at most. In a large one it is a coin
+  flip while the set fills, and a plain store was 1.7 times faster. Neighbours that share a word are gathered and stored once.

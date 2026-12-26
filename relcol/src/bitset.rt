@@ -1,5 +1,6 @@
 //! The distinct words of a layout's rows by one bit for each word that there can be, where those are few against the rows.
 use crate::calc::COST_NEAR;
+use crate::cost::sets;
 use crate::failed::Failed;
 use crate::flow::counted;
 use crate::kept::Lent;
@@ -52,22 +53,49 @@ fn mark(ws: &[u64], marks: &mut [u64])
 {
     let n = ws.len();
     // Numbers side by side, as those of rows are, set whole words.
-    if n > 0 && ws[0] <= ws[n - 1] && ws[n - 1] - ws[0] == n as u64 - 1 && lies(ws, !0).0 {
+    if n == 0 {
+        return;
+    }
+    if ws[0] <= ws[n - 1] && ws[n - 1] - ws[0] == n as u64 - 1 && lies(ws, !0).0 {
         fill(marks, ws[0] as usize, ws[0] as usize + n);
         return;
     }
-    // Of words in no order most bits are set already: a test costs less than a store that the next word of the same place waits for.
-    // Of words that never fall some repeat the one before, and a processor can't foretell which.
-    let up = lies(ws, !0).1;
     let mut j = 0;
+    // The bit of a small set is mostly set already: a test costs less than a store that the next word waits for.
+    if marks.len() <= 64 {
+        while j < n {
+            let k = ws[j] as usize;
+            let w = marks[k / 64];
+            if w >> (k % 64) & 1 == 0 {
+                marks[k / 64] = w | 1 << (k % 64);
+            }
+            j += 1;
+        }
+        return;
+    }
+    // In a large one such a test is often foretold wrongly.
+    if ws[0].abs_diff(ws[n - 1]) / 64 >= n as u64 {
+        while j < n {
+            let k = ws[j] as usize;
+            marks[k / 64] |= 1 << (k % 64);
+            j += 1;
+        }
+        return;
+    }
+    // Where the ends lie close, neighbours likely share a word, which is stored once: else each load waits for the store before it.
+    let (mut at, mut bits) = (ws[0] as usize / 64, 0u64);
     while j < n {
         let k = ws[j] as usize;
-        let w = marks[k / 64];
-        if up || w >> (k % 64) & 1 == 0 {
-            marks[k / 64] = w | 1 << (k % 64);
+        if k / 64 == at {
+            bits |= 1 << (k % 64);
+        } else {
+            marks[at] |= bits;
+            at = k / 64;
+            bits = 1 << (k % 64);
         }
         j += 1;
     }
+    marks[at] |= bits;
 }
 
 /// The numbers of the bits that are set, of which there are at most `most`.
@@ -257,6 +285,59 @@ fn spread(l: &Lay, bits: u32, n: usize, threads: u32) -> Result<Option<(bool, Ve
     Ok(Some((climbs, marks)))
 }
 
+/// The marks of the words of the rows `from .. to`, and whether these words ascend.
+fn noted(l: &Lay, bits: u32, from: usize, to: usize) -> Result<(bool, Vec<u64>), NoRoom>
+    requires well { specs.Well l.now }
+    requires bits { (bits ≡ specs.bits l.now) × (bits < 64) }
+    requires rows { (from ≤ to) × (to ≤ specs.size (specs.laid l.now)) }
+    ensures rise {
+        (out : _) → result ≡ Ok out → out.0 ≡ true → (k : ℕ) → suc k < to - from → specs.code l.now (from + k) < specs.code l.now (from + suc k)
+    }
+    ensures set { (out : _) → result ≡ Ok out → specs.Lit (λ i. specs.code l.now (from + i)) (to - from) out.1 }
+    ensures long { (out : _) → result ≡ Ok out → length out.1 ≡ ceil (2 ^ bits) 6 }
+{
+    let mut marks = pod::words("relcol", "the marks of a set", (1usize << bits).div_ceil(64))?;
+    let (mut climbs, mut last) = (true, 0);
+    let mut words = [0u64; BLK];
+    let mut lo = from;
+    while lo < to {
+        let rows = (to - lo).min(BLK);
+        let nb = shown(l, lo, rows, &mut words);
+        let ws = &words[..nb];
+        if climbs {
+            climbs = (lo == from || last < ws[0]) && lies(ws, !0).0;
+            last = ws[nb - 1];
+        }
+        mark(ws, &mut marks);
+        lo += rows;
+    }
+    Ok((climbs, marks))
+}
+
+/// The rows of `light` in no order: each part has a set of its own.
+#[derive(Clone, Copy)]
+struct Wholes<'a> {
+    l: &'a Lay,
+    bits: u32,
+    ghost whole: { specs.Well l.now × (bits ≡ specs.bits l.now) × (bits < 64) },
+}
+
+impl Parts<Vec<u64>> for Wholes<'_> {
+    ghost rows = { λ s. specs.size (specs.laid s.l.now) };
+    ghost sums = { λ s from m c. specs.Lit (λ i. specs.code s.l.now (from + i)) m c × (length c ≡ ceil (2 ^ s.bits) 6) };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<u64>>, NoRoom> { Ok(Some(noted(self.l, self.bits, from, to)?.1)) }
+
+    fn join(&self, c: &mut Vec<u64>, d: &Vec<u64>) -> bool {
+        // Every part's set has as many words, which a caller of `join` doesn't promise.
+        if c.len() < d.len() {
+            return false;
+        }
+        over(c, 0, d);
+        true
+    }
+}
+
 /// The marks of the words of the rows, and whether the rows' own words ascend.
 pub fn light(l: &Lay, bits: u32, n: usize, threads: u32) -> Result<(bool, Vec<u64>), Failed>
     requires well { specs.Well l.now }
@@ -270,22 +351,13 @@ pub fn light(l: &Lay, bits: u32, n: usize, threads: u32) -> Result<(bool, Vec<u6
     if let Some(all) = spread(l, bits, n, threads)? {
         return Ok(all);
     }
-    let mut marks = pod::words("relcol", "the marks of a set", (1usize << bits).div_ceil(64))?;
-    let (mut climbs, mut last) = (true, 0);
-    let mut words = [0u64; BLK];
-    let mut lo = 0;
-    while lo < n {
-        let rows = (n - lo).min(BLK);
-        let nb = shown(l, lo, rows, &mut words);
-        let ws = &words[..nb];
-        if climbs {
-            climbs = (lo == 0 || last < ws[0]) && lies(ws, !0).0;
-            last = ws[nb - 1];
+    let own = sets(mixed(l, n), 1 << bits, threads);
+    if own > 1 && n < 1 << 62 {
+        if let Some(marks) = joined(&Wholes { l, bits }, n, n, COST_NEAR, own)? {
+            return Ok((false, marks));
         }
-        mark(ws, &mut marks);
-        lo += rows;
     }
-    Ok((climbs, marks))
+    Ok(noted(l, bits, 0, n)?)
 }
 
 /// Whether the bit of `x` is set, where that of `least` is the first. The difference may wrap, but no two numbers have the same.
