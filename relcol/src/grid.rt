@@ -17,6 +17,7 @@ use crate::ranks::{near, ranked, Ranks};
 use crate::rare::rare;
 use crate::runs::Runs;
 use core::marker::Model;
+use crate::rule::Rule;
 use rel::{Obj, Op, QAtomicType, Value};
 use relk::pod::NoRoom;
 use relk::BLK;
@@ -25,6 +26,7 @@ ghost { from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌^◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.rel.specs.Kernel.Op as verbs };
 ghost { from Rattle.rel.specs.Run.Has use has };
+ghost { use Rattle.rel.specs.Values as values };
 ghost { from Rattle.rel.specs.Values use Val, fits, int, members, nil };
 ghost { use Rattle.rel.specs.Words as words };
 ghost { from Rattle.rel.specs.Words use apply, said };
@@ -45,8 +47,8 @@ pub enum Side {
     /// The number of the row among those that the mask keeps.
     Rank(Arc<Mask>),
     Pair(Box<Side>, Box<Side>),
-    /// The word on two numbers of which one is looked up, so that no column has them.
-    Of { k: Op, a: Box<Side>, b: Box<Side> },
+    /// What the rule makes of two numbers that no column has.
+    Of { k: Rule, a: Box<Side>, b: Box<Side> },
     /// What a table has at the row that is found. No other row has the key.
     At {
         f: Arc<Found>,
@@ -64,7 +66,7 @@ pub enum Side {
 pub enum Term {
     Same(i64),
     Due(Due),
-    Of { k: Op, a: Box<Term>, b: Box<Term> },
+    Of { k: Rule, a: Box<Term>, b: Box<Term> },
     At { f: Arc<Found>, y: Box<Term>, ghost sole: { specs.Lone f }, ghost fit: { specs.Stood f.of y } },
 }
 
@@ -202,7 +204,7 @@ impl Term {
         match self {
             Term::Same(v) => Side::Same(*v),
             Term::Due(d) => Side::Due(d.share()),
-            Term::Of { k, a, b } => Side::Of { k: k.clone(), a: Box::new(a.side()), b: Box::new(b.side()) },
+            Term::Of { k, a, b } => Side::Of { k: k.share(), a: Box::new(a.side()), b: Box::new(b.side()) },
             Term::At { f, y } => Side::At { f: f.clone(), y: Box::new(y.side()) },
         }
     }
@@ -213,7 +215,7 @@ impl Term {
         match (self, t) {
             (Term::Same(v), Term::Same(w)) => *v == *w,
             (Term::Due(d), Term::Due(e)) => d.is(e),
-            (Term::Of { k, a, b }, Term::Of { k: l, a: c, b: d }) => crate::calc::same(k, l) && a.is(c) && b.is(d),
+            (Term::Of { k, a, b }, Term::Of { k: l, a: c, b: d }) => k.is(l) && a.is(c) && b.is(d),
             (Term::At { f, y }, Term::At { f: g, y: z }) => f.is(g) && y.is(z),
             _ => false,
         }
@@ -227,7 +229,7 @@ impl Side {
         Some(match self {
             Side::Same(v) => Term::Same(*v),
             Side::Due(d) => Term::Due(d.share()),
-            Side::Of { k, a, b } => Term::Of { k: k.clone(), a: Box::new(a.term()?), b: Box::new(b.term()?) },
+            Side::Of { k, a, b } => Term::Of { k: k.share(), a: Box::new(a.term()?), b: Box::new(b.term()?) },
             Side::At { f, y } => Term::At { f: f.clone(), y: Box::new(y.term()?) },
             _ => return None,
         })
@@ -253,7 +255,7 @@ impl Side {
             Side::Due(d) => Side::Due(d.share()),
             Side::Rank(k) => Side::Rank(k.clone()),
             Side::Pair(a, b) => pair(a.share(), b.share()),
-            Side::Of { k, a, b } => Side::Of { k: k.clone(), a: Box::new(a.share()), b: Box::new(b.share()) },
+            Side::Of { k, a, b } => Side::Of { k: k.share(), a: Box::new(a.share()), b: Box::new(b.share()) },
             Side::At { f, y } => Side::At { f: f.clone(), y: Box::new(y.share()) },
             Side::Other(c) => Side::Other(c.clone()),
         }
@@ -269,7 +271,7 @@ impl Side {
             (Side::Due(d), Side::Due(e)) => d.is(e),
             (Side::Rank(k), Side::Rank(l)) => k.is(l),
             (Side::Pair(a, b), Side::Pair(c, d)) => a.is(c) && b.is(d),
-            (Side::Of { k, a, b }, Side::Of { k: l, a: c, b: d }) => crate::calc::same(k, l) && a.is(c) && b.is(d),
+            (Side::Of { k, a, b }, Side::Of { k: l, a: c, b: d }) => k.is(l) && a.is(c) && b.is(d),
             (Side::At { f, y }, Side::At { f: g, y: z }) => f.is(g) && y.is(z),
             (Side::Other(c), Side::Other(d)) => Arc::ptr_eq(c, d),
             _ => false,
@@ -394,7 +396,7 @@ impl Side {
         match self {
             Side::Same(v) => Some((*v, *v)),
             Side::Due(d) => d.span(),
-            Side::Of { k, a, b } => answered(k, a.span()?, b.span()?),
+            Side::Of { k, a, b } => k.answered(a.span()?, b.span()?),
             Side::At { y, .. } => y.span(),
             Side::Rank(k) => Some((0, i64::try_from(k.len()).ok()?)),
             _ => None,
@@ -1175,6 +1177,31 @@ impl Grid {
         Some(Grid { xs: self.xs, keep: self.keep.with(test) })
     }
 
+    /// Where the first number of a row is less than the second, or without the mark where it is not, what stands in `x`, and elsewhere
+    /// the number of `y`, if that is the same at each row. None where a row may lack a number.
+    pub fn chosen(self, less: bool, x: Grid, y: Grid) -> Option<Grid>
+        ensures {
+            (h : _) → result ≡ Some h → (h.keep ≡ self.keep) × (x.keep ≡ self.keep) × (y.keep ≡ self.keep)
+              × ((i : ℕ) → specs.keeps self.keep i ≡ true → (a : ℤ) × (b : ℤ) × (specs.stood-at self.xs i ≡ values.pair (int a) (int b))
+                × (specs.stood-at h.xs i ≡ cond (specs.than less a b) (specs.stood-at x.xs i) (specs.stood-at y.xs i)))
+        }
+    {
+        if !(x.keep.is(&self.keep) && y.keep.is(&self.keep)) {
+            return None;
+        }
+        let Side::Pair(a, b) = self.xs else { return None };
+        let (_a, _b, one, other) = (a.span()?, b.span()?, x.xs.span()?, y.xs.span()?);
+        if other.0 != other.1 {
+            return None;
+        }
+        let test = Side::Of { k: Rule::Lower(less), a, b };
+        // Whether it is so, as a number.
+        if one == (1, 1) && other.0 == 0 {
+            return Some(Grid { xs: test, keep: self.keep });
+        }
+        Some(Grid { xs: Side::Of { k: Rule::Unless(other.0), a: Box::new(test), b: Box::new(x.xs) }, keep: self.keep })
+    }
+
     /// The word on the two numbers of each row, made when a block of it is read. None where a row may have no answer.
     pub fn worked(self, k: &Op) -> Option<Grid>
         ensures { (h : _) → result ≡ Some h → specs.Leads (apply k.now) self.keep self.xs h.keep h.xs }
@@ -1184,7 +1211,7 @@ impl Grid {
             (Side::Due(a), Side::Due(b)) => (a, b),
             (x, y) => {
                 let _ends = answered(k, x.span()?, y.span()?)?;
-                return Some(Grid { xs: Side::Of { k: k.clone(), a: Box::new(x), b: Box::new(y) }, keep: self.keep });
+                return Some(Grid { xs: Side::Of { k: Rule::By(k.clone()), a: Box::new(x), b: Box::new(y) }, keep: self.keep });
             }
         };
         if !works(k, &a, &b) {

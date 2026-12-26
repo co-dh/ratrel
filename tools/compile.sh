@@ -78,7 +78,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Asof, Bar, Chained, Columns, Common, Count, Distinct, Firsts, Fixed, Forked, Free, Grouped, Having, Map, Matches, Null, Peak, Place, Products, Reverse, Rolled, Tally, Totals'
+columns='Added, AddedReal, Asof, Bar, Chained, Columns, Common, Count, Distinct, Either, Firsts, Fixed, Forked, Free, Grouped, Having, Map, Matches, Null, Peak, Place, Products, Reverse, Rolled, Tally, Totals'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
@@ -277,7 +277,7 @@ opened_parts() { # AT ENTRY [TIMES]
                 made=$((made + 1)) of=of-$made
                 opened "$1-rows!$of-requires" "(_, known.rows!from_array.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are"
             fi
-        elif [[ $rest =~ \(Own\ \(?(Firsts|Matches|Products|Rolled|Totals)[\ \)] ]]; then
+        elif [[ $rest =~ \(Own\ \(?(Either|Firsts|Matches|Products|Rolled|Totals)[\ \)] ]]; then
             opened "$1-rows!$of-requires" grind_qf "$words_are"
         else
             continue
@@ -324,7 +324,7 @@ opened_codecol() { # N ENTRY
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
-    if [[ $2 =~ \(Own\ \(?(Chained|Columns|Common|Distinct|Firsts|Forked|Matches|Products|Rolled|Totals)[\ \)] ]]; then
+    if [[ $2 =~ \(Own\ \(?(Chained|Columns|Common|Distinct|Either|Firsts|Forked|Matches|Products|Rolled|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
         for it in hull any core chain met pairs; do opened "$at-$it-returns" grind_qf; done
         # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
@@ -362,7 +362,7 @@ opened_codecol() { # N ENTRY
 # longer from some level of nesting on, so a piece nests at most `deep` levels; the proofs give up on one with too many constructors, so
 # it has at most `most`.
 inline() {
-    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Common|Distinct|Firsts|Forked|Having|Products|Rolled|Totals) |Own (Chained|Columns|Matches)\))'
+    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Common|Distinct|Either|Firsts|Forked|Having|Products|Rolled|Totals) |Own (Chained|Columns|Matches)\))'
     for n in "${!text[@]}"; do
         entry=${text[n]}
         while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
