@@ -14,13 +14,16 @@ use relcol::kin::Plan;
 use relcol::nodes::found;
 use relcol::nums::{Nums, Stored};
 use relcol::runs::Runs;
+use segments::Keep;
 
-ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌ };
 ghost { from Rattle.rel.specs.Untyped use Tm };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.relcol.specs as cols };
 ghost { from native.List use length };
-ghost { from std.Bool use true };
+ghost { from RattleIntegers.Integer use ℤ };
+ghost { from std.Bool use false, true };
+ghost { from std.List use List };
 
 /// `sum` over the images of each key under `of`. `general` is that program as it is written.
 #[derive(Drop)]
@@ -61,24 +64,32 @@ fn added(keep: &Mask, vs: &[Side], threads: u32) -> Result<Option<Vec<Stored>>, 
     Ok(Some(zs))
 }
 
-/// The same, also where rows are looked up or a side is a column as it lies: every row goes to the one cell.
-fn together(keep: &Mask, vs: &[Side], threads: u32) -> Result<Option<Vec<Stored>>, Failed>
+/// What the columns come to by `ways` over all rows that `keep` keeps, also where rows are looked up, and of how many keys: one, or none
+/// where no row is left.
+fn together(ways: &[Keep], keep: &Mask, vs: &[Side], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
     requires { cols.All-stood keep.now vs.now × (cols.tested keep.now < 4611686018427387904) }
     ensures {
-        (zs : _) → result ≡ Ok (Some zs)
-          → cols.All-by (λ _. cols.keeps keep.now) 1 (cols.tested keep.now) vs.now zs
-            × (0 < length vs.now → (j : ℕ) × (j < cols.tested keep.now) × (cols.keeps keep.now j ≡ true))
+        (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (Some (n, zs))
+          → cols.All-in ways.now (λ _. cols.keeps keep.now) n (cols.tested keep.now) vs.now zs × (n ≤ 1)
+            × (n ≡ 1 → 0 < length vs.now → (j : ℕ) × (j < cols.tested keep.now) × (cols.keeps keep.now j ≡ true))
+            × (n ≡ 0 → (j : ℕ) → j < cols.tested keep.now → cols.keeps keep.now j ≡ false)
     }
     total_if { 2 < this-call.lock_limit }
 {
-    if let Some(zs) = added(keep, vs, threads)? {
-        return Ok(Some(zs));
+    let adds = all_add(ways);
+    if adds {
+        if let Some(zs) = added(keep, vs, threads)? {
+            return Ok(Some((1, zs)));
+        }
     }
-    let one = Side::One;
-    let Some((c, zs)) = grouped(keep, &one, vs, Plan { ways: &[], tests: &[] }, threads)? else {
+    // Other folds are made by runs, which take a key to lie in.
+    let key = if adds { Side::One } else { Side::Same(0) };
+    let Some((c, zs)) = grouped(keep, &key, vs, Plan { ways, tests: &[] }, threads)? else {
         return Ok(None);
     };
-    Ok(if size(&c) == 1 { Some(zs) } else { None })
+    let n = size(&c);
+    // One value stands at every row, so it is one key at most.
+    if n > 1 { Ok(None) } else { Ok(Some((n, zs))) }
 }
 
 impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
@@ -97,11 +108,9 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
         let Some(Grid { xs: Side::Pair(l, r), keep }) = self.of.grid(by)? else {
             return Ok(None);
         };
-        let key = match *l {
-            Side::One => Col::One(1),
-            Side::Same(k) => Col::Long(repeated(k, 1, 1)?),
-            _ => return Ok(None),
-        };
+        if !matches!(*l, Side::One | Side::Same(_)) {
+            return Ok(None);
+        }
         // The images are a set, so an image that stood at two rows would count once.
         if !r.climbs() {
             return Ok(None);
@@ -114,12 +123,17 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
         let mut ways = Vec::new();
         sums.columns(&mut vs);
         sums.ways(&mut ways);
-        // The metadata of the blocks tells sums.
-        if !all_add(&ways) {
+        // The metadata of the blocks tells the greatest and the least of a whole column.
+        if !all_add(&ways) && g.keep.all() {
             return Ok(None);
         }
-        let Some(zs) = together(&g.keep, &vs, by.threads)? else {
+        let Some((n, zs)) = together(&ways, &g.keep, &vs, by.threads)? else {
             return Ok(None);
+        };
+        let key = match *l {
+            Side::One => Col::One(n),
+            Side::Same(k) => Col::Long(repeated(k, n, 1)?),
+            _ => return Ok(None),
         };
         let (c, _) = sums.made(&zs);
         Ok(Some(Col::Pair(Box::new(key), Box::new(c))))

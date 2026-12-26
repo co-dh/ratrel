@@ -918,3 +918,5 @@ table, one thread, proved builds, unless a line says otherwise.
   join listed the keys that were left and looked them up again: a sum over 10 M rows took 12.0 ms on unsorted keys, now 2.3.
 - A trait method with a default body can't carry `total_if`, so a generated wrapper can't show that it ends. Give it no default and let a
   macro write it with its clauses, as `no_core!`; and prove one generated package when `compile.sh` changes, for `//codecol` has none.
+- **A sum of no rows is an answer: a table without keys. Give it from the pass that found none** — it was refused as a key without a row, and
+  the program as it is written did the whole join again: 34.9 ms became 83.6 where no row of 10 M is left, and is 42.0 now.
