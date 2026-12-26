@@ -920,3 +920,9 @@ table, one thread, proved builds, unless a line says otherwise.
   macro write it with its clauses, as `no_core!`; and prove one generated package when `compile.sh` changes, for `//codecol` has none.
 - **A sum of no rows is an answer: a table without keys. Give it from the pass that found none** — it was refused as a key without a row, and
   the program as it is written did the whole join again: 34.9 ms became 83.6 where no row of 10 M is left, and is 42.0 now.
+- **Where only the answer yes or no is asked of a lookup, price a set of the keys against the step that finds the row** — the tests of the
+  small table are then made once for each of its rows, and a packed block reads its bits without being unpacked: a sum over the rows of
+  10 M that have a partner went from 8.4 to 1.2 ms on skewed keys. The table for the rows is still made before, since it shows that no two
+  rows have one key; 1 M keys that lie close pay 3 ms for that.
+- **Compare an unproved build with an unproved build of main, never with main's proved one** — it runs the plain body of each `asm fn` that
+  wasn't put in, and query 10 looked 20 % slower for that alone; built alike the two are level.
