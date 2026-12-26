@@ -6,7 +6,7 @@ use crate::calc::kept;
 use crate::direct::Direct;
 use crate::failed::Failed;
 use crate::flow::{Flow, Step};
-use crate::grid::{answered, met, share, Found, Key, Made, Mask, Side};
+use crate::grid::{answered, met, share, Found, Key, Made, Mask, Side, Term};
 use crate::kept::Kept;
 use crate::nums::{Due, Nums, Stored};
 use crate::picks::Picks;
@@ -49,6 +49,8 @@ struct Asked {
     steps: Vec<Step>,
     seen: Vec<Seen>,
     looks: Vec<Look>,
+    /// How many rows ask: a table that they are looked up in is worth as many places.
+    rows: usize,
     threads: u32,
 }
 
@@ -87,7 +89,7 @@ fn set_of(least: i64, p: &Arc<Picks>) -> Result<Option<Arc<Ranks>>, Failed>
 
 /// What the register `v` of a chain over the rows that `of` keeps has for each number of the register `k`. None where the chain
 /// ends early, two rows have the same key, or the keys lie too far apart.
-fn direct(steps: Vec<Step>, of: &Kept, k: usize, v: usize, threads: u32) -> Result<Option<Direct>, Failed>
+fn direct(steps: Vec<Step>, of: &Kept, k: usize, v: usize, asking: usize, threads: u32) -> Result<Option<Direct>, Failed>
     requires { specs.tested of.now < 4611686018427387904 }
     ensures {
         (t : _) → result ≡ Ok (Some t)
@@ -103,7 +105,7 @@ fn direct(steps: Vec<Step>, of: &Kept, k: usize, v: usize, threads: u32) -> Resu
     outs.push(v);
     let Some(f) = Flow::of(share(of), steps, outs) else { return Ok(None) };
     let Some(cs) = arrived(&f, threads)? else { return Ok(None) };
-    Direct::of(&Nums::Stored(kept(&cs[0], threads)?), &Nums::Stored(kept(&cs[1], threads)?), threads)
+    Direct::of(&Nums::Stored(kept(&cs[0], threads)?), &Nums::Stored(kept(&cs[1], threads)?), asking, threads)
 }
 
 impl Asked {
@@ -260,7 +262,7 @@ impl Asked {
                     self.step(Step::Climb(ks.share(), k))
                 } else {
                     let rows = Nums::Stored(Stored::Pos { from: 0, down: false, n: ks.len() });
-                    let Some(t) = Direct::of(&Nums::Stored(ks.share()), &rows, self.threads)? else { return Ok(None) };
+                    let Some(t) = Direct::of(&Nums::Stored(ks.share()), &rows, self.rows, self.threads)? else { return Ok(None) };
                     self.step(Step::Direct(Arc::new(t), k))
                 };
                 if !self.tests(&f.of, r)? {
@@ -351,11 +353,11 @@ impl Asked {
                     // What stands in `y` at each row of the table, by the row's key, from a pass over the table.
                     let mut made = None;
                     if let (Some(ks), Key::One(a)) = (self.small(i), &f.xs) {
-                        let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), threads: self.threads };
+                        let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), rows: f.of.len(), threads: self.threads };
                         let k = m.due(&Due::Leaf(ks), None);
                         if let Some(v) = m.side(y, None)? {
                             let Asked { steps, .. } = m;
-                            if let Some(t) = direct(steps, &f.of, k, v, self.threads)? {
+                            if let Some(t) = direct(steps, &f.of, k, v, self.rows, self.threads)? {
                                 let k = self.due(a, at);
                                 self.looks[i].asked = true;
                                 made = Some(self.step(Step::Direct(Arc::new(t), k)));
@@ -376,6 +378,57 @@ impl Asked {
         };
         self.seen.push(Seen { at, x: x.share(), r });
         Ok(Some(r))
+    }
+
+    /// Whether a step compares the two registers so.
+    fn compares(&self, a: usize, b: usize, less: bool) -> bool
+        ensures { result ≡ true → (i : ℕ) × (a < i) × (b < i) × (get_elem? self.now.steps i ≡ Some (specs.compared-by less a b)) }
+    {
+        let mut i = 0;
+        while i < self.steps.len() {
+            if let Step::Less { a: x, b: y, less: l } = &self.steps[i] {
+                if *x == a && *y == b && *l == less && a < i && b < i {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// A step that has a number only where the comparison is so, unless one is there. False where no step makes a side.
+    fn compared(&mut self, a: &Term, b: &Term, less: bool) -> Result<bool, Failed>
+        ensures {
+            (n : ℕ) → result ≡ Ok true → specs.Steps-right n self.old
+              → specs.More self.old.steps self.new.steps × specs.Steps-right n self.new
+                × ((j : ℕ) (r : List ℤ) → j < n → specs.made self.new.steps j (Some []) ≡ Some r → specs.less-at less a.now b.now j ≡ true)
+                × ((of ks : _) → specs.Stood of a.now → specs.Stood of b.now
+                  → ((j : ℕ) → specs.keeps ks j ≡ true → (specs.keeps of j ≡ true) × (specs.less-at less a.now b.now j ≡ true))
+                  → specs.Reached n self.old.steps self.new.steps ks None)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let Some(x) = self.side(&a.side(), None)? else { return Ok(false) };
+        let Some(y) = self.side(&b.side(), None)? else { return Ok(false) };
+        if !self.compares(x, y, less) {
+            self.step(Step::Less { a: x, b: y, less });
+        }
+        Ok(true)
+    }
+
+    /// A step for each comparison of the mask. They come first, so a row that one drops is looked up for nothing else.
+    fn lesser(&mut self, keep: &Mask) -> Result<bool, Failed>
+        ensures {
+            (n : ℕ) → result ≡ Ok true → specs.Steps-right n self.old
+              → specs.More self.old.steps self.new.steps × specs.Steps-right n self.new × specs.Reached n self.old.steps self.new.steps keep.now None
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match keep {
+            Mask::Own(_) => Ok(true),
+            Mask::Finding { p, .. } => self.lesser(p),
+            Mask::Less { p, a, b, less } => Ok(self.lesser(p)? && self.compared(a, b, *less)?),
+        }
     }
 
     /// The tests of the table's own columns, after a step for each lookup of the mask that none asks yet. Where a lookup by two keys
@@ -419,6 +472,10 @@ impl Asked {
                 }
                 Ok(Some(own))
             }
+            Mask::Less { p, a, b, less } => {
+                let Some(own) = self.masked(p)? else { return Ok(None) };
+                Ok(if self.compared(a, b, *less)? { Some(own) } else { None })
+            }
         }
     }
 }
@@ -438,7 +495,10 @@ pub fn flowed(keep: &Mask, outs: &[Side], threads: u32) -> Result<Option<Flow>, 
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), threads };
+    let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), rows: keep.len(), threads };
+    if !m.lesser(keep)? {
+        return Ok(None);
+    }
     let mut regs = Vec::new();
     while regs.len() < outs.len() {
         let Some(r) = m.side(&outs[regs.len()], None)? else { return Ok(None) };
