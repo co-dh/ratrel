@@ -1,6 +1,7 @@
 //! The rows of a table that have a key, for many keys at once.
 use crate::failed::{full, Failed};
 use crate::apart::{by_parts, laid, parts, strung};
+use crate::calc::{offered, COST_NEAR};
 use crate::cost;
 use crate::grade;
 use crate::nums::{Nums, Stored};
@@ -802,6 +803,56 @@ pub fn look(ks: &Nums, xs: &Nums, threads: u32) -> Result<Option<(Runs, Places)>
     by_table(&Nums::Stored(l), &Nums::Stored(r), threads)
 }
 
+/// Whether no key of the table is one of these numbers.
+fn strays(st: &Starts, least: i64, most: i64, xs: &[i64]) -> bool
+    requires { length st.now ≡ magnitude (most -ℤ least) + 2 }
+    ensures { result ≡ true → (i : ℕ) → i < length xs.now → specs.Stray st.now least most (specs.num xs.now i) }
+{
+    let mut i = 0;
+    while i < xs.len() {
+        let (a, b) = place(st, least, most, xs[i]);
+        if a < b {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// No place for each number of `xs`, and a refusal where the table has one of them. Where the ends of a block lie past those of the
+/// table, none of its numbers is read.
+#[derive(Clone, Copy)]
+struct Strays<'a> {
+    xs: &'a Nums,
+    st: &'a Starts,
+    least: i64,
+    most: i64,
+    ghost long: { length st.now ≡ magnitude (most -ℤ least) + 2 },
+}
+
+impl Producer<i64> for Strays<'_> {
+    ghost rows = { λ s. replicate (length s.xs.now) (pos 0) };
+    ghost refused = { λ _. ⊤ };
+    ghost held = { λ s b. (i : ℕ) → i < length s.xs.now → i / 1024 ≡ b → specs.Stray s.st.now s.least s.most (specs.num s.xs.now i) };
+
+    // `konst` has read the block, and found one.
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> { None }
+
+    fn konst(&self, b: usize) -> Option<i64> {
+        let n = self.xs.len();
+        let lo = b * BLK;
+        let nb = (n - lo).min(BLK);
+        if let Some((low, high)) = self.xs.ends(b, nb) {
+            if high < self.least || low > self.most {
+                return Some(0);
+            }
+        }
+        let mut room = [0i64; BLK];
+        let x = self.xs.block(b, lo, nb, room.as_mut_slice())?;
+        if strays(self.st, self.least, self.most, x) { Some(0) } else { None }
+    }
+}
+
 /// `look` where the equal rows of the table stand together: what a key finds is a run of rows, so the table's rows are not sorted, only
 /// its runs, and the rows found are written once, on all threads, or not at all where they are neighbours. None claims nothing.
 fn by_runs(ks: &Stored, xs: &Stored, threads: u32) -> Result<Option<(Runs, Places)>, Failed>
@@ -819,6 +870,11 @@ fn by_runs(ks: &Stored, xs: &Stored, threads: u32) -> Result<Option<(Runs, Place
     }
     let Some(st) = parted(&all, &vals, least, most)? else { return Ok(None) };
     let st = Starts::Each(st);
+    // All threads look for a key that is there before one of them writes what each finds: to the first run found it costs a block each.
+    let sought = Nums::Stored(xs.share());
+    if let Some(ends) = offered(&Strays { xs: &sought, st: &st, least, most }, xs.len(), 2 * COST_NEAR, threads)? {
+        return Ok(Some((Runs::Stored(ends), Places::Span(0, 0))));
+    }
     let mut cuts = pod::room("look", "the ends", xs.len() + 1)?;
     let mut ends = pod::room("look", "the places of the runs", 1)?;
     let mut from = Vec::new();
