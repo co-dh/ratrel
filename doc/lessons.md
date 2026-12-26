@@ -902,3 +902,7 @@ table, one thread, proved builds, unless a line says otherwise.
   compare the two lists at the end: query 21's sum over orders and its count of lines then differ by one induction on a list.
 - Exact sums of 64-bit products don't need 128-bit additions in the loop. Adding the low and the high 32 bits of each product apart
   keeps both sums below 2^42 for 1024 rows, so a plain loop runs in vector lanes: variance of 10 M rows on 1 thread 2.5 to 0.73 ms.
+- **A rewrite compares terms on the program with numbers for its tables** — `narrow` asked whether two comparisons are the same term
+  while they held the program's tables, which are variables in the theorem. The answer never computed there and query 13's theorem was
+  refused, although `compile.sh` printed the right pieces and `//codecol` was proved. Take the marked program `m` beside the program, as
+  `lean` and `rowwise` do, and prove `//codecol/tpch/text:tpch_text_1` after a change of a rewrite (2 minutes).
