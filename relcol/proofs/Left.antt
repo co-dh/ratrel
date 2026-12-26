@@ -2,7 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod Left {𝓁} ⦃this_target : ThisTarget⦄ where
 
 -- A block's keys against a set, and the numbers of another column at the rows left.
-from Prim.Native.Nat use min, suc, ℕ, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use min, suc, ℕ, bit_and, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use of_little_endian
 from Rattle.core.specs.Numbers.Int use signed, unsigned
 from Rattle.relcol.crate.needs use
     left-among_few-each-requires-clause-inside-goal, left-among_few-each-requires-clause-room-goal,
@@ -12,6 +13,8 @@ from Rattle.relcol.crate.needs use
     left-among-returns-then-set-eq0-clause-bits-goal, left-away-returns-clause-far-goal, left-capped-loop-i-preserved-goal,
     left-each-loop-i-preserved-goal, left-each-res_get_in-r-requires-clause-inside-goal,
     left-each-res_word-r-requires-clause-inside-goal, left-lanes_32-returns-clause-lanes-goal,
+    left-lanes_32-returns-then-step-eq1-clause-lanes-goal, left-lanes_32-to_32-requires-clause-inside-goal,
+    left-lanes_32-to_32-then-e-len-requires-clause-inside-goal, left-times-loop-i-preserved-goal,
     left-left-each-requires-clause-inside-goal, left-left-each-requires-clause-room-goal,
     left-left-returns-in-Some-clause-rows-goal, left-listed-in_bounds-room-goal, left-listed-index-requires-goal,
     left-listed-loop-j-preserved-goal, left-listed-loop-v-init-goal, left-listed-loop-v-preserved-goal,
@@ -30,10 +33,13 @@ from Rattle.relk.specs.Block use nth-is
 from Rattle.relk.specs.Codec use Signed64
 from Rattle.relk.specs.Cols use baseAt, get_or-span, length-span, map-span, resOf, span, stepAt, widthAt
 from Rattle.relk.specs.Halves use le-or-lt
-from Rattle.relk.specs.Lists use at-bound, or-at
+from Rattle.relk.specs.Column use resAt
+from Rattle.relk.specs.Lists use at-bound, or-at, part-written
+from Rattle.relk.specs.Narrow use raised
+from Rattle.relk.specs.Payload use res-drop
 from Rattle.relk.specs.Member use has, near
 from Rattle.relk.specs.Step use same-rows, unsigned-signed
-from Rattle.relk.specs.Stream use bits-lt
+from Rattle.relk.specs.Stream use Bytes, bits, bits-lt
 from Rattle.relk.specs.Window use words_of
 from Rattle.relk.specs.Words use word-lt
 from Rattle.relk.types use coc-Coc
@@ -44,8 +50,8 @@ from native.Bits use bit_and-two-pow-sub-one, test_bit, test_bit_def, two-pow-le
 from native.Bool use eqb, ltb
 from native.List use
     drop, get_elem?, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-eq_default, get_or-map_of_lt, get_or-set-ne,
-    get_or-set_same, get_or-take, length, length-append, length-map, length-take_of_le, set, take
-from native.Nat use mod-eq_of_lt, mod-lt, mul-le-mul_left, mul-le-mul_right
+    get_or-set_same, get_or-take, length, length-append, length-drop, length-map, length-take_of_le, set, take
+from native.Nat use mul-mod, mul_comm, mod-eq_of_lt, mod-lt, mul-le-mul_left, mul-le-mul_right
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], map, map-map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -87,17 +93,93 @@ bit-none ws k past = ap (λ w. test_bit w (k % 64)) (get_or-eq_default ws 0 (ome
 
 -- ---- the lanes
 
+-- Words r to e of a block of 16, of w bits a row, and what is after them.
+words-inside : (r e w n : ℕ) → r ≤ e → e * 8 * w + 8 ≤ n → (64 * e - 64 * r) * w + 64 ≤ 8 * (n - r * 8 * w)
+words-inside r e w n up inside =
+    let q = e - r in
+    let split : e * 8 * w ≡ r * 8 * w + q * 8 * w = ap (λ e. e * 8 * w) {x = e} {y = r + q} (omega up) ∙ grind in
+    let rows : (64 * e - 64 * r) * w ≡ 8 * (q * 8 * w) = ap (λ n. n * w) {x = 64 * e - 64 * r} {y = 64 * q} omega ∙ grind in
+    omega (split, rows, inside)
+
+-- Lane j of the words r to e is lane j - 64 * r of what is written over them.
+in-words : (p : List ℕ) (w r e base j : ℕ) (old now out : List ℕ) → Bytes p → r * 8 * w ≤ length p → r ≤ e → e ≤ 16 → length old ≡ 1024
+    → length now ≡ 64 * e - 64 * r → out ≡ (take (64 * r) (take (64 * e) old) ++ now) ++ drop (64 * e) old → 64 * r ≤ j → j < 64 * e
+    → (get_or out j 0 ≡ get_or now (j - 64 * r) 0)
+      × (get_or (raised 32 (drop (r * 8 * w) p) w base (64 * e - 64 * r)) (j - 64 * r) 0 ≡ (resAt p 0 w j + base) % 2 ^ 32)
+in-words p w r e base j old now out bytes start up few room long is from to =
+    let (_, over, _) = part-written 0 old now out (64 * r) (64 * e) (omega up) (omega (few, room)) long is in
+    let i = j - 64 * r in
+    let lt : i < 64 * e - 64 * r = omega (from, to) in
+    (ap (λ j. get_or out j 0) {x = j} {y = 64 * r + i} (omega from) ∙ over i lt,
+      get_or-span (λ j. (resAt (drop (r * 8 * w) p) 0 w j + base) % 2 ^ 32) 0 (64 * e - 64 * r) i 0 lt
+        ∙ ap (λ x. (x + base) % 2 ^ 32)
+          (res-drop p (r * 8 * w) w (0 + i) bytes start
+            ∙ ap (λ at. bits (of_little_endian p) at w) {x = 8 * (r * 8 * w) + (0 + i) * w} {y = 8 * 0 + j * w}
+              (let whole : j * w ≡ (64 * r) * w + i * w = ap (λ j. j * w) {x = j} {y = 64 * r + i} (omega from) ∙ grind in
+              let part : (64 * r) * w ≡ 8 * (r * 8 * w) = grind in omega (whole, part))))
+
+part-long : (old part : List ℕ) (r e : ℕ) → 64 * e ≤ length old → part ≡ drop (64 * r) (take (64 * e) old) → length part ≡ 64 * e - 64 * r
+part-long old part r e room is = ap length is ∙ length-drop (64 * r) (take (64 * e) old) ∙ ap (λ n. n - 64 * r) (length-take_of_le (64 * e) old room)
+
+part-inside : (p cut : List ℕ) (r e w at n : ℕ) → r ≤ e → at ≡ r * 8 * w → cut ≡ drop at p → e * 8 * w + 8 ≤ length p → n ≡ 64 * e - 64 * r
+    → n * w + 64 ≤ 8 * length cut
+part-inside p cut r e w at n up at-is is inside long =
+    subst (λ n. n * w + 64 ≤ 8 * length cut) (sym long)
+      (subst (λ l. (64 * e - 64 * r) * w + 64 ≤ 8 * l) (sym (ap length is ∙ length-drop at p ∙ ap (λ at. length p - at) at-is)) (words-inside r e w (length p) up inside))
+
+pub left-lanes_32-to_32-requires-clause-inside : left-lanes_32-to_32-requires-clause-inside-goal {𝓁}
+left-lanes_32-to_32-requires-clause-inside known =
+    let (r, e, w) : ℕ × ℕ × ℕ = (known.args.r, known.args.e, known.packed-p.result.1) in
+    part-inside known.packed-p.result.0.now known.index.result.now r e w known.at.result _ known.requires.words.0 known.at.is known.index.ensures.value
+      (omega (known.if-e-len.is, known.len-then-at-len.ensures.value)) (part-long known.args.out.old _ r e (omega (known.requires.words, known.requires.room)) known.index-then-e-len.ensures.value.0)
+
+pub left-lanes_32-to_32-then-e-len-requires-clause-inside : left-lanes_32-to_32-then-e-len-requires-clause-inside-goal {𝓁}
+left-lanes_32-to_32-then-e-len-requires-clause-inside known =
+    let (r, e, w) : ℕ × ℕ × ℕ = (known.args.r, known.args.e, known.packed-p.result.1) in
+    part-inside known.packed-p.result.0.now known.index.result.now r e w known.at.result _ known.requires.words.0 known.at.is known.index.ensures.value
+      (omega (known.if-e-len.is, known.len-then-at-len.ensures.value)) (part-long known.args.out.old _ r e (omega (known.requires.words, known.requires.room)) known.index-then-e-len.ensures.value.0)
+
+-- A lane keeps the low half of base + step * residual, from the low halves of the two.
+low-half : (res base step : ℕ) → ((res + 0) % 2 ^ 32 * bit_and step 4294967295 + bit_and base 4294967295) % 2 ^ 32 ≡ foRBits base step res % 2 ^ 32
+low-half res base step =
+    let (r, s) : ℕ × ℕ = (res % 2 ^ 32, step % 2 ^ 32) in
+    let product : (step * res) % 2 ^ 32 ≡ (r * s) % 2 ^ 32 = mul-mod step res (2 ^ 32) ∙ ap (λ n. n % 2 ^ 32) (mul_comm s r) in
+    ap₂ (λ s b. ((res + 0) % 2 ^ 32 * s + b) % 2 ^ 32) (bit_and-two-pow-sub-one 32 step) (bit_and-two-pow-sub-one 32 base)
+      ∙ ap (λ x. (x * s + base % 2 ^ 32) % 2 ^ 32) {x = (res + 0) % 2 ^ 32} {y = r} omega ∙ omega product
+
+pub left-lanes_32-returns-then-step-eq1-clause-lanes : left-lanes_32-returns-then-step-eq1-clause-lanes-goal {𝓁}
+left-lanes_32-returns-then-step-eq1-clause-lanes known j lt from to =
+    let (p, w, r, e, base) : List ℕ × ℕ × ℕ × ℕ × ℕ = (known.packed-p.result.0.now, known.packed-p.result.1, known.args.r, known.args.e, known.args.base) in
+    let (up, few) = known.requires.words in
+    let long = part-long known.args.out.old known.index-then-e-len.result.old r e (omega (known.requires.words, known.requires.room)) known.index-then-e-len.ensures.value.0 in
+    let (here, lane) = in-words p w r e (bit_and base 4294967295) j known.args.out.old known.index-then-e-len.result.new known.borrow-index.new known.packed-p.range-field-0-items
+      (omega (known.at.is, known.if-at-len.is, known.if-len.is, known.len.ensures.value, known.len-then-len.ensures.value)) up few known.requires.room
+      (known.index-then-e-len.range-last_length ∙ long) known.index-then-e-len.ensures.value.1 from to in
+    let cut : known.index.result.now ≡ drop (r * 8 * w) p = known.index.ensures.value ∙ ap (λ at. drop at p) known.at.is in
+    ap (λ l. get_or l j 0) known.end-out-2 ∙ here ∙ ap (λ l. get_or l (j - 64 * r) 0) (known.end-out ∙ known.to_32.ensures.value)
+      ∙ ap₂ (λ p n. get_or (raised 32 p w (bit_and base 4294967295) n) (j - 64 * r) 0) cut long ∙ lane
+      ∙ ap₂ (λ r b. (r + b) % 2 ^ 32) (known.packed-p.ensures.cell j) (bit_and-two-pow-sub-one 32 base)
+      ∙ omega (ap (λ s. s * resOf (of known.args.c.now) known.args.b j) known.if-step-eq1.is)
+
 pub left-lanes_32-returns-clause-lanes : left-lanes_32-returns-clause-lanes-goal {𝓁}
-left-lanes_32-returns-clause-lanes known j lt =
+left-lanes_32-returns-clause-lanes known j lt from to =
     let (base, step, nb, old) : ℕ × ℕ × ℕ × List ℕ = (known.args.base, known.args.step, known.args.nb, known.args.out.old) in
-    let r = resOf (of known.args.c.now) known.args.b j in
-    ap (λ l. get_or l j 0) known.end-out ∙ elim known.after-if-nb-eq1024.branch [
+    ap (λ l. get_or l j 0) known.end-out ∙ elim known.after-if-w-gt0.branch [
       | inl way ↦
-        let cell = ap (resAt known.packed-p.result.0.now 0 known.packed-p.result.1) {x = 0 + j} {y = j} omega ∙ known.packed-p.ensures.cell j in
-        ap (λ l. get_or l j 0) (way.out-is ∙ way.to_32.ensures.value)
-          ∙ get_or-span _ 0 (length old) j 0 (omega (lt, known.requires.room, known.requires.rows.0))
-          ∙ ap₂ (λ r b. (r + b) % 2 ^ 32) cell (bit_and-two-pow-sub-one 32 base)
-          ∙ omega (ap (λ s. s * r) way.if-step-eq1.is)
+        let (p, w, r, e) : List ℕ × ℕ × ℕ × ℕ = (known.packed-p.result.0.now, known.packed-p.result.1, known.args.r, known.args.e) in
+        let (up, few) = known.requires.words in
+        let long = part-long old way.index-then-e-len.result.old r e (omega (known.requires.words, known.requires.room)) way.index-then-e-len.ensures.value.0 in
+        let (here, lane) = in-words p w r e 0 j old way.index-then-e-len.result.new way.borrow-index.new known.packed-p.range-field-0-items
+          (omega (known.at.is, way.if-at-len.is, way.if-len.is, way.len.ensures.value, way.len-then-len.ensures.value)) up few known.requires.room
+          (way.index-then-e-len.range-last_length ∙ long) way.index-then-e-len.ensures.value.1 from to in
+        let cut : way.index.result.now ≡ drop (r * 8 * w) p = way.index.ensures.value ∙ ap (λ at. drop at p) known.at.is in
+        let i = j - 64 * r in
+        let cell : get_or way.borrow-to_32-then-e-len.new i 0 ≡ (resOf (of known.args.c.now) known.args.b j + 0) % 2 ^ 32 =
+          ap (λ l. get_or l i 0) way.to_32-then-e-len.ensures.value ∙ ap₂ (λ p n. get_or (raised 32 p w 0 n) i 0) cut long ∙ lane
+            ∙ ap (λ r. (r + 0) % 2 ^ 32) (known.packed-p.ensures.cell j) in
+        ap (λ l. get_or l j 0) way.out-is ∙ here ∙ ap (λ l. get_or l i 0) way.end-out
+          ∙ way.times.ensures.lanes i (omega (from, to, way.borrow-to_32-then-e-len.length, long))
+          ∙ ap (λ x. (x * bit_and step 4294967295 + bit_and base 4294967295) % 2 ^ 32) cell ∙ low-half _ base step
       | inr way ↦
         let f : ℕ → ℕ = λ j. foRBits base step (resOf (of known.args.c.now) known.args.b j) in
         let front : map (λ v. v % 2 ^ 32) (span f 0 nb) ≡ span (λ i. f i % 2 ^ 32) 0 nb = map-span (λ v. v % 2 ^ 32) f 0 nb in
@@ -152,7 +234,7 @@ left-among-in_set-requires-clause-inside known j lt =
     let c = known.args.c.now in
     let row = lane-row c known.args.b known.args.least lo more known.n.result known.element-c-meta-step.value known.if-not-inside.t-wide known.borrow-lanes_32.new
       (known.away.ensures.far lo more known.in-Some.is).1 (sym (nth-is 1 c.meta.step.now known.args.b _ known.element-c-meta-step.is))
-      (λ j lt. known.lanes_32.ensures.lanes j (omega (lt, known.if-nb-eq1024.is))) (omega (known.if-lo-lt4294967296.is, known.if-more-lo.is))
+      (λ j lt. known.lanes_32.ensures.lanes j (omega (lt, known.if-nb-eq1024.is)) omega (omega lt)) (omega (known.if-lo-lt4294967296.is, known.if-more-lo.is))
       (elim known.if-not-inside.branch [
         | inl way ↦ inr λ j lt. ap (λ l. get_or l j 0) way.t-wide-is ∙ way.capped.ensures.lanes j (omega (lt, known.lanes_32.ensures.same))
         | inr way ↦ inl (way.t-wide-is, grind only (way.if-not-inside.is, known.inside.is))
@@ -167,7 +249,7 @@ left-among-returns-then-set-eq0-clause-bits known j lt =
     let few : lo + more < 2 ^ 32 = omega (known.if-lo-lt4294967296.is, known.if-more-lo.is) in
     let row = lane-row c known.args.b known.args.least lo more n known.element-c-meta-step.value x known.borrow-lanes_32.new
       far (sym (nth-is 1 c.meta.step.now known.args.b _ known.element-c-meta-step.is))
-      (λ j lt. known.lanes_32.ensures.lanes j (omega (lt, known.if-nb-eq1024.is))) few
+      (λ j lt. known.lanes_32.ensures.lanes j (omega (lt, known.if-nb-eq1024.is)) omega (omega lt)) few
       (elim known.if-not-inside.branch [
         | inl way ↦ inr λ j lt. ap (λ l. get_or l j 0) way.t-wide-is ∙ way.capped.ensures.lanes j (omega (lt, known.lanes_32.ensures.same))
         | inr way ↦ inl (way.t-wide-is, grind only (way.if-not-inside.is, known.inside.is))
@@ -269,6 +351,20 @@ next-is d out f i v inside v-is before j lt = elim (le-or-lt i j) [
       | inr under ↦ get_or-set-ne out i j v d (λ e. omega (e, under)) ∙ before j under
     ]
 
+pub left-times-loop-i-preserved : left-times-loop-i-preserved-goal {𝓁}
+left-times-loop-i-preserved known =
+    let (x, i, v) : List ℕ × ℕ × ℕ = (known.loop-i.x, known.loop-i.i, known.wrapping_add-x.result) in
+    let (_, done, rest) = known.loop-i.invariant in
+    let inside : i < length x = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let next : known.i.result ≡ suc i = omega known.i.is in
+    let old : known.element-x.value ≡ get_or known.args.x.old i 0 = sym (or-at 0 x i known.element-x.is) ∙ rest i omega in
+    let v-is : v ≡ (get_or known.args.x.old i 0 * known.args.step + known.args.base) % 2 ^ 32 =
+      known.wrapping_add-x.ensures.value
+        ∙ omega (known.wrapping_mul.ensures.value ∙ ap (λ a. a * known.args.step % 2 ^ 32) old) in
+    (omega (next, inside, known.loop-i.x-keeps_length),
+      (λ j lt. next-is 0 x (λ j. (get_or known.args.x.old j 0 * known.args.step + known.args.base) % 2 ^ 32) i v inside v-is done j (omega (lt, next))),
+      λ j le. get_or-set-ne x i j v 0 (λ e. omega (e, le, next)) ∙ rest j (omega (le, next)))
+
 -- The number that a residual stands for, as the machine computes it.
 number-is : (v : ℤ) (add mul base step r : ℕ) → v ≡ signed 64 add → add ≡ (base + mul) % 2 ^ 64 → mul ≡ (step * r) % 2 ^ 64 → v ≡ signed 64 (foRBits base step r)
 number-is v add mul base step r v-is add-is mul-is = v-is ∙ ap (signed 64) {x = add} {y = foRBits base step r} (add-is ∙ omega mul-is)
@@ -345,7 +441,7 @@ left-left-returns-clause-rows known =
     let row : (j : ℕ) → j < nb → whole (lane j) ≡ block-row c b j = λ j lt.
       let r = resOf (of c) b j in
       let small : r < 2 ^ 32 = omega (bits-lt _ _ (widthAt (of c) b), two-pow-le-two-pow (widthAt (of c) b) 32 (omega (known.if-w-gt32.is, known.w.ensures.value))) in
-      let r-is : lane j ≡ r = known.lanes_32.ensures.lanes j lt ∙ omega small in
+      let r-is : lane j ≡ r = known.lanes_32.ensures.lanes j lt omega (omega (lt, known.requires.rows.0)) ∙ omega small in
       ap whole r-is ∙ row-is c b j _ base step known.cast_unsigned.ensures.value known.element-c-meta-base.is known.element-c-meta-step.is in
     let S-is : S ≡ map (block-row c b) (left-rows ws) = map-map whole lane _
       ∙ ap (λ n. map (λ j. whole (lane j)) (picks (bit ws) 0 (64 * n))) known.requires.words

@@ -19,17 +19,36 @@ ghost { from std.List use map };
 ghost { from std.Bool use false, true, ◌&&◌ };
 ghost { from std.Option use some };
 
-/// `base + step * residual` of the rows of block `b` modulo 2^32, for the first `nb`.
-pub(crate) fn lanes_32(c: &Coc, b: usize, nb: usize, base: u64, step: u64, out: &mut [u32])
+/// Each lane times `step`, and `base` more.
+fn times(x: &mut [u32], base: u32, step: u32)
+    ensures same { length x.new ≡ length x.old }
+    ensures lanes { (j : ℕ) → j < length x.old → get_or x.new j 0 ≡ (get_or x.old j 0 * step + base) % 2 ^ 32 }
+{
+    let mut i = 0;
+    while i < x.len() {
+        x[i] = x[i].wrapping_mul(step).wrapping_add(base);
+        i += 1;
+    }
+}
+
+/// `base + step * residual` modulo 2^32 of those of the first `nb` rows of block `b` that lie in its words `r` to `e`, each at its row.
+pub(crate) fn lanes_32(c: &Coc, b: usize, nb: usize, r: usize, e: usize, base: u64, step: u64, out: &mut [u32])
     requires block { b < c.now.meta.mblk }
     requires rows { (nb ≤ 1024) × (nb ≤ 2 ^ c.now.meta.lg) }
+    requires words { (r ≤ e) × (e ≤ 16) }
     requires room { length out.old ≡ 1024 }
     ensures same { length out.new ≡ 1024 }
-    ensures lanes { (j : ℕ) → j < nb → get_or out.new j 0 ≡ relk.foRBits base step (relk.resOf (relk.of c.now) b j) % 2 ^ 32 }
+    ensures lanes { (j : ℕ) → j < nb → 64 * r ≤ j → j < 64 * e → get_or out.new j 0 ≡ relk.foRBits base step (relk.resOf (relk.of c.now) b j) % 2 ^ 32 }
 {
     let (p, w) = c.packed(b, nb);
-    if nb == BLK && step == 1 && w > 0 && (w <= 30 || w == 32) && BLK * w as usize / 8 + 8 <= p.len() {
-        to_32(p, w, base & 0xffff_ffff, out);
+    let at = r * 8 * w as usize;
+    if w > 0 && (w <= 30 || w == 32) && 128 <= p.len() && at <= p.len() - 128 && e * 8 * w as usize + 8 <= p.len() {
+        let (p, out) = (&p[at..], &mut out[64 * r..64 * e]);
+        if step == 1 {
+            return to_32(p, w, base & 0xffff_ffff, out);
+        }
+        to_32(p, w, 0, out);
+        times(out, (base & 0xffff_ffff) as u32, (step & 0xffff_ffff) as u32)
     } else {
         c.unpack_blk::<u32>(b, nb, base, step, out);
     }
@@ -87,7 +106,7 @@ pub fn among(c: &Coc, b: usize, nb: usize, least: i64, set: &[u64], out: &mut [u
             let n = 64 * words as u64;
             let inside = lo + more < n;
             if inside || set[words - 1] >> 63 == 0 {
-                lanes_32(c, b, nb, lo, c.meta.step[b], &mut t.wide);
+                lanes_32(c, b, nb, 0, 16, lo, c.meta.step[b], &mut t.wide);
                 if !inside {
                     capped(&mut t.wide, (n - 1) as u32);
                 }
@@ -195,7 +214,7 @@ pub fn left(c: &Coc, b: usize, nb: usize, ws: &[u64], at: Option<&[u16]>, out: &
         c.decode_blk::<i64>(b, nb, &mut t.rows);
         return squeeze(&t.rows, ws, out);
     }
-    lanes_32(c, b, nb, 0, 1, &mut t.wide);
+    lanes_32(c, b, nb, 0, 16, 0, 1, &mut t.wide);
     let n = squeeze_32(&t.wide, ws, &mut t.thin);
     let (base, step) = (c.meta.base[b].cast_unsigned(), c.meta.step[b]);
     let mut i = 0;

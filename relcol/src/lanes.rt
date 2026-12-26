@@ -1,0 +1,117 @@
+//! The picked rows of a column in lanes of 32 bits, each less a number that the blocks' metadata gives.
+use crate::cost::alone;
+use crate::nums::Whole;
+use crate::picks::{none, Picks};
+use crate::squeeze512::squeeze_32;
+use relk::BLK;
+ghost { from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.rel.specs.Values use fits };
+ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use Bool, false, true };
+ghost { from std.Path use ◌≡◌ };
+
+/// Two numbers that the picked rows of the words `j` to `end` lie between, where the metadata tells them. No row is read.
+fn hull(xs: &Whole<'_>, p: &Picks, j: usize, end: usize) -> Option<(i64, i64)>
+    requires of { (p.now.n ≡ length xs.now) × (specs.full p.now ≡ false) × (end ≤ length p.now.words) }
+    ensures {
+        (lo hi : ℤ) → result ≡ Some (lo, hi) → (i : ℕ) → 64 * j ≤ i → i < 64 * end → specs.live p.now i ≡ true
+          → (lo ≤ℤ specs.num xs.now i) × (specs.num xs.now i ≤ℤ hi)
+    }
+{
+    let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+    let mut j = j;
+    while j < end {
+        let k = j / 16;
+        let e = (k * 16 + 16).min(end);
+        if !none(&p.words[j..e]) {
+            let (l, h) = xs.ends(k, (p.n - k * BLK).min(BLK))?;
+            lo = lo.min(l);
+            hi = hi.max(h);
+        }
+        j = e;
+    }
+    Some((lo, hi))
+}
+
+/// How many bits are set. The answer only chooses the way to read the rows.
+fn ones(ws: &[u64]) -> u32 {
+    let mut some = 0u32;
+    for i in 0..ws.len() {
+        some = some.wrapping_add(ws[i].count_ones());
+    }
+    some
+}
+
+/// The picked rows of the words `j` to `e`, which lie in one block of `xs`, each less `lo`, and how many. Where they are few, each is
+/// read by itself.
+fn pulled(xs: &Whole<'_>, p: &Picks, j: usize, e: usize, lo: i64, tile: &mut [u32], out: &mut [u32], buf: &mut [i64]) -> usize
+    requires of { (p.now.n ≡ length xs.now) × (specs.full p.now ≡ false) }
+    requires words { (j < e) × (e ≤ length p.now.words) × (e ≤ j / 16 * 16 + 16) }
+    requires room { (length tile.old ≡ 1024) × (length out.old ≡ 64 * (e - j)) × (1024 ≤ length buf.old) }
+    ensures count { specs.counts (specs.live p.now) (64 * j) + result ≡ specs.counts (specs.live p.now) (64 * e) }
+    ensures rows {
+        (i : ℕ) → i < result
+          → get_or out.new i 0 ≡ specs.beyond lo (specs.num xs.now (get_or (specs.places p.now) (specs.counts (specs.live p.now) (64 * j) + i) 0)) % 2 ^ 32
+    }
+{
+    let ws = &p.words[j..e];
+    let due = match xs { Whole::Due(_) => true, _ => false };
+    if !alone(ones(ws) as usize, due) {
+        let (k, r) = (j / 16, j % 16);
+        let q = r + (e - j);
+        xs.over(k, (p.n - k * BLK).min(BLK), r, q, lo, tile, buf);
+        return squeeze_32(&tile[64 * r..64 * q], ws, out);
+    }
+    let mut at = 0;
+    let mut i = j;
+    while i < e {
+        let mut w = p.word(i);
+        while w != 0 {
+            let t = w.trailing_zeros();
+            out[at] = (xs.get(i * 64 + t as usize).wrapping_sub(lo).cast_unsigned() & 0xffff_ffff) as u32;
+            at += 1;
+            w ^= 1 << t;
+        }
+        i += 1;
+    }
+    at
+}
+
+/// The rows that `kept` gives, in lanes of 32 bits over a number that is at most each of them. None where the blocks that they lie in
+/// reach over 2^32 numbers, or `out` has no room for all rows of their words.
+pub fn lanes<'s>(xs: &Whole<'_>, p: &Picks, b: usize, nb: usize, tile: &mut [u32], out: &'s mut [u32], buf: &mut [i64]) -> Option<(&'s [u32], i64)>
+    requires of { (p.now.n ≡ length xs.now) × (b * 1024 + nb ≤ p.now.count) × (0 < nb) }
+    requires room { (length tile.old ≡ 1024) × (1024 ≤ length buf.old) }
+    ensures {
+        (x : _) (d : ℤ) → result ≡ Some (x, d) → (length x.now ≡ nb)
+          × ((i : ℕ) → i < nb → specs.num xs.now (get_or (specs.places p.now) (b * 1024 + i) 0) ≡ d +ℤ pos (get_or x.now i 0))
+          × ((i : ℕ) → i < nb → fits (specs.num xs.now (get_or (specs.places p.now) (b * 1024 + i) 0)) ≡ true)
+    }
+{
+    if p.full() {
+        return None;
+    }
+    let (first, from) = p.start(b);
+    let end = if p.count - b * BLK > BLK { (p.start(b + 1).0 + 1).min(p.words.len()) } else { p.words.len() };
+    let (lo, hi) = hull(xs, p, first, end)?;
+    if hi.cast_unsigned().wrapping_sub(lo.cast_unsigned()) >> 32 != 0 {
+        return None;
+    }
+    let mut at = 0;
+    let mut j = first;
+    while j < end {
+        let e = (j / 16 * 16 + 16).min(end);
+        let m = (e - j) * 64;
+        if out.len() - at < m {
+            return None;
+        }
+        at += pulled(xs, p, j, e, lo, tile, &mut out[at..at + m], buf);
+        j = e;
+    }
+    let skip = b * BLK - from;
+    if at < skip + nb {
+        return None;
+    }
+    Some((&out[skip..skip + nb], lo))
+}

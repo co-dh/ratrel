@@ -3,6 +3,8 @@
 use relk::pool::COST_ARITH;
 use crate::calc::{between, fetched, reach, repeated, rows, same, word, Calc};
 use crate::failed::Failed;
+use crate::lanes::lanes;
+use crate::left::lanes_32;
 use crate::look::level;
 use crate::picks::{alike, constant, ends, even, flat_from, kept, picked_ends, Picks};
 use crate::turned::Turned;
@@ -15,9 +17,9 @@ use relk::pod::{Elt, NoRoom};
 use relk::sink::Enc;
 use relk::{BLK, DEFAULT_LG};
 use std::sync::Arc;
-ghost { from Prim.Native.Nat use ℕ, ◌*◌, ◌/◌, ◌<◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.rel.specs.Values use fits };
-ghost { from RattleIntegers.Integer use ℤ };
+ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
 ghost { from native.List use drop, get_or, length, take };
 ghost { from std.Bool use true };
 ghost { from std.List use List, [], map, ◌++◌, ◌∷◌ };
@@ -390,6 +392,40 @@ impl<'a> Model for Whole<'a> {
 }
 
 impl<'a> Whole<'a> {
+    /// Two numbers that the `nb` rows of block `b` lie between, where the metadata tells them. No row is read.
+    pub fn ends(&self, b: usize, nb: usize) -> Option<(i64, i64)>
+        requires { (0 < nb) × (nb ≤ 1024) × (1024 * b + nb ≤ length self.now) }
+        ensures {
+            (lo hi : ℤ) → result ≡ Some (lo, hi) → (j : ℕ) → j < nb
+              → (lo ≤ℤ specs.num self.now (1024 * b + j)) × (specs.num self.now (1024 * b + j) ≤ℤ hi)
+        }
+    {
+        match self {
+            Whole::Stored(xs) => ends(xs, b, nb),
+            Whole::Due(s) => s.ends(b, nb),
+        }
+    }
+
+    /// Those of the `nb` rows of block `b` that lie in its words `r` to `e`, each less `lo` modulo 2^32 and at its row.
+    pub fn over(&self, b: usize, nb: usize, r: usize, e: usize, lo: i64, out: &mut [u32], buf: &mut [i64])
+        requires block { (b * 1024 < length self.now) × (b * 1024 < 2 ^ 64) × (nb ≡ min (length self.now - b * 1024) 1024) }
+        requires words { (r ≤ e) × (e ≤ 16) }
+        requires room { (length out.old ≡ 1024) × (nb ≤ length buf.old) }
+        ensures same { length out.new ≡ 1024 }
+        ensures lanes { (j : ℕ) → j < nb → 64 * r ≤ j → j < 64 * e → get_or out.new j 0 ≡ specs.beyond lo (specs.num self.now (1024 * b + j)) % 2 ^ 32 }
+    {
+        if let Whole::Stored(Stored::For(c)) = self {
+            let c = c.coc();
+            return lanes_32(&c, b, nb, r, e, c.meta.base[b].cast_unsigned().wrapping_sub(lo.cast_unsigned()), c.meta.step[b], out);
+        }
+        let x = self.block(b, b * BLK, nb, buf);
+        let mut i = 64 * r;
+        while i < (64 * e).min(nb) {
+            out[i] = (x[i].wrapping_sub(lo).cast_unsigned() & 0xffff_ffff) as u32;
+            i += 1;
+        }
+    }
+
     pub fn get(&self, i: usize) -> i64
         requires { i < length self.now }
         ensures { result ≡ specs.num self.now i }
@@ -681,5 +717,13 @@ impl Producer<i64> for Nums {
 
     fn konst(&self, b: usize) -> Option<i64> {
         self.level(b)
+    }
+
+    fn lanes<'s>(&self, b: usize, nb: usize, tile: &mut [u32], out: &'s mut [u32], buf: &mut [i64]) -> Option<(&'s [u32], i64)> {
+        match self {
+            Nums::At { xs, p } => lanes(&Whole::Stored(xs), p, b, nb, tile, out, buf),
+            Nums::DueAt { s, p } => lanes(&Whole::Due(s), p, b, nb, tile, out, buf),
+            _ => None,
+        }
     }
 }

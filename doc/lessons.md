@@ -958,3 +958,7 @@ table, one thread, proved builds, unless a line says otherwise.
   already differs, and the bits of the symbols were set row by row, though 96 % of the blocks have one symbol: the average for each of 468
   symbols over 10 M rows took 2.6 ms on 8 threads and takes 0.54. `perf` showed the threads only as time in the kernel; counting the
   threads that a run starts showed them.
+- **Hand a block on in the width that the next step works in** — picked rows were widened to 64 bits, put in a buffer, scanned for their
+  least and greatest and narrowed again to be packed. In lanes of 32 bits over the blocks' own base, unpacking, picking and packing stay
+  in 16 lanes: 4.9 -> 3.0 ms to store 10 M rows. Where a block has few picked rows, reading
+  each by itself is cheaper: under 8 of a stored column, under 16 of one that is worked out first, by the figures in cost.rt.

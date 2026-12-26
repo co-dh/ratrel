@@ -381,13 +381,16 @@ pub struct Work {
     pub rest: Scr<u64>,
     pub nulls: Scr<u64>,
     pub bytes: Scr<u8, 8192>,
+    pub tile: Scr<u32>,
+    pub lanes: Scr<u32, 3072>,
+    pub whole: Scr<i64>,
 }
 
 impl Work {
     // always: called, the inline arrays are zeroed and then copied out
     #[inline(always)]
     pub fn new() -> Self {
-        Work { seed: Scr::new(), rest: Scr::new(), nulls: Scr::new(), bytes: Scr::new() }
+        Work { seed: Scr::new(), rest: Scr::new(), nulls: Scr::new(), bytes: Scr::new(), tile: Scr::new(), lanes: Scr::new(), whole: Scr::new() }
     }
 }
 
@@ -431,6 +434,18 @@ pub trait Producer<T: Elt>: Sync {
         ensures none { result ≡ None → refused self.now }
     {
         self.block(b, lo, nb, buf)
+    }
+
+    /// Block `b` in lanes of 32 bits over a number, from a producer that has them cheaper than the elements. The other slices are room.
+    fn lanes<'s>(&self, b: usize, nb: usize, tile: &mut [u32], out: &'s mut [u32], buf: &mut [i64]) -> Option<(&'s [u32], i64)>
+        requires inside { b * 1024 < length (rows self.now) }
+        requires count { nb ≡ min (length (rows self.now) - b * 1024) 1024 }
+        requires room { (length tile.old ≡ 1024) × (length out.old ≡ 3072) × (length buf.old ≡ 1024) }
+        ensures {
+            (x : _) (d : ℤ) → result ≡ Some (x, d) → specs.Raised d x.now (specs.words T-Elt.int_of (specs.blockOf (rows self.now) b)) × held self.now b
+        }
+    {
+        None
     }
 
     /// Block `pb` of a column in the writer's own form that block `b` equals, with `pb`.
@@ -613,6 +628,31 @@ pub fn bits_blk(m: &mut EncMeta, pack: &mut Vec<u8>, w64: &[u64], nb: usize) -> 
     Ok(())
 }
 
+/// A block whose rows are `d` and the lanes `x`: the metadata of the lanes moved by `d`, which changes no distance between rows, and
+/// their residuals.
+fn lanes_blk(m: &mut EncMeta, pack: &mut Vec<u8>, x: &[u32], d: i64, o: Order, v: &mut [u64], y: &mut [u64]) -> Result<(), Fault>
+    requires some { (0 < length x.now) × (length x.now ≤ 1024) }
+    requires room { (length v.old ≡ length x.now) × (length y.old ≡ length x.now) }
+    requires signed { o.u ≡ false }
+    ensures done {
+        result ≡ Ok tt → (xs : List ℕ) → specs.Raised d x.now xs → ((j : ℕ) → specs.nth 0 xs j < 2 ^ 64)
+          → (z lo : ℕ) → specs.BlockWritten (Some false) z [] lo xs m.old m.new pack.old pack.new
+    }
+    ensures refused { (e : _) → result ≡ Err e → (n : ℕ) × (e ≡ types.NoRoom n) }
+{
+    let nb = x.len();
+    for i in 0..nb {
+        v[i] = x[i] as u64;
+    }
+    encode_meta_blk(m, v, nb, o, y);
+    let at = grow(pack, m.width)?;
+    for_pack(pack.as_mut_slice().split_at_mut(at).1, m, v, nb, y);
+    m.base = m.base.wrapping_add(d);
+    m.maxv = m.maxv.wrapping_add(d);
+    m.bsum = m.bsum.wrapping_add(d.wrapping_mul(nb as i64));
+    Ok(())
+}
+
 /// An unflagged source block on the answer's grid mapped by `c·x + d`; `min` and `max` are the image's ends.
 #[derive(Clone, Copy)]
 pub struct ScaledBlock<'a> {
@@ -791,6 +831,11 @@ pub fn move_blk<T: Elt, P: Producer<T>>(
             if mv.bits(m.b, lo, nb, w64.as_mut_slice(), w) {
                 return bits_blk(m, pack, w64.as_slice(), nb);
             }
+        }
+    }
+    if !null && T::W == 8 && !o.u && !check {
+        if let Some((x, d)) = mv.lanes(m.b, nb, w.tile.uninit(BLK), w.lanes.uninit(3 * BLK), w.whole.uninit(BLK)) {
+            return lanes_blk(m, pack, x, d, o, w.rest.uninit(nb), w.nulls.uninit(nb));
         }
     }
     let Some(x) = mv.block_in(m.b, lo, nb, buf, w) else { return Err(Fault::Refused) };
