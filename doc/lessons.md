@@ -524,6 +524,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - **A tool that parses a term by its first `∷` loops for ever on a list.** `compile.sh` cut an entry inside the patterns of a `like`,
   the brackets no longer closed, and the search for the depth never ended. It looked like a slow equality of terms, which takes 0.3 s.
 
+- A rule that a table is made by one pass must fire for images too: the total in TPC-H 11's bar and the average in 22's stand
+  inside a filter, which asks for images, so the fold ran as it is written and stored each column. A pass for one key costs
+  no more than those columns: ask it first, and look the row up in its table. 11: 12.4 → 7.4 ms (scale 10, 8 threads).
 - A program that ends in `fold ≫ f` missed the one pass by group, because the recogniser wants the fold last. Move `f` out of the
   fold's way by a law for any `f` (`codecol/specs/Regroup.antt`), not by a kernel for each `f`: the average by size went
   from 112 to 19 ms on one thread and from 69 to 7 on eight.
