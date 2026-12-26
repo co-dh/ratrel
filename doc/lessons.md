@@ -962,3 +962,7 @@ table, one thread, proved builds, unless a line says otherwise.
   least and greatest and narrowed again to be packed. In lanes of 32 bits over the blocks' own base, unpacking, picking and packing stay
   in 16 lanes: 4.9 -> 3.0 ms to store 10 M rows. Where a block has few picked rows, reading
   each by itself is cheaper: under 8 of a stored column, under 16 of one that is worked out first, by the figures in cost.rt.
+- **A rule that makes one program faster is timed on the programs that it moves to another way, too** — folds that stand beside their groups
+  before the tests are thinned out made the deviation by symbol 1.6 times as fast, and the maximum of the averages by symbol 1.6 times as slow
+  on one thread: its new way unpacked each block in which a symbol changes, 38 % of its time. The way was repaired, not the rule limited:
+  such a block is added up from one change to the next, and the choice between runs and rows is made in `cost.rt` from the block's spread.
