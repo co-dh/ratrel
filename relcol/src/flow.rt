@@ -9,10 +9,12 @@ use crate::kept::{Kept, Lent, Seen};
 use crate::left::{left, listed};
 use crate::nums::{Due, Stored};
 use crate::offers::Offers;
+use crate::picks::remain;
 use crate::ranks::Ranks;
 use crate::regs::{Form, Reg, Regs};
 use crate::squeeze512::squeeze;
 use core::marker::Model;
+use core::mem::swap;
 use rel::{Op, Verb};
 use relk::coc::Coc;
 use relk::codec::mask_fill;
@@ -363,6 +365,11 @@ impl Doing<'_> {
         }
     }
 
+    /// Whether it is one that many rows may have no number for.
+    fn drops(&self) -> bool {
+        matches!(self, Doing::Less { .. } | Doing::Within { .. } | Doing::Direct(..) | Doing::Rank(..) | Doing::Offer(..) | Doing::Climb(..))
+    }
+
     /// Register `i` in a lane, from others in lanes. False where that can't be.
     fn narrow(&self, here: &Here, regs: &mut Regs, i: usize) -> bool
         requires reads { specs.Reads self.now i here.now.n × (i < length regs.old.longs) }
@@ -420,26 +427,27 @@ impl Doing<'_> {
     }
 }
 
-/// The registers, a step each. False where `Doing::next` says so.
-fn worked(steps: &mut [Doing], here: &Here, regs: &mut Regs, z: usize, on: &mut [u64], t: &mut Lent) -> bool
+/// One row in so many has to stay, or the others are taken out: to move the registers costs less than the later steps on them.
+const DENSE: usize = 2;
+
+/// The registers from `from` on, a step each, up to one that leaves fewer rows than one in `DENSE`: how many registers there are then.
+/// None where `Doing::next` says so.
+fn worked(steps: &mut [Doing], from: usize, here: &Here, regs: &mut Regs, z: usize, on: &mut [u64], t: &mut Lent) -> Option<usize>
     requires long { length regs.old.longs ≡ length steps.old }
     requires reads { (i : ℕ) (s : _) → get_elem? steps.old i ≡ some s → specs.Reads s i here.now.n }
     requires count { (z ≡ length (specs.left-rows here.now.ws.now)) × (z ≤ 1024) × (length on.old ≡ 16) }
+    requires start { (from ≤ length steps.old) × specs.Sound regs.old from }
     ensures steps { steps.new ≡ steps.old }
     ensures same { (length regs.new.longs ≡ length regs.old.longs) × (length on.new ≡ 16) }
-    ensures sound { result ≡ true → specs.Sound regs.new (length steps.old) }
+    ensures next { (i : ℕ) → result ≡ some i → (from ≤ i) × (i ≤ length steps.old) × (from < length steps.old → from < i) × specs.Sound regs.new i }
     ensures rows {
-        result ≡ true → (p : ℕ) → p < z → (r : _) → r ≡ specs.made steps.old (specs.row-at here.now.b here.now.ws.now p) (some [])
-          → (specs.bit on.new p ≡ (specs.bit on.old p && specs.is-there r))
-              × (specs.bit on.new p ≡ true → (l : _) → r ≡ some l → specs.registered regs.new (length steps.old) p ≡ l)
+        (i : ℕ) (first : _) → result ≡ some i → specs.Steps-done steps.old (specs.row-at here.now.b here.now.ws.now) first on.old z from regs.old
+          → specs.Steps-done steps.old (specs.row-at here.now.b here.now.ws.now) first on.new z i regs.new
     }
-    ensures unshared {
-        result ≡ true → (p : ℕ) → p < z → specs.bit on.old p ≡ true → specs.Unshared-to steps.old (length steps.old) (specs.row-at here.now.b here.now.ws.now p)
-    }
-    ensures behind { (p : ℕ) → z ≤ p → specs.bit on.new p ≡ specs.bit on.old p }
 {
-    let mut i = 0;
-    while i < steps.len() {
+    let mut few = false;
+    let mut i = from;
+    while i < steps.len() && !few {
         if !steps[i].narrow(here, regs, i) {
             if let Some((a, b)) = steps[i].asks() {
                 regs.widen(a, z);
@@ -447,13 +455,15 @@ fn worked(steps: &mut [Doing], here: &Here, regs: &mut Regs, z: usize, on: &mut 
             }
             let (have, rest) = regs.longs.split_at_mut(i);
             if !steps[i].next(here, have, z, on, &mut rest[0], t) {
-                return false;
+                return None;
             }
             regs.forms[i] = Form::Longs;
         }
+        // Up to 8 rows are one vector, so fewer of them cost a step as much.
+        few = z > 8 && steps[i].drops() && DENSE * counted(on) < z;
         i += 1;
     }
-    true
+    Some(i)
 }
 
 /// The registers `which` at the rows whose bits are set, packed side by side, and how many rows these are.
@@ -479,6 +489,28 @@ fn thinned(regs: &[Reg], which: &[usize], z: usize, on: &[u64], ends: &mut [Reg]
     m
 }
 
+/// `thinned` for registers in any form.
+fn gathered(regs: &mut Regs, which: &[usize], z: usize, on: &[u64], ends: &mut [Reg]) -> usize
+    requires some { (0 < length which.now) × (length ends.old ≡ length which.now) }
+    requires named { (k : ℕ) × (k ≤ length regs.old.longs) × specs.Sound regs.old k × ((i r : ℕ) → get_elem? which.now i ≡ some r → r < k) }
+    requires few { (z ≤ 1024) × (length on.now ≡ 16) }
+    requires behind { (p : ℕ) → z ≤ p → specs.bit on.now p ≡ false }
+    ensures same { length ends.new ≡ length ends.old }
+    ensures listed { specs.Listed-outs regs.old regs.new which.now z (length which.now) }
+    ensures count { result ≡ length (specs.picks (specs.bit on.now) 0 z) }
+    ensures rows {
+        (i r q : ℕ) (l : _) → get_elem? which.now i ≡ some r → get_elem? ends.new i ≡ some l → q < result
+          → specs.num l q ≡ specs.reg-at regs.old r (get_or (specs.picks (specs.bit on.now) 0 z) q 0)
+    }
+{
+    let mut i = 0;
+    while i < which.len() {
+        regs.widen(which[i], z);
+        i += 1;
+    }
+    thinned(&regs.longs, which, z, on, ends)
+}
+
 /// How many bits are set.
 pub(crate) fn counted(ws: &[u64]) -> usize
     requires { length ws.now ≡ 16 }
@@ -502,6 +534,54 @@ pub struct Flow {
     ghost named: { (0 < length outs) × ((i r : ℕ) → get_elem? outs i ≡ some r → r < length steps) },
 }
 
+/// What the rows left are listed in and what their registers move to, and the numbers of all registers.
+#[derive(Drop)]
+struct Spare {
+    few: [u16; 1024],
+    longs: Vec<Reg>,
+    all: Vec<usize>,
+    ghost same: { (length longs ≡ length all) × (all ≡ specs.rows_from 0 (length all)) },
+}
+
+/// All steps for the rows of block `b` that have a bit in `ws`. The rows that a step drops are taken out, from `ws` too, where they are
+/// more than half, so that no step behind it reads them. How many rows the registers have, and None as `Doing::next`.
+fn sifted(steps: &mut [Doing], n: usize, b: usize, nb: usize, ws: &mut [u64], regs: &mut Regs, on: &mut [u64], s: &mut Spare, t: &mut Lent) -> Option<usize>
+    requires long { (length regs.old.longs ≡ length steps.old) × (length s.old.all ≡ length steps.old) }
+    requires reads { (i : ℕ) (s : _) → get_elem? steps.old i ≡ some s → specs.Reads s i n }
+    requires block { (b * 1024 < n) × (nb ≡ min (n - b * 1024) 1024) }
+    requires bits { (length ws.old ≡ 16) × (length on.old ≡ 16) × ((j : ℕ) → nb ≤ j → specs.bit ws.old j ≡ false) }
+    ensures steps { steps.new ≡ steps.old }
+    ensures same {
+        (length regs.new.longs ≡ length regs.old.longs) × (length ws.new ≡ 16) × (length on.new ≡ 16) × (length s.new.all ≡ length s.old.all)
+    }
+    ensures rows { (z : ℕ) → result ≡ some z → specs.Arrived steps.old b ws.old ws.new on.new z regs.new }
+{
+    let mut z = counted(ws);
+    on.fill(0);
+    mask_fill(on, z);
+    let mut i = 0;
+    'sift: loop {
+        let at = listed(ws, nb, &mut s.few);
+        let here = Here { n, b, nb, ws, at, all: false };
+        i = worked(steps, i, &here, regs, z, on, t)?;
+        if i == steps.len() {
+            return Some(z);
+        }
+        z = gathered(regs, &s.all[..i], z, on, &mut s.longs[..i]);
+        swap(&mut regs.longs, &mut s.longs);
+        remain(ws, on);
+        on.fill(0);
+        mask_fill(on, z);
+        prove! {
+            (length regs.old.longs ≡ length s.old.all) × (length s.old.longs ≡ length s.old.all)
+              × specs.Midway args.steps.old b args.ws.old ws.old on.old z i regs.old
+        };
+        if z == 0 {
+            return Some(0);
+        }
+    }
+}
+
 /// `Flow` as one part reads it, and what it reads the blocks in.
 #[derive(Drop)]
 pub struct Run<'a> {
@@ -509,7 +589,7 @@ pub struct Run<'a> {
     keep: Seen<'a>,
     steps: Vec<Doing<'a>>,
     t: Lent,
-    few: [u16; 1024],
+    spare: Spare,
     /// Whether every step is `Doing::plain`.
     plain: bool,
     /// The rows of a block that the tests keep, and the rows of the registers that pass.
@@ -519,7 +599,7 @@ pub struct Run<'a> {
     /// The registers that the end asks at the rows of the block that pass.
     pub ends: Vec<Reg>,
     ghost same: { (keep ≡ of.now.keep) × (steps ≡ of.now.steps) },
-    ghost room: { (length regs.longs ≡ length steps) × (length ends ≡ length of.now.outs) },
+    ghost room: { (length regs.longs ≡ length steps) × (length ends ≡ length of.now.outs) × (length spare.all ≡ length steps) },
 }
 
 impl Flow {
@@ -565,13 +645,14 @@ impl Flow {
     pub fn run(&self) -> Result<Option<Run<'_>>, NoRoom>
         ensures { (r : _) → result ≡ Ok (some r) → r.of.now ≡ self.now }
     {
-        let mut steps = Vec::new();
+        let (mut steps, mut all) = (Vec::new(), Vec::new());
         let mut plain = true;
         let mut i = 0;
         while i < self.steps.len() {
             let Some(s) = self.steps[i].open() else { return Ok(None) };
             plain = plain && s.plain();
             steps.push(s);
+            all.push(i);
             i += 1;
         }
         Ok(Some(Run {
@@ -579,7 +660,7 @@ impl Flow {
             keep: self.keep.seen(),
             steps,
             t: Lent::new(),
-            few: [0; 1024],
+            spare: Spare { few: [0; 1024], longs: vec_of("flow", "the spare registers", all.len(), [0i64; 1024])?, all },
             plain,
             ws: [0; 16],
             on: [0; 16],
@@ -632,15 +713,13 @@ impl Run<'_> {
             let mut ws = [0u64; 16];
             mask_fill(&mut ws, nb);
             let here = Here { n, b, nb, ws: &ws, at: None, all: true };
-            if worked(&mut self.steps, &here, &mut self.regs, nb, &mut self.on, &mut self.t) {
-                return Some(nb);
+            if let Some(i) = worked(&mut self.steps, 0, &here, &mut self.regs, nb, &mut self.on, &mut self.t) {
+                if i == self.steps.len() {
+                    return Some(nb);
+                }
             }
         }
-        let at = listed(&self.ws, nb, &mut self.few);
-        let here = Here { n, b, nb, ws: &self.ws, at, all: false };
-        self.on.fill(0);
-        mask_fill(&mut self.on, z);
-        if worked(&mut self.steps, &here, &mut self.regs, z, &mut self.on, &mut self.t) { Some(z) } else { None }
+        sifted(&mut self.steps, n, b, nb, &mut self.ws, &mut self.regs, &mut self.on, &mut self.spare, &mut self.t)
     }
 
     /// The registers at the end, in `ends`: `made` has left `z` places.
@@ -657,11 +736,6 @@ impl Run<'_> {
         if z == 0 {
             return 0;
         }
-        let mut i = 0;
-        while i < self.of.outs.len() {
-            self.regs.widen(self.of.outs[i], z);
-            i += 1;
-        }
-        thinned(&self.regs.longs, &self.of.outs, z, &self.on, &mut self.ends)
+        gathered(&mut self.regs, &self.of.outs, z, &self.on, &mut self.ends)
     }
 }
