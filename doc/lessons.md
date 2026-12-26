@@ -872,3 +872,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Split a slowdown by forcing each half of the change in a throwaway draft, before mending a price** — because TPC-H's query 12
   got 7 % slower by a new order of its tests, and two guesses (the price of a comparison, the cost of the samples) were mended and
   taken back; the written order forced took the old time, which cleared the samples, and each swap alone showed its part.
+- A price a place hides two things that vary, how wide a place is and how many there are. 5.4 M places of 2 bytes were charged as 8.4 M
+  of 4: 34 M cycles for 7 M. One thread's rows outweighed that; on 8 threads their price shrinks, the table's doesn't, and a hash won.
