@@ -862,3 +862,9 @@ table, one thread, proved builds, unless a line says otherwise.
 
 - **A frame that is slower in every round may still not run the changed code: look at the profile before you mend the change** — the
   frame `cd price` went from 7.0 to 8.0 ms with a new price that it never asks; a loop of four bytes had moved to another address.
+- Orders first with 50 keys far apart: to write the pairs in a pass and sort them back by the left row takes 18.3 ms, the plan by
+  runs 15.6, because the scattered read stays. A sum needs only the least pair of each group, which would be one more fold.
+- The step that is chosen and the step that is made must ask the same question of the metadata. `rises` read the greatest number of
+  each block and the climb what its width can hold, so a climb was planned, refused, and the rows were read one by one: 1 s, now 5 ms.
+- The width's bound of a block can touch the next block although the keys are apart: keys in steps of 5 end at 10225, the width holds
+  10235, the next block begins there. Read such a block before a plan is refused; the climb then answers in half the time.
