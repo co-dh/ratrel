@@ -3,12 +3,16 @@
 
 use crate::celled::celled;
 use crate::col::{copy, Col};
+use crate::cost;
 use crate::failed::Failed;
 use crate::grid::{Mask, Side};
 use crate::kin::{by_runs, Plan};
 use crate::maker::flowed;
-use crate::nums::{Nums, Stored};
+use crate::nums::{Due, Nums, Stored};
+use crate::picks::ends;
 use crate::scatter;
+use crate::tally::told;
+use crate::walk::rises;
 use relk::BLK;
 use segments::Keep;
 ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌ };
@@ -35,8 +39,21 @@ impl Side {
 
     /// Where its numbers lie, as far as the metadata tells: the least, and how many from there on. No answer rests on it.
     fn range(&self) -> Option<(i64, usize)> {
-        let (lo, hi) = self.span()?;
+        let (lo, hi) = if let Side::Due(Due::Leaf(xs)) = self { told(xs) } else { self.span()? };
         usize::try_from(hi.checked_sub(lo)?).ok()?.checked_add(1).map(|n| (lo, n))
+    }
+
+    /// Whether the metadata shows a stored column whose blocks rise. No answer rests on it.
+    fn seems_risen(&self) -> bool {
+        let Side::Due(Due::Leaf(xs)) = self else { return false };
+        let n = xs.len();
+        if n == 0 {
+            return false;
+        }
+        let b = (n - 1) / BLK;
+        let (Some((_, first)), Some((last, _))) = (ends(xs, 0, n.min(BLK)), ends(xs, b, n - b * BLK)) else { return false };
+        // One key in all rows is one cell.
+        first < last && rises(xs)
     }
 
     /// What stands at `n` rows, from the numbers of its columns there, with which `cs` begins, and how many these are.
@@ -61,8 +78,8 @@ impl Side {
     }
 }
 
-/// `grouped` with a cell for each number that a key may take, and all keys. None where the metadata does not tell that these are few, a sum
-/// may pass an `i64`, or a side is not made in a chain.
+/// `grouped` with a cell for each number that a key may take, and all keys. None where the metadata does not tell where these lie, a sort of the
+/// rows that are left costs less, a sum may pass an `i64`, or a side is not made in a chain.
 fn by_cells(keep: &Mask, key: &Side, vs: &[Side], threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
     requires few { specs.tested keep.now < 4611686018427387904 }
     requires stood { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
@@ -75,19 +92,22 @@ fn by_cells(keep: &Mask, key: &Side, vs: &[Side], threads: u32) -> Result<Option
         let Some(r) = outs[keys.len()].range() else { return Ok(None) };
         keys.push(r);
     }
-    // Asked before the chain makes its tables. Each thread has cells of its own: where all of them are more than the rows, to clear and
-    // to join them takes longer than to gather the rows by key.
     let Some(n) = scatter::cells(&keys) else { return Ok(None) };
-    if n.saturating_mul(threads as usize) > keep.len().max(BLK) {
-        return Ok(None);
-    }
     let mut i = 0;
     while i < vs.len() {
         outs.push(vs[i].share());
         i += 1;
     }
     let Some(of) = flowed(keep, &outs, threads)? else { return Ok(None) };
-    let Some(c) = celled(&of, &keys, threads)? else { return Ok(None) };
+    let pass = cost::passed(of.steps.len(), keep.len());
+    let mut way = cost::shares(pass, keep.len(), n, threads);
+    // The rows left are counted only where they can change the choice.
+    if cost::shares(pass, 0, n, threads) != way {
+        let Some(left) = of.left()? else { return Ok(None) };
+        way = cost::shares(pass, left, n, threads);
+    }
+    let Some(parts) = way else { return Ok(None) };
+    let Some(c) = celled(&of, &keys, parts, threads)? else { return Ok(None) };
     let cs = scatter::grouped(&c, &keys, threads)?;
     let (k, _) = key.rebuilt(&cs, c.order.len());
     let mut zs = Vec::new();
@@ -112,9 +132,16 @@ pub fn all_add(ways: &[Keep]) -> bool
     true
 }
 
+/// Whether sums of all keys are asked, which is what cells tell.
+fn only_adds(plan: Plan) -> bool
+    ensures { result ≡ true → ((i : ℕ) → specs.way-at plan.ways.now i ≡ Sum) × (plan.tests.now ≡ []) }
+{
+    all_add(plan.ways) && plan.tests.len() == 0
+}
+
 /// What stands in `key` at the rows that `keep` keeps, each value once in the order of its first row, and for each what `vs` come to over
-/// its rows by the ways of `plan`, of the keys whose numbers pass its tests. None where the keys don't rise and the metadata does not tell
-/// that they are few or more than sums of all keys is asked, a sum may pass an `i64`, or a side is not made in a chain.
+/// its rows by the ways of `plan`, of the keys whose numbers pass its tests. None where the keys don't rise and cells cost
+/// more than a sort or more than sums of all keys is asked, a sum may pass an `i64`, or a side is not made in a chain.
 pub fn grouped(keep: &Mask, key: &Side, vs: &[Side], plan: Plan, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
     requires few { specs.tested keep.now < 4611686018427387904 }
     requires stood { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
@@ -125,11 +152,16 @@ pub fn grouped(keep: &Mask, key: &Side, vs: &[Side], plan: Plan, threads: u32) -
     }
     total_if { 2 < this-call.lock_limit }
 {
-    // The cells add up, and they test nothing.
-    if all_add(plan.ways) && plan.tests.len() == 0 {
+    // Runs take no cells, which each thread has to clear and to join.
+    let cells = only_adds(plan);
+    if cells && !key.seems_risen() {
         if let Some(at) = by_cells(keep, key, vs, threads)? {
             return Ok(Some(at));
         }
     }
-    by_runs(keep, key, vs, plan, threads)
+    let at = by_runs(keep, key, vs, plan, threads)?;
+    if at.is_none() && cells && key.seems_risen() {
+        return by_cells(keep, key, vs, threads);
+    }
+    Ok(at)
 }

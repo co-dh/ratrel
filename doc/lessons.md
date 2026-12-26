@@ -836,3 +836,7 @@ table, one thread, proved builds, unless a line says otherwise.
   `objdump` before you look for a cause in the code.
 - A test that only comes before the exact one needs one half of a proof: a row that would be kept keeps its bit. Then a set of
   keys needs no ranks, no key that is there once, and no rising keys inside a block (`relcol/src/band.rt`).
+- Weigh a choice by the rows that are left, not by those that are tested. A pass over 60 M rows left 1.15 M for 1.5 M keys, was
+  weighed as 60 M, and gave each of 8 threads its own cells: query 10 took 88 ms. 64 blocks spread over the table tell the rows
+  left within 6 % for 0.7 ms, and with the sort the query takes 36 ms. Count the pass too: with cells for one thread, one
+  thread runs all of it.
