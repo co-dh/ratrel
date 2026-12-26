@@ -1003,3 +1003,6 @@ table, one thread, proved builds, unless a line says otherwise.
   from its readers. Three costs followed: rows numbered by the test as it was made the filter up to 6 times slower, until the numbers followed
   the capped test; a copy of the column's `Arc` for each row made 8 threads slower than one, 1668 against 884 ms; and the look at each row's
   maximum still cost a join 9 % where no block was settled. `sharper` asks the metadata first whether some block gains.
+- **Cap the rows of a pass last, when its sums are laid on them** — capped first, the grid numbers its rows by the capped test, the columns of
+  the sum still by the plain one, so the pass gave up and the general way ran, 1.7 to 2.7 times slower. `Mask::sharpened` caps only the test,
+  after `weighed`, and only where the key and the summed columns stand at the capped rows too.

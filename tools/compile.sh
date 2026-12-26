@@ -207,22 +207,33 @@ piece_code() { # N ENTRY
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
 # Whether the ends that a file stores of its blocks can decide an answer of this piece: an order's ranks or a greatest member, asked
 # through compositions and pairs alone. Then `trusting` differs from `run`, and a program with such a root says so in its contract.
-capping_codecol() { # ENTRY
-    local rest=$1 at to
+# So does the pass of a `Forked` (marked `~`) over rows that a comparison (marked `?`) leaves. Only its `listing` uses the ends, which a
+# piece that keeps its pairs in a cell doesn't have.
+capping_codecol() { # N ENTRY
+    local rest=$2 at to by=
+    [[ ! $rest =~ [\ \(](Geq|Lt)[\ \)] ]] || compared[$1]=1
     while [[ $rest =~ \([^()]*\) ]]; do
-        at=${BASH_REMATCH[0]} to=_
+        at=${BASH_REMATCH[0]} to=_ by=
         case $at in
         '(Asc '* | '(Peak '* | '(Own ^)' | '(Comp '*^* | '(Both '*^*) to=^ ;;
-        '(W'[0-9]* | '(Ref '*) [[ ! $at =~ W([0-9]+) || -z ${capped[BASH_REMATCH[1]]:-} ]] || to=^ ;;
+        '(Forked '* | '(Own %)') to=% ;;
+        '(With % '*) [[ $at != *'?'* ]] || to='~' ;;
+        '(With ~'* | '(Comp '*~* | '(Both '*~*) to='~' ;;
+        '(W'[0-9]* | '(Ref '*)
+            [[ $at =~ W([0-9]+) ]] || { echo "$specs.$name: piece $1 refers to no piece: $at" >&2; exit 1; }
+            [[ -z ${capped[BASH_REMATCH[1]]:-} ]] || to=^
+            [[ -z ${compared[BASH_REMATCH[1]]:-} ]] || by='?' compared[$1]=1
+            ;;
         esac
-        rest=${rest/"$at"/"$to"}
+        [[ $at != *'?'* && ! $at =~ [\ \(](Geq|Lt)[\ \)] ]] || by='?'
+        rest=${rest/"$at"/"$to$by"}
     done
-    [[ $rest == *^ ]]
+    [[ $rest == *^*(\?) || ( $rest == *~*(\?) && -z ${kept[$1]:-} ) ]]
 }
 
 piece_codecol() { # N ENTRY
     local rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing=
-    ! capping_codecol "$2" || capped[$1]=1
+    ! capping_codecol "$1" "$2" || capped[$1]=1
     run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)"
     if [[ -n ${kept[$1]:-} ]]; then
@@ -570,7 +581,7 @@ for word in "${programs[@]}"; do
     # A piece names those before it. One that is cut twice is written once.
     declare -A same=()
     words_are=
-    number=() text=() uses=() sought=() kept=() paired=() capped=()
+    number=() text=() uses=() sought=() kept=() paired=() capped=() compared=()
     for ((i = ${#entries[@]} - 1, n = 0; i >= 0; i--, n++)); do
         entry=${entries[i]}
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${number[BASH_REMATCH[1]]}}; done
