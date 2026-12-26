@@ -848,3 +848,7 @@ table, one thread, proved builds, unless a line says otherwise.
   have a row.
 - A method that doesn't pay may be a method that isn't used: on dense ticks with 6 keys the set of keys was 6 % slower because its price
   was too high by the factor 7 and it was declined block by block. Count how often it runs before you look for its cost.
+- A guess that picks which way is tried first costs a whole pass where it is wrong, though the answer stays right. "The first
+  block ends no higher than the last begins" holds for a column of one key, and also for `price%100`, whose blocks all begin
+  at 50: the sums of 50 keys went from 3.7 to 5.4 ms, because the runs were tried before the cells. Where the metadata can
+  tell the case exactly, ask that: every block has the same one number.

@@ -2,12 +2,14 @@
 //! the greatest of its rows'. Only the last run may go on: into the next block, and from one thread's part of the rows into the next. A
 //! run that fails a test is dropped as soon as it is whole.
 
+use crate::alike::{packed, Source};
 use crate::calc::{kept, COST_NEAR};
 use crate::col::Col;
 use crate::failed::Failed;
 use crate::flow::{counted, Flow};
 use crate::folds512::{go_on, greatests_on, leasts_on, sums_on};
 use crate::grid::{Mask, Side};
+use crate::grouped::all_add;
 use crate::kept::Seen;
 use crate::maker::flowed;
 use crate::nums::{Nums, Stored};
@@ -16,6 +18,7 @@ use crate::tally::{grown, widest};
 use crate::tight::{firsts, greatest, heads, lasts, summed, Tight};
 use core::cmp::Ordering;
 use relk::coc::Coc;
+use relk::narrow;
 use relk::pod::NoRoom;
 use relk::pool::MAX_THREADS;
 use relk::BLK;
@@ -24,6 +27,7 @@ ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, �
 ghost { from RattleIntegers.Integer use magnitude, ℤ, ◌+ℤ◌ };
 ghost { from Rattle.core.specs.Traits.Cmp use Less, is_eq };
 ghost { from native.List use drop, get_elem?, get_or, length, replicate, take };
+ghost { from Rattle.relcol.types use Pack };
 ghost { from Rattle.segments.types use Greatest, Least, Sum };
 ghost { from std.Bool use cond, true };
 ghost { from std.List use List, [], map, ◌++◌, ◌∷◌ };
@@ -536,6 +540,36 @@ fn whole(key: &Coc, vs: &[Coc], b: usize, plan: Plan, t: &mut Tight, c: &mut Kin
     Some(true)
 }
 
+/// `block` for all rows of block `b`, none of which is unpacked, where all have the same keys: they are one run. None, with `c` as it was,
+/// where that can't tell or a number isn't a sum.
+fn alike(ls: &[Source], k: usize, b: usize, plan: Plan, room: &mut narrow::Room, c: &mut Kin) -> Option<bool>
+    requires { (length ls.now ≡ k + length c.old.rooms) × ((i : ℕ) (s : _) → get_elem? ls.now i ≡ some s → specs.Within-source s b) }
+    ensures none { result ≡ None → c.new ≡ c.old }
+    ensures runs {
+        let n = length c.old.rooms in
+        (zs : List (List ℤ)) (rows : List _) → result ≡ Some true → specs.Source-blocks ls.now b zs → specs.Broad k n rows
+          → specs.Kept-runs plan.ways.now plan.tests.now k n rows c.old
+          → specs.Kept-runs plan.ways.now plan.tests.now k n (rows ++ specs.range (specs.lone-run (take k zs) (drop k zs)) 0 1024) c.new
+    }
+{
+    if !all_add(plan.ways) {
+        return None;
+    }
+    let mut keys = Vec::new();
+    while keys.len() < k {
+        keys.push(ls[keys.len()].one(b)?);
+    }
+    let (mut sums, mut rooms) = (Vec::new(), Vec::new());
+    while sums.len() < c.rooms.len() {
+        let i = sums.len();
+        let (sum, most) = ls[k + i].sum(b, room)?;
+        rooms.push(grown(c.rooms[i], most, 1)?);
+        sums.push(sum);
+    }
+    c.rooms = rooms;
+    Some(c.meet(Open { keys, sums }, plan))
+}
+
 /// The rows that `of` leaves. The first `k` registers that its end asks are the keys, the others go by the ways of `plan`.
 #[derive(Drop)]
 struct Rising<'a> {
@@ -547,9 +581,10 @@ struct Rising<'a> {
 }
 
 impl Rising<'_> {
-    /// `whole` of block `b`, where all its rows arrive and what the end asks is packed.
-    fn tight(&self, cs: &Option<Vec<Coc>>, seen: &Seen, b: usize, nb: usize, t: &mut Tight, c: &mut Kin) -> Option<bool>
-        requires columns { (l : _) → cs.now ≡ Some l → specs.Columns-of self.now.of.now.steps self.now.of.now.outs (specs.tested self.now.of.now.keep) l }
+    /// `alike` or `whole` of block `b`, where all its rows arrive: `ls` is what the end asks, and `cs` that where it is packed.
+    fn tight(&self, ls: &Option<Vec<Source>>, cs: &Option<Vec<Coc>>, seen: &Seen, b: usize, nb: usize, t: &mut Tight, c: &mut Kin) -> Option<bool>
+        requires sources { (l : _) → ls.now ≡ Some l → specs.Sources-of self.now.of.now.steps self.now.of.now.outs (specs.tested self.now.of.now.keep) l }
+        requires columns { (l : _) → cs.now ≡ Some l → ls.now ≡ Some (map Pack l) }
         requires rows { (seen.now ≡ self.now.of.now.keep) × (0 < nb) × (b * 1024 + nb ≤ specs.tested self.now.of.now.keep) }
         requires room {
             let n = length self.now.of.now.outs - self.now.k in
@@ -563,8 +598,15 @@ impl Rising<'_> {
               → specs.Runs-in self.now.of.now.keep self.now.of.now.steps self.now.of.now.outs self.now.k self.now.plan.ways.now self.now.plan.tests.now from (w + nb) c.new
         }
     {
+        if nb != BLK || !matches!(seen.told(b, nb), Some(true)) {
+            return None;
+        }
+        let Some(ls) = ls else { return None };
+        if let Some(on) = alike(ls, self.k, b, self.plan, &mut t.room, c) {
+            return Some(on);
+        }
         let Some(cs) = cs else { return None };
-        if self.k != 1 || nb != BLK || !matches!(seen.told(b, nb), Some(true)) {
+        if self.k != 1 {
             return None;
         }
         whole(&cs[0], &cs[1..], b, self.plan, t, c)
@@ -584,11 +626,15 @@ impl Parts<Kin> for Rising<'_> {
             c.rooms.push(0);
             r.upto.push([0; BLK]);
         }
-        let (cs, seen, mut t) = (self.of.columns(), self.of.keep.seen(), Tight::of(n));
+        let (ls, seen, mut t) = (self.of.sources(), self.of.keep.seen(), Tight::of(n));
+        let cs = match &ls {
+            Some(ls) => packed(ls),
+            None => None,
+        };
         let mut row = from;
         while row < to {
             let (b, nb) = (row / BLK, (to - row).min(BLK));
-            let on = match self.tight(&cs, &seen, b, nb, &mut t, &mut c) {
+            let on = match self.tight(&ls, &cs, &seen, b, nb, &mut t, &mut c) {
                 Some(on) => on,
                 None => {
                     let Some(z) = run.block(b, nb) else { return Ok(None) };
