@@ -812,3 +812,6 @@ table, one thread, proved builds, unless a line says otherwise.
   one program, but 12 asks 15 million orders of few lines and 17 asks 2,044 parts of 60 million lines. `hit` made the
   bits of the 60 million on one thread. Now the join's own search answers where few are asked: query 17 went from 69
   to 34 ms, 20 from 126 to 53.
+- Size a table by its keys before you share it. Query 7 made a table of 4,194,304 places three times for keys up to 1.5 million,
+  as the range came from the widths of blocks. To keep the first table for the next lookup needed a type and an argument, and
+  saved 2 % of the cycles. To read the least and the greatest key saved as many, with three lines.
