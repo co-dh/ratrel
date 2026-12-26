@@ -225,7 +225,7 @@ piece_codecol() { # N ENTRY
             run="share(&held.g$1, &held.k$1, &Whole($rows), xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
             edge="share_edge(&held.g$1, &held.k$1, &Whole($rows), by)"
-            [[ -z ${sure[$1]:-} ]] || chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
+            [[ -z ${sure[$1]:-} ]] || chains=true chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
         esac
@@ -332,7 +332,7 @@ opened_codecol() { # N ENTRY
         [[ $2 != Listing* ]] || chains=$grids
         for it in run reads hull any core met; do opened_parts "$at-$it" "$2"; done
         for it in chain pairs; do opened_parts "$at-$it" "$2" "$chains"; done
-        [[ $2 == Listing* ]] || opened_parts "$at-chains" "$2"
+        [[ $2 == Listing* || $chain != chain ]] || opened_parts "$at-chains" "$2"
         [[ $2 != Named* ]] || return 0
         for it in table lefts edge rights grid starts; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] || continue
