@@ -4,7 +4,7 @@ use crate::calc::repeated;
 use crate::col::pick;
 use crate::failed::Failed;
 use crate::grade::around;
-use crate::nums::{lined, Nums, Stored, Whole};
+use crate::nums::{lined, Due, Nums, Stored, Whole, DEAR};
 use crate::deposit::{deposit, extract};
 use crate::squeeze512::squeeze;
 use crate::turned::Turned;
@@ -828,6 +828,21 @@ pub fn chosen(less: bool, a: &Nums, b: &Nums, threads: u32) -> Result<(Arc<Picks
     Ok((Arc::new(all), Arc::new(r)))
 }
 
+/// `r` of the rows that `p` picks, for a column with a row for each of `p`'s that `q` picks from another: as rows of that one.
+/// None for few, which stay places in the column itself: their bits would be a walk over the whole of the other, for each column.
+fn carried(q: &Arc<Picks>, p: &Picks, r: &Arc<Picks>) -> Result<Option<Arc<Picks>>, NoRoom>
+    requires { specs.Among p.now r.now × (length (specs.places q.now) ≡ p.now.count) }
+    ensures {
+        (out : _) → result ≡ Ok (Some out)
+          → specs.Among q.now out × ((i : ℕ) → i < p.now.count → specs.stays q.now out i ≡ specs.stays p.now r.now i)
+    }
+{
+    if q.same(p) {
+        return Ok(Some(r.clone()));
+    }
+    if r.count < q.n / BLK { Ok(None) } else { Ok(Some(widened(q, &narrowed(p, r)?)?)) }
+}
+
 /// `r` of the rows that `p` picks, for a column with a row for each of `p`'s.
 pub fn taken(xs: &Nums, p: &Picks, r: &Arc<Picks>, threads: u32) -> Result<Nums, Failed>
     requires { specs.Among p.now r.now × (length xs.now ≡ p.now.count) }
@@ -836,24 +851,24 @@ pub fn taken(xs: &Nums, p: &Picks, r: &Arc<Picks>, threads: u32) -> Result<Nums,
 {
     match xs {
         Nums::At { xs: c, p: q } => {
-            let r = if q.same(p) {
-                r.clone()
-            } else {
-                let own = narrowed(p, r)?;
-                // Each of few rows is sought among those of `q`: their bits would be a walk over the whole column, for each column.
-                if own.count < q.n / BLK {
-                    return pick(xs, &places_of(&own)?, threads);
-                }
-                widened(q, &own)?
-            };
-            settled(c, r, threads)
+            if let Some(r) = carried(q, p, r)? {
+                return settled(c, r, threads);
+            }
         }
+        Nums::DueAt { s, p: q } => {
+            if let Some(r) = carried(q, p, r)? {
+                return waiting(s, r, threads);
+            }
+        }
+        // A function that is cheap to ask is asked of the rows that stay: the numbers of the others would be made and thrown away.
+        Nums::Due(s) if s.cost() < DEAR => return waiting(s, narrowed(p, r)?, threads),
         Nums::Turned(t) => {
             let t: &Turned = t;
-            Ok(t.taken(p, r)?)
+            return Ok(t.taken(p, r)?);
         }
-        _ => thinned(&xs.stored(threads)?, p, r, threads),
+        _ => return thinned(&xs.stored(threads)?, p, r, threads),
     }
+    pick(xs, &places_of(&*narrowed(p, r)?)?, threads)
 }
 
 /// `taken` for a column that has all its rows. One number stays one number, whichever rows are taken.
@@ -868,8 +883,19 @@ fn thinned(xs: &Stored, p: &Picks, r: &Arc<Picks>, threads: u32) -> Result<Nums,
     settled(xs, narrowed(p, r)?, threads)
 }
 
+/// `settled` for the answers of a function.
+pub fn waiting(s: &Arc<Due>, p: Arc<Picks>, threads: u32) -> Result<Nums, Failed>
+    requires { p.n ≡ length (specs.evaluated s.now) }
+    ensures { (out : List ℤ) → result ≡ Ok out → out ≡ map (specs.num (specs.evaluated s.now)) (specs.places p) }
+    total_if { 2 < this-call.lock_limit }
+{
+    let few = p.count < p.n / BLK;
+    let out = if p.full() { Nums::Due(s.clone()) } else { Nums::DueAt { s: s.clone(), p } };
+    if few { Ok(Nums::Stored(out.stored(threads)?)) } else { Ok(out) }
+}
+
 /// `placed`, but fewer rows than blocks are read now: bits cost every later filter a walk over the whole column, for each of its columns.
-fn settled(xs: &Stored, p: Arc<Picks>, threads: u32) -> Result<Nums, Failed>
+pub fn settled(xs: &Stored, p: Arc<Picks>, threads: u32) -> Result<Nums, Failed>
     requires { p.n ≡ length xs.now }
     ensures { (out : List ℤ) → result ≡ Ok out → out ≡ map (specs.num xs.now) (specs.places p) }
     total_if { 2 < this-call.lock_limit }
