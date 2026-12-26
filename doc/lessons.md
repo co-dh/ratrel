@@ -1025,3 +1025,9 @@ table, one thread, proved builds, unless a line says otherwise.
   form the answer has before you make the reader of a large intermediate column faster.
 - **Ask for the shape that a way can't serve, not for one that hints at the shape it can** — `falls` (a block's least number below that of the
   block before) missed the runs of 100 rows, since most blocks of a mixed table hold a low key: 93 ms. `!rises` finds them: 47 ms.
+- **A pass is priced by the blocks that it will read, not by its rows** — sums over the runs of a rising key asked for 8 threads for 10 M rows,
+  though the metadata answers for 95 % of the blocks: starting the threads cost more than the sums. 64 blocks, spread evenly, now tell the
+  price from their base, maximum, step and width, by the rule that later chooses the way: `valueCounts` 150 -> 112 us.
+- **A smaller set isn't a faster one** — distinct pairs clear a set of all prices on each thread. Slots with tags, a few KB that never need
+  clearing, gave the same answers and took 10 % longer on one thread, 5 more instructions for each row that differs from the last, and
+  gained nothing on 8.
