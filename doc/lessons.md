@@ -675,7 +675,8 @@ table, one thread, proved builds, unless a line says otherwise.
   The three together took TPC-H's query 18 from 203 to 129 ms and query 8 from 120 to 63 (scale 10, 8 threads).
 - Decide overflow for the block from base, scale and width, not in each row, because the test costs more than the sum:
   `time + size`, which had a test a row, went from 672 to 192 ns, `price + size` without one from 290 to 205.
-- Bound a block by its width (`Meta::top`), not by a stored maximum, because a proof can't rest on what a file says.
+- Bound a block by its width (`Meta::top`), not by a stored maximum, because a proof can't rest on what a file says, unless the
+  contract names it as a premise (`Trusted`).
   That bound may be nearly twice the greatest row: before you leave a fast path because of it, read the block once.
 - When many rows of a block are wanted one by one, unpack it: reading the starts of runs from `r` broke even at 25 runs
   a block, and sums of runs gained nothing where over 32 runs end in a block. There, add the block's rows up once and take a
@@ -998,3 +999,7 @@ table, one thread, proved builds, unless a line says otherwise.
   rows sorted, though it is 50 runs. The blocks' levels list the runs, the runs are sorted, and the rows' order follows from them: 59 -> 31 ms,
   and the first row of each key 3.4 -> 0.15 ms, where only the runs are read. The listing stops when the runs are many for the rows, or when a
   key has shown up twice by the time the runs have doubled, so a strewn key costs one block.
+- **Cap a column where a test reads it, and only if a block gains** — a test by the stored maximum (`Due::Lowered`) hides the packed column
+  from its readers. Three costs followed: rows numbered by the test as it was made the filter up to 6 times slower, until the numbers followed
+  the capped test; a copy of the column's `Arc` for each row made 8 threads slower than one, 1668 against 884 ms; and the look at each row's
+  maximum still cost a join 9 % where no block was settled. `sharper` asks the metadata first whether some block gains.

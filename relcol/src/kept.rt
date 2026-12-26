@@ -3,8 +3,9 @@
 
 use crate::bits::{made, Marker};
 use crate::bitset::looked;
+use crate::image::Image;
 use crate::left::{among, among_few};
-use crate::nums::Due;
+use crate::nums::{lesser, Due, Stored};
 use crate::picks::{meet, none, Picks};
 use core::marker::Model;
 use core::sync::{KeyedOnce, Suits};
@@ -134,6 +135,16 @@ pub enum Seen<'a> {
         q: Box<Seen<'a>>,
         ghost same: { specs.tested q ≡ specs.tested p },
     },
+    /// The rows where the lesser of `x` and its block's `most` lies from `lo` to `hi`: `most` decides many a block that `x` is not read for.
+    Lowered {
+        x: Due,
+        c: Option<Coc<'a>>,
+        most: &'a [i64],
+        lo: i64,
+        hi: i64,
+        ghost packed: { (y : _) → c ≡ Some y → specs.Packed (specs.evaluated x) y },
+        ghost covers: { length (specs.evaluated x) ≤ 1024 * length most.now },
+    },
 }
 
 impl<'a> Model for Seen<'a> {
@@ -143,6 +154,7 @@ impl<'a> Model for Seen<'a> {
     ghost Within = { λ a c lo hi. specs.ranged (specs.evaluated a.now) lo hi };
     ghost Member = { λ a c least set. specs.member (specs.evaluated a.now) least (specs.side-of set.now) };
     ghost Both = { λ p q. specs.twice p q };
+    ghost Lowered = { λ x c most lo hi. specs.ranged (specs.lowered (specs.evaluated x) most.now) lo hi };
 }
 
 /// The residuals `r` with `lo ≤ base + step * r ≤ hi`, from the least to the greatest, where there is one.
@@ -303,6 +315,24 @@ impl Kept {
         Ok(p)
     }
 
+    /// The same tests by what `files` say of the blocks of their columns.
+    pub fn capped(self, files: &[Image]) -> Kept
+        ensures rows { specs.tested result ≡ specs.tested self }
+        ensures value { specs.Trusted files.now → result ≡ self }
+    {
+        match self {
+            Kept::Within { a, lo, hi, bits } => {
+                let k = Kept::Within { a: a.capped(lo, hi, files), lo, hi, bits: None };
+                if bits.is_some() { k.once() } else { k }
+            }
+            Kept::Both { p, q, bits } => {
+                let k = Kept::Both { p: Box::new(p.capped(files)), q: Box::new(q.capped(files)), bits: None };
+                if bits.is_some() { k.once() } else { k }
+            }
+            k => k,
+        }
+    }
+
     /// What a part reads the rows through.
     pub fn seen(&self) -> Seen<'_>
         ensures { result ≡ self.now }
@@ -310,7 +340,12 @@ impl Kept {
         match self {
             Kept::All(n) => Seen::All(*n),
             Kept::Picked(p) => Seen::Picked(&**p),
-            Kept::Within { a, lo, hi, .. } => Seen::Within { a, c: a.coc(), lo: *lo, hi: *hi },
+            Kept::Within { a, lo, hi, .. } => {
+                if let Due::Lowered(e) = a {
+                    return Seen::Lowered { x: Due::Leaf(Stored::For(e.clone())), c: Some(e.coc()), most: e.maxv.as_slice(), lo: *lo, hi: *hi };
+                }
+                Seen::Within { a, c: a.coc(), lo: *lo, hi: *hi }
+            }
             Kept::Member { a, least, set, .. } => Seen::Member { a, c: a.coc(), least: *least, set: &**set },
             Kept::Both { p, q, .. } => Seen::Both { p: Box::new(p.seen()), q: Box::new(q.seen()) },
         }
@@ -377,6 +412,18 @@ impl<'a> Seen<'a> {
                     _ => None,
                 }
             }
+            Seen::Lowered { x, most, lo, hi, .. } => {
+                let m = most[b];
+                let (least, top) = x.ends(b, nb)?;
+                let (low, high) = (lesser(least, m), lesser(top, m));
+                if high < *lo || *hi < low {
+                    Some(false)
+                } else if *lo <= low && high <= *hi {
+                    Some(true)
+                } else {
+                    None
+                }
+            }
         }
     }
 
@@ -424,6 +471,14 @@ impl<'a> Seen<'a> {
                     let mut us = [0u64; 16];
                     q.words(b, nb, &mut us, t);
                     meet(out, &us);
+                }
+            }
+            Seen::Lowered { x, c, most, lo, hi } => {
+                // Under a cap that the test lets through, a row passes by its lower end alone.
+                let m = most[b];
+                x.fits();
+                if *lo <= m {
+                    within(x, c, *lo, if m <= *hi { i64::MAX } else { *hi }, b, nb, out, t);
                 }
             }
         }

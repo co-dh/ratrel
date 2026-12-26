@@ -11,7 +11,7 @@ use crate::direct::Direct;
 use crate::grid::share;
 use crate::kept::{Kept, Lent, Seen};
 use crate::left::{left, listed};
-use crate::nums::{Due, Stored};
+use crate::nums::{lesser, Due, Stored};
 use crate::offers::Offers;
 use crate::picks::remain;
 use crate::ranks::Ranks;
@@ -24,6 +24,7 @@ use rel::{Op, Verb};
 use relk::coc::Coc;
 use relk::codec::mask_fill;
 use relk::pod::{vec_of, NoRoom};
+use relk::sink::Enc;
 use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
@@ -202,6 +203,27 @@ impl Finds for Opened<'_> {
     }
 }
 
+/// The number `x` of row `y` of `n`, and no more than the greatest that is stored of the row's block.
+#[derive(Drop)]
+struct Lowers<'a> {
+    most: &'a [i64],
+    n: usize,
+}
+
+impl Finds for Lowers<'_> {
+    ghost at = { λ s x y. specs.lowers s.most.now s.n x y };
+
+    #[inline(always)]
+    fn find(&mut self, x: i64, y: i64) -> Option<i64> {
+        let r = y.cast_unsigned() as usize;
+        if y < 0 || r >= self.n {
+            return None;
+        }
+        // Each block has its greatest, but the slice's length doesn't say so.
+        Some(lesser(x, if r / BLK < self.most.len() { self.most[r / BLK] } else { 0 }))
+    }
+}
+
 /// What makes the next register. `a` and `b` name registers before it. A test has a register too, of no use.
 #[derive(Drop)]
 #[total]
@@ -224,6 +246,8 @@ pub enum Step {
     Climb(Stored, usize),
     /// A column at such a row. Where it is told that the rows rise, a block stays unpacked for the next ones.
     Fetch(Due, usize, bool),
+    /// The numbers in `a`, each no more than the greatest that the column stores of the block of the row in `at`.
+    Lower { e: Arc<Enc>, a: usize, at: usize },
 }
 
 impl Model for Step {
@@ -239,6 +263,7 @@ impl Model for Step {
     ghost Place = { λ from n a. specs.tabled-by (λ x _. specs.nth-from from n x) a a };
     ghost Climb = { λ ks a. specs.climbed-to ks a };
     ghost Fetch = { λ xs a near. specs.tabled-by (λ x _. specs.fetched (specs.evaluated xs) x) a a };
+    ghost Lower = { λ e a at. specs.tabled-by (specs.lowers e.maxv e.n) a at };
 }
 
 /// `Step` as one part does it: a stored column is opened once, and a search keeps where it is.
@@ -261,6 +286,7 @@ pub enum Doing<'a> {
     Climb(Box<Near<'a>>, usize),
     Fetch(Opened<'a>, usize),
     Nearby(Box<Held<'a>>, usize),
+    Lower { most: &'a [i64], n: usize, a: usize, at: usize },
 }
 
 impl<'a> Model for Doing<'a> {
@@ -277,6 +303,7 @@ impl<'a> Model for Doing<'a> {
     ghost Climb = { λ near a. specs.climbed-to near.at.of.now a };
     ghost Fetch = { λ s a. specs.tabled-by (λ x _. specs.fetched (specs.evaluated s.a.now) x) a a };
     ghost Nearby = { λ held a. specs.tabled-by (λ x _. specs.fetched held.of.now x) a a };
+    ghost Lower = { λ most n a at. specs.tabled-by (specs.lowers most.now n) a at };
 }
 
 /// What register `r` is called.
@@ -303,6 +330,7 @@ impl Step {
             Step::Place { a, .. } => *a < k,
             Step::Climb(_, a) => *a < k,
             Step::Fetch(_, a, _) => *a < k,
+            Step::Lower { a, at, .. } => *a < k && *at < k,
         }
     }
 
@@ -310,20 +338,20 @@ impl Step {
     pub(crate) fn names(&self) -> Option<(usize, usize)> {
         match self {
             Step::Of(_) | Step::Const(_) => None,
-            Step::Calc { a, b, .. } | Step::Less { a, b, .. } | Step::Offer(_, a, b) => Some((*a, *b)),
+            Step::Calc { a, b, .. } | Step::Less { a, b, .. } | Step::Offer(_, a, b) | Step::Lower { a, at: b, .. } => Some((*a, *b)),
             Step::Within { a, .. } | Step::Place { a, .. } => Some((*a, *a)),
             Step::Direct(_, a) | Step::Rank(_, a) | Step::Climb(_, a) | Step::Fetch(_, a, _) => Some((*a, *a)),
         }
     }
 
     /// Whether it is one that many rows may have no number for.
-    pub(crate) fn drops(&self) -> bool { !matches!(self, Step::Of(_) | Step::Const(_) | Step::Calc { .. } | Step::Fetch(..)) }
+    pub(crate) fn drops(&self) -> bool { !matches!(self, Step::Of(_) | Step::Const(_) | Step::Calc { .. } | Step::Fetch(..) | Step::Lower { .. }) }
 
     /// The cycles that it takes for a block.
     pub(crate) fn price(&self) -> usize {
         match self {
             Step::Of(_) => cost::unpacked(BLK, 1),
-            Step::Const(_) | Step::Calc { .. } | Step::Less { .. } | Step::Within { .. } | Step::Place { .. } => cost::compared(1, BLK, 1),
+            Step::Const(_) | Step::Calc { .. } | Step::Less { .. } | Step::Within { .. } | Step::Place { .. } | Step::Lower { .. } => cost::compared(1, BLK, 1),
             Step::Direct(t, _) => cost::probed(t.bytes(), BLK),
             Step::Rank(t, _) => cost::probed(t.p.n / 8, BLK),
             Step::Offer(t, _, _) => cost::probed(t.bytes(), BLK),
@@ -348,6 +376,7 @@ impl Step {
             Step::Place { from, n, a, .. } => Step::Place { from: *from, n: *n, a: called(place, *a) },
             Step::Climb(ks, a) => Step::Climb(ks.share(), called(place, *a)),
             Step::Fetch(xs, a, near) => Step::Fetch(xs.share(), called(place, *a), *near),
+            Step::Lower { e, a, at } => Step::Lower { e: e.clone(), a: called(place, *a), at: called(place, *at) },
         }
     }
 
@@ -374,6 +403,7 @@ impl Step {
                 }
                 Doing::Fetch(Opened { a: xs, c: xs.coc() }, *a)
             }
+            Step::Lower { e, a, at } => Doing::Lower { most: e.maxv.as_slice(), n: e.n, a: *a, at: *at },
         })
     }
 }
@@ -438,7 +468,7 @@ impl Doing<'_> {
     {
         match self {
             Doing::Of { .. } | Doing::Const(_) => None,
-            Doing::Calc { a, b, .. } | Doing::Less { a, b, .. } | Doing::Offer(_, a, b) => Some((*a, *b)),
+            Doing::Calc { a, b, .. } | Doing::Less { a, b, .. } | Doing::Offer(_, a, b) | Doing::Lower { a, at: b, .. } => Some((*a, *b)),
             Doing::Within { a, .. } | Doing::Place { a, .. } => Some((*a, *a)),
             Doing::Direct(_, a) | Doing::Rank(_, a) | Doing::Climb(_, a) | Doing::Fetch(_, a) | Doing::Nearby(_, a) => Some((*a, *a)),
         }
@@ -511,6 +541,7 @@ impl Doing<'_> {
             Doing::Climb(near, a) => return near.climb(&regs[*a][..z], on, out),
             Doing::Fetch(f, a) => f.ask(&regs[*a][..z], &regs[*a][..z], on, out),
             Doing::Nearby(held, a) => held.fetch(&regs[*a][..z], on, out),
+            Doing::Lower { most, n, a, at } => Lowers { most: *most, n: *n }.ask(&regs[*a][..z], &regs[*at][..z], on, out),
         }
         true
     }

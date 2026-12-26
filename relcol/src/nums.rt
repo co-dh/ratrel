@@ -3,9 +3,10 @@
 use relk::pool::COST_ARITH;
 use crate::calc::{between, fetched, reach, repeated, rows, same, word, Calc};
 use crate::failed::Failed;
+use crate::image::{among, Image};
 use crate::lanes::lanes;
 use crate::left::lanes_32;
-use crate::picks::{alike, constant, ends, ends_told, even, flat_from, kept, picked_ends, Picks};
+use crate::picks::{alike, constant, ends, ends_told, even, flat_from, kept, picked_ends, plain, sharper, Picks};
 use crate::turned::Turned;
 use core::marker::Model;
 use rel::Op;
@@ -63,6 +64,9 @@ pub enum Due {
         ghost same: { length (specs.evaluated b) ≡ length (specs.evaluated a) },
         ghost works: { (i : ℕ) → i < length (specs.evaluated a) → specs.Works k (specs.evaluated a) (specs.evaluated b) i },
     },
+    /// Of each row of a file's packed column the lesser of its number and the greatest one that the file says of its block: a number
+    /// whatever the file says, and the row itself where the file says the truth.
+    Lowered(Arc<Enc>),
 }
 
 #[derive(Drop)]
@@ -240,6 +244,24 @@ impl<'a> Reader<'a> {
 /// part each make it, so without an end a chain of such parts would double its work at every link.
 pub const DEAR: u32 = 40;
 
+/// The lesser of a row and what a file says is the greatest of its block.
+pub(crate) fn lesser(x: i64, most: i64) -> i64
+    ensures { result ≡ specs.lesser x most }
+{ if most < x { most } else { x } }
+
+/// That of the first `nb` rows.
+fn lowered(buf: &mut [i64], nb: usize, most: i64)
+    requires { nb ≤ length buf.old }
+    ensures same { length buf.new ≡ length buf.old }
+    ensures rows { (j : ℕ) → j < nb → specs.num buf.new j ≡ specs.lesser (specs.num buf.old j) most }
+{
+    let mut j = 0;
+    while j < nb {
+        buf[j] = lesser(buf[j], most);
+        j += 1;
+    }
+}
+
 impl Due {
     /// Whether the two are the same functions of the same stores, so that one block of answers serves both. False says nothing of the
     /// numbers.
@@ -249,6 +271,7 @@ impl Due {
         match (self, xs) {
             (Due::Leaf(x), Due::Leaf(y)) => even(x, y),
             (Due::Of { k, a, b }, Due::Of { k: j, a: c, b: d }) => same(k, j) && a.is(c) && b.is(d),
+            (Due::Lowered(c), Due::Lowered(d)) => Arc::ptr_eq(c, d),
             _ => false,
         }
     }
@@ -259,6 +282,7 @@ impl Due {
         match self {
             Due::Leaf(xs) => xs.len(),
             Due::Of { a, .. } => a.len(),
+            Due::Lowered(c) => c.n,
         }
     }
 
@@ -269,6 +293,7 @@ impl Due {
         match self {
             Due::Leaf(xs) => Due::Leaf(xs.share()),
             Due::Of { k, a, b } => Due::Of { k: k.clone(), a: Box::new(a.share()), b: Box::new(b.share()) },
+            Due::Lowered(c) => Due::Lowered(c.clone()),
         }
     }
 
@@ -279,6 +304,7 @@ impl Due {
         match self {
             Due::Leaf(xs) => xs.get(i),
             Due::Of { k, a, b } => word(k, a.get(i), b.get(i)).unwrap(),
+            Due::Lowered(c) => lesser(c.coc().get(i), c.maxv.as_slice()[i / BLK]),
         }
     }
 
@@ -294,6 +320,10 @@ impl Due {
         match self {
             Due::Leaf(xs) => xs.blocks().fill(lo, nb, buf),
             Due::Of { k, a, b: c } => Calc { k, a, b: c }.fill(b, lo, nb, buf).unwrap(),
+            Due::Lowered(c) => {
+                Stored::For(c.clone()).blocks().fill(lo, nb, buf);
+                lowered(buf, nb, c.maxv.as_slice()[b]);
+            }
         }
     }
 
@@ -302,6 +332,19 @@ impl Due {
         ensures { (c : _) → result ≡ Some c → specs.Packed (specs.evaluated self.now) c }
     {
         if let Due::Leaf(Stored::For(c)) = self { Some(c.coc()) } else { None }
+    }
+
+    /// The same column under what `files` say of its blocks, where it is of one of them and a test from `lo` to `hi` gains by it.
+    pub fn capped(&self, lo: i64, hi: i64, files: &[Image]) -> Due
+        ensures same { length (specs.evaluated result) ≡ length (specs.evaluated self.now) }
+        ensures value { specs.Trusted files.now → specs.evaluated result ≡ specs.evaluated self.now }
+    {
+        if let Due::Leaf(Stored::For(c)) = self {
+            if !c.u && !c.exact_sums && plain(c) && among(c, files) && sharper(c, lo, hi) {
+                return Due::Lowered(c.clone());
+            }
+        }
+        self.share()
     }
 
     /// `Nums::level` of the answers.
@@ -315,6 +358,7 @@ impl Due {
         match self {
             Due::Leaf(xs) => xs.level(b),
             Due::Of { k, a, b: c } => word(k, a.level(b)?, c.level(b)?),
+            Due::Lowered(_) => None,
         }
     }
 
@@ -329,6 +373,7 @@ impl Due {
         match self {
             Due::Leaf(xs) => ends(xs, b, nb),
             Due::Of { k, a, b: c } => between(k, a.ends(b, nb)?, c.ends(b, nb)?),
+            Due::Lowered(_) => None,
         }
     }
 
@@ -342,6 +387,7 @@ impl Due {
                 Some((lo as i64, hi as i64))
             }
             Due::Of { k, a, b } => between(k, a.span()?, b.span()?),
+            Due::Lowered(_) => None,
         }
     }
 
@@ -352,12 +398,13 @@ impl Due {
         match self {
             Due::Leaf(xs) => constant(xs),
             Due::Of { k, a, b } => word(k, a.constant()?, b.constant()?),
+            Due::Lowered(_) => None,
         }
     }
 
     pub fn cost(&self) -> u32 {
         match self {
-            Due::Leaf(_) => COST_ARITH,
+            Due::Leaf(_) | Due::Lowered(_) => COST_ARITH,
             Due::Of { a, b, .. } => COST_ARITH.saturating_add(a.cost()).saturating_add(b.cost()),
         }
     }
@@ -370,6 +417,10 @@ impl Due {
             Due::Leaf(xs) => xs.fits(),
             // The match reads a part, because only then does the proof have the invariant that every row has an answer.
             Due::Of { a: _a, .. } => (),
+            Due::Lowered(c) => {
+                let (_n, _most) = (c.n, c.maxv.as_slice());
+                Stored::For(c.clone()).fits()
+            }
         }
     }
 }
