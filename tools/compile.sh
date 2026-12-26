@@ -217,14 +217,14 @@ piece_codecol() { # N ENTRY
         case $2 in
         Listing*)
             made=$rows chains=true chain="chain(&held.g$1, &held.k$1, &$rows, &$rows, g, by)" pairs="pairs(&held.g$1, &held.k$1, &$rows, &$rows, by)"
-            run="look(&held.k$1, &$rows, xs, by)" table="list(&held.g$1, &held.k$1, &$rows, by)"
-            reads="reads(&held.k$1, &$rows, by)" hull="hull(&held.k$1, &$rows, h, by)" edge="edge(&held.k$1, &$rows, by)"
-            any="any(&held.k$1, &$rows, xs, by)"
+            run="look(&held.g$1, &held.k$1, &$rows, xs, by)" table="list(&held.g$1, &held.k$1, &$rows, by)"
+            reads="reads(&held.g$1, &held.k$1, &$rows, by)" hull="hull(&held.g$1, &held.k$1, &$rows, h, by)" edge="edge(&held.g$1, &held.k$1, &$rows, by)"
+            any="any(&held.g$1, &held.k$1, &$rows, xs, by)"
             ;;
         Shared*)
             run="share(&held.g$1, &held.k$1, &Whole($rows), xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
-            reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.k$1, &Whole($rows), h, by)"
-            edge="share_edge(&held.k$1, &Whole($rows), by)"
+            reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
+            edge="share_edge(&held.g$1, &held.k$1, &Whole($rows), by)"
             [[ -z ${sure[$1]:-} ]] || chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
@@ -293,7 +293,7 @@ opened_codecol() { # N ENTRY
     # The cell's word is this piece's, of the tables that the run holds.
     if [[ -n ${kept[$1]:-} ]]; then
         table=list
-        opened "$listed-table-$table-requires" grind_qf
+        for clause in same one; do opened "$listed-table-$table-requires-clause-$clause" grind_qf; done
         opened "$listed-grid-grid-requires-clause-same" grind_qf
         opened "$listed-grid-grid-requires-clause-own" grind_qf
         opened "$listed-grid-grid-requires-clause-one" grind_qf
@@ -314,13 +314,13 @@ opened_codecol() { # N ENTRY
             ;;
         esac
         if [[ $run != run ]]; then
-            opened "$at-run-$run-requires-clause-same" grind_qf
+            for clause in same one; do opened "$at-run-$run-requires-clause-$clause" grind_qf; done
             [[ $run != share ]] || opened "$at-run-share-requires-clause-tabled" tt "$words_are"
-            [[ $run == share ]] || opened "$at-reads-reads-requires" grind_qf
-            opened "$at-hull-$hull-requires-clause-same" grind_qf
+            [[ $run == share ]] || for clause in same one; do opened "$at-reads-reads-requires-clause-$clause" grind_qf; done
+            for clause in same one; do opened "$at-hull-$hull-requires-clause-$clause" grind_qf; done
             opened "$at-hull-$hull-requires-clause-tabled" tt "$words_are"
-            [[ $run != look ]] || opened "$at-any-any-requires-clause-same" grind_qf
-            opened "$listed-edge-$edge-requires" grind_qf
+            [[ $run != look ]] || for clause in same one; do opened "$at-any-any-requires-clause-$clause" grind_qf; done
+            for clause in same one; do opened "$listed-edge-$edge-requires-clause-$clause" grind_qf; done
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.

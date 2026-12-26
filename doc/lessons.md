@@ -924,5 +924,8 @@ table, one thread, proved builds, unless a line says otherwise.
   small table are then made once for each of its rows, and a packed block reads its bits without being unpacked: a sum over the rows of
   10 M that have a partner went from 8.4 to 1.2 ms on skewed keys. The table for the rows is still made before, since it shows that no two
   rows have one key; 1 M keys that lie close pay 3 ms for that.
+- **A table that is asked for after a pass takes the rows that the pass kept** — the grid of a shared piece and the table of the same piece
+  lay in two cells, and the table was made by a second anti join: the sum per key of 10 M unsorted rows without a partner took 1785 M
+  cycles on one thread instead of 993. All readers of the pairs go through one function that looks at the grid first.
 - **Compare an unproved build with an unproved build of main, never with main's proved one** — it runs the plain body of each `asm fn` that
   wasn't put in, and query 10 looked 20 % slower for that alone; built alike the two are level.
