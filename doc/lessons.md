@@ -733,6 +733,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - Give a formula over sums one pass that keeps all its sums, instead of a column for each product: a correlation of two float
   columns ranked, packed and decoded its products about ten times, and went from 116 to 11 ms (10^7 rows, one thread, loaded
   machine), where decoding the two columns takes about 6.5. In the same lanes as `Total` the answer keeps its last bit.
+- Before a kernel writes the places it finds, ask whether they are a set that already has a form. The lines a test left for
+  the orders of a query are each found once and in order, so the places are that picking itself. Query 5 wrote 1.8 million
+  of them and read them back, 8.5 ms on one thread, to say the same.
 
 ## Measuring
 - Time an `asm fn` only in a proved `rattle_binary` (`bench/decode`, `bench/engines`), because `unproved.sh`, its demos
