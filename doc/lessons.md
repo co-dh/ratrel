@@ -855,3 +855,7 @@ table, one thread, proved builds, unless a line says otherwise.
 
 - **To judge a limit that chooses between two ways, build it at both extremes and count user instructions on one thread first** — because
   the count doesn't move with the load of the machine, so it shows the few cases where the way changes, and only those need times.
+- State a contract by the function that a structure answers, not by the way it lies in memory. A table was modelled as the list
+  of its places, so a hash table could not stand for it, and joins on ids in 2^40 listed their pairs: 190 ms, now 9.
+- A lookup that gets cheaper can make its rows wait in the grid, and a later test on them may then have no block step: q19 went
+  from 30 ms to 2 s. Time filters over both tables after a join, and a result that two programs read, not only the join itself.

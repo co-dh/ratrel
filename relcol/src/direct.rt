@@ -1,27 +1,28 @@
 //! The value of a key, from a place for each number from the least key to the most.
-use crate::cost::{cleared, held, span};
+use crate::cost::{self, cleared, held, span, tabled};
 use crate::failed::Failed;
 use crate::flow::Finds;
 use crate::grade::widened;
+use crate::hashed::{self, words};
 use crate::keys::around;
 use crate::nums::Nums;
 use crate::words::{ranged, Lay};
+use relk_sort::join::Table;
 use core::marker::Model;
 use relk::pod::{vec_of, Elt, NoRoom};
-use relk::BLK;
-ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { use Rattle.relk_sort.specs.Join as join };
 ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
 ghost { from Rattle.relk.specs.Column use residual };
 ghost { from native.List use length };
-ghost { from std.List use List };
+ghost { from std.List use List, [], ◌∷◌ };
+ghost { from std.Option use Option };
 ghost { from std.Bool use true };
 ghost { from std.Path use ◌≡◌ };
 
 /// What stands for the value of a number that is no key. A table with this value is refused.
 pub const NONE: i64 = i64::MIN;
-
-/// The places of a table for each of its rows, at most: a hash takes two of a key and a value.
-const PLACES: usize = 8;
 
 /// The value at each place as how far it lies past the number beside them, in the fewest bytes that hold all of these: a lookup
 /// that misses the cache waits for the memory. 0 stands at a place without a value.
@@ -32,6 +33,7 @@ pub enum Places {
     Halves(i64, Vec<u16>),
     Words(i64, Vec<u32>),
     Longs(i64, Vec<u64>),
+    Strewn(Strewn),
 }
 
 #[derive(Drop)]
@@ -42,11 +44,12 @@ pub struct Direct {
 }
 
 impl Model for Places {
-    ghost Value = { List ℤ };
-    ghost Bytes = { specs.values (λ r. r) };
-    ghost Halves = { specs.values (λ r. r) };
-    ghost Words = { specs.values (λ r. r) };
-    ghost Longs = { specs.values (λ r. r) };
+    ghost Value = { (least : ℤ) → ℤ → Option ℤ };
+    ghost Bytes = { λ from to least. specs.direct least (specs.values (λ r. r) from to) };
+    ghost Halves = { λ from to least. specs.direct least (specs.values (λ r. r) from to) };
+    ghost Words = { λ from to least. specs.direct least (specs.values (λ r. r) from to) };
+    ghost Longs = { λ from to least. specs.direct least (specs.values (λ r. r) from to) };
+    ghost Strewn = { λ s _. specs.strewn s.keys s.to };
 }
 
 /// What a place that holds `r` says.
@@ -78,7 +81,7 @@ fn placed<T: Elt>(ks: &[i64], vs: &[i64], least: i64, from: i64, to: &mut [T]) -
 }
 
 /// `placed` in a table of `n` places.
-fn table<T: Elt>(ks: &[i64], vs: &[i64], least: i64, from: i64, n: usize) -> Result<Option<Vec<T>>, NoRoom>
+fn filled<T: Elt>(ks: &[i64], vs: &[i64], least: i64, from: i64, n: usize) -> Result<Option<Vec<T>>, NoRoom>
     requires long { length vs.now ≡ length ks.now }
     requires inside { (i : ℕ) → i < length ks.now → (least ≤ℤ specs.num ks.now i) × (residual least (specs.num ks.now i) < n) }
     ensures {
@@ -92,13 +95,13 @@ fn table<T: Elt>(ks: &[i64], vs: &[i64], least: i64, from: i64, n: usize) -> Res
 
 /// A table as a reader has it that knows the size of a place.
 #[derive(Clone, Copy)]
-pub(crate) struct Table<'a, T: Elt> {
+pub(crate) struct Near<'a, T: Elt> {
     to: &'a [T],
     least: i64,
     from: i64,
 }
 
-impl<T: Elt> Finds for Table<'_, T> {
+impl<T: Elt> Finds for Near<'_, T> {
     ghost at = { λ s x _. specs.direct s.least (specs.values T-Elt.bits_of s.from s.to.now) x };
 
     #[inline(always)]
@@ -115,10 +118,43 @@ impl<T: Elt> Finds for Table<'_, T> {
     }
 }
 
-/// Whether `Direct::of` has a place for each number between these two, told without reading a key. No answer rests on it.
-pub fn near(lo: i64, hi: i64, rows: usize) -> bool {
-    let bits = 64 - hi.abs_diff(lo).leading_zeros();
-    bits < 63 && 1usize << bits <= rows.saturating_mul(PLACES).max(BLK)
+/// The rows' values by a hash of their keys, which lie too far apart for a place each.
+#[derive(Drop)]
+#[total]
+pub struct Strewn {
+    table: Table,
+    /// Those of the rows. The proof speaks of them, and no lookup reads them.
+    keys: Vec<u64>,
+    to: Arc<Vec<i64>>,
+    ghost shape: { (0 < table.bits) × (table.bits ≤ 63) × (length keys < 2 ^ table.bits) },
+    ghost held: { join.Table (keys ∷ []) 0 (length keys) table.bits table.slots },
+    ghost apart: { join.Distinct (keys ∷ []) 0 (length keys) },
+    ghost long: { length to ≡ length keys },
+}
+
+impl Finds for &Strewn {
+    ghost at = { λ s x _. specs.strewn s.now.keys s.now.to x };
+
+    #[inline(always)]
+    fn find(&mut self, x: i64, y: i64) -> Option<i64> {
+        let r = self.table.seat(x.cast_unsigned());
+        if r == 0 { None } else { Some(self.to[r as usize - 1]) }
+    }
+}
+
+/// None where two rows have the same key.
+fn strewn(ks: &Nums, vs: &Nums, threads: u32) -> Result<Option<Strewn>, NoRoom>
+    requires { length vs.now ≡ length ks.now }
+    ensures { (out : _) → result ≡ Ok (Some out) → specs.KeyValue (length ks.now) (specs.num ks.now) (specs.num vs.now) (specs.strewn out.keys out.to) }
+    total_if { 2 < this-call.lock_limit }
+{
+    if ks.len() >= 1 << 62 {
+        return Ok(None);
+    }
+    ks.fits();
+    let Some((table, keys)) = hashed::tabled(words(&ks.whole(threads)?)?)? else { return Ok(None) };
+    let to = vs.whole(threads)?;
+    Ok(Some(Strewn { table, keys, to }))
 }
 
 impl Direct {
@@ -126,11 +162,13 @@ impl Direct {
     /// that so many rows ask: to clear a place takes less than to look a row up another way.
     pub fn of(ks: &Nums, vs: &Nums, asking: usize, threads: u32) -> Result<Option<Direct>, Failed>
         requires { length vs.now ≡ length ks.now }
-        ensures { (out : _) → result ≡ Ok (Some out) → specs.KeyValue (length ks.now) (specs.num ks.now) (specs.num vs.now) (specs.direct out.least out.to) }
+        ensures { (out : _) → result ≡ Ok (Some out) → specs.KeyValue (length ks.now) (specs.num ks.now) (specs.num vs.now) (out.to out.least) }
         total_if { 2 < this-call.lock_limit }
     {
-        let Some((l, _, bits)) = ranged(ks, ks.len().saturating_mul(PLACES).max(asking).max(BLK), threads)? else {
-            return Ok(None);
+        let close = ranged(ks, 1 << 62, threads)?;
+        let Some((l, _, bits)) = close.filter(|(_, _, bits)| tabled(ks.len(), 1 << *bits, asking, threads) <= cost::hashed(ks.len(), asking, threads)) else {
+            let Some(s) = strewn(ks, vs, threads)? else { return Ok(None) };
+            return Ok(Some(Direct { least: 0, to: Places::Strewn(s) }));
         };
         // More rows than places have a key twice.
         if ks.len() > 1 << bits {
@@ -151,16 +189,16 @@ impl Direct {
         let Some(n) = (if ks.is_empty() { Some(0) } else { last.abs_diff(least).checked_add(1) }) else { return Ok(None) };
         let n = n as usize;
         let to = if most < 1 << 8 {
-            let Some(to) = table(&ks, &vs, least, from, n)? else { return Ok(None) };
+            let Some(to) = filled(&ks, &vs, least, from, n)? else { return Ok(None) };
             Places::Bytes(from, to)
         } else if most < 1 << 16 {
-            let Some(to) = table(&ks, &vs, least, from, n)? else { return Ok(None) };
+            let Some(to) = filled(&ks, &vs, least, from, n)? else { return Ok(None) };
             Places::Halves(from, to)
         } else if most < 1 << 32 {
-            let Some(to) = table(&ks, &vs, least, from, n)? else { return Ok(None) };
+            let Some(to) = filled(&ks, &vs, least, from, n)? else { return Ok(None) };
             Places::Words(from, to)
         } else {
-            let Some(to) = table(&ks, &vs, least, from, n)? else { return Ok(None) };
+            let Some(to) = filled(&ks, &vs, least, from, n)? else { return Ok(None) };
             Places::Longs(from, to)
         };
         Ok(Some(Direct { least, to }))
@@ -173,26 +211,28 @@ impl Direct {
             Places::Halves(_, to) => to.len().saturating_mul(2),
             Places::Words(_, to) => to.len().saturating_mul(4),
             Places::Longs(_, to) => to.len().saturating_mul(8),
+            Places::Strewn(s) => s.table.slots.len().saturating_mul(16).saturating_add(s.to.len().saturating_mul(8)),
         }
     }
 
     /// The value of the key `x`, and None where `x` is none.
     #[inline(always)]
     pub fn find(&self, x: i64) -> Option<i64>
-        ensures { result ≡ specs.direct self.now.least self.now.to x }
+        ensures { result ≡ self.now.to self.now.least x }
     {
         let least = self.least;
         match &self.to {
-            Places::Bytes(from, to) => Table { to, least, from: *from }.find(x, x),
-            Places::Halves(from, to) => Table { to, least, from: *from }.find(x, x),
-            Places::Words(from, to) => Table { to, least, from: *from }.find(x, x),
-            Places::Longs(from, to) => Table { to, least, from: *from }.find(x, x),
+            Places::Bytes(from, to) => Near { to, least, from: *from }.find(x, x),
+            Places::Halves(from, to) => Near { to, least, from: *from }.find(x, x),
+            Places::Words(from, to) => Near { to, least, from: *from }.find(x, x),
+            Places::Longs(from, to) => Near { to, least, from: *from }.find(x, x),
+            Places::Strewn(s) => { let mut s = s; s.find(x, x) },
         }
     }
 }
 
 impl Finds for &Direct {
-    ghost at = { λ s x _. specs.direct s.now.least s.now.to x };
+    ghost at = { λ s x _. s.now.to s.now.least x };
 
     #[inline(always)]
     fn find(&mut self, x: i64, y: i64) -> Option<i64> {
@@ -203,10 +243,11 @@ impl Finds for &Direct {
     fn ask(&mut self, xs: &[i64], ys: &[i64], on: &mut [u64], out: &mut [i64]) {
         let least = self.least;
         match &self.to {
-            Places::Bytes(from, to) => Table { to, least, from: *from }.ask(xs, ys, on, out),
-            Places::Halves(from, to) => Table { to, least, from: *from }.ask(xs, ys, on, out),
-            Places::Words(from, to) => Table { to, least, from: *from }.ask(xs, ys, on, out),
-            Places::Longs(from, to) => Table { to, least, from: *from }.ask(xs, ys, on, out),
+            Places::Bytes(from, to) => Near { to, least, from: *from }.ask(xs, ys, on, out),
+            Places::Halves(from, to) => Near { to, least, from: *from }.ask(xs, ys, on, out),
+            Places::Words(from, to) => Near { to, least, from: *from }.ask(xs, ys, on, out),
+            Places::Longs(from, to) => Near { to, least, from: *from }.ask(xs, ys, on, out),
+            Places::Strewn(s) => { let mut s = s; s.ask(xs, ys, on, out) },
         }
     }
 }

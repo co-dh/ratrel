@@ -3,8 +3,8 @@
 
 use crate::calc::{between, sure, works};
 use crate::col::{copy, size, Col};
-use crate::cost::{marked, read, span};
-use crate::direct::{self, Direct};
+use crate::cost::{hashed, marked, read, span};
+use crate::direct::Direct;
 use crate::failed::Failed;
 use crate::grade::{rising, strict};
 use crate::kept::{Kept, Lent};
@@ -119,7 +119,7 @@ impl Model for Made {
     ghost Value = { specs.To-row };
     ghost Unknown = { specs.to-none };
     ghost Rising = { specs.to-rising };
-    ghost Direct = { λ t. specs.to-row (specs.of-one (specs.direct t.least t.to)) };
+    ghost Direct = { λ t. specs.to-row (specs.of-one (t.to t.least)) };
     ghost Offers = { λ set t. specs.to-row (specs.of-two (λ x y. specs.offer t (pos (specs.rank-of set x)) y)) };
 }
 
@@ -442,7 +442,7 @@ impl Side {
             Side::Of { a, b, .. } => {
                 !matches!((&**a, &**b), (Side::Rank(_), _) | (_, Side::Rank(_))) && a.steps(keep, found) && b.steps(keep, found)
             }
-            Side::Rank(_) => !found,
+            Side::Rank(k) => !found && (k.is(keep) || k.marks()),
             _ => true,
         }
     }
@@ -580,6 +580,19 @@ fn vain(k: &Stored, of: &Kept, asking: usize) -> bool
     false
 }
 
+/// A table that gives the row of a key, of the rows picked. None where two of them have the same key.
+pub fn rows(k: &Stored, p: Arc<Picks>, asking: usize, threads: u32) -> Result<Option<Direct>, Failed>
+    requires { (length k.now ≡ p.n) × (p.n < 4611686018427387904) }
+    ensures {
+        (t : _) (of : specs.Test) → result ≡ Ok (Some t) → specs.tested of ≡ p.n → ((i : ℕ) → i < p.n → specs.pick p i ≡ specs.keeps of i)
+          → specs.Gives-rows (specs.stand-long k.now) of (specs.to-row (specs.of-one (t.to t.least)))
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let all = Stored::Pos { from: 0, down: false, n: k.len() };
+    Direct::of(&Nums::At { xs: k.share(), p: p.clone() }, &Nums::At { xs: all, p }, asking, threads)
+}
+
 /// What gives the row of a key, for the rows that `of` keeps. None where two of them have the same key, or where nothing makes it:
 /// for two numbers the rows must be those whose first one is in a set.
 fn made(ks: &Key, of: &Kept, asking: usize, threads: u32) -> Result<Option<Made>, Failed>
@@ -599,8 +612,7 @@ fn made(ks: &Key, of: &Kept, asking: usize, threads: u32) -> Result<Option<Made>
             if asking < p.count {
                 return Ok(None);
             }
-            let rows = Nums::At { xs: Stored::Pos { from: 0, down: false, n: k.len() }, p: p.clone() };
-            let Some(t) = Direct::of(&Nums::At { xs: k.share(), p }, &rows, asking, threads)? else { return Ok(None) };
+            let Some(t) = rows(k, p, asking, threads)? else { return Ok(None) };
             Ok(Some(Made::Direct(Arc::new(t))))
         }
         (Key::Two(a, Due::Leaf(y)), _) => {
@@ -818,9 +830,10 @@ impl Found {
     fn steps(&self, found: bool) -> bool {
         match (&self.table, &self.xs, &self.ks) {
             (Made::Unknown, Key::One(_), Key::One(Due::Leaf(_))) => true,
-            // A key is sought in turn where both sides rise, and else in a table that has a place for each number between the ends.
+            // A key is sought in turn where both sides rise, and else in a table with a place for each number between the ends.
+            // Rows don't wait for a hash: each program that reads them would ask it again.
             (Made::Rising, Key::One(a), Key::One(Due::Leaf(k))) => {
-                (!found && rises(a)) || matches!(Due::Leaf(k.share()).span(), Some((lo, hi)) if direct::near(lo, hi, k.len()))
+                (!found && rises(a)) || matches!(Due::Leaf(k.share()).span(), Some((lo, hi)) if near(lo, hi, k.len()))
             }
             (Made::Direct(_), _, _) => true,
             (Made::Offers { .. }, _, _) => true,
@@ -844,7 +857,10 @@ impl Found {
         let keys = if let Kept::All(_) = self.of { Nums::Stored(k.share()) } else { Nums::At { xs: k.share(), p: self.of.picks(threads)? } };
         // Of few keys only the blocks that may hold one are read, and no set is made, whose bits go from the least key to the most.
         if let Due::Leaf(xs) = a {
-            let most = marked(keys.len(), span(Due::Leaf(k.share()).span()), n, threads);
+            // Where the keys lie too far apart for a set, a hash is what else tells the rows.
+            let ends = Due::Leaf(k.share()).span();
+            let set = matches!(ends, Some((lo, hi)) if near(lo, hi, n));
+            let most = if set { marked(keys.len(), span(ends), n, threads) } else { hashed(keys.len(), n, threads) };
             if read(keys.len()) <= most {
                 if let Some(p) = rare(&keys.whole(threads)?, &Nums::Stored(xs.share()), most, 0)? {
                     return Ok(Some(Kept::Picked(Arc::new(p))));
@@ -951,6 +967,15 @@ impl Mask {
         }
     }
 
+    /// Whether a pass can make a set of the rows, told without the sides that a comparison asks. No answer rests on it.
+    fn marks(&self) -> bool {
+        match self {
+            Mask::Own(_) => true,
+            Mask::Finding { p, f } => f.steps(false) && p.marks(),
+            Mask::Less { .. } => false,
+        }
+    }
+
     /// Whether `made` can have a table of the rows that `settled` gives, told before either makes one. No answer rests on it.
     fn leads(&self, ks: &Key) -> bool {
         let Key::Two(a, _) = ks else { return true };
@@ -967,7 +992,7 @@ impl Mask {
 
     /// The rows by tests of the table's own columns only: the keys that a lookup finds are made a set. None where they are none of a
     /// stored column.
-    fn settled(&self, threads: u32) -> Result<Option<Kept>, Failed>
+    pub fn settled(&self, threads: u32) -> Result<Option<Kept>, Failed>
         requires { specs.tested self.now < 2 ^ 62 }
         ensures {
             (k : _) → result ≡ Ok (Some k) → (specs.tested k ≡ specs.tested self.now) × ((i : ℕ) → specs.keeps k i ≡ specs.keeps self.now i)
