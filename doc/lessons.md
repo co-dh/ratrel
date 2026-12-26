@@ -934,3 +934,6 @@ table, one thread, proved builds, unless a line says otherwise.
   Only the 22 queries showed it, for each shape that the change was made for had become faster.
 - **Compare an unproved build with an unproved build of main, never with main's proved one** — it runs the plain body of each `asm fn` that
   wasn't put in, and query 10 looked 20 % slower for that alone; built alike the two are level.
+- **Count a row's number, don't read it** — a hash table of all rows kept the list 0, 1, 2, … beside its seats, and each row found paid a
+  second miss of the cache for it: 10 M rows against 1 M strewn keys took 840 M cycles, now 620. The values are a stored column, which
+  counts such a list.
