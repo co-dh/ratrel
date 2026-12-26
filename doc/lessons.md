@@ -995,6 +995,12 @@ table, one thread, proved builds, unless a line says otherwise.
   the two counts of the run against each other and leaves few keys to the sieve.
 - **A try that has another way behind it must not write** — asking a program whether it can answer in one way made it write a table of images, and
   then the other way was taken. `By::trying` hands the try a `By` that writes no table.
+- **A sum over a join needs no pair of rows** — its value is, for each key, one table's sum times the other's count. Where both tables have a
+  key in many rows, the pairs were listed: 415 ms on 8 threads for the count of 10 M rows by 100 keys against 1000 rows. Grouping both tables
+  first takes 2.7. Group both and not the long one only: 30 against 44 ms on one thread with 10^6 keys.
+- **A grid that one kernel only can go through is made for that kernel only** — the grid of all pairs of two tables was given to whoever asked for
+  rows. TPC-H queries 8 and 17 ask for the join of 200 K parts with 6 M lines as a table, so 1.2 * 10^12 pairs went to the row-wise way, which
+  has no `None`: 15 ms became hours. Now `By::crosses` says that the one who asks adds the pairs up, and nothing that writes rows takes them.
 - **Sort the runs, not the rows, where equal rows stand together** — a table by symbol whose symbol numbers don't ascend had all of its 10 M
   rows sorted, though it is 50 runs. The blocks' levels list the runs, the runs are sorted, and the rows' order follows from them: 59 -> 31 ms,
   and the first row of each key 3.4 -> 0.15 ms, where only the runs are read. The listing stops when the runs are many for the rows, or when a
@@ -1010,3 +1016,6 @@ table, one thread, proved builds, unless a line says otherwise.
   but gave the writer no bounds, so the threads packed parts that one thread then copied together: 10 M rows took 3.4 ms, with bounds 2.1.
 - **Ask whether two columns are the same one before you append them** — rows that look for their own keys had the key column written twice, 20 M
   rows, only to compare each key with itself.
+- **A sum over a join needs no pair of rows** — its value is, for each key, one table's sum times the other's count. Where both tables have a
+  key in many rows, the pairs were listed: 415 ms on 8 threads for the count of 10 M rows by 100 keys against 1000 rows. Grouping both tables
+  first takes 2.7. Group both and not the long one only: 30 against 44 ms on one thread with 10^6 keys.

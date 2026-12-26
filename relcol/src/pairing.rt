@@ -1,0 +1,328 @@
+//! The pairs of two tables whose keys are the same, where many rows of both may have one: row `i * m + j` stands for row `i` of the left
+//! table and row `j` of the right one, which has `m`. No pass goes over these rows. A sum over them brings each table together by the
+//! key first, so its work is that of the rows of the two tables and not that of their pairs.
+
+use crate::col::size;
+use crate::failed::Failed;
+use crate::grid::{met, narrower, over as at, pair, share, Found, Grid, Key, Made, Mask, Side};
+use crate::grouped::grouped;
+use crate::kept::Kept;
+use crate::kin::Plan;
+use crate::nums::{Due, Stored};
+use crate::rule::Rule;
+use rel::{Op, Verb};
+use std::sync::Arc;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Untyped as raw };
+ghost { from Rattle.rel.specs.Values use Val, int };
+ghost { from RattleIntegers.Integer use magnitude, pos, ℤ };
+ghost { from native.List use get_elem?, length };
+ghost { from std.Bool use true };
+ghost { from std.List use List };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// The numbers from `from` on.
+fn line(from: usize, n: usize) -> Due
+    requires { (from < 2 ^ 62) × (n < 2 ^ 62) }
+    ensures { (length (specs.evaluated result) ≡ n) × ((r : ℕ) → r < n → specs.num (specs.evaluated result) r ≡ pos (from + r)) }
+{ Due::Leaf(Stored::Pos { from: from as i64, down: false, n }) }
+
+/// `m` at each of `n` rows, which no column stores.
+fn level(m: usize, n: usize) -> Due
+    requires { (m < 2 ^ 62) × (n < 2 ^ 62) }
+    ensures { (length (specs.evaluated result) ≡ n) × ((r : ℕ) → r < n → specs.num (specs.evaluated result) r ≡ pos m) }
+{ Due::Of { k: Op::Verb(Verb::Sub), a: Box::new(line(m, n)), b: Box::new(line(0, n)) } }
+
+/// The left row of each of `n` pairs, or the right one, of which there are `m` to a left one.
+fn half(left: bool, m: usize, n: usize) -> Due
+    requires { (0 < m) × (m < 2 ^ 62) × (n < 2 ^ 62) }
+    ensures { (length (specs.evaluated result) ≡ n) × ((r : ℕ) → r < n → specs.num (specs.evaluated result) r ≡ pos (specs.half-of left m r)) }
+{ Due::Of { k: Op::Verb(if left { Verb::Idiv } else { Verb::Imod }), a: Box::new(line(0, n)), b: Box::new(level(m, n)) } }
+
+/// Whether `f` gives the left row of each pair and `g` the right one.
+pub(crate) fn paired(f: &Found, g: &Found) -> bool
+    ensures { result ≡ true → specs.Beside f.now g.now }
+{
+    let (Key::One(x), Key::One(y)) = (&f.xs, &g.xs) else { return false };
+    let Key::One(Due::Leaf(Stored::Pos { from: 0, down: false, n: a })) = f.ks else { return false };
+    let Key::One(Due::Leaf(Stored::Pos { from: 0, down: false, n: m })) = g.ks else { return false };
+    let Some(n) = a.checked_mul(m) else { return false };
+    m > 0 && m < 4611686018427387904 && n < 4611686018427387904 && x.is(&half(true, m, n)) && y.is(&half(false, m, n))
+}
+
+/// Whether the rows are pairs of two tables, too many to go over. No answer rests on it.
+pub(crate) fn wide(keep: &Mask) -> bool {
+    match keep {
+        Mask::Own(_) => false,
+        Mask::Finding { p, f: g } => matches!(&**p, Mask::Finding { f, .. } if paired(f, g)) || wide(p),
+        Mask::Less { p, .. } => wide(p),
+    }
+}
+
+impl Grid {
+    /// The pairs of `self` led on through the table `k`, where many rows of both have one key: each row of the one beside each of the other,
+    /// of which those are kept whose keys are the same.
+    pub fn crossed(self, k: Grid, threads: u32) -> Result<Option<Grid>, Failed>
+        ensures {
+            (h : _) → result ≡ Ok (Some h)
+              → raw.each (raw.onward (λ x. some (raw.spread (raw.look x) (specs.lines k.keep k.xs)))) (specs.lines self.keep self.xs)
+                  ≡ some (specs.lines h.keep h.xs)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let (Side::Pair(l, r), Side::Pair(x, y)) = (self.xs, k.xs) else { return Ok(None) };
+        let (a, m) = (self.keep.len(), k.keep.len());
+        let Some(n) = a.checked_mul(m) else { return Ok(None) };
+        if m == 0 || n >= 4611686018427387904 {
+            return Ok(None);
+        }
+        let Some(p) = self.keep.settled(threads)? else { return Ok(None) };
+        let Some(q) = k.keep.settled(threads)? else { return Ok(None) };
+        let f = Arc::new(Found { xs: Key::One(half(true, m, n)), ks: Key::One(line(0, a)), of: p, table: Made::Rising, abreast: true, within: None });
+        let g = Arc::new(Found { xs: Key::One(half(false, m, n)), ks: Key::One(line(0, m)), of: q, table: Made::Rising, abreast: false, within: None });
+        let (Some(r), Some(x)) = (at(*r, &f).told(), at(*x, &g).told()) else { return Ok(None) };
+        let keep = Mask::Own(Kept::All(n)).has(&f).has(&g).comparing(r.clone(), x.clone(), false).comparing(x, r, false);
+        Ok(Some(Grid { xs: pair(at(*l, &f), at(*y, &g)), keep }))
+    }
+}
+
+/// Whether two lookups seek the same numbers in the same column. They may keep other rows of it.
+fn alike(f: &Found, h: &Found) -> bool
+    ensures { result ≡ true → (h.now.xs ≡ f.now.xs) × (h.now.ks ≡ f.now.ks) × (specs.tested h.now.of ≡ specs.tested f.now.of) }
+{ h.xs.is(&f.xs) && h.ks.is(&f.ks) && h.of.len() == f.of.len() }
+
+/// What stands in the table that `f` looks into at the rows that `l` keeps, where nothing else stands in `v`.
+fn read(v: &Side, f: &Found, l: &Kept) -> Option<Side>
+    requires { specs.tested l.now ≡ specs.tested f.now.of }
+    ensures { (s : specs.Stand) → result ≡ Some s → specs.Stands-in f.now l.now v.now s }
+{
+    match v {
+        Side::Same(v) => Some(Side::Same(*v)),
+        Side::At { f: h, y } if alike(f, h) && narrower(l, &h.of) => Some(y.share()),
+        Side::Of { k, a, b } => Some(Side::Of { k: k.share(), a: Box::new(read(a, f, l)?), b: Box::new(read(b, f, l)?) }),
+        _ => None,
+    }
+}
+
+/// The same of each of `vs`, and then 1, which counts the rows.
+fn reads(vs: &[Side], f: &Found, l: &Kept) -> Option<Vec<Side>>
+    requires { specs.tested l.now ≡ specs.tested f.now.of }
+    ensures {
+        (ss : List specs.Stand) → result ≡ Some ss
+          → (length ss ≡ suc (length vs.now)) × (get_elem? ss (length vs.now) ≡ some (specs.stand-same (pos 1)))
+            × ((i : ℕ) (v s : specs.Stand) → get_elem? vs.now i ≡ some v → get_elem? ss i ≡ some s → specs.Stands-in f.now l.now v s)
+    }
+{
+    let mut out = Vec::new();
+    while out.len() < vs.len() {
+        out.push(read(&vs[out.len()], f, l)?);
+    }
+    out.push(Side::Same(1));
+    Some(out)
+}
+
+/// Two tables whose pairs are the rows of a grid: the lookups that give the rows of a pair, the rows of each table that are left, and the
+/// numbers that are the same in both rows of a pair.
+#[derive(Drop)]
+struct Halves {
+    f: Arc<Found>,
+    g: Arc<Found>,
+    l: Kept,
+    r: Kept,
+    x: Side,
+    y: Side,
+}
+
+/// The two tables, where `keep` keeps the pairs of their rows whose keys are the same, and what it asks of a row beside that is asked of
+/// one of the tables.
+fn tables(keep: &Mask) -> Option<Halves>
+    ensures { (h : _) → result ≡ Some h → specs.Crosses keep.now h.f h.g h.l h.r h.x h.y }
+{
+    match keep {
+        Mask::Own(_) => None,
+        Mask::Finding { p, f: h } => {
+            let Halves { f, g, l, r, x, y } = tables(p)?;
+            if alike(&f, h) {
+                Some(Halves { l: met(l, share(&h.of)), f, g, r, x, y })
+            } else if alike(&g, h) {
+                Some(Halves { r: met(r, share(&h.of)), f, g, l, x, y })
+            } else {
+                None
+            }
+        }
+        Mask::Less { p, a: y, b: x, less } => {
+            let Mask::Less { p, a: v, b: w, less: other } = &**p else { return None };
+            let Mask::Finding { p, f: g } = &**p else { return None };
+            let Mask::Finding { p, f } = &**p else { return None };
+            let Mask::Own(Kept::All(_)) = &**p else { return None };
+            if *less || *other || !x.is(v) || !y.is(w) || !paired(f, g) {
+                return None;
+            }
+            Some(Halves { f: f.clone(), g: g.clone(), l: share(&f.of), r: share(&g.of), x: x.side(), y: y.side() })
+        }
+    }
+}
+
+/// The same with the key of each table at its own rows.
+fn halves(keep: &Mask) -> Option<Halves>
+    ensures { (h : _) → result ≡ Some h → specs.Crossed-by keep.now h.f h.g h.l h.r h.x h.y }
+{
+    let Halves { f, g, l, r, x, y } = tables(keep)?;
+    let (x, y) = (read(&x, &f, &l)?, read(&y, &g, &r)?);
+    // A key that is no number would be compared as 0.
+    x.told()?;
+    y.told()?;
+    Some(Halves { f, g, l, r, x, y })
+}
+
+/// Rows with a key, and columns that are added up.
+#[derive(Drop)]
+struct Rows {
+    of: Kept,
+    key: Side,
+    cols: Vec<Side>,
+    ghost fit: { specs.Stood of key × specs.All-stood of cols },
+    ghost few: { specs.tested of < 2 ^ 62 },
+}
+
+/// One row for each key, with what each column comes to over the rows that have it.
+fn groups(of: &Kept, key: &Side, cols: &[Side], threads: u32) -> Result<Option<Rows>, Failed>
+    requires { (specs.tested of.now < 4611686018427387904) × specs.Stood of.now key.now × specs.All-stood of.now cols.now }
+    ensures {
+        (r : _) → result ≡ Ok (Some r)
+          → (length r.cols ≡ length cols.now)
+            × ((i : ℕ) (c z : specs.Stand) → get_elem? cols.now i ≡ some c → get_elem? r.cols i ≡ some z
+              → (v : Val) → specs.sum-by r.of r.key z v ≡ specs.sum-by of.now key.now c v)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some((c, zs)) = grouped(&Mask::Own(share(of)), key, cols, Plan { ways: &[], tests: &[] }, threads)? else { return Ok(None) };
+    if size(&c) >= 4611686018427387904 {
+        return Ok(None);
+    }
+    let mut out = Vec::new();
+    while out.len() < cols.len() {
+        out.push(Side::Due(Due::Leaf(zs[out.len()].share())));
+    }
+    Ok(Some(Rows { of: Kept::All(size(&c)), key: Side::of(&c), cols: out }))
+}
+
+/// `own` times what the table of `f` has in `far`.
+fn products(own: &[Side], far: &[Side], f: &Arc<Found>) -> Vec<Side>
+    requires { (length far.now ≡ length own.now) × specs.Lone f.now × specs.All-stood f.now.of far.now }
+    ensures {
+        (length result ≡ length own.now)
+          × ((i : ℕ) (a b o : specs.Stand) → get_elem? own.now i ≡ some a → get_elem? far.now i ≡ some b → get_elem? result i ≡ some o
+            → o ≡ specs.product a (specs.found-at f.now b))
+    }
+{
+    let mut out = Vec::new();
+    while out.len() < own.len() {
+        let y = Box::new(far[out.len()].share());
+        out.push(Side::Of { k: Rule::By(Op::Verb(Verb::Mul)), a: Box::new(own[out.len()].share()), b: Box::new(Side::At { f: f.clone(), y }) });
+    }
+    out
+}
+
+/// What the products of the columns come to over the pairs of rows that have the same key, and 1, or 0 where there is no such pair. None
+/// where two rows of `t` have one key.
+fn joined(a: Rows, t: Rows, threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
+    requires { length t.cols ≡ length a.cols }
+    ensures {
+        (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (Some (n, zs)) → specs.Joined a.of a.key a.cols t.of t.key t.cols n zs
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (Some(xs), Some(ks)) = (a.key.key(), t.key.key()) else { return Ok(None) };
+    let Some(f) = Found::of(xs, ks, t.of, threads)? else { return Ok(None) };
+    let f = Arc::new(f);
+    let outs = products(&a.cols, &t.cols, &f);
+    // One value stands at every row, so it is one key at most.
+    let (all, sums) = (Side::Same(0), Plan { ways: &[], tests: &[] });
+    let Some((c, zs)) = grouped(&Mask::Own(a.of).has(&f), &all, &outs, sums, threads)? else { return Ok(None) };
+    if size(&c) > 1 { Ok(None) } else { Ok(Some((size(&c), zs))) }
+}
+
+/// The columns of the rows that `r` keeps with the key `y`, added up over the pairs that each such row has with those that `l` keeps with
+/// the key `x`: both tables are brought together by the key first.
+fn summed(l: &Kept, x: &Side, r: &Kept, y: &Side, vs: &[Side], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
+    requires left { (specs.tested l.now < 4611686018427387904) × specs.Stood l.now x.now }
+    requires right { (specs.tested r.now < 4611686018427387904) × specs.Stood r.now y.now × specs.All-stood r.now vs.now }
+    ensures {
+        (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (Some (n, zs)) → specs.Summed-up l.now x.now r.now y.now vs.now n zs
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some(b) = groups(r, y, vs, threads)? else { return Ok(None) };
+    // Where that costs more than it saves, each row of the left table looks its key up.
+    let one = [Side::Same(1)];
+    let a = match groups(l, x, &one, threads)? {
+        Some(a) => a,
+        None => Rows { of: share(l), key: x.share(), cols: vec![Side::Same(1)] },
+    };
+    let a = Rows { cols: repeated(&a.cols[0], vs.len()), of: a.of, key: a.key };
+    if a.of.len() < b.of.len() { joined(b, a, threads) } else { joined(a, b, threads) }
+}
+
+fn repeated(v: &Side, n: usize) -> Vec<Side>
+    ensures { (length result ≡ n) × ((i : ℕ) (s : specs.Stand) → get_elem? result i ≡ some s → s ≡ v.now) }
+{
+    let mut out = Vec::new();
+    while out.len() < n {
+        out.push(v.share());
+    }
+    out
+}
+
+/// Whether no sum of some of `n` rows is beyond an `i64`, in whatever order they are added.
+fn within(vs: &[Side], n: i64) -> bool
+    ensures {
+        result ≡ true → (i : ℕ) (v : specs.Stand) → get_elem? vs.now i ≡ some v → specs.Bears v n
+    }
+{
+    let mut i = 0;
+    while i < vs.len() {
+        let Some((lo, hi)) = vs[i].span() else { return false };
+        let (Some(lo), Some(_)) = (lo.checked_mul(n), hi.checked_mul(n)) else { return false };
+        if n < 0 || lo == i64::MIN {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// What the columns come to over the pairs that `keep` keeps, where each of them reads the same one of the two tables, and of how many
+/// keys: one, or none where no pair is left.
+pub fn added(keep: &Mask, vs: &[Side], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
+    requires { specs.All-stood keep.now vs.now × (specs.tested keep.now < 4611686018427387904) }
+    ensures {
+        (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (Some (n, zs))
+          → specs.All-by (λ _. specs.keeps keep.now) n (specs.tested keep.now) vs.now zs × (n ≤ 1)
+            × (n ≡ 1 → (j : ℕ) × (j < specs.tested keep.now) × (specs.keeps keep.now j ≡ true))
+            × (n ≡ 0 → (j : ℕ) → j < specs.tested keep.now → specs.keeps keep.now j ≡ false)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    if keep.len() == 0 {
+        return Ok(None);
+    }
+    let Some(Halves { f, g, l, r, x, y }) = halves(keep) else { return Ok(None) };
+    let at = if let Some(ss) = reads(vs, &g, &r) {
+        summed(&l, &x, &r, &y, &ss, threads)?
+    } else if let Some(ss) = reads(vs, &f, &l) {
+        summed(&r, &y, &l, &x, &ss, threads)?
+    } else {
+        None
+    };
+    let Some((n, zs)) = at else { return Ok(None) };
+    // A count below 1 is of no pair, and then there is no key.
+    if n == 1 {
+        let few = zs[vs.len()].get(0);
+        if few < 1 || !within(vs, few) {
+            return Ok(None);
+        }
+    }
+    Ok(Some((n, zs)))
+}
