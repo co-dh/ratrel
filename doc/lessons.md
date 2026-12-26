@@ -584,7 +584,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   sides. With the orders first, behind a `semiJoin` that leaves 121,324 of 1,500,000, the query takes 128 instead of
   151 million cycles. The frame program `tpch_q3` still joins the customers first: 44 ms against 29 with
   the orders first (10^7 made lines, one thread). The two texts agree only where no customer key repeats, because
-  `innerJoin` gives a line twice for a customer that is there twice.
+  `innerJoin` gives a line twice for a customer that is there twice. TPC-H 11 had the German suppliers first: each of
+  their 324 thousand rows was fetched by an index, and then sorted by part again. With partsupp first the join stays
+  one pass: 39 → 10 ms (scale 10, 8 threads, busy machine).
 - Two columns in stored order need no sort to be joined: `walk.rt` starts each search where the last one ended, and only the side
   that is searched must ascend. The other may be out of order inside a block, as a foreign key packed with a number is. TPC-H 7:
   26.5 → 23.9 ms, 10: 26.1 → 23.0, 3: 18.0 → 15.6.
