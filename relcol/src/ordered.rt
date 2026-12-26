@@ -1,0 +1,144 @@
+//! In which order a chain asks its tests. Each has a price for a block and leaves a share of the rows, and those that follow are asked of
+//! these alone. So the test comes first that drops the most rows for a cycle, with the steps that it asks, then the next one, and the steps
+//! that no test asks come last: Hellerstein and Stonebraker's order by rank. The shares are counted on blocks spread over the table, each
+//! test alone, so two tests that drop the same rows count twice. No answer rests on the order.
+use crate::flow::Flow;
+use relk::pod::NoRoom;
+ghost { from std.Path use ◌≡◌ };
+
+/// A test of a chain.
+#[derive(Drop)]
+struct Tested {
+    at: usize,
+    /// Which steps it needs, itself among them.
+    needs: Vec<bool>,
+    /// The rows that these leave.
+    left: usize,
+}
+
+/// Whether `i` is one of those marked.
+fn is(which: &[bool], i: usize) -> bool { i < which.len() && which[i] }
+
+/// The steps that step `at` asks, and those that these ask.
+fn needs(f: &Flow, at: usize) -> Vec<bool> {
+    let mut all = vec![false; f.steps.len()];
+    let mut i = f.steps.len();
+    while i > 0 {
+        i -= 1;
+        if i == at {
+            all[i] = true;
+        }
+        if all[i] {
+            if let Some((a, b)) = f.steps[i].names() {
+                if a < i && b < i {
+                    all[a] = true;
+                    all[b] = true;
+                }
+            }
+        }
+    }
+    all
+}
+
+/// What a test costs for a block after the steps that are done, and how many rows those of them that it needs leave of `all`.
+fn price(f: &Flow, t: &Tested, tests: &[Tested], done: &[bool], all: usize) -> (usize, usize) {
+    let (mut cost, mut rows) = (1usize, all);
+    let mut i = 0;
+    while i < f.steps.len() {
+        if is(&t.needs, i) && !is(done, i) {
+            cost = cost.saturating_add(f.steps[i].price());
+        }
+        i += 1;
+    }
+    let mut k = 0;
+    while k < tests.len() {
+        if is(&t.needs, tests[k].at) && is(done, tests[k].at) {
+            rows = rows.min(tests[k].left);
+        }
+        k += 1;
+    }
+    (cost, rows)
+}
+
+/// The test that drops the most rows for a cycle, of those that aren't done, and of two alike the one written first.
+fn best<'a>(f: &Flow, tests: &'a [Tested], done: &[bool], all: usize) -> Option<&'a Tested> {
+    let mut found = None;
+    let (mut most, mut least) = (0usize, 1usize);
+    let mut k = 0;
+    while k < tests.len() {
+        if !is(done, tests[k].at) {
+            let (cost, rows) = price(f, &tests[k], tests, done, all);
+            let drops = rows.saturating_sub(tests[k].left);
+            if found.is_none() || drops.saturating_mul(least) > most.saturating_mul(cost) {
+                found = Some(&tests[k]);
+                most = drops;
+                least = cost;
+            }
+        }
+        k += 1;
+    }
+    found
+}
+
+/// The steps marked that aren't done, behind the others.
+fn put(which: &[bool], done: &mut [bool], order: &mut Vec<usize>) {
+    let mut i = 0;
+    while i < done.len() {
+        if is(which, i) && !done[i] {
+            done[i] = true;
+            order.push(i);
+        }
+        i += 1;
+    }
+}
+
+/// The steps by the rank of the tests. None where there is no test, or where a sample can't be read.
+fn ranked(f: &Flow, threads: u32) -> Result<Option<Vec<usize>>, NoRoom> {
+    let n = f.steps.len();
+    let mut tests = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if f.steps[i].drops() {
+            tests.push(Tested { at: i, needs: needs(f, i), left: 0 });
+        }
+        i += 1;
+    }
+    if tests.len() == 0 {
+        return Ok(None);
+    }
+    let mut all = 0;
+    if tests.len() > 1 {
+        // One thread reads the samples of the tests, while the pass has all threads: so for each test it takes a sixteenth of that time.
+        let apart = (threads as usize).saturating_mul(16);
+        let Some(rows) = f.leaves(&[], apart)? else { return Ok(None) };
+        all = rows;
+        let mut k = 0;
+        while k < tests.len() {
+            let Some(left) = f.leaves(&tests[k].needs, apart)? else { return Ok(None) };
+            tests[k].left = left;
+            k += 1;
+        }
+    }
+    let mut done = vec![false; n];
+    let mut order = Vec::new();
+    let mut k = 0;
+    while k < tests.len() {
+        if let Some(t) = best(f, &tests, &done, all) {
+            put(&t.needs, &mut done, &mut order);
+        }
+        k += 1;
+    }
+    put(&vec![true; n], &mut done, &mut order);
+    Ok(Some(order))
+}
+
+/// The same chain with its tests by rank.
+pub(crate) fn ordered(f: Flow, threads: u32) -> Result<Flow, NoRoom>
+    ensures { (g : _) → result ≡ Ok g → (g.keep ≡ f.keep) × specs.Same-ends f.steps f.outs g.steps g.outs }
+{
+    let Some(order) = ranked(&f, threads)? else { return Ok(f) };
+    Ok(match f.turned(&order) {
+        Some(g) => g,
+        None => f,
+    })
+}

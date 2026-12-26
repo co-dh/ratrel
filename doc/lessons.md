@@ -868,3 +868,7 @@ table, one thread, proved builds, unless a line says otherwise.
   each block and the climb what its width can hold, so a climb was planned, refused, and the rows were read one by one: 1 s, now 5 ms.
 - The width's bound of a block can touch the next block although the keys are apart: keys in steps of 5 end at 10225, the width holds
   10235, the next block begins there. Read such a block before a plan is refused; the climb then answers in half the time.
+
+- **Split a slowdown by forcing each half of the change in a throwaway draft, before mending a price** — because TPC-H's query 12
+  got 7 % slower by a new order of its tests, and two guesses (the price of a comparison, the cost of the samples) were mended and
+  taken back; the written order forced took the old time, which cleared the samples, and each swap alone showed its part.

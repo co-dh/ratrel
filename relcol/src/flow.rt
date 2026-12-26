@@ -6,8 +6,9 @@ use crate::alike::Source;
 use crate::calc::rowed;
 use crate::band::{Band, Lead};
 use crate::climb::{Held, Near};
-use crate::cost::pressed;
+use crate::cost::{self, pressed};
 use crate::direct::Direct;
+use crate::grid::share;
 use crate::kept::{Kept, Lent, Seen};
 use crate::left::{left, listed};
 use crate::nums::{Due, Stored};
@@ -245,6 +246,13 @@ impl<'a> Model for Doing<'a> {
     ghost Nearby = { λ held a. specs.tabled-by (λ x _. specs.fetched held.of.now x) a a };
 }
 
+/// What register `r` is called.
+fn called(place: &[usize], r: usize) -> usize
+    ensures { result ≡ get_or place.now r 0 }
+{
+    if r < place.len() { place[r] } else { 0 }
+}
+
 impl Step {
     /// Whether a column has `n` rows, and the registers that it names are among the first `k`.
     fn reads(&self, k: usize, n: usize) -> bool
@@ -262,6 +270,51 @@ impl Step {
             Step::Place { a, .. } => *a < k,
             Step::Climb(_, a) => *a < k,
             Step::Fetch(_, a, _) => *a < k,
+        }
+    }
+
+    /// The registers that it asks for the numbers of rows, the same one twice where it asks one.
+    pub(crate) fn names(&self) -> Option<(usize, usize)> {
+        match self {
+            Step::Of(_) | Step::Const(_) => None,
+            Step::Calc { a, b, .. } | Step::Less { a, b, .. } | Step::Offer(_, a, b) => Some((*a, *b)),
+            Step::Within { a, .. } | Step::Place { a, .. } => Some((*a, *a)),
+            Step::Direct(_, a) | Step::Rank(_, a) | Step::Climb(_, a) | Step::Fetch(_, a, _) => Some((*a, *a)),
+        }
+    }
+
+    /// Whether it is one that many rows may have no number for.
+    pub(crate) fn drops(&self) -> bool { !matches!(self, Step::Of(_) | Step::Const(_) | Step::Calc { .. } | Step::Fetch(..)) }
+
+    /// The cycles that it takes for a block.
+    pub(crate) fn price(&self) -> usize {
+        match self {
+            Step::Of(_) => cost::unpacked(BLK, 1),
+            Step::Const(_) | Step::Calc { .. } | Step::Less { .. } | Step::Within { .. } | Step::Place { .. } => cost::compared(1, BLK, 1),
+            Step::Direct(t, _) => cost::probed(t.bytes(), BLK),
+            Step::Rank(t, _) => cost::probed(t.p.n / 8, BLK),
+            Step::Offer(t, _, _) => cost::probed(t.bytes(), BLK),
+            Step::Climb(..) => cost::climbed(BLK, 1),
+            Step::Fetch(_, _, near) => if *near { cost::unpacked(BLK, 1) } else { cost::landed(BLK, 1) },
+        }
+    }
+
+    /// The same step where register `r` is called `place[r]`.
+    fn renamed(&self, place: &[usize]) -> Step
+        ensures { result ≡ specs.renamed (λ r. get_or place.now r 0) self.now }
+    {
+        match self {
+            Step::Of(xs) => Step::Of(xs.share()),
+            Step::Const(v) => Step::Const(*v),
+            Step::Calc { k, a, b } => Step::Calc { k: k.clone(), a: called(place, *a), b: called(place, *b) },
+            Step::Less { a, b, less } => Step::Less { a: called(place, *a), b: called(place, *b), less: *less },
+            Step::Within { a, lo, hi } => Step::Within { a: called(place, *a), lo: *lo, hi: *hi },
+            Step::Direct(t, a) => Step::Direct(t.clone(), called(place, *a)),
+            Step::Rank(t, a) => Step::Rank(t.clone(), called(place, *a)),
+            Step::Offer(t, a, b) => Step::Offer(t.clone(), called(place, *a), called(place, *b)),
+            Step::Place { from, n, a, .. } => Step::Place { from: *from, n: *n, a: called(place, *a) },
+            Step::Climb(ks, a) => Step::Climb(ks.share(), called(place, *a)),
+            Step::Fetch(xs, a, near) => Step::Fetch(xs.share(), called(place, *a), *near),
         }
     }
 
@@ -527,6 +580,21 @@ pub(crate) fn counted(ws: &[u64]) -> usize
     n
 }
 
+/// At which place of `order` each number below `n` stands, and 0 for one that doesn't.
+fn places(order: &[usize], n: usize) -> Vec<usize>
+    ensures { length result ≡ n }
+{
+    let mut place = vec![0; n];
+    let mut i = 0;
+    while i < order.len() {
+        if order[i] < n {
+            place[order[i]] = i;
+        }
+        i += 1;
+    }
+    place
+}
+
 /// A chain over the rows of a table: the tests that need no step, the steps on the rows left, and the registers that the end asks.
 #[derive(Drop)]
 pub struct Flow {
@@ -634,6 +702,73 @@ impl Flow {
         if outs.len() == 0 { None } else { Some(Flow { keep, steps, outs, lead }) }
     }
 
+    /// The same chain with its steps in another order: first step `order[0]`. None where these aren't all steps, or where one comes before
+    /// a step that it asks.
+    pub(crate) fn turned(&self, order: &[usize]) -> Option<Flow>
+        ensures { (f : _) → result ≡ Some f → (f.keep ≡ self.now.keep) × specs.Same-ends self.now.steps self.now.outs f.steps f.outs }
+    {
+        let n = self.steps.len();
+        if order.len() != n {
+            return None;
+        }
+        let place = places(order, n);
+        let mut a = 0;
+        while a < n {
+            if place[a] >= n || order[place[a]] != a {
+                return None;
+            }
+            a += 1;
+        }
+        let mut steps = Vec::new();
+        while steps.len() < n {
+            let from = order[steps.len()];
+            if from >= n {
+                return None;
+            }
+            steps.push(self.steps[from].renamed(&place));
+        }
+        let mut outs = Vec::new();
+        while outs.len() < self.outs.len() {
+            outs.push(called(&place, self.outs[outs.len()]));
+        }
+        let lead = match &self.lead {
+            Some(l) => Some(Lead { a: l.a.share(), ks: l.ks.share(), of: share(&l.of) }),
+            None => None,
+        };
+        // The lead's keys are those of the rows that arrive, which is told once each step is known to ask earlier ones.
+        let Some(Flow { keep, steps, outs, .. }) = Flow::of(share(&self.keep), steps, outs, None) else { return None };
+        Some(Flow { keep, steps, outs, lead })
+    }
+
+    /// The rows that the steps of `which` leave, by `sampled`. These have to ask no others.
+    pub(crate) fn leaves(&self, which: &[bool], apart: usize) -> Result<Option<usize>, NoRoom> {
+        let mut order = Vec::new();
+        let mut i = 0;
+        while i < self.steps.len() {
+            if i < which.len() && which[i] {
+                order.push(i);
+            }
+            i += 1;
+        }
+        let place = places(&order, self.steps.len());
+        // Without a step the end has nothing to ask.
+        let mut steps = Vec::new();
+        let mut k = 0;
+        while k < order.len() {
+            if order[k] < self.steps.len() {
+                steps.push(self.steps[order[k]].renamed(&place));
+            }
+            k += 1;
+        }
+        if steps.len() == 0 {
+            steps.push(Step::Const(0));
+        }
+        match Flow::of(share(&self.keep), steps, vec![0], None) {
+            Some(f) => f.sampled(apart),
+            None => Ok(None),
+        }
+    }
+
     /// The columns that the end asks, where every step is a packed one or a constant. No step refuses a row then.
     pub(crate) fn sources(&self) -> Option<Vec<Source<'_>>>
         ensures { (ls : _) → result ≡ Some ls → specs.Sources-of self.now.steps self.now.outs (specs.tested self.now.keep) ls }
@@ -656,10 +791,15 @@ impl Flow {
     /// About how many rows arrive at the end, from blocks spread over the table, as the rows left may lie together. No answer rests on it.
     /// None as `run`, or where a number is no `i64`.
     pub fn left(&self) -> Result<Option<usize>, NoRoom> {
+        // At most a sixteenth of the pass is done twice.
+        self.sampled(16)
+    }
+
+    /// `left` where the blocks that are read lie at least `apart` from each other.
+    fn sampled(&self, apart: usize) -> Result<Option<usize>, NoRoom> {
         let n = self.keep.len();
         let m = n / BLK;
-        // At most a sixteenth of the pass is done twice.
-        let step = (m / SAMPLE).max(16);
+        let step = (m / SAMPLE).max(apart).max(1);
         if step > m {
             return Ok(Some(n));
         }
