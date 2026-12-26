@@ -225,6 +225,7 @@ piece_codecol() { # N ENTRY
             run="share(&held.g$1, &held.k$1, &Whole($rows), xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.k$1, &Whole($rows), h, by)"
             edge="share_edge(&held.k$1, &Whole($rows), by)"
+            [[ -z ${sure[$1]:-} ]] || chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
         esac
@@ -288,7 +289,7 @@ opened_parts() { # AT ENTRY [TIMES]
 # The call's fact is the goal by computation alone. Where the piece makes an object or a constant, that call's equation is left to a
 # tactic.
 opened_codecol() { # N ENTRY
-    local clause at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge grids=1 chains=1
+    local clause at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge chain=chain grids=1 chains=1
     # The cell's word is this piece's, of the tables that the run holds.
     if [[ -n ${kept[$1]:-} ]]; then
         table=list
@@ -303,7 +304,14 @@ opened_codecol() { # N ENTRY
                 for clause in same own one; do opened "$at-$it-$it-requires-clause-$clause" grind_qf; done
             done
             ;;
-        Shared*) run=share hull=share_hull edge=share_edge ;;
+        Shared*)
+            run=share hull=share_hull edge=share_edge
+            if [[ -n ${sure[$1]:-} ]]; then
+                chain=share_chain
+                for clause in same own one; do opened "$at-chain-share_chain-requires-clause-$clause" grind_qf; done
+                opened "$at-chain-share_chain-requires-clause-meant" tt "$words_are"
+            fi
+            ;;
         esac
         if [[ $run != run ]]; then
             opened "$at-run-$run-requires-clause-same" grind_qf
@@ -336,7 +344,7 @@ opened_codecol() { # N ENTRY
     opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
     opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
     opened "$at-core-returns" "λ is. let said = known.core.ensures.value is in first_of (assumption, grind_qf)"
-    opened "$at-chain-returns" "λ h is. let said = known.chain.ensures.value h is in first_of (assumption, grind_qf)"
+    opened "$at-chain-returns" "λ h is. let said = known.$chain.ensures.value h is in first_of (assumption, grind_qf)"
     opened "$at-met-returns" "λ k is. let said = known.met.ensures.value k is in first_of (assumption, grind_qf)"
     opened "$at-pairs-returns" "λ h is x. let said = known.pairs.ensures.value h is x in first_of (assumption, grind_qf)"
     [[ $2 != Named* ]] || return 0
@@ -544,6 +552,17 @@ for word in "${programs[@]}"; do
             entry=${entry/"${BASH_REMATCH[0]}"/}
             [[ -z ${open[BASH_REMATCH[1]]:-} ]] || open[n]=1
         done
+    done
+    # Whose lookup in a list of its pairs is its meaning for every value: what goes on from a list, a converse or an order. Two parts side
+    # by side aren't, as the second may have no answer where the first has no image.
+    sure=()
+    for n in "${!text[@]}"; do
+        [[ ${text[n]} =~ \((Both|With|Conv|Asc|Tab)\ |@([0-9]+) ]] || continue
+        case ${BASH_REMATCH[1]} in
+        Both | With) ;;
+        '') [[ -z ${sure[BASH_REMATCH[2]]:-} ]] || sure[n]=1 ;;
+        *) sure[n]=1 ;;
+        esac
     done
     # How often a run asks each piece, from the whole program down. One that keeps its pairs asks its own parts once.
     beside=()
