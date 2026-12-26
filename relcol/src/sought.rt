@@ -1,6 +1,7 @@
 //! Which rows of a column are equal to a row of another. The places of those aren't listed: there can be as many for each row as
 //! the other has.
 use crate::bitset::{light, met};
+use crate::cost::{compared, hashed, marked, read};
 use crate::col::{size, Col};
 use crate::few::KEYS;
 use crate::failed::{full, Failed};
@@ -8,7 +9,7 @@ use crate::hashed::seats;
 use crate::look::inside;
 use crate::matching::{apart, is, matching, nothing, settled};
 use crate::nums::{Nums, Stored};
-use crate::picks::{compared, equal, narrowed, Picks};
+use crate::picks::{self, equal, narrowed, Picks};
 use crate::rare::rare;
 use crate::runs::{steps, Runs};
 use crate::sets::{placed, rising};
@@ -66,10 +67,6 @@ fn once(b: &Col, x: &Col, threads: u32) -> Result<Runs, Failed>
     if m < 4611686018427387904 { Ok(matching(b, x, threads)?.0) } else { Err(full("hit", "the rows", m)) }
 }
 
-/// The rows that are looked up by their hash in the time in which a block is compared with one key: on 6·10^6 rows of 23 and 24 bits
-/// (TPC-H's l_comment and l_extendedprice) a key took 1.0 ms, and the hash 22 ms or more. Narrower columns take less for a key.
-const WORTH: usize = 48;
-
 /// `hit` of few numbers, each compared with whole blocks of `c`, of which `p` picks the rows: a block without one is passed over.
 /// None where the numbers are too many for it.
 fn passed(ks: &Stored, c: &Stored, p: Arc<Picks>, threads: u32) -> Result<Option<Runs>, NoRoom>
@@ -78,7 +75,7 @@ fn passed(ks: &Stored, c: &Stored, p: Arc<Picks>, threads: u32) -> Result<Option
     total_if { 2 < this-call.lock_limit }
 {
     let m = ks.len();
-    if m == 0 || p.n.div_ceil(BLK).saturating_mul(WORTH).saturating_mul(m) > p.count {
+    if m == 0 || compared(m, p.n, threads) > hashed(m, p.count, threads) {
         return Ok(None);
     }
     let c = Nums::Stored(c.share());
@@ -103,13 +100,8 @@ fn few(ks: &Stored, xs: &Nums, threads: u32) -> Result<Option<Runs>, NoRoom>
     }
 }
 
-/// The numbers that a bit may be kept for, against the rows of both sides. Of 6,001,215 rows of lineitem, those of 100,000 keys took
-/// 6.0 ms where the hash took 23.2 at 22 numbers a row, 39.5 against 55.6 at 44, 22.7 against 23.0 at 88, and 58.6 against 24.7 at 175.
+/// The numbers that a bit may be kept for, against the rows that ask.
 pub(crate) const SPARSE: usize = 64;
-
-/// So many keys at most are sought among `n` rows by the blocks that may hold one: past an eighth of the blocks a pass over all of them
-/// costs less, because it runs on several threads.
-pub fn seldom(n: usize) -> usize { n / BLK / 8 }
 
 /// `hit` of at most `most` numbers: only the blocks that may hold one are read. None where they are more, or lie in more blocks.
 pub fn scarce(b: &Col, xs: &Nums, most: usize, threads: u32) -> Result<Option<Runs>, Failed>
@@ -117,7 +109,7 @@ pub fn scarce(b: &Col, xs: &Nums, most: usize, threads: u32) -> Result<Option<Ru
     ensures { (out : List ℕ) → result ≡ Ok (Some out) → specs.Hit b.now (specs.long xs.now) out }
     total_if { 2 < this-call.lock_limit }
 {
-    if size(b) > most {
+    if read(size(b)) > most {
         return Ok(None);
     }
     let Col::Long(ks) = &set(b, None, threads)? else {
@@ -129,7 +121,7 @@ pub fn scarce(b: &Col, xs: &Nums, most: usize, threads: u32) -> Result<Option<Ru
     Ok(Some(Runs::Picked { p: Arc::new(Picks::all(r.n)), r: Arc::new(r) }))
 }
 
-/// `hit` by a bit for each number from the least to the most of `b`. None where those are many against the rows,
+/// `hit` by a bit for each number from the least to the most of `b`, or of few numbers by `scarce`. None where a hash costs less,
 /// or where `met` finds more than one row of `left`.
 pub fn dense(b: &Col, xs: &Nums, left: usize, threads: u32) -> Result<Option<Runs>, Failed>
     requires { specs.Fine b.now × (specs.size b.now < 4611686018427387904) × (length xs.now < 4611686018427387904) }
@@ -141,15 +133,17 @@ pub fn dense(b: &Col, xs: &Nums, left: usize, threads: u32) -> Result<Option<Run
         let (p, r) = inside(*n, xs, threads)?;
         return Ok(Some(if r.full() { steps(xs.len()) } else { Runs::Picked { p, r } }));
     }
-    if let Some(ends) = scarce(b, xs, seldom(xs.len()), threads)? {
-        return Ok(Some(ends));
-    }
     let Some((l, bits)) = lay(b, false, threads)? else {
         return Ok(None);
     };
     let n = size(b);
+    let hash = hashed(n, xs.len(), threads);
+    let set = if bits < 64 { marked(n, 1 << bits, xs.len(), threads) } else { usize::MAX };
+    if let Some(ends) = scarce(b, xs, set.min(hash), threads)? {
+        return Ok(Some(ends));
+    }
     if let Lay::Field(_, least, _) = &l {
-        if bits < 64 && (1usize << bits) / SPARSE <= n + xs.len() {
+        if bits < 64 && set <= hash {
             let (_, marks) = light(&l, bits, n)?;
             xs.fits();
             if let Some(r) = met(xs, *least, &marks, left, threads)? {
@@ -195,7 +189,7 @@ fn known(b: &Col, xs: &Nums, threads: u32) -> Result<Runs, Failed>
                 xs.fits();
                 let at = Nums::Stored(at);
                 let p = Arc::new(Picks::all(at.len()));
-                let r = Arc::new(compared(true, &at, Some(ks.len() as i64), &at, &p, threads)?);
+                let r = Arc::new(picks::compared(true, &at, Some(ks.len() as i64), &at, &p, threads)?);
                 return Ok(Runs::Picked { p, r });
             }
         }
