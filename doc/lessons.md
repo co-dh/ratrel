@@ -996,9 +996,6 @@ table, one thread, proved builds, unless a line says otherwise.
   the two counts of the run against each other and leaves few keys to the sieve.
 - **A try that has another way behind it must not write** — asking a program whether it can answer in one way made it write a table of images, and
   then the other way was taken. `By::trying` hands the try a `By` that writes no table.
-- **A sum over a join needs no pair of rows** — its value is, for each key, one table's sum times the other's count. Where both tables have a
-  key in many rows, the pairs were listed: 415 ms on 8 threads for the count of 10 M rows by 100 keys against 1000 rows. Grouping both tables
-  first takes 2.7. Group both and not the long one only: 30 against 44 ms on one thread with 10^6 keys.
 - **A grid that one kernel only can go through is made for that kernel only** — the grid of all pairs of two tables was given to whoever asked for
   rows. TPC-H queries 8 and 17 ask for the join of 200 K parts with 6 M lines as a table, so 1.2 * 10^12 pairs went to the row-wise way, which
   has no `None`: 15 ms became hours. Now `By::crosses` says that the one who asks adds the pairs up, and nothing that writes rows takes them.
@@ -1053,3 +1050,6 @@ table, one thread, proved builds, unless a line says otherwise.
   12 MB is made eight times for nothing.
 - **Test a bit before you store it only in a small set** — there the test is foretold wrongly once a bit at most. In a large one it is a coin
   flip while the set fills, and a plain store was 1.7 times faster. Neighbours that share a word are gathered and stored once.
+- **Before a new way for a join, ask which side the planner starts from** — lines with their order went over the rows of the lines and took
+  45 ms on 8 threads; orders with their lines wrote the whole join on one thread first and took 954, though both keys ascend and the fast way
+  was there. A way that writes nothing is tried before one that writes: 102 ms, and no new kernel.
