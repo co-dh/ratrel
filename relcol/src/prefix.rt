@@ -10,7 +10,7 @@ use crate::col::{append, size, take, Col};
 use crate::keys::keys;
 use crate::matching::{self, matching};
 use crate::nums::{Nums, Stored};
-use crate::picks::{self, Picks};
+use crate::picks::{self, ends, Picks};
 use crate::runs::{is_steps, Runs};
 use crate::tables::has;
 use rel::{real_rank, Format, Obj, Verb};
@@ -351,6 +351,22 @@ impl Producer<i64> for Running<'_> {
             op => if e.ok && !e.fresh && put(op, c as i128, e.sum) == c as i128 { Some(c) } else { None },
         }
     }
+
+    // The numbers so far of one key only move one way where none is negative, and the least and the greatest always do.
+    fn bound(&self, b: usize) -> Option<(i64, i64)> {
+        let lo = b * BLK;
+        let nb = (self.of.m - lo).min(BLK);
+        let (l, h) = ends(self.of.vs, b, nb)?;
+        let (e, c) = (self.es[b], self.carry[b]);
+        let one = e.ok && !e.fresh;
+        match self.of.op {
+            Keep::Sum if l >= 0 && one => Some((c, i64::try_from(c as i128 + e.sum).ok()?)),
+            Keep::Sum if l >= 0 => Some((c.min(0), c.max(0).checked_add(h.checked_mul(nb as i64)?)?)),
+            Keep::Least => Some((c.min(l), if one { c.min(h) } else { h })),
+            Keep::Greatest => Some((if one { c.max(l) } else { l }, c.max(h))),
+            _ => None,
+        }
+    }
 }
 
 /// Whether every block's rows are in their order.
@@ -476,18 +492,24 @@ fn along(of: Ranked<'_>, last: Option<usize>, threads: u32) -> Result<Option<Sto
     offered(&Running { of, carry: &carry, es: &es }, of.m, COST_NEAR, threads)
 }
 
-/// `along` over the numbers `vs`. None where the rows don't ascend by key and place, or a
-/// key isn't the one that its row looks for, which `ks` has behind the keys.
-fn summed(ks: &Nums, ps: &Nums, vs: &Nums, op: Keep, last: Option<usize>, threads: u32) -> Result<Option<Stored>, Failed>
-    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Summed op last ks.now ps.now vs.now zs (length ps.now) }
+/// `along` over the numbers `vs`, where row `i` looks for the key at `off + i`. None where the rows don't ascend by key and place,
+/// or a key isn't the one that its row looks for.
+fn summed(ks: &Nums, off: usize, ps: &Nums, vs: &Nums, op: Keep, last: Option<usize>, threads: u32) -> Result<Option<Stored>, Failed>
+    requires { length ks.now < 2 ^ 63 }
+    ensures {
+        (zs : List ℤ) → result ≡ Ok (Some zs)
+          → (off + length ps.now ≡ length ks.now) × ((i : ℕ) → i < length ps.now → specs.Climbing ks.now ps.now off i) × (length zs ≡ length ps.now)
+            × ((i : ℕ) → i < length ps.now → fits (specs.num vs.now i) ≡ true)
+            × ((i : ℕ) → i < length ps.now → specs.Comes-to op last ks.now vs.now i (specs.num zs i))
+    }
     total_if { 2 < this-call.lock_limit }
 {
     let m = ps.len();
-    if vs.len() != m || ks.len() < m || ks.len() - m != m {
+    if vs.len() != m || ks.len() < off || ks.len() - off != m {
         return Ok(None);
     }
     let (ks, ps, vs) = (ks.stored(threads)?, ps.stored(threads)?, vs.stored(threads)?);
-    along(Ranked { ks: &ks, ps: &ps, vs: &vs, m, off: m, units: m.div_ceil(BLK), op }, last, threads)
+    along(Ranked { ks: &ks, ps: &ps, vs: &vs, m, off, units: m.div_ceil(BLK), op }, last, threads)
 }
 
 /// Whether no slot is left out between two rows of one key.
@@ -554,7 +576,9 @@ fn ran(k: &Col, g: &Col, ps: &Nums, vs: &Nums, op: Keep, last: Option<usize>, th
     if let Some(zs) = cut(k, g, ps, vs, op, last, threads)? {
         return Ok(Some(zs));
     }
-    let Some(zs) = summed(&keys(&append(k, g, threads)?, threads)?, ps, vs, op, last, threads)? else {
+    // Rows that look for their own keys need no second copy of them.
+    let (ks, off) = if matching::is(k, g) { (keys(k, threads)?, 0) } else { (keys(&append(k, g, threads)?, threads)?, ps.len()) };
+    let Some(zs) = summed(&ks, off, ps, vs, op, last, threads)? else {
         return Ok(None);
     };
     Ok(Some(Nums::Stored(zs)))

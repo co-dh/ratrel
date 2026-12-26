@@ -1006,3 +1006,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Cap the rows of a pass last, when its sums are laid on them** — capped first, the grid numbers its rows by the capped test, the columns of
   the sum still by the plain one, so the pass gave up and the general way ran, 1.7 to 2.7 times slower. `Mask::sharpened` caps only the test,
   after `weighed`, and only where the key and the summed columns stand at the capped rows too.
+- **Tell the writer each block's bounds, then every thread packs in place** — a running sum knew the start and the stored sum of each block,
+  but gave the writer no bounds, so the threads packed parts that one thread then copied together: 10 M rows took 3.4 ms, with bounds 2.1.
+- **Ask whether two columns are the same one before you append them** — rows that look for their own keys had the key column written twice, 20 M
+  rows, only to compare each key with itself.
