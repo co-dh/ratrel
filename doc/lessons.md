@@ -188,6 +188,8 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
   `ap (λ i. i * w) h` or `mul-le-mul_right w h`; `mod-eq_of_lt` for `b + 1 ≡ (b + 1) % address_space t`.
 - `grind (integers, range)` proves `wrapped 64 v ≡ v`. Bit operations are opaque to `grind`, so its counterexamples are
   spurious: `elim` on the branch record instead, and give an `elim` in a `let` its type.
+- **Put arithmetic in a small lemma over natural variables where `known` is large** — `omega` breaks off on a big record or on
+  a term like `reach … 1024` in reach, while the lemma holds only what the step needs.
 - `omega` doesn't read `ltb a b ≡ false` after a jump: put `(ltb-eq-false_iff _ _).0 h` in a `let`. Bound a loop counter
   below 2^64 by a `requires` on the rows.
 - A record of sums that several loops carry gets one predicate over (function, from, count), `Sums-over`, and lemmas for

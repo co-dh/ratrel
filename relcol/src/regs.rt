@@ -2,17 +2,20 @@
 //! residuals r of 1 or 4 bytes with b and s of `b + s * r` beside them: a constant that is added or multiplied changes b and s and
 //! touches no row. Only a step that needs the number of a row, such as the key of a table, has it as an `i64`.
 
+use crate::rule::Rule;
 use rel::{Op, Verb};
+use relk::pod::Elt;
 use relk::coc::Coc;
 use relk::narrow::{soon, to_32, to_8};
 use relk::pod::{vec_of, NoRoom};
 use relk::BLK;
-ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { use Rattle.relk.specs as relk };
 ghost { from Rattle.rel.specs.Words use said };
-ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌ };
+ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌-ℤ◌, ◌≤ℤ◌ };
+ghost { from Rattle.core.specs.Numbers.Int use unsigned };
 ghost { from native.List use get_elem?, get_or, length, set };
-ghost { from std.Bool use false, true };
+ghost { from std.Bool use cond, false, true };
 ghost { from std.List use [] };
 ghost { from std.Logic use ◌⊎◌ };
 ghost { from std.Option use none, some };
@@ -119,7 +122,84 @@ fn times_32(xs: &[u32; BLK], ys: &[u8; BLK], out: &mut [u32; BLK])
     }
 }
 
+/// The low 32 bits of `k + s * r` for each row of a lane, 16 at a time.
+#[inline(always)]
+fn moved<T: Elt>(xs: &[T; BLK], s: u32, k: u32, out: &mut [u32; BLK])
+    ensures { (j : ℕ) → j < 1024 → get_or out.new j 0 ≡ (T-Elt.bits_of (get_or xs.now j (T-Elt.elt 0)) * s + k) % 2 ^ 32 }
+{
+    let mut j = 0;
+    while j < BLK {
+        out[j] = ((xs[j].bits() % (1 << 32)) as u32).wrapping_mul(s).wrapping_add(k);
+        j += 1;
+    }
+}
+
+/// `moved` where each residual is a product.
+#[inline(always)]
+fn moved_dot<T: Elt>(xs: &[T; BLK], ys: &[u8; BLK], s: u32, k: u32, out: &mut [u32; BLK])
+    ensures { (j : ℕ) → j < 1024 → get_or out.new j 0 ≡ (T-Elt.bits_of (get_or xs.now j (T-Elt.elt 0)) * get_or ys.now j 0 * s + k) % 2 ^ 32 }
+{
+    let mut j = 0;
+    while j < BLK {
+        out[j] = ((xs[j].bits() % (1 << 32)) as u32).wrapping_mul(ys[j] as u32).wrapping_mul(s).wrapping_add(k);
+        j += 1;
+    }
+}
+
+/// Whether `x[j]` is below `y[j]`, or without the mark whether it is not.
+#[inline(never)]
+fn lowers(less: bool, x: &[u32; BLK], y: &[u32; BLK], out: &mut [u8; BLK])
+    ensures { (j : ℕ) → j < 1024 → get_or out.new j 0 ≡ cond (specs.than less (pos (get_or x.now j 0)) (pos (get_or y.now j 0))) 1 0 }
+{
+    let mut j = 0;
+    while j < BLK {
+        out[j] = ((x[j] < y[j]) == less) as u8;
+        j += 1;
+    }
+}
+
+#[inline(never)]
+fn onto_32(x: &[u32; BLK], out: &mut [u32; BLK])
+    ensures { (j : ℕ) → j < 1024 → get_or out.new j 0 ≡ (get_or out.old j 0 + get_or x.now j 0) % 2 ^ 32 }
+{
+    let mut j = 0;
+    while j < BLK {
+        out[j] = out[j].wrapping_add(x[j]);
+        j += 1;
+    }
+}
+
+/// The low 32 bits of `x - lo` at each row.
+#[inline(never)]
+fn low_32(rooms: &[Room], x: &Line, lo: i64, out: &mut [u32; BLK])
+    requires { specs.In-rooms rooms.now x.now.of (length rooms.now) }
+    ensures { (j : ℕ) → j < 1024 → get_or out.new j 0 ≡ unsigned 32 (specs.on-line rooms.now x.now j -ℤ lo) }
+{
+    let (s, k) = ((x.s.cast_unsigned() % (1 << 32)) as u32, (x.b.wrapping_sub(lo).cast_unsigned() % (1 << 32)) as u32);
+    match x.of {
+        Lane::Same => out.fill(k),
+        Lane::Bytes(p) => moved(&rooms[p].bytes, s, k, out),
+        Lane::Words(p) => moved(&rooms[p].words, s, k, out),
+        Lane::Dot { wide: true, p, q } => moved_dot(&rooms[p].words, &rooms[q].bytes, s, k, out),
+        Lane::Dot { wide: false, p, q } => moved_dot(&rooms[p].bytes, &rooms[q].bytes, s, k, out),
+    }
+}
+
 impl Line {
+    /// Two numbers that all of them lie between. None where one is no `i64`, as the opposite of the least `i64` is.
+    fn ends(&self) -> Option<(i64, i64)>
+        ensures {
+            (a c : ℤ) → result ≡ some (a, c) → (r : ℕ) → r ≤ self.now.most
+              → (a ≤ℤ self.now.b +ℤ self.now.s *ℤ pos r) × (self.now.b +ℤ self.now.s *ℤ pos r ≤ℤ c)
+        }
+    {
+        if self.most >= 1 << 63 {
+            return None;
+        }
+        let e = self.s.checked_mul(self.most as i64)?.checked_add(self.b)?;
+        Some((self.b.min(e), self.b.max(e)))
+    }
+
     /// What no sum of rows of a block is beyond. None where it may be no `i64`.
     pub fn bound(&self) -> Option<u64>
         requires { specs.In-i64 self.now }
@@ -221,13 +301,27 @@ impl Regs {
         Line { b: 0, s: s as i64, most: if less { k } else { k + x.most }, of: Lane::Bytes(i) }
     }
 
-    /// `x + y`, where one of them is the same in every row.
+    /// `x + y`. Where both differ from row to row, the sums stand as words from the least of them on.
     fn plus(&mut self, x: Line, y: Line, i: usize) -> Option<Line>
         requires room { i < length self.old.longs }
         requires lines { specs.Up-to self.old.rooms x i × specs.Up-to self.old.rooms y i }
         ensures rooms { specs.Roomed self.old self.new i }
         ensures line { (z : _) → result ≡ some z → specs.Line-of self.new i (λ j. specs.on-line self.old.rooms x j +ℤ specs.on-line self.old.rooms y j) z }
     {
+        if !matches!(x.of, Lane::Same) && !matches!(y.of, Lane::Same) {
+            let ((a, c), (d, e)) = (x.ends()?, y.ends()?);
+            let (lo, hi) = (a.checked_add(d)?, c.checked_add(e)?);
+            let most = hi.abs_diff(lo);
+            if most >= 1 << 32 {
+                return None;
+            }
+            let mut more = [0; BLK];
+            let (have, rest) = self.rooms.split_at_mut(i);
+            low_32(have, &x, lo, &mut rest[0].words);
+            low_32(have, &y, 0, &mut more);
+            onto_32(&more, &mut rest[0].words);
+            return sound(lo, 1, most, Lane::Words(i));
+        }
         let b = x.b.checked_add(y.b)?;
         let z = if let Lane::Same = x.of {
             sound(b, y.s, y.most, y.of)?
@@ -270,24 +364,49 @@ impl Regs {
         if small < 128 { sound(0, s, most, Lane::Dot { wide, p, q }) } else { None }
     }
 
+    /// 1 where `x` is below `y`, or without the mark where it is not, and else 0.
+    fn lower(&mut self, less: bool, x: Line, y: Line, i: usize) -> Option<Line>
+        requires room { i < length self.old.longs }
+        requires lines { specs.Up-to self.old.rooms x i × specs.Up-to self.old.rooms y i }
+        ensures rooms { specs.Roomed self.old self.new i }
+        ensures line {
+            (z : _) → result ≡ some z
+              → specs.Line-of self.new i (λ j. cond (specs.than less (specs.on-line self.old.rooms x j) (specs.on-line self.old.rooms y j)) (pos 1) (pos 0)) z
+        }
+    {
+        let ((a, c), (d, e)) = (x.ends()?, y.ends()?);
+        let lo = a.min(d);
+        if c.max(e).abs_diff(lo) >= 1 << 32 {
+            return None;
+        }
+        let (mut xs, mut ys) = ([0; BLK], [0; BLK]);
+        low_32(&self.rooms, &x, lo, &mut xs);
+        low_32(&self.rooms, &y, lo, &mut ys);
+        lowers(less, &xs, &ys, &mut self.rooms[i].bytes);
+        sound(0, 1, 1, Lane::Bytes(i))
+    }
+
     /// What `k` answers on two registers, in register `i`. False where no lane holds it.
-    pub fn calc(&mut self, k: &Op, a: usize, b: usize, i: usize) -> bool
+    pub fn calc(&mut self, k: &Rule, a: usize, b: usize, i: usize) -> bool
         requires room { (i < length self.old.longs) × (a < i) × (b < i) }
         requires sound { specs.Sound self.old i }
         ensures kept { specs.Kept-to self.old self.new i 1024 }
         ensures next {
             result ≡ true → specs.Sound self.new (i + 1)
-              × ((j : ℕ) → j < 1024 → said k.now (specs.reg-at self.old a j) (specs.reg-at self.old b j) ≡ some (specs.reg-at self.new i j))
+              × ((j : ℕ) → j < 1024 → specs.ruled k.now (specs.reg-at self.old a j) (specs.reg-at self.old b j) ≡ some (specs.reg-at self.new i j))
         }
     {
         let (Form::In(x), Form::In(y)) = (self.forms[a], self.forms[b]) else { return false };
         let z = match k {
-            Op::Verb(Verb::Add) => self.plus(x, y, i),
-            Op::Verb(Verb::Sub) => match (y.b.checked_neg(), y.s.checked_neg()) {
+            Rule::Lower(less) => self.lower(*less, x, y, i),
+            // Where the first is 0 or 1, it is a factor.
+            Rule::Unless(0) => if x.b == 0 && x.s == 1 && x.most <= 1 { self.times(y, x, i) } else { None },
+            Rule::By(Op::Verb(Verb::Add)) => self.plus(x, y, i),
+            Rule::By(Op::Verb(Verb::Sub)) => match (y.b.checked_neg(), y.s.checked_neg()) {
                 (Some(b), Some(s)) => self.plus(x, Line { b, s, most: y.most, of: y.of }, i),
                 _ => None,
             },
-            Op::Verb(Verb::Mul) => self.times(x, y, i),
+            Rule::By(Op::Verb(Verb::Mul)) => self.times(x, y, i),
             _ => None,
         };
         match z {
