@@ -883,3 +883,6 @@ table, one thread, proved builds, unless a line says otherwise.
   symbols with a large one.
 - Time a change to what every program shares on TPC-H too, not only on the frames. To gather each kept table once was level on the 12
   frame programs, and took query 5 from 67 ms to 7.6 s.
+- **Force every order of a filter's tests before blaming their shares** — counting a test's share among the rows that the tests before
+  it leave won nothing in seven filters over real ticks and in TPC-H's query 12. What was wrong was a price: `bid < ask`, true of 28 %
+  of the rows, takes about 10 cycles a row in a loop with a branch, not the half a cycle of its price, and asked first it doubles 14 ms.
