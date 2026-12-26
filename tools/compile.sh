@@ -78,7 +78,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Asof, Chained, Columns, Common, Count, Firsts, Forked, Grouped, Having, Map, Matches, Null, Peak, Products, Reverse, Rolled, Tally, Totals'
+columns='Added, AddedReal, Asof, Bar, Chained, Columns, Common, Count, Firsts, Fixed, Forked, Free, Grouped, Having, Map, Matches, Null, Peak, Place, Products, Reverse, Rolled, Tally, Totals'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
@@ -167,7 +167,7 @@ END
 
 {
     printf 'from RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\n\nfrom Rattle.core.specs.Lemmas.Auto use auto\n'
-    [[ $machine == code ]] || printf 'use Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as words\nuse Rattle.%s.specs as programs\nfrom Rattle.codecol.specs.Regroup use ready-same\nfrom std.List use [], ◌∷◌\nfrom Rattle.relcol.specs.Lemmas.Floors use floor-above, floor-from\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Untyped use Gives\nuse Rattle.rel.specs.Typed as typed\nfrom Rattle.rel.specs.Values use members\nfrom Rattle.relcol.specs use Answers\nuse Rattle.relcol.specs as cols\nfrom std.Path use ap₂, refl, subst, ◌∙◌\n' "$crate" "$crate" "$specs"
+    [[ $machine == code ]] || printf 'use Rattle.%s.crate.needs as needs\nuse Rattle.%s.specs as words\nuse Rattle.%s.specs as programs\nfrom Rattle.codecol.specs.Regroup use ready-same\nfrom std.List use [], ◌∷◌\nfrom Rattle.relcol.specs.Lemmas.Passing use passes\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Untyped use Gives\nuse Rattle.rel.specs.Typed as typed\nfrom Rattle.rel.specs.Values use members\nfrom Rattle.relcol.specs use Answers\nuse Rattle.relcol.specs as cols\nfrom std.Path use ap₂, refl, subst, ◌∙◌\n' "$crate" "$crate" "$specs"
     printf '\npub ruleset default_tactic = (auto)\n'
 } > "$proofs"
 
@@ -274,7 +274,7 @@ opened_parts() { # AT ENTRY [TIMES]
             # A bar over it is the call after it.
             if [[ $rest == *'(Own (Having '* ]]; then
                 made=$((made + 1)) of=of-$made
-                opened "$1-rows!$of-requires" "(_, (_, refl, search only (floor-above, floor-from), grind_qf), grind_qf)" "$words_are"
+                opened "$1-rows!$of-requires" "(_, known.rows!from_array.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are"
             fi
         elif [[ $rest =~ \(Own\ \(?(Firsts|Matches|Products|Rolled|Totals)[\ \)] ]]; then
             opened "$1-rows!$of-requires" grind_qf "$words_are"
