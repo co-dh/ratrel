@@ -874,3 +874,7 @@ table, one thread, proved builds, unless a line says otherwise.
   taken back; the written order forced took the old time, which cleared the samples, and each swap alone showed its part.
 - A price a place hides two things that vary, how wide a place is and how many there are. 5.4 M places of 2 bytes were charged as 8.4 M
   of 4: 34 M cycles for 7 M. One thread's rows outweighed that; on 8 threads their price shrinks, the table's doesn't, and a hash won.
+- One column without a chain gives up the grid of the whole join, and 10 M rows are then written as tables. Its pairs were listed and kept
+  already: where the lookup in them is the relation's meaning for every value, they answer, and only the plan had to know it.
+- A number that the caller chooses is a table `one ⟶ long` among a program's frames, not a constant in its spec: the proof then
+  holds for every number. Run the caller too: a helper that refused every such table by a check passed its proof.
