@@ -945,3 +945,6 @@ table, one thread, proved builds, unless a line says otherwise.
   or a line answers in one step.
 - Compare a draft only with a draft of the same base. A proved build runs 20 to 30 % faster than a draft on a join of 1 ms, and a draft
   of an older base showed query 4 slower by a commit that was only missing.
+- **A part that starts inside a run rebuilds its state from the run's start, and claims it only for the rows from there** — the set of bits
+  started with the leading part of the row before its thread's first one, so the lower rows in that block looked like a fall, the part gave
+  up and the slow way answered: right answers, 4.0 instead of 1.6 ms. Time the form that is proved too, not only the draft before it.

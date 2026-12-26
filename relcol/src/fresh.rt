@@ -5,9 +5,11 @@ use crate::col::{size, Col};
 use crate::failed::Failed;
 use crate::parts::{joined, Parts};
 use crate::picks::{pairs, Picks};
+use crate::runset;
 use crate::words::{codes, flat, lay, lower, Lay};
 use relk::pod::{self, NoRoom};
 use relk::BLK;
+
 ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.relk.specs.Cols use ceil };
 ghost { from RattleIntegers.Integer use pos };
@@ -20,6 +22,9 @@ ghost { from std.Logic use ◌≢◌, ◌⊎◌ };
 
 /// How far back a row is compared. Where a run needs more, a sort or a table costs less.
 const BACK: usize = 16;
+
+/// What a row costs with a bit of a set, in tenths of a nanosecond.
+const COST_SET: u32 = 15;
 
 /// Whether no word without its `low` lowest bits lies below the one beside it in `was`.
 fn climbs(was: &[u64], ws: &[u64], low: u32) -> bool
@@ -180,6 +185,8 @@ struct News<'a> {
     n: usize,
     /// How many of the lowest bits may fall.
     low: u32,
+    /// Whether a set for each run tells, not the few rows before a row.
+    set: bool,
     ghost well: { specs.Well l.now × (specs.bits l.now ≤ 64) },
     ghost size: { n ≡ specs.size (specs.laid l.now) },
     ghost short: { low < 64 },
@@ -190,6 +197,9 @@ impl Parts<Vec<u64>> for News<'_> {
     ghost sums = { λ s. specs.Fresh-part (specs.code s.l.now) s.low s.n };
 
     fn part(&self, from: usize, to: usize) -> Result<Option<Vec<u64>>, NoRoom> {
+        if self.set {
+            return runset::part(self.l, self.low, from, to);
+        }
         let mut words = pod::room::<u64>("relcol", "the first rows", (to - from).div_ceil(64))?;
         let mut buf = [0u64; BACK + BLK];
         if from >= BLK && from < to {
@@ -228,7 +238,7 @@ impl Parts<Vec<u64>> for News<'_> {
 
 /// The bits of the rows of a layout whose word no earlier row has. None where the words without their `low` lowest bits don't
 /// ascend, or a run of them is too long to tell.
-fn told(l: &Lay, n: usize, low: u32, threads: u32) -> Result<Option<Vec<u64>>, NoRoom>
+fn told(l: &Lay, n: usize, low: u32, set: bool, threads: u32) -> Result<Option<Vec<u64>>, NoRoom>
     requires well { specs.Well l.now × (specs.bits l.now ≤ 64) × (low < 64) }
     requires size { (n ≡ specs.size (specs.laid l.now)) × (n < 4611686018427387904) }
     ensures {
@@ -237,8 +247,8 @@ fn told(l: &Lay, n: usize, low: u32, threads: u32) -> Result<Option<Vec<u64>>, N
     }
     total_if { 2 < this-call.lock_limit }
 {
-    // One step back tells for most rows, which takes 2 ns.
-    joined(&News { l, n, low }, n, n, COST_NEAR, threads)
+    // One step back tells for most rows, which takes 2 ns, and a bit of a set 1.5.
+    joined(&News { l, n, low, set }, n, n, if set { COST_SET } else { COST_NEAR }, threads)
 }
 
 /// `told` by whole words or by those of the leading part.
@@ -260,11 +270,16 @@ fn bits(l: &Lay, n: usize, threads: u32) -> Result<Option<Vec<u64>>, NoRoom>
     let nb = n.min(BLK);
     load(l, 0, nb, &mut buf);
     if part > 0 && rising(&buf, 0, nb, 0) {
-        if let Some(words) = told(l, n, 0, threads)? {
+        if let Some(words) = told(l, n, 0, false, threads)? {
             return Ok(Some(words));
         }
     }
-    told(l, n, part, threads)
+    if part > 0 && rising(&buf, 0, nb, part) && runset::pays(l, n, threads) {
+        if let Some(words) = told(l, n, part, true, threads)? {
+            return Ok(Some(words));
+        }
+    }
+    told(l, n, part, false, threads)
 }
 
 /// The rows whose key occurs at no earlier row. None where the keys' leading part falls somewhere, or one of its runs is long.
