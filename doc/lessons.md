@@ -771,6 +771,10 @@ table, one thread, proved builds, unless a line says otherwise.
   are packed or unpacked. Set both sides to the same number of threads.
 - After a rebase, build the old side again from the new base in the same clone, because the gain of others counts as yours
   otherwise. With the disk cache it takes seconds.
+- Write each join of a benchmark both ways round, because a rule may know a term in one order only: ticks joined to orders took
+  3 ms and orders joined to ticks 42, as a row's number then stood behind a lookup.
+- Settle a difference of a few percent with `perf stat -e instructions:u` on one thread, because the count repeats to seven digits
+  where times spread by half: two binaries with the same count do the same work.
 - Count how often a program calls the kernel (`gdb`, `rbreak`) and work out its gain before the proof: 3 sums in
   `variance` and 9 in `correlation` gave 14 and 69 ms from the prototype, and the proved build took 13 and 59.
 - Compare `OWN_VERSION` of `relk_agg/src/own.rt` with byte 8 of the column files before you build a timing program,
