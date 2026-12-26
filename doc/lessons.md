@@ -889,3 +889,6 @@ table, one thread, proved builds, unless a line says otherwise.
   compares 64 rows at a time made the price true.
 - An unproved draft runs the Rattle body of a new `asm fn`, and grafting says "0 not" though no donor has the new one: look for its
   name among those put in. Before a proved program has it, assemble the listing with `gcc -c` and give its bytes as a donor.
+- **Trace the steps before pricing a lookup** — rows that wait for a hash were thought dear because each program asks it again. A trace
+  of `either` (half of 10 M fills are left) showed one build of 0.3 ms and one pass of 16 ms on 8 threads; the other 100 ms went to a
+  list of groups for ids that rise anyway (34), one thread joining the parts of the others (29), and writing the columns again (11).
