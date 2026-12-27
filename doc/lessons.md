@@ -1143,3 +1143,6 @@ table, one thread, proved builds, unless a line says otherwise.
   one call for each block and column; `picks::listed` gives the stored least and greatest numbers as slices, and one loop goes over them.
 - **A picked column is stored in 32-bit lanes already where its range fits** — so `fr.lj5`, whose time is the benchmark's own store of the
   columns it made, gains at most 4 % by a narrower writer.
+- **Judge how many rows of a join find a key by the blocks whose ends meet the other table's keys** — neither the number of keys over their
+  span nor the overlap of the two spans tells it: on prices one outlier stretches both. The rows of the blocks that may have a key are an upper
+  bound that costs a look at each block's ends, and the choice has to win against the least that grouping can cost, not against its estimate.
