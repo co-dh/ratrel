@@ -4,6 +4,7 @@
 
 use crate::calc::kept;
 use crate::col::size;
+use crate::cost;
 use crate::failed::Failed;
 use crate::grid::{met, narrower, over as at, pair, share, Found, Grid, Key, Made, Mask, Side};
 use crate::grouped::grouped;
@@ -14,6 +15,7 @@ use crate::nums::{Due, Stored};
 use crate::rule::Rule;
 use rel::{Op, Verb};
 use relk::sink::Enc;
+use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { use Rattle.rel.specs.Untyped as raw };
@@ -54,10 +56,8 @@ pub(crate) fn paired(f: &Found, g: &Found) -> bool
     m > 0 && m < 4611686018427387904 && n < 4611686018427387904 && x.is(&half(true, m, n)) && y.is(&half(false, m, n))
 }
 
-/// Whether the last test is a lookup by two columns that no pass makes: a join of the two tables may drop it. No answer rests on it.
-pub(crate) fn undrawn(keep: &Mask) -> bool {
-    matches!(keep, Mask::Finding { f, .. } if matches!((f.made(), &f.xs), (Made::Unknown, Key::Two(..))))
-}
+/// Whether the last test is a lookup that no pass makes: a join of the two tables may drop it. No answer rests on it.
+pub(crate) fn undrawn(keep: &Mask) -> bool { matches!(keep, Mask::Finding { f, .. } if matches!(f.made(), Made::Unknown) && f.ks.far(keep.len())) }
 
 /// Whether the rows are pairs of two tables, too many to go over, or wait for a join. No answer rests on it.
 pub(crate) fn wide(keep: &Mask) -> bool {
@@ -264,10 +264,7 @@ struct Rows {
 fn groups(of: &Kept, key: &Side, cols: &[Side], threads: u32) -> Result<Option<Rows>, Failed>
     requires { (specs.tested of.now < 4611686018427387904) × specs.Stood of.now key.now × specs.All-stood of.now cols.now }
     ensures {
-        (r : _) → result ≡ Ok (Some r)
-          → (length r.cols ≡ length cols.now)
-            × ((i : ℕ) (c z : specs.Stand) → get_elem? cols.now i ≡ some c → get_elem? r.cols i ≡ some z
-              → (v : Val) → specs.sum-by r.of r.key z v ≡ specs.sum-by of.now key.now c v)
+        (r : _) → result ≡ Ok (Some r) → specs.Brought of.now key.now cols.now r.of r.key r.cols
     }
     total_if { 2 < this-call.lock_limit }
 {
@@ -318,6 +315,69 @@ fn joined(a: Rows, t: Rows, threads: u32) -> Result<Option<(usize, Vec<Stored>)>
     if size(&c) > 1 { Ok(None) } else { Ok(Some((size(&c), zs))) }
 }
 
+/// How many keys the rows have, as far as the metadata and a few of the rows tell. No answer rests on it.
+fn keys(key: &Side, of: &Kept) -> usize {
+    let n = of.len();
+    let Side::Due(xs) = key else { return cost::span(key.span()).min(n) };
+    let m = xs.len();
+    // Where equal keys stand side by side, a few rows and the ones behind them tell how many rows a key has.
+    let (mut i, mut read, mut news) = (0usize, 0usize, 0usize);
+    while i < m && m - i > 1 {
+        if xs.get(i) != xs.get(i + 1) {
+            news = news.saturating_add(1);
+        }
+        read = read.saturating_add(1);
+        i = i.saturating_add(m / 1024 + 1);
+    }
+    cost::span(xs.span()).min((n / read.max(1)).saturating_mul(news.max(1)))
+}
+
+/// Whether the rows look their keys up in the table of `t` for less than to be brought together. Where the keys rise, runs do that. A few
+/// keys may be those of most rows, so each row of a block that may have one is reckoned to find it.
+fn strays(key: &Side, t: &Side, threads: u32) -> bool {
+    let (Side::Due(xs), Some((from, to))) = (key, t.span()) else { return false };
+    let (n, mut found, mut b) = (xs.len(), 0usize, 0);
+    while b < n.div_ceil(BLK) {
+        let nb = (n - b * BLK).min(BLK);
+        if !matches!(xs.ends(b, nb), Some((lo, hi)) if hi < from || to < lo) {
+            found = found.saturating_add(nb);
+        }
+        b += 1;
+    }
+    !key.seems_risen() && cost::strays(n, cost::span(xs.span()), found, threads)
+}
+
+/// The rows brought together by the key where they are `asked` to be and that costs less than it saves, else as they are; and whether they were.
+fn brought(of: &Kept, key: &Side, cols: &[Side], asked: bool, threads: u32) -> Result<(Rows, bool), Failed>
+    requires { (specs.tested of.now < 4611686018427387904) × specs.Stood of.now key.now × specs.All-stood of.now cols.now }
+    ensures { (r : _) → result ≡ Ok r → specs.Brought of.now key.now cols.now r.0.of r.0.key r.0.cols }
+    total_if { 2 < this-call.lock_limit }
+{
+    if asked {
+        if let Some(r) = groups(of, key, cols, threads)? {
+            return Ok((r, true));
+        }
+    }
+    let mut out = Vec::new();
+    while out.len() < cols.len() {
+        out.push(cols[out.len()].share());
+    }
+    Ok((Rows { of: share(of), key: key.share(), cols: out }, false))
+}
+
+/// The rows that `of` keeps without those whose key lies beyond the ends of the other table's, as the metadata tells these.
+fn reached(of: &Kept, key: &Side, other: &Side) -> Kept
+    requires { (specs.tested of.now < 4611686018427387904) × specs.Stood of.now key.now }
+    ensures { specs.Reaching of.now key.now result other.now }
+{
+    if let (Side::Due(xs), Some((from, to)), Some((lo, hi))) = (key, key.span(), other.span()) {
+        if from < lo || hi < to {
+            return Kept::Both { p: Box::new(share(of)), q: Box::new(Kept::Within { a: xs.share(), lo, hi, bits: None }), bits: None };
+        }
+    }
+    share(of)
+}
+
 /// The columns of the rows that `r` keeps with the key `y`, added up over the pairs that each such row has with those that `l` keeps with
 /// the key `x`: both tables are brought together by the key first.
 fn summed(l: &Kept, x: &Side, r: &Kept, y: &Side, vs: &[Side], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
@@ -328,15 +388,21 @@ fn summed(l: &Kept, x: &Side, r: &Kept, y: &Side, vs: &[Side], threads: u32) -> 
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let Some(b) = groups(r, y, vs, threads)? else { return Ok(None) };
-    // Where that costs more than it saves, each row of the left table looks its key up.
+    let (l, r) = (&reached(l, x, y), &reached(r, y, x));
+    // The table with fewer keys is brought together first. The rows of the other look theirs up in it where most of them find none, and
+    // where cells cost more than they save.
+    let less = keys(y, r) < keys(x, l);
     let one = [Side::Same(1)];
-    let a = match groups(l, x, &one, threads)? {
-        Some(a) => a,
-        None => Rows { of: share(l), key: x.share(), cols: vec![Side::Same(1)] },
-    };
+    let (b, early) = brought(r, y, vs, less, threads)?;
+    let (a, left) = brought(l, x, &one, !(early && strays(x, y, threads)), threads)?;
+    let (b, late) = brought(&b.of, &b.key, &b.cols, !less && !(left && strays(y, x, threads)), threads)?;
+    let right = early || late;
+    if !left && !right {
+        return Ok(None);
+    }
     let a = Rows { cols: repeated(&a.cols[0], vs.len()), of: a.of, key: a.key };
-    if a.of.len() < b.of.len() { joined(b, a, threads) } else { joined(a, b, threads) }
+    // The table that is asked has one row for each key.
+    if !right || left && a.of.len() < b.of.len() { joined(b, a, threads) } else { joined(a, b, threads) }
 }
 
 fn repeated(v: &Side, n: usize) -> Vec<Side>
