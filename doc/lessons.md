@@ -1125,3 +1125,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Time all queries again after a draft is moved to another function for its proof** — the range test for consecutive keys was level as an arm
   of `masked`; in `members` it also answered `settled`, which until then had declined, so a chain replaced the old way and q17 and q20 took twice
   as long, with the same answers and with no frame program slower.
+
+- **A generic impl that nests, such as `Both`, states `panics_only_if` for each of its methods** — without it a method may panic with whatever
+  any method of any type parameter may, so the cases multiply with the depth: `Folds` got a third method, and TPC-H's query 1, with six folds side
+  by side, left six `-allowed` goals, while programs with two passed. A change of such a trait is proved with //codecol/tpch:tpch_cols_1.

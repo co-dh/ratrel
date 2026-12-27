@@ -1,0 +1,468 @@
+//! The numbers of each key's rows side by side, in the order of the rows: each is put in its place by the counts of the keys, so
+//! neither the rows are sorted nor a column read at sorted places.
+use crate::calc::{kept, COST_NEAR};
+use crate::col::{take, Col};
+use crate::failed::Failed;
+use crate::nums::Nums;
+use crate::parts::{joined, Parts};
+use crate::places::Places;
+use crate::runs::Runs;
+use crate::totals::{total, NO_SUM};
+use relk::enc::Producer;
+use relk::pod::{self, NoRoom};
+use relk::pool::{map_at, Fill, Starts, COST_ARITH, SPLIT};
+use relk::BLK;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Kernel.Total as sums };
+ghost { use Rattle.rel.specs.Values as values };
+ghost { use Rattle.rel.specs.Words as words };
+ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use get_or, length };
+ghost { from std.Bool use true };
+ghost { from std.List use List, ◌++◌ };
+ghost { from std.Path use ◌≡◌ };
+
+/// Counts the rows of each key, and names a key's cell where its first row is met. False where a key has no cell.
+fn count(ks: &[i64], lo: i64, at: &mut [usize], names: &mut Vec<usize>) -> bool
+    requires cells { lo +ℤ pos (length at.old) ≤ℤ pos (2 ^ 63) }
+    requires room { (x : ℕ) → get_or at.old x 0 + length ks.now < 2 ^ 64 }
+    ensures {
+        (all : List ℤ) (from w : ℕ) → result ≡ true → from + (w + length ks.now) < 2 ^ 63
+          → ((j : ℕ) → j < length ks.now → specs.num all (from + (w + j)) ≡ specs.num ks.now j)
+          → specs.Met-in all lo (length at.old) from w at.old names.old → specs.Met-in all lo (length at.old) from (w + length ks.now) at.new names.new
+    }
+{
+    let mut j = 0;
+    while j < ks.len() {
+        let c = ks[j].wrapping_sub(lo).cast_unsigned() as usize;
+        if c >= at.len() {
+            return false;
+        }
+        if at[c] == 0 {
+            names.push(c);
+        }
+        at[c] += 1;
+        j += 1;
+    }
+    true
+}
+
+/// The rows of each cell, and the cells with rows by their first ones.
+#[derive(Drop)]
+struct Met {
+    at: Vec<usize>,
+    names: Vec<usize>,
+}
+
+/// Lists those of the cells `more` that have no row before, behind the others.
+fn follow(more: &[usize], at: &[usize], names: &mut Vec<usize>)
+    ensures { specs.Followed names.old names.new more.now at.now }
+{
+    let mut p = 0;
+    while p < more.len() {
+        let x = more[p];
+        if x < at.len() && at[x] == 0 {
+            names.push(x);
+        }
+        p += 1;
+    }
+}
+
+#[derive(Drop)]
+struct Counts<'a> {
+    ks: &'a Nums,
+    lo: i64,
+    n: usize,
+    ghost cells: { lo +ℤ pos n ≤ℤ pos (2 ^ 63) },
+    ghost few: { length ks.now < 2 ^ 62 },
+}
+
+impl Parts<Met> for Counts<'_> {
+    ghost rows = { λ s. length s.ks.now };
+    ghost sums = { λ s from w c. specs.Met-in s.ks.now s.lo s.n from w c.at c.names };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Met>, NoRoom> {
+        let mut at: Vec<usize> = pod::zeroed("lists", "the rows of the keys", self.n)?;
+        let mut names = Vec::new();
+        let mut room = [0i64; BLK];
+        let mut row = from;
+        while row < to {
+            let nb = (to - row).min(BLK);
+            let Some(k) = self.ks.block(row / BLK, row, nb, room.as_mut_slice()) else { return Ok(None) };
+            if !count(k, self.lo, &mut at, &mut names) {
+                return Ok(None);
+            }
+            row += nb;
+        }
+        Ok(Some(Met { at, names }))
+    }
+
+    fn join(&self, c: &mut Met, d: &Met) -> bool {
+        follow(&d.names, &c.at, &mut c.names);
+        let mut x = 0;
+        while x < c.at.len() && x < d.at.len() {
+            c.at[x] += d.at[x];
+            x += 1;
+        }
+        true
+    }
+}
+
+/// Puts each number in the next place of its key. A key without a cell has none.
+fn put(ks: &[i64], xs: &[i64], first: i64, at: &mut [usize], out: &mut [i64])
+    requires { (length xs.now ≡ length ks.now) × (first +ℤ pos (length at.old) ≤ℤ pos (2 ^ 63)) }
+    ensures same { (length at.new ≡ length at.old) × (length out.new ≡ length out.old) }
+    ensures {
+        (st size : ℕ → ℕ) (vals : ℕ → List ℤ) → specs.Rooms st size (length at.old) (length out.old)
+          → ((x : ℕ) → x < length at.old → length (vals x) + length (specs.told-of ks.now xs.now first (length ks.now) x) ≤ size x)
+          → specs.Dealt-out st (length at.old) vals at.old out.old
+          → specs.Dealt-out st (length at.old) (λ x. vals x ++ specs.told-of ks.now xs.now first (length ks.now) x) at.new out.new
+    }
+{
+    let mut j = 0;
+    while j < ks.len() && j < xs.len() {
+        let c = ks[j].wrapping_sub(first).cast_unsigned() as usize;
+        if c < at.len() {
+            let p = at[c];
+            if p < out.len() {
+                out[p] = xs[j];
+                at[c] = p + 1;
+            }
+        }
+        j += 1;
+    }
+}
+
+/// The rows whose key is among the `n` from `first` on, side by side, and how many.
+fn own(ks: &[i64], xs: &[i64], first: i64, n: usize, k: &mut [i64; BLK], x: &mut [i64; BLK]) -> usize
+    requires { (length xs.now ≡ length ks.now) × (length ks.now ≤ 1024) × (first +ℤ pos n ≤ℤ pos (2 ^ 63)) }
+    ensures {
+        (result ≤ 1024) × (length k.new ≡ 1024) × (length x.new ≡ 1024)
+          × ((i : ℕ) → i < n → specs.told-of k.new x.new first result i ≡ specs.told-of ks.now xs.now first (length ks.now) i)
+    }
+{
+    let (mut j, mut z) = (0, 0);
+    while j < ks.len() && j < xs.len() && z < BLK {
+        k[z] = ks[j];
+        x[z] = xs[j];
+        z += ((ks[j].wrapping_sub(first).cast_unsigned() as usize) < n) as usize;
+        j += 1;
+    }
+    z
+}
+
+fn or_0(xs: &[usize], i: usize) -> usize
+    ensures { result ≡ get_or xs.now i 0 }
+{
+    if i < xs.len() { xs[i] } else { 0 }
+}
+
+/// Where each thread's part starts: of the numbers by `ends`, or of the keys.
+#[derive(Drop)]
+struct Borders<'a> {
+    ends: &'a [usize],
+    cuts: &'a [usize],
+}
+
+impl Starts for Borders<'_> {
+    ghost start = { λ it k. get_or it.ends.now (get_or it.cuts.now k 0) 0 };
+
+    fn at(&self, k: usize) -> usize { or_0(self.ends, or_0(self.cuts, k)) }
+}
+
+#[derive(Drop)]
+struct Cuts<'a>(&'a [usize]);
+
+impl Starts for Cuts<'_> {
+    ghost start = { λ it k. get_or it.field-0.now k 0 };
+
+    fn at(&self, k: usize) -> usize { or_0(self.0, k) }
+}
+
+#[derive(Drop)]
+struct Deal<'a> {
+    of: &'a Lists<'a>,
+    xs: &'a Nums,
+}
+
+impl Fill<i64> for Deal<'_> {
+    ghost len = { λ it. specs.before (specs.list-size it.of.now.ks.now it.of.now.lo) (length it.of.now.st) };
+    ghost units = { λ it. length it.of.now.cuts - 1 };
+    ghost start = { λ it k. get_or it.of.now.ends (get_or it.of.now.cuts k 0) 0 };
+    ghost ready = {
+        λ it. (length it.xs.now ≡ length it.of.now.ks.now)
+          × specs.Key-laid it.of.now.ks.now it.of.now.lo it.of.now.st it.of.now.cells it.of.now.ends it.of.now.names it.of.now.cuts
+    };
+    ghost done = {
+        λ it i v. (x r : ℕ) → x < length it.of.now.st → r < specs.list-size it.of.now.ks.now it.of.now.lo x
+          → i ≡ specs.before (specs.list-size it.of.now.ks.now it.of.now.lo) x + r → v ≡ specs.num it.xs.now (get_or (specs.listed-rows it.of.now.ks.now it.of.now.lo x) r 0)
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [i64]) {
+        let t = self.of;
+        let (a, z) = (t.cuts[lo], t.cuts[hi]);
+        if a >= z {
+            return;
+        }
+        prove! { z ≤ length t.now.cells };
+        let (c, last) = (t.cells[a], t.cells[z - 1]);
+        prove! { specs.Spans (specs.list-size t.now.ks.now t.now.lo) (length t.now.st) t.now.ends a z c last };
+        let first = t.lo.wrapping_add(c as i64);
+        let (n, base) = (last + 1 - c, t.ends[a]);
+        let mut at: Vec<usize> = Vec::with_capacity(n);
+        while at.len() < n {
+            at.push(t.st[c + at.len()] - base);
+        }
+        let (mut r0, mut r1, mut k, mut x) = ([0i64; BLK], [0i64; BLK], [0i64; BLK], [0i64; BLK]);
+        let all = z - a == t.cells.len();
+        let (m, mut row) = (t.ks.len(), 0);
+        while row < m {
+            let nb = (m - row).min(BLK);
+            let ks = t.ks.block(row / BLK, row, nb, r0.as_mut_slice()).unwrap();
+            let xs = self.xs.block(row / BLK, row, nb, r1.as_mut_slice()).unwrap();
+            if all {
+                put(ks, xs, first, &mut at, out);
+            } else {
+                let g = own(ks, xs, first, n, &mut k, &mut x);
+                put(&k[..g], &x[..g], first, &mut at, out);
+            }
+            row += nb;
+        }
+    }
+}
+
+/// The sum of the floats of each key.
+#[derive(Drop)]
+struct Adds<'a> {
+    of: &'a Lists<'a>,
+    xs: &'a [i64],
+}
+
+impl Fill<i64> for Adds<'_> {
+    ghost len = { λ it. length it.of.now.cells };
+    ghost units = { λ it. length it.of.now.cuts - 1 };
+    ghost start = { λ it k. get_or it.of.now.cuts k 0 };
+    ghost ready = {
+        λ it. specs.Cut-up it.of.now.cuts (length it.of.now.cells) × (length it.of.now.ends ≡ suc (length it.of.now.cells))
+          × ((i : ℕ) → i < length it.of.now.cells → (get_or it.of.now.ends i 0 ≤ get_or it.of.now.ends (suc i) 0) × (get_or it.of.now.ends (suc i) 0 ≤ length it.xs.now))
+    };
+    ghost done = { λ it i v. v ≡ specs.sum-or (sums.total (specs.text it.of.now.ends it.xs.now i)) };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [i64]) {
+        let t = self.of;
+        let (a, z) = (t.cuts[lo], t.cuts[hi]);
+        let mut i = a;
+        while i < z {
+            out[i - a] = total(&self.xs[t.ends[i]..t.ends[i + 1]]);
+            i += 1;
+        }
+    }
+}
+
+/// Where the rows of each cell start, instead of how many there are, and the cells that have some, and where the rows of each end.
+fn starts(at: &mut [usize], some: usize) -> Result<(Vec<usize>, Vec<usize>), NoRoom>
+    requires { specs.before (λ x. get_or at.old x 0) (length at.old) < 2 ^ 64 }
+    ensures {
+        (r : _) → result ≡ Ok r → (length at.new ≡ length at.old) × ((x : ℕ) → x < length at.old → get_or at.new x 0 ≡ specs.before (λ x. get_or at.old x 0) x)
+          × specs.With-rows (λ x. get_or at.old x 0) (length at.old) r.0 r.1
+    }
+{
+    let mut cells = pod::room("lists", "the cells with rows", some)?;
+    let mut ends = pod::room("lists", "the ends of the keys' rows", some.saturating_add(1))?;
+    ends.push(0);
+    let (mut from, mut c) = (0, 0);
+    while c < at.len() {
+        let k = at[c];
+        at[c] = from;
+        if k > 0 {
+            from += k;
+            cells.push(c);
+            ends.push(from);
+        }
+        c += 1;
+    }
+    Ok((cells, ends))
+}
+
+/// The first of the lists that each of at most `parts` threads does, by the rows that they have, and their number.
+fn cut(ends: &[usize], m: usize, parts: usize) -> Vec<usize>
+    requires { (1 < length ends.now) × (0 < parts) }
+    ensures { specs.Cut-up result (length ends.now - 1) }
+{
+    let mut cuts = Vec::new();
+    cuts.push(0);
+    let mut i = 1;
+    while i < ends.len() - 1 {
+        if cuts.len() < parts && ends[i] >= m / parts * cuts.len() {
+            cuts.push(i);
+        }
+        i += 1;
+    }
+    cuts.push(ends.len() - 1);
+    cuts
+}
+
+/// The rows of each key, by a cell for each number that a key may be. The counts that place them tell which keys there are, too.
+#[derive(Drop)]
+pub struct Lists<'a> {
+    pub ks: &'a Nums,
+    pub lo: i64,
+    /// Where the rows of each cell start.
+    pub st: Vec<usize>,
+    /// The cells that have rows, and where the rows of each end.
+    pub cells: Vec<usize>,
+    pub ends: Vec<usize>,
+    /// The cells that have rows by their first ones, the order in which a program names keys.
+    pub names: Vec<usize>,
+    /// The first of those cells that each thread does, and their number.
+    pub cuts: Vec<usize>,
+    pub ghost laid: { specs.Key-laid ks.now lo st cells ends names cuts },
+}
+
+impl<'a> Lists<'a> {
+    /// None where a key has no cell among the `n` from `lo` on, or there is no row.
+    pub fn of(ks: &'a Nums, lo: i64, n: usize, threads: u32) -> Result<Option<Lists<'a>>, Failed>
+        requires { (length ks.now < 4611686018427387904) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) }
+        ensures { (t : _) → result ≡ Ok (Some t) → (t.ks ≡ ks) × (t.lo ≡ lo) }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let m = ks.len();
+        let Some(Met { mut at, names }) = joined(&Counts { ks, lo, n }, m, m / n.max(1), ks.cost().wrapping_add(COST_NEAR), threads)? else {
+            return Ok(None);
+        };
+        let (cells, ends) = starts(&mut at, names.len())?;
+        if cells.len() == 0 {
+            return Ok(None);
+        }
+        let cuts = cut(&ends, m, if m < 65536 { 1 } else { threads.max(1) as usize });
+        Ok(Some(Lists { ks, lo, st: at, cells, ends, names, cuts }))
+    }
+
+    /// The numbers of each key's rows.
+    fn dealt(&self, xs: &Nums, threads: u32) -> Result<Vec<i64>, Failed>
+        requires { length xs.now ≡ length self.now.ks.now }
+        ensures {
+            (out : List ℤ) → result ≡ Ok out → (length out ≡ specs.before (specs.list-size self.now.ks.now self.now.lo) (length self.now.st))
+              × specs.Side-by-side self.now.ks.now self.now.lo (length self.now.st) (specs.num xs.now) (specs.num out)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let mut out: Vec<i64> = pod::zeroed("lists", "the numbers of the keys", self.ends[self.cells.len()])?;
+        map_at(threads, &mut out, self.cuts.len() - 1, &Borders { ends: &self.ends, cuts: &self.cuts }, COST_ARITH, SPLIT, &Deal { of: self, xs });
+        Ok(out)
+    }
+
+    /// The rows of `c`, those of each key side by side.
+    fn rows(&self, c: &Col, threads: u32) -> Result<Option<Col>, Failed>
+        requires { specs.Fine c.now × (specs.size c.now ≡ length self.now.ks.now) }
+        ensures {
+            (out : specs.Col) → result ≡ Ok (Some out)
+              → specs.Fine out × (specs.size out ≡ specs.before (specs.list-size self.now.ks.now self.now.lo) (length self.now.st))
+                × specs.Side-by-side self.now.ks.now self.now.lo (length self.now.st) (specs.at c.now) (specs.at out)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        Ok(match c {
+            Col::One(_) => Some(Col::One(self.ends[self.cells.len()])),
+            Col::Long(xs) => Some(Col::Long(Nums::Stored(kept(&self.dealt(xs, threads)?, threads)?))),
+            Col::Pair(a, b) => {
+                // A program that squares a column gives it twice.
+                if let (Col::Long(x), Col::Long(y)) = (&**a, &**b) {
+                    if x.is(y) {
+                        let z = Nums::Stored(kept(&self.dealt(x, threads)?, threads)?);
+                        return Ok(Some(Col::Pair(Box::new(Col::Long(z.share())), Box::new(Col::Long(z)))));
+                    }
+                }
+                let Some(x) = self.rows(a, threads)? else { return Ok(None) };
+                let Some(y) = self.rows(b, threads)? else { return Ok(None) };
+                Some(Col::Pair(Box::new(x), Box::new(y)))
+            }
+            _ => None,
+        })
+    }
+
+    /// The rows of `c` that each key has, a list for each.
+    pub fn lists(&self, c: &Col, threads: u32) -> Result<Option<Col>, Failed>
+        requires { specs.Fine c.now × (specs.size c.now ≡ length self.now.ks.now) }
+        ensures { (out : specs.Col) → result ≡ Ok (Some out) → specs.Key-lists self.now.ks.now self.now.lo self.now.cells (specs.at c.now) out }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let Some(rows) = self.rows(c, threads)? else { return Ok(None) };
+        Ok(Some(Col::List(Runs::of(pod::copy_of("lists", "the ends of the keys' rows", &self.ends)?), Box::new(rows))))
+    }
+
+    /// The rows of `ys`, one for each key that has rows, by the first rows of the keys.
+    pub fn turned(&self, ys: &Col, threads: u32) -> Result<Col, Failed>
+        requires { specs.Fine ys.now × (specs.size ys.now ≡ length self.now.cells) }
+        ensures {
+            (out : specs.Col) → result ≡ Ok out → specs.Fine out × (specs.size out ≡ length self.now.names)
+              × ((p i : ℕ) → p < length self.now.names → i < length self.now.cells → get_or self.now.cells i 0 ≡ get_or self.now.names p 0
+                → specs.at out p ≡ specs.at ys.now i)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let mut nth: Vec<usize> = pod::zeroed("lists", "the places of the cells", self.st.len())?;
+        let mut i = 0;
+        while i < self.cells.len() {
+            nth[self.cells[i]] = i;
+            i += 1;
+        }
+        let mut at = pod::room("lists", "the places of the keys", self.names.len())?;
+        while at.len() < self.names.len() {
+            at.push(nth[self.names[at.len()]] as i64);
+        }
+        take(ys, Places::Of(Nums::Stored(kept(&at, threads)?)), threads)
+    }
+
+    /// The keys that have rows, by their first ones.
+    pub fn keys(&self, threads: u32) -> Result<Col, Failed>
+        ensures {
+            (out : specs.Col) → result ≡ Ok out → specs.Fine out × (specs.size out ≡ length self.now.names)
+              × ((p : ℕ) → p < length self.now.names → specs.at out p ≡ values.int (self.now.lo +ℤ pos (get_or self.now.names p 0)))
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let mut out = pod::room("lists", "the keys", self.names.len())?;
+        while out.len() < self.names.len() {
+            out.push(self.lo.wrapping_add(self.names[out.len()] as i64));
+        }
+        Ok(Col::Long(Nums::Stored(kept(&out, threads)?)))
+    }
+
+    /// How many rows each has.
+    pub fn counts(&self, threads: u32) -> Result<Col, Failed>
+        ensures {
+            (out : specs.Col) → result ≡ Ok out → specs.Fine out × (specs.size out ≡ length self.now.cells)
+              × ((i : ℕ) → i < length self.now.cells → specs.at out i ≡ values.int (pos (specs.list-size self.now.ks.now self.now.lo (get_or self.now.cells i 0))))
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let mut out = pod::room("lists", "the numbers of rows", self.cells.len())?;
+        while out.len() < self.cells.len() {
+            out.push((self.ends[out.len() + 1] - self.ends[out.len()]) as i64);
+        }
+        Ok(Col::Long(Nums::Stored(kept(&out, threads)?)))
+    }
+
+    /// The sum of the floats `xs` of each. None where one is no number.
+    pub fn totals(&self, xs: &Nums, threads: u32) -> Result<Option<Col>, Failed>
+        requires { length xs.now ≡ length self.now.ks.now }
+        ensures {
+            (out : specs.Col) → result ≡ Ok (Some out)
+              → specs.Key-folds (words.apply words.total) self.now.ks.now self.now.lo self.now.cells (λ r. values.int (specs.num xs.now r)) out
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let at = self.dealt(xs, threads)?;
+        let mut out: Vec<i64> = pod::zeroed("lists", "the sums of the keys", self.cells.len())?;
+        map_at(threads, &mut out, self.cuts.len() - 1, &Cuts(&self.cuts), COST_ARITH, SPLIT, &Adds { of: self, xs: &at });
+        let mut i = 0;
+        while i < out.len() {
+            if out[i] == NO_SUM {
+                return Ok(None);
+            }
+            i += 1;
+        }
+        Ok(Some(Col::Long(Nums::Stored(kept(&out, threads)?))))
+    }
+}
