@@ -1178,3 +1178,6 @@ table, one thread, proved builds, unless a line says otherwise.
   `placed ≫ less ≫ the 9204 °` into the pair test `⟨ placed │ 9204 ⟩ ≫ lt`, and `settled-is` proves both equal, so no kernel and no rule of
   the compiler is new. What it leaves of the rest matters too: `dom (r ⊓ the 1)` ran as a table of its own where `r ≫ {(1, ())}` is one
   lookup, and the query took 6.5 ms for 3.6 until the converse of a constant became that one-row table.
+- **Put the side that has a list first in a pair, and test one program with each side bounded** — `table` lists `⟨ r │ s ⟩` from `r`, so
+  `amount > 3` written by `less °` as `⟨ 3 │ amount ⟩ ≫ lt` compiled to images of a given column instead of a table, and only a test that
+  wanted the table showed it. `comparing` and `beside` of `Settled` begin with the amounts, by proved laws.
