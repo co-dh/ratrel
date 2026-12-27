@@ -1112,3 +1112,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Ask the plan that may be refused before anything is built, and time a table whose keys never repeat** — the join by ranges was asked after
   a table of 10 M keys had been made, which its refusal threw away to make again: 204 ms -> 328. Every timed table had repeated keys, where no
   such table is ever finished, so nothing showed it. Asked first, a refusal costs what reading the blocks' ends costs.
+- **A join by ranges loses at most one run of itself, on a table that is nearly sorted** — times that fall only inside a block aren't seen in
+  its ends, so the join is given up when that block is read. 10 M trades of which 101 near the end fall, 468 keys, no pair repeated: 144 ms
+  -> 198. It is accepted. If a program ever has such data, sort that block in memory, so that only the ends can refuse; an order check of the
+  whole column first is a pass over all rows.
