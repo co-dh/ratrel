@@ -664,6 +664,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   threads fill memory together and join them in the end: 10 M rows of 2 M keys took 40 ms on 8 threads and take 25, 60 M rows 142 and 61.
   To deal the rows out to their threads first was slower on 8 threads (records of 10 bytes 28.8 ms, of 4 bytes 24.5, all rows read 20.4),
   because a row that is only looked at costs 2 cycles and one that is written and read again costs more.
+- **Compare and move together in one pass, not through a mask that is stored** — of 10 M rows by 2 M keys on 8 threads, a mask and then two
+  squeezes over it took 26.2 ms and one pass over cells and rows 25.7, from 28.2 row by row; of 60 M rows 64.9 and 59.2, from 84.6. A row
+  looked at fell from 2 cycles to 0.55. The rest of the time is the cells' own misses, which no vector shortens.
 - **Fit the prices of one choice together, on one thread and over sizes on both sides of the cache** — a cell cost 47 cycles as long as the
   misses of the rows were counted in it. With a price of its own for a miss it is 28, and the sum of both had sent 14 M cells to a hash.
 
