@@ -1163,3 +1163,9 @@ table, one thread, proved builds, unless a line says otherwise.
   number x the pairs of the group with the most, which the pass counts. How many keys occur is told by a sample of 1024 rows (Chao).
 - **A test that goes through `cost` calls `Caches::read()` first** — without it the last cache has 0 bytes, every table counts as beyond it, and
   the test takes the other way without saying so.
+- **Give the range of no row a case of its own where ends are reckoned with** — the least of nothing is the greatest `i64` and the greatest
+  the least, which is true of every row and overflows in the first sum of ends, so an empty table loses its fast way without a wrong answer.
+- **Time every program after a change of what a column says of itself** — tighter ends let two chains go one lookup further, and there they
+  wrote 16 columns where 3 were asked, and 8 M rows for 9,758 that asked. Both choices had been wrong before, and no one had come to them.
+- **Tell a table between two programs what the next one takes, as for a file** — `Tab::taken` with its `takes_frame` writes 3 columns of
+  16. A table that two programs read stays whole, or each of them writes its own: 18 and 30 % more instructions in Q8 and Q2.
