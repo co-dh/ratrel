@@ -213,26 +213,35 @@ piece_code() { # N ENTRY
 # count of distinct images, asked through compositions and pairs alone. Then `trusting` differs from `run`, and a program with such a root says so in its contract.
 # So does the pass of a `Forked` (marked `~`) over rows that a comparison (marked `?`) leaves. Only its `listing` uses the ends, which a
 # piece that keeps its pairs in a cell doesn't have.
+# So does a sum over a join on a key of two columns: a `Chained` (marked `@`) whose groups reach a composition (marked `&`) with a
+# converse from a pair (marked `=`), as its kernel skips blocks by what the files say of them.
 capping_codecol() { # N ENTRY
     local rest=$2 at to by=
+    [[ ! $rest =~ ^Listing\ [0-9]+\ \(Pair\ \(Atom\ [a-z0-9]+\)\ \(Atom\ [a-z0-9]+\)\)\ .*\(Conv\  ]] || turned[$1]=1
     [[ ! $rest =~ [\ \(](Geq|Lt)[\ \)] ]] || compared[$1]=1
     while [[ $rest =~ \([^()]*\) ]]; do
         at=${BASH_REMATCH[0]} to=_ by=
         case $at in
-        '(Asc '* | '(Peak '* | '(Distinct '* | '(Own ^)' | '(With ^'* | '(Comp '*^* | '(Both '*^*) to=^ ;;
+        '(Asc '* | '(Peak '* | '(Distinct '* | '(Own ^)' | '(With ^'* | '(Comp '*^* | '(Both '*^* | '(With @'*'&'*) to=^ ;;
+        '(Own Chained)') to=@ ;;
+        '(Comp '*=*) by='&' ;;
         '(Forked '* | '(Own %)') to=% ;;
         '(With % '*) [[ $at != *'?'* ]] || to='~' ;;
         '(With ~'* | '(Comp '*~* | '(Both '*~*) to='~' ;;
         '(W'[0-9]* | '(Ref '*)
             [[ $at =~ W([0-9]+) ]] || { echo "$specs.$name: piece $1 refers to no piece: $at" >&2; exit 1; }
+            [[ -z ${turned[BASH_REMATCH[1]]:-} ]] || to==
+            [[ -z ${crossing[BASH_REMATCH[1]]:-} ]] || by='&'
             [[ -z ${capped[BASH_REMATCH[1]]:-} ]] || to=^
-            [[ -z ${compared[BASH_REMATCH[1]]:-} ]] || by='?' compared[$1]=1
+            [[ -z ${compared[BASH_REMATCH[1]]:-} ]] || by+='?' compared[$1]=1
             ;;
         esac
-        [[ $at != *'?'* && ! $at =~ [\ \(](Geq|Lt)[\ \)] ]] || by='?'
+        [[ $at != *'?'* && ! $at =~ [\ \(](Geq|Lt)[\ \)] ]] || by+='?'
+        [[ $at != *'&'* ]] || by+='&'
         rest=${rest/"$at"/"$to$by"}
     done
-    [[ $rest == *^*(\?) || ( $rest == *~*(\?) && -z ${kept[$1]:-} ) ]]
+    [[ $rest != *'&'* ]] || crossing[$1]=1
+    [[ $rest == *^*([?&]) || ( $rest == *~*([?&]) && -z ${kept[$1]:-} ) ]]
 }
 
 piece_codecol() { # N ENTRY
@@ -585,7 +594,7 @@ for word in "${programs[@]}"; do
     # A piece names those before it. One that is cut twice is written once.
     declare -A same=()
     words_are=
-    number=() text=() uses=() sought=() kept=() paired=() capped=() compared=()
+    number=() text=() uses=() sought=() kept=() paired=() capped=() compared=() turned=() crossing=()
     for ((i = ${#entries[@]} - 1, n = 0; i >= 0; i--, n++)); do
         entry=${entries[i]}
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${number[BASH_REMATCH[1]]}}; done

@@ -1091,3 +1091,24 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Turn a number so that an empty cell loses every comparison** — a least number in a cell needs a start that no value has, and an `i64` has none
   to spare. As `v ^ i64::MAX` for the least and `v ^ i64::MIN` for the greatest, both ways keep the greater `u64` and start from the zeros that
   `calloc` gives. Whether a cell has a row is told by its mark, never by its value. A greatest number by `time % 100`: 82 ms -> 11.
+- **A fold whose answer depends on the order needs the rows of a key side by side, not sorted** — a sum of floats adds a list by chunks of 1024
+  rows in 16 lanes, so a running sum in a cell gives other last digits, and every such grouping sorted its rows. Counting the rows of
+  each key gives each its place in one array, in one pass, and the cells already know the keys and their first rows, so placing pays for the
+  names, the counts and the ends as well. Summing 10 M floats by `time % 100`: 98 ms -> 27. A program that numbered the keys, placed them and
+  then turned the answers in three more passes took 33 ms by 100 keys and 158 by 1 M, and the one pass 25 and 97.
+- **Join two tables by a parted column and a rising one through the blocks' ends, not through pairs of rows** — the blocks of one table whose
+  times end before a block of the other begins are passed over by their base and maximum, and only where two blocks overlap are rows read.
+  Merging row by row lost to a look for each row; ranges win while the keys are few, since each key costs a search: `cost::sought`.
+- **Recognise a join from the derived program's own terms, and count who gets its premise first** — `capping_codecol` marks a sum over a join
+  on a key of two columns, whose file ends are trusted. A mark on every `Chained` would have put that premise into 38 contracts of programs
+  that can't reach the kernel, as their keys are one column.
+- **What a file tells may make a number wrong, never a column malformed** — under a premise about files a kernel's result has no shape to rely
+  on. Two tests of lengths after it give the shape back without the premise, and no other contract changes.
+- **Look for a repeated key before a table by two columns too** — a table of rows needs keys that differ, and a key of one column was looked
+  at in 16 blocks first, one of two columns was not. Where a program tries several plans each made a set of 10 M keys in vain: 5 sets, 40 %
+  more time than the way it fell back to.
+- **Compare with the base's own build, never with your draft with its kernel off** — the draft kept the other changes of the piece, so both
+  sides had the same loss and the comparison called it level.
+- **Ask the plan that may be refused before anything is built, and time a table whose keys never repeat** — the join by ranges was asked after
+  a table of 10 M keys had been made, which its refusal threw away to make again: 204 ms -> 328. Every timed table had repeated keys, where no
+  such table is ever finished, so nothing showed it. Asked first, a refusal costs what reading the blocks' ends costs.

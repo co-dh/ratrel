@@ -39,7 +39,7 @@ ghost { from RattleIntegers.Integer use pos, ℤ };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use cond, false, true, ◌&&◌ };
 ghost { from std.List use List };
-ghost { from std.Option use Option, some };
+ghost { from std.Option use Option, none, some };
 ghost { from std.Path use ◌≡◌ };
 
 /// What stands at each row.
@@ -210,7 +210,8 @@ pub(crate) fn pair(a: Side, b: Side) -> Side
 
 impl Term {
     pub fn side(&self) -> Side
-        ensures { result ≡ self.now }
+        ensures value { result ≡ self.now }
+        ensures alone { specs.halves-of result ≡ none }
     {
         match self {
             Term::Same(v) => Side::Same(*v),
@@ -558,7 +559,7 @@ impl Side {
     }
 
     /// Whether it is seen to have a value at each row that `keep` keeps.
-    fn stays(&self, keep: &Mask) -> bool
+    pub(crate) fn stays(&self, keep: &Mask) -> bool
         requires { specs.Fine-in self.now }
         ensures { result ≡ true → specs.Stood keep.now self.now }
     {
@@ -793,7 +794,7 @@ fn made(ks: &Key, of: &Kept, asking: usize, threads: u32) -> Result<Option<Made>
 
 impl Side {
     /// Whether at each row stands its own number.
-    fn itself(&self) -> bool
+    pub(crate) fn itself(&self) -> bool
         ensures { result ≡ true → (ks : specs.Test) → specs.Stood ks self.now → specs.tested ks < 2 ^ 62 → (i : ℕ) → specs.keeps ks i ≡ true → specs.stood-at self.now i ≡ int (pos i) }
     { matches!(self, Side::Due(Due::Leaf(Stored::Pos { from: 0, down: false, .. }))) }
 }
@@ -1474,6 +1475,12 @@ impl Grid {
     /// Whether the rows are pairs of two tables. No answer rests on it.
     pub fn crosses(&self) -> bool { crate::pairing::wide(&self.keep) }
 
+    /// Whether the rows wait for a join with the table that their last test looks into. No answer rests on it.
+    pub fn undrawn(&self) -> bool { crate::pairing::undrawn(&self.keep) }
+
+    /// Whether all pairs are left here and in `k`, and their right ends are two numbers. No answer rests on it.
+    pub fn doubled(&self, k: &Grid) -> bool { self.keep.all() && k.keep.all() && matches!(&self.xs, Side::Pair(_, r) if matches!(&**r, Side::Pair(..))) }
+
     /// Whether the rows of `g` could be looked up in this table if only its left ends were a key. No answer rests on it.
     pub fn lacks(&self, g: &Grid) -> bool { if let Side::Pair(l, _) = &self.xs { g.xs.lacks(l) } else { false } }
 
@@ -1812,12 +1819,13 @@ impl Grid {
         }
         total_if { 2 < this-call.lock_limit }
     {
-        let Side::Pair(l, _) = &self.xs else { return Ok(None) };
+        let g = crate::pairing::bare(self, &k);
+        let Side::Pair(l, _) = &g.xs else { return Ok(None) };
         let Side::Pair(x, y) = k.xs else { return Ok(None) };
         if !l.climbs() || !x.unfallen() {
             return Ok(None);
         }
-        let Some(m) = (Grid { xs: x.share(), keep: k.keep }).looked(self, threads)? else { return Ok(None) };
+        let Some(m) = (Grid { xs: x.share(), keep: k.keep }).looked(g, threads)? else { return Ok(None) };
         Ok(Some(Grid { xs: pair(*x, pair(m.xs, *y)), keep: m.keep }))
     }
 
@@ -1845,8 +1853,9 @@ impl Grid {
         Ok(Some(Grid { xs: over(r, &f), keep }))
     }
 
-    /// The rows of `self` for whose key the table `h` has a pair, or many.
-    pub fn among(self, h: &Grid, threads: u32) -> Result<Option<Grid>, Failed>
+    /// The rows of `self` for whose key the table `h` has a pair, or many. With `both` a key may be of two columns: no pass tests that, but
+    /// a join of the two tables, both of them whole, may drop the test.
+    pub fn among(self, h: &Grid, both: bool, threads: u32) -> Result<Option<Grid>, Failed>
         ensures {
             (k : _) → result ≡ Ok (Some k)
               → (k.xs ≡ self.xs)
@@ -1861,8 +1870,12 @@ impl Grid {
         }
         let (Some(xs), Some(ks)) = (self.xs.key(), l.key()) else { return Ok(None) };
         // Its table is a set, made by the pass that asks it. Without one each row would look through all keys.
-        let (Key::One(_), Key::One(k)) = (&xs, &ks) else { return Ok(None) };
-        if !matches!(k.span(), Some((lo, hi)) if near(lo, hi, self.keep.len())) {
+        let may = match (&xs, &ks) {
+            (Key::One(_), Key::One(k)) => matches!(k.span(), Some((lo, hi)) if near(lo, hi, self.keep.len())),
+            (Key::Two(..), Key::Two(..)) => both && self.keep.all() && h.keep.all(),
+            _ => false,
+        };
+        if !may {
             return Ok(None);
         }
         let Some(of) = h.keep.marked(threads)? else { return Ok(None) };

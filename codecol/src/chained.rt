@@ -2,14 +2,15 @@
 //! that are calculated and the fold are one loop, and nothing between them is stored.
 
 use crate::groups::Folds;
-use crate::{no_listing, no_trusting, no_any, no_chain, no_core, no_grid, no_met, no_pairs, no_starts, By, Hull, Listed, Reads, Rows};
+use crate::{no_trusting, no_any, no_chain, no_core, no_grid, no_met, no_pairs, no_starts, By, Hull, Listed, Reads, Rows};
 use rel::Obj;
 use relcol::calc::repeated;
 use relcol::chain::{summed, times};
-use relcol::col::{size, Col};
+use relcol::col::{is_level, size, Col};
 use relcol::failed::{spare, Failed};
 use relcol::grid::{Grid, Mask, Side};
 use relcol::grouped::{all_add, grouped};
+use relcol::image::Image;
 use relcol::kin::Plan;
 use relcol::nodes::found;
 use relcol::nums::{Nums, Stored};
@@ -69,10 +70,10 @@ fn added(keep: &Mask, vs: &[Side], threads: u32) -> Result<Option<Vec<Stored>>, 
 
 /// What the columns come to by `ways` over all rows that `keep` keeps, also where rows are looked up, and of how many keys: one, or none
 /// where no row is left.
-fn together(ways: &[Keep], keep: &Mask, vs: &[Side], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
+fn together(ways: &[Keep], keep: &Mask, vs: &[Side], files: &[Image], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
     requires { cols.All-stood keep.now vs.now × (cols.tested keep.now < 4611686018427387904) }
     ensures {
-        (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (Some (n, zs))
+        (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (Some (n, zs)) → cols.Trusted files.now
           → cols.All-in ways.now (λ _. cols.keeps keep.now) n (cols.tested keep.now) vs.now zs × (n ≤ 1)
             × (n ≡ 1 → 0 < length vs.now → (j : ℕ) × (j < cols.tested keep.now) × (cols.keeps keep.now j ≡ true))
             × (n ≡ 0 → (j : ℕ) → j < cols.tested keep.now → cols.keeps keep.now j ≡ false)
@@ -84,7 +85,7 @@ fn together(ways: &[Keep], keep: &Mask, vs: &[Side], threads: u32) -> Result<Opt
         if let Some(zs) = added(keep, vs, threads)? {
             return Ok(Some((1, zs)));
         }
-        if let Some(at) = relcol::pairing::added(keep, vs, threads)? {
+        if let Some(at) = relcol::pairing::added(keep, vs, files, threads)? {
             return Ok(Some(at));
         }
     }
@@ -107,8 +108,9 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
     { Chained { of, sum, general } }
 
     /// The one key and what the fold makes of its images. None where there may be more keys, or a pass can't tell.
-    fn pass(&self, by: &By) -> Result<Option<Col>, Failed>
-        ensures { (c : cols.Col) → result ≡ Ok (Some c) → cols.Tables (raw.table (G-Rows.word self.now.general)) c }
+    fn pass(&self, files: &[Image], by: &By) -> Result<Option<Col>, Failed>
+        ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
+        ensures value { (c : cols.Col) → result ≡ Ok (Some c) → cols.Trusted files.now → cols.Tables (raw.table (G-Rows.word self.now.general)) c }
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
     {
         // What is added up is asked for in the same way: its lookup would list the pairs of a key that many rows have.
@@ -117,7 +119,7 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
             return Ok(None);
         };
         let crosses = g.crosses();
-        if let Some(c) = self.folded(g, &both)? {
+        if let Some(c) = self.folded(g, files, &both)? {
             return Ok(Some(c));
         }
         // One kernel only adds up the pairs of two tables. Where it can't, the rows are asked for one by one.
@@ -127,13 +129,14 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
         let Some(g) = self.of.grid(by)? else {
             return Ok(None);
         };
-        self.folded(g, by)
+        self.folded(g, files, by)
     }
 
     /// The same on the rows of a grid that has the pairs.
-    fn folded(&self, g: Grid, by: &By) -> Result<Option<Col>, Failed>
+    fn folded(&self, g: Grid, files: &[Image], by: &By) -> Result<Option<Col>, Failed>
         requires { raw.table (R-Rows.word self.now.of) ≡ some (cols.lines g.keep g.xs) }
-        ensures { (c : cols.Col) → result ≡ Ok (Some c) → cols.Tables (raw.table (G-Rows.word self.now.general)) c }
+        ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
+        ensures value { (c : cols.Col) → result ≡ Ok (Some c) → cols.Trusted files.now → cols.Tables (raw.table (G-Rows.word self.now.general)) c }
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
     {
         let Grid { xs: Side::Pair(l, r), keep } = g else {
@@ -158,15 +161,22 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
         if !all_add(&ways) && g.keep.all() {
             return Ok(None);
         }
-        let Some((n, zs)) = together(&ways, &g.keep, &vs, by.threads)? else {
+        let Some((n, zs)) = together(&ways, &g.keep, &vs, files, by.threads)? else {
             return Ok(None);
         };
+        // The files are believed in what the numbers are, and never in how many there are.
+        if zs.len() < vs.len() {
+            return Ok(None);
+        }
         let key = match *l {
             Side::One => Col::One(n),
             Side::Same(k) => Col::Long(repeated(k, n, 1)?),
             _ => return Ok(None),
         };
         let (c, _) = sums.made(&zs);
+        if !is_level(&c) || size(&c) != n {
+            return Ok(None);
+        }
         Ok(Some(Col::Pair(Box::new(key), Box::new(c))))
     }
 }
@@ -178,7 +188,8 @@ impl<R: Listed, F: Folds, G: Rows> Rows for Chained<R, F, G> {
     fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → G-Rows.run-total_if call s xs by) }
     {
-        if let Some(Some(c)) = spare(self.pass(by))? {
+        // Without the files, whose clause this contract doesn't have: two tables that rise are brought together by their keys here.
+        if let Some(Some(c)) = spare(self.pass(&[], by))? {
             if let Some(at) = found(&c, xs, &by.read, by.threads)? {
                 return Ok(at);
             }
@@ -207,7 +218,8 @@ impl<R: Listed, F: Folds, G: Listed> Listed for Chained<R, F, G> {
     fn table(&self, by: &By) -> Result<Col, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.table-total_if call s by) }
     {
-        if let Some(c) = self.pass(by)? {
+        // Without the files, as in `run`.
+        if let Some(c) = self.pass(&[], by)? {
             return Ok(c);
         }
         self.general.table(by)
@@ -228,5 +240,12 @@ impl<R: Listed, F: Folds, G: Listed> Listed for Chained<R, F, G> {
     no_grid! {}
     no_starts! {}
 
-    no_listing! {}
+    fn listing(&self, by: &By) -> Result<Option<Col>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.table-total_if call s by) }
+    {
+        if let Some(c) = self.pass(by.files.as_slice(), by)? {
+            return Ok(Some(c));
+        }
+        Ok(Some(self.general.table(by)?))
+    }
 }
