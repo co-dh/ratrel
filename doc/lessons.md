@@ -1169,5 +1169,8 @@ table, one thread, proved builds, unless a line says otherwise.
   wrote 16 columns where 3 were asked, and 8 M rows for 9,758 that asked. Both choices had been wrong before, and no one had come to them.
 - **Tell a table between two programs what the next one takes, as for a file** — `Tab::taken` with its `takes_frame` writes 3 columns of
   16. A table that two programs read stays whole, or each of them writes its own: 18 and 30 % more instructions in Q8 and Q2.
+- **A word whose pairs no list holds needs a run that is told what the context knows** — `placed < date` is `placed ≫ less ≫ date °`, and `run less 3`
+  would list every number above 3, so `run` and `table` give `none` for it. `run1 t K` takes the ends and pairs that bound the answer, and lists
+  `less` where two sides or the pairs are known; a composition runs the operand that is bounded first and hands its ends to the other.
 - **A new `Op` needs an arm in `op` of `relcol/src/verbs.rt`** — without it the program builds with its proof, since a kernel may refuse, and
   every run says "missing". Only a run shows it: Q14 and Q17 stopped so when `sum` became a word.
