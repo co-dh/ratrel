@@ -1136,3 +1136,10 @@ table, one thread, proved builds, unless a line says otherwise.
   so a row's lane is its place in its own key's list. The counts at each part's first row, which the lists need anyway, give that place, and
   only the chunks that go over the end of a part keep their rows. Summing 10 M floats by 100 keys on 8 threads: 13.1 ms -> 3.1. A cell of 160
   bytes on each thread pays while all fit the last cache: `cost::in_lanes`.
+- **Keep the words of a set of rows only as far as its last row** — a line of numbers cut by a number, such as `row number < 100`, keeps the first
+  rows, and a mask of all 10 M rows was written, counted and read for 100 of them. Readers ask `Picks::tile` or `word`, which answer 0 past
+  the words, so a new reader never indexes `words` itself. The invariant is `length ws ≤ ceil n 6`, no contract of a caller changed.
+- **Read the ends of all blocks as two lists, before any block is asked for** — the first rows of an order took 5 us for the ends of 10 k blocks,
+  one call for each block and column; `picks::listed` gives the stored least and greatest numbers as slices, and one loop goes over them.
+- **A picked column is stored in 32-bit lanes already where its range fits** — so `fr.lj5`, whose time is the benchmark's own store of the
+  columns it made, gains at most 4 % by a narrower writer.

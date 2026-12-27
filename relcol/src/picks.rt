@@ -52,7 +52,7 @@ impl Picks {
     }
 
     pub fn of(n: usize, words: Vec<u64>) -> Result<Picks, NoRoom>
-        requires { (length words ≡ ceil n 6) × specs.Clear n words }
+        requires { (length words ≤ ceil n 6) × specs.Clear n words }
         ensures { (out : _) → result ≡ Ok out → (out.n ≡ n) × ((i : ℕ) → i < n → specs.pick out i ≡ specs.bit words i) }
     {
         let mut starts = pod::room("picks", "the first words of the blocks", n / BLK + 1)?;
@@ -146,7 +146,31 @@ impl Picks {
         requires { 64 * j < self.now.n }
         ensures { (i : ℕ) → i < 64 → test_bit result i ≡ specs.live self.now (64 * j + i) }
     {
-        if self.full() { live(self.n, j) } else { self.words[j] }
+        if self.full() { live(self.n, j) } else { past(&self.words, j) }
+    }
+
+    /// The words of block `b`, where not all rows are picked. Past them no row is.
+    #[inline(always)]
+    pub fn tile(&self, b: usize) -> &[u64]
+        requires { (specs.full self.now ≡ false) × (1024 * b < self.now.n) }
+        ensures length { length result.now ≤ ceil (min (self.now.n - 1024 * b) 1024) 6 }
+        ensures bits { (i : ℕ) → i < 1024 → specs.bit result.now i ≡ specs.pick self.now (1024 * b + i) }
+    {
+        let n = self.words.len();
+        &self.words[(b * 16).min(n)..(b * 16 + 16).min(n)]
+    }
+
+    /// The first `k` rows: the words end where they do, so they cost as much as the rows, not as the column.
+    pub fn first(n: usize, k: usize) -> Result<Picks, NoRoom>
+        requires { k ≤ n }
+        ensures { (out : _) → result ≡ Ok out → (out.n ≡ n) × ((i : ℕ) → i < n → specs.pick out i ≡ ltb i k) }
+    {
+        if k == n {
+            return Ok(Picks::all(n));
+        }
+        let mut words = pod::words("picks", "the bits of the first rows", k.div_ceil(64))?;
+        lit(&mut words, 0, k);
+        Picks::of(n, words)
     }
 
     /// The first picked row from `s` on.
@@ -200,7 +224,7 @@ impl Picks {
         requires { i < self.now.n }
         ensures { result ≡ specs.pick self.now i }
     {
-        self.full() || self.words[i / 64] >> (i % 64) & 1 == 1
+        self.word(i / 64) >> (i % 64) & 1 == 1
     }
 
     pub fn same(&self, b: &Picks) -> bool
@@ -422,6 +446,7 @@ pub fn narrowed(p: &Picks, r: &Arc<Picks>) -> Result<Arc<Picks>, NoRoom>
 }
 
 /// Word `j`, and past the words one without a bit.
+#[inline(always)]
 fn past(words: &[u64], j: usize) -> u64
     ensures { result ≡ get_or words.now j 0 }
 {
@@ -491,6 +516,21 @@ pub(crate) fn greatest(c: &Enc, x: &Coc, b: usize, capped: bool) -> Option<i64>
     }
 {
     if (capped || c.exact_sums) && !c.u && !x.meta.nul(b) { Some(x.meta.maxv[b]) } else { x.meta.top(b) }
+}
+
+/// The blocks' least numbers and their greatest, where `greatest` answers with the stored ones for all of them: a reader of all
+/// blocks then goes over two lists of numbers, and asks nothing of a block.
+pub(crate) fn listed(c: &Enc, capped: bool) -> Option<(&[i64], &[i64])>
+    ensures {
+        (out : _) → result ≡ Some out → (ceil c.now.n 10 ≤ length out.0.now) × (ceil c.now.n 10 ≤ length out.1.now)
+          × ((capped ≡ true → specs.Capped c.now) → (i : ℕ) → i < c.now.n
+            → (specs.num out.0.now (i / 1024) ≤ℤ specs.num (specs.unpacked c.now) i) × (specs.num (specs.unpacked c.now) i ≤ℤ specs.num out.1.now (i / 1024)))
+    }
+{
+    if !(capped || c.exact_sums) || c.u || !plain(c) {
+        return None;
+    }
+    Some((c.base.as_slice(), c.maxv.as_slice()))
 }
 
 /// Two numbers that block `b`'s rows lie between, where its metadata tells them.
@@ -777,10 +817,11 @@ impl Filter<'_> {
         if self.among.full() {
             return decided(self.less, &self.c, k, k * BLK, nb, out, l, r, scratch);
         }
-        let ws = &self.among.words[k * 16..k * 16 + out.len()];
+        let ws = self.among.tile(k);
         if !none(ws) {
             decided(self.less, &self.c, k, k * BLK, nb, out, l, r, scratch);
-            meet(out, ws);
+            out[ws.len()..].fill(0);
+            meet(&mut out[..ws.len()], ws);
         }
     }
 
@@ -793,7 +834,7 @@ impl Filter<'_> {
             let k = i.wrapping_mul(blocks.div_ceil(PROBES));
             if k < blocks {
                 let nb = (self.among.n - k * BLK).min(BLK);
-                let blank = !self.among.full() && none(&self.among.words[k * 16..k * 16 + nb.div_ceil(64)]);
+                let blank = !self.among.full() && none(self.among.tile(k));
                 some = some.wrapping_add((!blank && told(self.less, &self.c, k, nb).is_none()) as usize);
             }
         }
@@ -844,6 +885,22 @@ fn surely(less: bool, c: &Reads) -> bool
     blk_cmp(if less { LT } else { GE }, al, ah, bl, bh) == 1
 }
 
+/// How many of the first rows are those that pass, where the column is a line that the number cuts so.
+fn leading(less: bool, c: &Reads) -> Option<usize>
+    ensures {
+        (k : ℕ) → result ≡ Some k → (k ≤ length c.now.a.now) × ((i : ℕ) → i < length c.now.a.now
+          → specs.than less (specs.num c.now.a.now i) (specs.against c.now.v c.now.b.now i) ≡ ltb i k)
+    }
+{
+    let (Nums::Stored(Stored::Pos { from, down, n }), Some(v)) = (c.a, c.v) else { return None };
+    lined(*from, *down, 0, *n)?;
+    if less == *down {
+        return None;
+    }
+    let far = if less { v.checked_sub(*from)? } else { from.checked_sub(v)?.checked_add(1)? };
+    Some((far.max(0) as usize).min(*n))
+}
+
 /// The rows of `among` where `a < b`, or without `less` where it isn't. `v`, where given, stands for each row of `b`.
 pub fn compared(less: bool, a: &Nums, v: Option<i64>, b: &Nums, among: &Picks, threads: u32) -> Result<Picks, NoRoom>
     requires { (length a.now ≡ among.now.n) × (length b.now ≡ among.now.n) }
@@ -857,6 +914,11 @@ pub fn compared(less: bool, a: &Nums, v: Option<i64>, b: &Nums, among: &Picks, t
     // All rows need no bits, and a mask of them would be written, counted and read again.
     if among.full() && surely(less, &f.c) {
         return Ok(Picks::all(n));
+    }
+    if among.full() {
+        if let Some(k) = leading(less, &f.c) {
+            return Picks::first(n, k);
+        }
     }
     Picks::of(n, made(&f, n, f.busy(n.div_ceil(BLK)), threads)?)
 }

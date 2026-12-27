@@ -9,6 +9,7 @@ use crate::look::ascends;
 use crate::col::{copy, size, take, Col};
 use crate::matching::matching;
 use crate::nums::{Nums, Stored};
+use crate::picks::listed;
 use crate::places::Places;
 use crate::runs::Runs;
 use crate::tables::counted;
@@ -104,28 +105,66 @@ fn ends(l: &Lay, b: usize, nb: usize, told: &[Arc<Enc>]) -> (u64, u64)
     }
 }
 
-/// The blocks, each beside the least number that ranks a row of it: the most promising ones first, so that most of the others can
-/// be left out however the rows lie. The best `k` rows lie in `k` blocks or fewer, so the blocks after the first `k` are in no order.
-fn turns(l: &Lay, n: usize, k: usize, last: bool, all: u64, told: &[Arc<Enc>]) -> Result<Vec<(u64, usize)>, NoRoom>
+/// Puts behind each number in `out` the bits of a number that no row of its block is ranked before, by the ends of the blocks. A
+/// column is opened once, not for each block.
+fn rims(l: &Lay, n: usize, last: bool, told: &[Arc<Enc>], out: &mut [u64])
     requires well { specs.Well l.now }
-    requires size { (n ≡ specs.size (specs.laid l.now)) × (n < 4611686018427387904) }
-    requires room { (specs.bits l.now < 64) × (all ≡ 2 ^ specs.bits l.now - 1) }
-    ensures { (out : _) → result ≡ Ok out → specs.Turns (specs.All-capped told.now) out (λ i. specs.by-end last all (specs.code l.now i)) n (div_ceil n 1024) }
+    requires size { (n ≡ specs.size (specs.laid l.now)) × (length out.old ≡ div_ceil n 1024) }
+    requires room { (specs.bits l.now < 64) × ((b : ℕ) → b < length out.old → suc (get_or out.old b 0) * 2 ^ specs.bits l.now ≤ 2 ^ 64) }
+    ensures { specs.Rimmed (specs.All-capped told.now) l.now last n out.old out.new (length out.old) }
 {
-    let mut out = pod::room("order", "the turns of the blocks", n.div_ceil(BLK))?;
-    let mut b = 0;
-    while b < n.div_ceil(BLK) {
-        let (lo, hi) = ends(l, b, (n - b * BLK).min(BLK), told);
-        out.push((if last { all - hi } else { lo }, b));
+    match l {
+        Lay::Bare(_) => {}
+        Lay::Field(xs, least, bits) => {
+            let mask = (1u64 << *bits) - 1;
+            if let Nums::Stored(Stored::For(c)) = xs {
+                if let Some((base, maxv)) = listed(c, within(c, told)) {
+                    let ends = if last { maxv } else { base };
+                    let mut b = 0;
+                    while b < out.len() {
+                        let v = clamped(ends[b], *least, mask);
+                        out[b] = (out[b] << *bits) + if last { mask - v } else { v };
+                        b += 1;
+                    }
+                    return;
+                }
+            }
+            let mut b = 0;
+            while b < out.len() {
+                let (lo, hi) = ends(l, b, (n - b * BLK).min(BLK), told);
+                out[b] = (out[b] << *bits) + if last { mask - hi } else { lo };
+                b += 1;
+            }
+        }
+        Lay::Beside(x, y, _) => {
+            rims(x, n, last, told, out);
+            rims(y, n, last, told, out);
+        }
+    }
+}
+
+/// The blocks of the `k` least numbers, the least one first. The best `k` rows lie in `k` blocks or fewer, so these most likely tell
+/// how far the others matter. No answer rests on which they are.
+fn first(rims: &[u64], k: usize) -> Result<Vec<(u64, usize)>, NoRoom>
+    requires { (0 < k) × (k < 4611686018427387904) }
+    ensures { (out : _) → result ≡ Ok out → specs.Among-blocks out (length rims.now) }
+{
+    let mut few = pod::room("order", "the first blocks", rims.len().min(2 * k))?;
+    let (mut cut, mut b) = (!0, 0);
+    while b < rims.len() {
+        if rims[b] < cut {
+            few.push((rims[b], b));
+            if few.len() >= 2 * k {
+                few.select_nth_unstable(k - 1);
+                few.truncate(k);
+                cut = few[k - 1].0;
+            }
+        }
         b += 1;
     }
-    if k < out.len() {
-        let (first, _, _) = out.select_nth_unstable(k);
-        first.sort_unstable();
-    } else {
-        out.sort_unstable();
-    }
-    Ok(out)
+    few.sort_unstable();
+    few.truncate(k);
+    Ok(few)
 }
 
 /// Adds those of the words that are at most `top` in the order asked for.
@@ -199,14 +238,18 @@ fn best(l: &Lay, bits: u32, n: usize, k: usize, last: bool, told: &[Arc<Enc>]) -
     }
 {
     let all = (1u64 << bits) - 1;
-    let turns = turns(l, n, k, last, all, told)?;
+    let mut ends = pod::words("order", "the first ranks of the blocks", n.div_ceil(BLK))?;
+    rims(l, n, last, told, &mut ends);
+    let first = first(&ends, k)?;
     let mut few = pod::room("order", "the least words", 2 * k + BLK)?;
     let mut words = [0u64; 1024];
     let mut top = !0;
     let mut t = 0;
-    while t < turns.len() {
-        let (least, b) = turns[t];
-        if least <= top {
+    while t < first.len() + ends.len() {
+        // A block that is read has its rim put past all words, so the pass over all blocks leaves it out.
+        let b = if t < first.len() { first[t].1 } else { t - first.len() };
+        if ends[b] <= top {
+            ends[b] = !0;
             let lo = b * BLK;
             look(l, lo, last, all, top, &mut words[..(n - lo).min(BLK)], &mut few);
             if few.len() >= 2 * k || few.len() >= k && top == !0 {

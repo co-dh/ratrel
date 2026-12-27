@@ -1,0 +1,115 @@
+//! Picked rows whose words end before the last row: those behind are as rows that aren't picked.
+
+use relcol::calc::kept;
+use relcol::nums::{Nums, Stored};
+use relcol::picks::{self, Picks};
+use relk::enc::Producer;
+use std::sync::Arc;
+
+const N: usize = 5000;
+
+fn stored(xs: &[i64]) -> Stored {
+    let Ok(c) = kept(xs, 1) else { panic!("no column") };
+    c
+}
+
+fn picked(words: Vec<u64>) -> Arc<Picks> {
+    let Ok(p) = Picks::of(N, words) else { panic!("no picks") };
+    Arc::new(p)
+}
+
+/// Every reader of `p` says that it has these rows.
+fn has_rows(p: &Arc<Picks>, rows: &[usize]) {
+    assert!((p.n, p.count) == (N, rows.len()));
+    assert!((0..N).filter(|&i| p.has(i)).collect::<Vec<usize>>() == rows);
+    assert!((0..rows.len()).all(|i| p.place(i) == rows[i]));
+    let Ok(places) = picks::places_of(p) else { panic!("no places") };
+    assert!(places == rows);
+    let mut words = vec![0u64; N.div_ceil(64)];
+    for &i in rows {
+        words[i / 64] |= 1 << (i % 64);
+    }
+    assert!((0..words.len()).all(|j| p.word(j) == words[j]));
+    // `same` may miss that rows are the same, but never says so of others
+    assert!(p.same(p) && !p.same(&picked(vec![2, 1])));
+
+    let xs: Vec<i64> = (0..N as i64).map(|i| i * 7919 % 10007).collect();
+    let (col, own) = (stored(&xs), |out: Result<Nums, _>| {
+        let Ok(out) = out else { panic!("no column") };
+        let Ok(rows) = out.whole(1) else { panic!("no rows") };
+        rows.to_vec()
+    });
+    let mine: Vec<i64> = rows.iter().map(|&i| xs[i]).collect();
+    assert!(own(picks::settled(&col, p.clone(), 1).map_err(|_| ())) == mine);
+
+    // a filter by a number and by the row, among the picked rows
+    let of = Nums::Stored(col);
+    let at = Nums::Stored(Stored::Pos { from: 0, down: false, n: N });
+    for (less, v) in [(true, 5000), (false, 5000), (true, -1), (false, -1)] {
+        let said = |x: i64| (x < v) == less;
+        let Ok(r) = picks::compared(less, &of, Some(v), &of, p, 1) else { panic!("no filter") };
+        assert!((0..N).all(|i| r.has(i) == (p.has(i) && said(xs[i]))));
+        let r = Arc::new(r);
+        let Ok(inner) = picks::narrowed(p, &r) else { panic!("not narrowed") };
+        assert!(inner.n == rows.len() && (0..rows.len()).all(|i| inner.has(i) == said(xs[rows[i]])));
+        let Ok(back) = picks::widened(p, &inner) else { panic!("not widened") };
+        assert!((back.n, back.count) == (N, r.count) && (0..N).all(|i| back.has(i) == r.has(i)));
+        let Ok(near) = picks::compared(less, &at, Some(v / 3), &at, p, 1) else { panic!("no filter") };
+        assert!((0..N).all(|i| near.has(i) == (p.has(i) && ((i as i64) < v / 3) == less)));
+    }
+
+    // the picked numbers, a block at a time and in lanes of 32 bits
+    let late = picks::placed(&stored(&xs), p.clone());
+    let (mut tile, mut out, mut buf) = ([0u32; 1024], [0u32; 1024], [0i64; 1024]);
+    for b in 0..rows.len().div_ceil(1024) {
+        let nb = (rows.len() - b * 1024).min(1024);
+        let Some(got) = late.block(b, b * 1024, nb, &mut buf) else { panic!("no block") };
+        assert!(got == &mine[b * 1024..b * 1024 + nb]);
+        if let Some((got, lo)) = late.lanes(b, nb, &mut tile, &mut out, &mut buf) {
+            assert!((0..nb).all(|i| got[i] as i64 + lo == xs[rows[b * 1024 + i]]));
+        }
+    }
+}
+
+#[test]
+fn the_last_pick_in_the_first_word() {
+    has_rows(&picked(vec![1 << 63 | 5]), &[0, 2, 63]);
+    has_rows(&picked(vec![1]), &[0]);
+}
+
+#[test]
+fn the_last_pick_in_a_word_between() {
+    has_rows(&picked(vec![0, 0, 1 << 7]), &[135]);
+    let mut words = vec![!0; 17];
+    words.push(3);
+    has_rows(&picked(words), &(0..1090).collect::<Vec<usize>>());
+}
+
+#[test]
+fn the_last_pick_in_the_last_word() {
+    let mut words = vec![0; N.div_ceil(64)];
+    words[0] = 2;
+    words[78] = 1 << 7;
+    has_rows(&picked(words), &[1, N - 1]);
+}
+
+#[test]
+fn no_pick_at_all() {
+    has_rows(&picked(Vec::new()), &[]);
+    has_rows(&picked(vec![0; 3]), &[]);
+}
+
+/// The first rows, as a line that a number cuts gives them.
+#[test]
+fn the_first_rows() {
+    for k in [0, 1, 40, 64, 65, 1023, 1024, 1025, 3000, N - 1, N] {
+        let Ok(p) = Picks::first(N, k) else { panic!("no picks") };
+        has_rows(&Arc::new(p), &(0..k).collect::<Vec<usize>>());
+        let at = Nums::Stored(Stored::Pos { from: 10, down: false, n: N });
+        let fall = Nums::Stored(Stored::Pos { from: 10, down: true, n: N });
+        let Ok(up) = picks::compared(true, &at, Some(10 + k as i64), &at, &Picks::all(N), 1) else { panic!("no filter") };
+        assert!((0..N).all(|i| up.has(i) == (i < k)));
+        let Ok(down) = picks::compared(false, &fall, Some(11 - k as i64), &fall, &Picks::all(N), 1) else { panic!("no filter") };
+        assert!((0..N).all(|i| down.has(i) == (i < k)));
+    }
+}
