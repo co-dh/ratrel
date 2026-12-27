@@ -1116,3 +1116,6 @@ table, one thread, proved builds, unless a line says otherwise.
   its ends, so the join is given up when that block is read. 10 M trades of which 101 near the end fall, 468 keys, no pair repeated: 144 ms
   -> 198. It is accepted. If a program ever has such data, sort that block in memory, so that only the ends can refuse; an order check of the
   whole column first is a pass over all rows.
+- **Time all queries again after a draft is moved to another function for its proof** — the range test for consecutive keys was level as an arm
+  of `masked`; in `members` it also answered `settled`, which until then had declined, so a chain replaced the old way and q17 and q20 took twice
+  as long, with the same answers and with no frame program slower.
