@@ -1065,6 +1065,9 @@ table, one thread, proved builds, unless a line says otherwise.
   more than an eighth of the slots empty, the copy is made.
 - **Count the kinds of a run over the run's length, not in one block** — ticks repeat their price from row to row, so one block of 1024 rows
   shows few of a symbol's prices, and the rule for distinct pairs took slots that were too full. It costs 32 blocks read instead of 8.
+- **Rows that a set tells already are given as places, not written** — the store of a left join on a cut table wrote 10 M rows of each column
+  before it asked whether they could be read where they lie, and one of these columns only numbered the rows, 0 to n. Both forms cost
+  nothing to give: fr.lj5 went from 54 to 6.6 ms. A column that nobody reads as a list is written by its reader, or never.
 - **When a new way changes no time, print which way each program takes** — the first draft was never reached, because the row numbers
   beside the cut columns are a line of numbers and not picked. A trace of the calls in gdb found it at once.
 - **Test a bit before you store it only in a small set** — there the test is foretold wrongly once a bit at most. In a large one it is a coin
