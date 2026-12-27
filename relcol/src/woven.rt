@@ -1,0 +1,141 @@
+//! The cells of the parts of the keys in the order of their first rows. Each thread takes some ranges of the rows: it notes there the
+//! cells that begin in a range, and reads the notes again from the first row on. So the notes of a range stay in the thread's own cache.
+
+use crate::strewn::Share;
+use relk::pod::{self, NoRoom};
+use relk::pool::{run_map, Fill, COST_ARITH, SPLIT};
+ghost { from Prim.Native.Nat use min, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from native.Bool use ltb };
+ghost { from native.List use get_elem?, get_or, length };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// The rows of a range: their notes take 256 KB, half of a thread's second cache.
+const RANGE: usize = 65536;
+
+type Order = Result<Vec<usize>, NoRoom>;
+
+/// How many of the rising rows `first` lie before row `r`.
+fn before(first: &[usize], r: usize) -> usize
+    requires { (p q : ℕ) → p < q → q < length first.now → get_or first.now p 0 < get_or first.now q 0 }
+    ensures {
+        (result ≤ length first.now) × ((p : ℕ) → p < result → get_or first.now p 0 < r)
+          × ((p : ℕ) → result ≤ p → p < length first.now → r ≤ get_or first.now p 0)
+    }
+{
+    first.partition_point(|x: &usize| -> bool ensures { result ≡ ltb x.now r.now } { *x < r })
+}
+
+/// Notes for the first row of each cell of `order` the cell's number from `off` on, and one more, where `of` has it: its first is row `a`.
+fn noted(order: &[usize], first: &[usize], a: usize, off: usize, of: &mut [u32])
+    requires rises { (p q : ℕ) → p < q → q < length first.now → get_or first.now p 0 < get_or first.now q 0 }
+    requires cells {
+        (length first.now ≡ length order.now) × (a + length of.old < 2 ^ 64) × ((p : ℕ) → p < length order.now → off + get_or order.now p 0 + 1 < 2 ^ 32)
+    }
+    ensures same { length of.new ≡ length of.old }
+    ensures told {
+        (p : ℕ) → p < length order.now → a ≤ get_or first.now p 0 → get_or first.now p 0 < a + length of.old
+          → get_or of.new (get_or first.now p 0 - a) 0 ≡ off + get_or order.now p 0 + 1
+    }
+    ensures others { (r : ℕ) → ((p : ℕ) → p < length order.now → get_or first.now p 0 ≡ a + r → ⊥) → get_or of.new r 0 ≡ get_or of.old r 0 }
+{
+    let end = a + of.len();
+    let mut p = before(first, a);
+    while p < first.len() && first[p] < end {
+        of[first[p] - a] = (off + order[p] + 1) as u32;
+        p += 1;
+    }
+}
+
+/// The cells in the order of their first rows, of which `of` tells.
+fn told(of: &mut [u32]) -> Order
+    ensures {
+        (o : _) → result ≡ Ok o → (f : ℕ → ℕ) (a : ℕ) → ((r : ℕ) → r < length of.old → get_or of.old r 0 ≡ f (a + r)) → specs.Told-cells f a (length of.old) o
+    }
+{
+    let (mut r, mut c) = (0, 0);
+    while r < of.len() {
+        let x = of[r];
+        // Written for each row and kept for some, as a branch on whether a cell begins would often be guessed wrong.
+        of[c] = x;
+        c += (x > 0) as usize;
+        r += 1;
+    }
+    let mut order = pod::room("woven", "the order of the cells", c)?;
+    let mut p = 0;
+    while p < c {
+        order.push(of[p] as usize - 1);
+        p += 1;
+    }
+    Ok(order)
+}
+
+/// The ranges of the `m` rows.
+#[derive(Drop)]
+struct Ranges<'a> {
+    ts: &'a [Share],
+    m: usize,
+    ghost laid: { (columns : ℕ) × ((q : ℕ) (t : _) → get_elem? ts.now q ≡ some t → specs.Laid-share columns m t) },
+    ghost few: { (length (specs.all-names ts.now) < 2 ^ 32 - 1) × (m < 4611686018427387904) },
+    ghost apart: { specs.Apart-firsts ts.now },
+}
+
+impl Ranges<'_> {
+    fn range(&self, u: usize) -> Order
+        requires { u * 65536 < self.now.m }
+        ensures {
+            (o : _) → result ≡ Ok o → (of : ℕ → ℕ) → specs.Noted-in self.now.ts.now (length self.now.ts.now) 0 self.now.m of
+              → specs.Told-cells of (u * 65536) (min (self.now.m - u * 65536) 65536) o
+        }
+    {
+        let a = u * RANGE;
+        let w = (self.m - a).min(RANGE);
+        let mut of: Vec<u32> = pod::zeroed("woven", "the cells of the first rows", w)?;
+        let (mut off, mut q) = (0, 0);
+        while q < self.ts.len() {
+            let t = &self.ts[q];
+            noted(&t.c.order, &t.first, a, off, &mut of);
+            off += t.seats.len();
+            q += 1;
+        }
+        told(&mut of)
+    }
+}
+
+impl Fill<Order> for Ranges<'_> {
+    ghost len = { λ s. (s.m + 65535) / 65536 };
+    ghost units = { λ s. (s.m + 65535) / 65536 };
+    ghost start = { λ _ u. u };
+    ghost ready = { λ _. ⊤ };
+    ghost done = {
+        λ s u r. (o : _) → r ≡ Ok o → (of : ℕ → ℕ) → specs.Noted-in s.ts.now (length s.ts.now) 0 s.m of
+          → specs.Told-cells of (u * 65536) (min (s.m - u * 65536) 65536) o
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Order]) {
+        for u in lo..hi {
+            out[u - lo] = self.range(u);
+        }
+    }
+}
+
+/// The `n` cells of the parts `ts`, a part's behind those of the parts before, in the order of their first rows.
+pub fn woven(ts: &[Share], n: usize, m: usize, threads: u32) -> Order
+    requires laid { (columns : ℕ) × ((q : ℕ) (t : _) → get_elem? ts.now q ≡ some t → specs.Laid-share columns m t) }
+    requires few { (length (specs.all-names ts.now) < 2 ^ 32 - 1) × (m < 4611686018427387904) }
+    requires apart { specs.Apart-firsts ts.now }
+    ensures { (o : _) → result ≡ Ok o → (of : ℕ → ℕ) → specs.Noted-in ts.now (length ts.now) 0 m of → specs.Told-cells of 0 m o }
+    total_if { 2 < this-call.lock_limit }
+{
+    let units = m.div_ceil(RANGE);
+    let mut out: Vec<Order> = Vec::new();
+    while out.len() < units {
+        out.push(Ok(Vec::new()));
+    }
+    run_map(threads, &mut out, units, 1, COST_ARITH, SPLIT, &Ranges { ts, m });
+    let mut order = pod::room("woven", "the order of the cells", n)?;
+    for r in out {
+        order.extend_from_slice(&r?);
+    }
+    Ok(order)
+}
