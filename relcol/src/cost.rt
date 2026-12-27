@@ -267,16 +267,21 @@ pub fn tabled(rows: usize, span: usize, wide: usize, n: usize, threads: u32) -> 
 /// A chain of `steps` steps worked over all blocks of `n` rows, by one thread.
 pub fn passed(steps: usize, n: usize) -> usize { n.div_ceil(BLK).saturating_mul(UNPACK).saturating_mul(steps) }
 
-/// A row added to one of so many bytes of cells. Half of the last cache holds some of them, and the others are read from memory.
-fn row(bytes: usize) -> usize {
+/// A row added to one of `cells` cells, of which `held` at most have a row. Half of the last cache holds some of the bytes of these, a line
+/// for each where they lie apart, and the others are read from memory.
+fn row(cells: usize, held: usize) -> usize {
+    let bytes = cells.saturating_mul(SEAT).min(held.saturating_mul(64));
     ADD.saturating_add(bytes.saturating_sub(last() / 2).saturating_mul(MISS) / bytes.max(1))
 }
 
+/// `cells` made, and those cleared and read that have a row, `held` at most. Of the others only the mark is read.
+fn opened(cells: usize, held: usize) -> usize { held.saturating_mul(CLEAR).saturating_add(cells.saturating_sub(held).saturating_mul(CLEAN)) }
+
 /// The `n` rows that a pass leaves, which costs one thread `pass`, added to `cells` cells, of which each of its `parts` threads has its own.
-fn added(pass: usize, n: usize, cells: usize, parts: usize) -> usize {
+fn added(pass: usize, n: usize, cells: usize, held: usize, parts: usize) -> usize {
     let more = parts.saturating_sub(1).saturating_mul(cells).saturating_mul(JOIN);
-    let add = row(cells.saturating_mul(parts).saturating_mul(SEAT));
-    over(pass.saturating_add(n.saturating_mul(add)), parts.min(u32::MAX as usize) as u32).saturating_add(cells.saturating_mul(CLEAR)).saturating_add(more)
+    let add = row(cells.saturating_mul(parts), held.saturating_mul(parts));
+    over(pass.saturating_add(n.saturating_mul(add)), parts.min(u32::MAX as usize) as u32).saturating_add(opened(cells, held)).saturating_add(more)
 }
 
 /// Whether to take the rows out of the registers that a step drops, of which `left` of `n` stay, costs less than the later steps on them.
@@ -285,10 +290,10 @@ fn added(pass: usize, n: usize, cells: usize, parts: usize) -> usize {
 pub fn pressed(n: usize, left: usize) -> bool { left < n - n / 8 }
 
 /// Of `threads` threads, as many as have cells of their own where `added` costs least.
-fn hands(pass: usize, n: usize, cells: usize, threads: u32) -> usize {
+fn hands(pass: usize, n: usize, cells: usize, held: usize, threads: u32) -> usize {
     let (mut best, mut k) = (1usize, 2usize);
     while k <= threads as usize {
-        if added(pass, n, cells, k) < added(pass, n, cells, best) {
+        if added(pass, n, cells, held, k) < added(pass, n, cells, held, best) {
             best = k;
         }
         k += 1;
@@ -320,17 +325,69 @@ pub fn in_lanes(n: usize, keys: usize, threads: usize) -> bool {
 
 /// How many threads have cells of their own where these cost least for `left` rows. None where a sort costs less; by one key none sorts.
 pub fn shares(pass: usize, left: usize, cells: usize, threads: u32) -> Option<usize> {
-    let parts = hands(pass, left, cells, threads);
-    if cells > 1 && added(pass, left, cells, parts) > sorted(pass, left, cells, threads) { None } else { Some(parts) }
+    let parts = hands(pass, left, cells, cells, threads);
+    if cells > 1 && added(pass, left, cells, cells, parts) > sorted(pass, left, cells, threads) { None } else { Some(parts) }
 }
 
-/// Whether to give each thread a range of the `cells`, so that each makes the whole pass and adds only its own rows, costs less than
-/// cells of their own for some threads and than a sort. 10 M rows took 19, 31, 45 and 123 ms on 8 threads with the cells of `MISS`.
-pub fn deals(pass: usize, left: usize, cells: usize, threads: u32) -> bool {
+/// The cost of `added` where each of `threads` has a range of the `cells`, so that each makes the whole pass and adds only its own rows.
+fn dealt(pass: usize, left: usize, cells: usize, held: usize, threads: u32) -> usize {
     let each = pass.saturating_add(left.saturating_mul(HELD));
-    let rows = left.saturating_mul(row(cells.saturating_mul(SEAT)).saturating_add(TAKEN));
-    let dealt = over(rows.saturating_add(cells.saturating_mul(CLEAR)), threads).saturating_add(cells.saturating_mul(WEAVE)).saturating_add(each);
-    threads > 1 && dealt < added(pass, left, cells, hands(pass, left, cells, threads)) && dealt < sorted(pass, left, cells, threads)
+    let rows = left.saturating_mul(row(cells, held).saturating_add(TAKEN));
+    over(rows.saturating_add(opened(cells, held)), threads).saturating_add(cells.saturating_mul(WEAVE)).saturating_add(each)
+}
+
+/// How many keys a hash of each thread may have in its part of the last cache. A key takes 64 bytes: two to four slots, its name and a sum.
+pub fn room(threads: u32) -> usize
+    ensures { result < 2 ^ 32 }
+{ (last() / threads.max(1) as usize / 64).min(u32::MAX as usize) }
+
+/// About how many keys `left` rows have, of which `rows` have `all` and half of these `half`: each time that the rows double, the keys grow
+/// as much as the last time.
+pub fn grown(half: usize, all: usize, rows: usize, left: usize) -> usize {
+    let (mut keys, mut r) = (all, rows.max(1));
+    while r < left {
+        keys = keys.saturating_mul(all) / half.max(1);
+        r = r.saturating_mul(2);
+    }
+    keys
+}
+
+/// What `left` rows with at most `most` keys cost less by a hash of each thread, where it fits, than by the cheapest other way. Of the
+/// `cells` the others have no row.
+fn saved(pass: usize, left: usize, most: usize, cells: usize, threads: u32) -> usize {
+    let rows = pass.saturating_add(left.saturating_mul(LOOK.0 + ADD));
+    let hashed = over(rows, threads).saturating_add(most.min(room(threads)).saturating_mul(threads as usize).saturating_mul(HASH));
+    let held = most.min(cells);
+    let own = added(pass, left, cells, held, hands(pass, left, cells, held, threads)).min(sorted(pass, left, cells, threads));
+    let least = if threads > 1 { own.min(dealt(pass, left, cells, held, threads)) } else { own };
+    least.saturating_sub(hashed)
+}
+
+/// Whether a sample is to tell the keys of its `rows` rows too: where a hash saves more than that costs, if all rows had few keys.
+pub fn asks(pass: usize, left: usize, rows: usize, cells: usize, threads: u32) -> bool {
+    saved(pass, left, 1, cells, threads) > rows.saturating_mul(HASH)
+}
+
+/// Whether to try a hash of each thread for `left` rows, which have `keys.0` to `keys.1` keys, before `cells`. Where one outgrows its part
+/// of the cache the cells are taken after all: 10 M rows of 3.5 M cells took 95 ms by hashes past the cache on 4 threads and 56 by ranges.
+/// So what is saved if they fit is held against what is lost if not, by the odds of either. No sample tells how many keys stand further on,
+/// and any number of digits is taken for as likely as another.
+pub fn hashes(pass: usize, left: usize, keys: (usize, usize), cells: usize, threads: u32) -> bool {
+    let room = room(threads).max(1);
+    let (few, digits, many) = (keys.0.max(1).ilog2(), room.ilog2(), keys.1.max(1).ilog2());
+    // By the time that a hash is full its thread has read such a part of its rows, and at least one for each key.
+    let part = (keys.1 / room).min(left / threads.max(1) as usize / room).max(1);
+    let read = pass.saturating_add(left.saturating_mul(LOOK.0 + ADD)) / part;
+    let lost = over(read, threads).saturating_add(room.saturating_mul(HASH));
+    let (fits, fills) = (digits.saturating_sub(few) as usize, many.saturating_sub(digits) as usize);
+    saved(pass, left, keys.1, cells, threads).saturating_mul(fits) > lost.saturating_mul(fills)
+}
+
+/// Whether to give each thread a range of the `cells` costs less than cells of their own for some threads and than a sort. 10 M rows took
+/// 19, 31, 45 and 123 ms on 8 threads with the cells of `MISS`.
+pub fn deals(pass: usize, left: usize, cells: usize, threads: u32) -> bool {
+    let dealt = dealt(pass, left, cells, cells, threads);
+    threads > 1 && dealt < added(pass, left, cells, cells, hands(pass, left, cells, cells, threads)) && dealt < sorted(pass, left, cells, threads)
 }
 
 /// Whether `n` rows, whose keys lie over `span` numbers, look theirs up in a table for less than to be brought together by key first, where

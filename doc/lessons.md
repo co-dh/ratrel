@@ -1146,3 +1146,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Judge how many rows of a join find a key by the blocks whose ends meet the other table's keys** — neither the number of keys over their
   span nor the overlap of the two spans tells it: on prices one outlier stretches both. The rows of the blocks that may have a key are an upper
   bound that costs a look at each block's ends, and the choice has to win against the least that grouping can cost, not against its estimate.
+- **Hold a hash of each thread against cells by what a row uses, and try it by its odds** — 10 M rows by price use 27,305 of 9.7 M cells, and
+  dealing the cells took 28 ms on 8 threads and 15 on 1, where hashes take 6. The round that brought dealing missed it, since none of its shapes
+  had few keys over many cells: time a sum by a real sparse key on 1 and 8 threads, and a sum slower on 8 is a wrong choice. No sample tells how
+  many keys stand further on (prices stand together: 2,200 met, 317,000 extrapolated), so `cost::hashes` weighs what a fitting hash saves
+  against what a full one loses, and the cells are taken after all. A cell without a row costs only the look at its mark. Hold a new way against
+  every other, not only the one that it is meant to replace: without the sort in it TPC-H's query 10 tried a hash in vain, 32 ms -> 56.

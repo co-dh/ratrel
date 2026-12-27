@@ -18,6 +18,7 @@ use crate::ranks::Ranks;
 use crate::regs::{Form, Reg, Regs};
 use crate::rule::Rule;
 use crate::squeeze512::squeeze;
+use crate::strewn::Names;
 use core::marker::Model;
 use core::mem::swap;
 use rel::{Op, Verb};
@@ -895,7 +896,7 @@ impl Flow {
             steps.push(Step::Const(0));
         }
         match Flow::of(share(&self.keep), steps, vec![0], None) {
-            Some(f) => f.sampled(apart),
+            Some(f) => Ok(f.sampled(apart, &[], 0)?.map(|(rows, _)| rows)),
             None => Ok(None),
         }
     }
@@ -919,32 +920,36 @@ impl Flow {
         Some(ls)
     }
 
-    /// About how many rows arrive at the end, from blocks spread over the table, as the rows left may lie together. No answer rests on it.
-    /// None as `run`, or where a number is no `i64`.
-    pub fn left(&self) -> Result<Option<usize>, NoRoom> {
+    /// About how many rows arrive at the end, and how many keys these have, from blocks spread over the table, as the rows left may lie
+    /// together. The keys lie between those met and as many as there are if they go on to come as in those blocks, `usize::MAX` where these
+    /// have more than `most`. No answer rests on it. None as `run`, or where a number is no `i64`.
+    pub(crate) fn left(&self, keys: &[(i64, usize)], most: usize) -> Result<Option<(usize, (usize, usize))>, NoRoom>
+        requires { specs.Wide keys.now × (most < 2 ^ 32) }
+    {
         // At most a sixteenth of the pass is done twice.
-        self.sampled(16)
+        self.sampled(16, keys, most)
     }
 
     /// `left` where the blocks that are read lie at least `apart` from each other.
-    fn sampled(&self, apart: usize) -> Result<Option<usize>, NoRoom> {
+    fn sampled(&self, apart: usize, keys: &[(i64, usize)], most: usize) -> Result<Option<(usize, (usize, usize))>, NoRoom>
+        requires { specs.Wide keys.now × (most < 2 ^ 32) }
+    {
         let n = self.keep.len();
         let m = n / BLK;
         let step = (m / SAMPLE).max(apart).max(1);
         if step > m {
-            return Ok(Some(n));
+            return Ok(Some((n, (1, n))));
         }
         let Some(mut run) = self.run()? else { return Ok(None) };
-        let (mut z, mut read, mut b) = (0usize, 0usize, step / 2);
-        while b < m {
-            let Some(places) = run.made(b, BLK) else { return Ok(None) };
-            if places > 0 {
-                z = z.saturating_add(counted(&run.on));
-            }
-            read += 1;
-            b += step;
-        }
-        Ok(Some(z.saturating_mul(m) / read.max(1)))
+        let mut names = Names::new()?;
+        // Every second block first, and then those between, so that both halves are spread alike over the table.
+        let Some((z, read, few)) = run.sample(step / 2, 2 * step, m, keys, most, &mut names)? else { return Ok(None) };
+        let half = names.all[0].len();
+        let Some((y, more, fewer)) = run.sample(step / 2 + step, 2 * step, m, keys, most, &mut names)? else { return Ok(None) };
+        let rows = z.saturating_add(y);
+        let left = rows.saturating_mul(m) / read.saturating_add(more).max(1);
+        let all = names.all[0].len();
+        Ok(Some((left, if few && fewer { (all, cost::grown(half, all, rows, left)) } else { (usize::MAX, usize::MAX) })))
     }
 
     /// None where a column that a step climbs doesn't rise.
@@ -1011,6 +1016,31 @@ impl Run<'_> {
             band.clear(b, nb, &mut self.ws, &mut self.t);
         }
         true
+    }
+
+    /// How many rows of every `step`-th block before `m` arrive, from `b` on, how many blocks were read, and whether they have no more than
+    /// `most` keys, which `names` gets. No answer rests on it. None as `made`.
+    fn sample(&mut self, b: usize, step: usize, m: usize, keys: &[(i64, usize)], most: usize, names: &mut Names) -> Result<Option<(usize, usize, bool)>, NoRoom>
+        requires { (0 < step) × (m ≡ specs.tested self.old.of.now.keep / 1024) × specs.Wide keys.now × (most < 2 ^ 32) }
+        requires named { specs.Names-in names.old × (length (specs.named-words names.old) ≤ most) }
+        ensures { (self.new.of ≡ self.old.of) × ((r : _) → result ≡ Ok (some r) → specs.Names-in names.new × (length (specs.named-words names.new) ≤ most)) }
+    {
+        let (mut z, mut read, mut few) = (0usize, 0usize, true);
+        let mut b = b;
+        while b < m {
+            let Some(places) = self.made(b, BLK) else { return Ok(None) };
+            if places > 0 {
+                let y = counted(&self.on);
+                z = z.saturating_add(y);
+                if few && keys.len() > 0 {
+                    let y = self.packed(places);
+                    few = names.meet(keys, &self.ends, y, most)?;
+                }
+            }
+            read += 1;
+            b = b.saturating_add(step);
+        }
+        Ok(Some((z, read, few)))
     }
 
     /// The rows of block `b` that pass, a bit for each and no register read. None as `block`.

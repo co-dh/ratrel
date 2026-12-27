@@ -2,7 +2,6 @@
 //! Each thread has its own hash, which is to stay in its part of the last cache. Where the keys are too many for that, each thread takes the
 //! rows of a part of the keys, so that no two threads have a key in common.
 
-use crate::caches::last;
 use crate::calc::COST_NEAR;
 use crate::cells::{add, Added, Sums};
 use crate::cost;
@@ -27,9 +26,6 @@ ghost { from std.List use [], ◌++◌, ◌∷◌ };
 ghost { from std.Option use some };
 ghost { from std.Path use ◌≡◌ };
 
-/// The bytes that a key takes: two to four slots, its name and a sum.
-const KEY: usize = 64;
-
 /// The numbers that came, each once, and the place of each.
 #[derive(Drop)]
 pub struct Names {
@@ -38,7 +34,7 @@ pub struct Names {
 }
 
 impl Names {
-    fn new() -> Result<Names, NoRoom>
+    pub(crate) fn new() -> Result<Names, NoRoom>
         ensures { (n : _) → result ≡ Ok n → specs.Names-in n × (specs.named-words n ≡ []) }
     {
         Ok(Names { table: Table::new(BLK / 2)?, all: [Vec::new()] })
@@ -103,6 +99,21 @@ impl Names {
             j += 1;
         }
         Ok(true)
+    }
+
+    /// The keys of the first `z` rows of `ends` too. False, and none of them is left, where there are more than `most` or one is none of
+    /// `keys`.
+    pub(crate) fn meet(&mut self, keys: &[(i64, usize)], ends: &[Reg], z: usize, most: usize) -> Result<bool, NoRoom>
+        requires { specs.Names-in self.old × (length (specs.named-words self.old) ≤ most) × (most < 2 ^ 32) × specs.Wide keys.now }
+        ensures { (few : _) → result ≡ Ok few → specs.Names-in self.new × (length (specs.named-words self.new) ≤ most) }
+    {
+        let (k, z) = (keys.len(), z.min(BLK));
+        let (mut ws, mut at) = ([0u64; BLK], [0u32; BLK]);
+        if k <= ends.len() && number(keys, &ends[..k], z, &mut ws) && self.seat(&ws[..z], &mut at[..z], most)? {
+            return Ok(true);
+        }
+        *self = Names::new()?;
+        Ok(false)
     }
 }
 
@@ -530,6 +541,17 @@ fn shared(of: &Flow, keys: &[(i64, usize)], ways: &[Keep], threads: u32) -> Unit
     Ok(Some((c, ix)))
 }
 
+/// The sums by a hash of each thread, as `strewn` tells them. None too where one gets more keys than fit its part of the last cache.
+pub fn own(of: &Flow, keys: &[(i64, usize)], ways: &[Keep], threads: u32) -> Unit<(Sums, Vec<usize>)>
+    requires { (specs.tested of.now.keep < 4611686018427387904) × specs.Wide keys.now × (length keys.now ≤ length of.now.outs) }
+    ensures { (r : _) → result ≡ Ok (Some r) → specs.Read-in ways.now of.now.keep of.now.steps of.now.outs keys.now r.1 r.0 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some(s) = joined(&Strewing { of, keys, ways, most: cost::room(threads) }, of.keep.len(), usize::MAX, COST_NEAR, threads)? else { return Ok(None) };
+    let ix = keyed(&s.names.all[0], &s.c.order)?;
+    Ok(Some((s.c, ix)))
+}
+
 /// The sums of the rows that `of` leaves for each key that comes, and for each cell of their order the number of its key. None where a
 /// row has a key outside `keys`, a sum may pass an `i64`, or a part of the keys gets more than twice its share of them. Where a thread's
 /// hash is full, the parts start from the first row again: that loses at most one pass of a hash that fits the cache.
@@ -538,13 +560,13 @@ pub fn strewn(of: &Flow, keys: &[(i64, usize)], ways: &[Keep], threads: u32) -> 
     ensures { (r : _) → result ≡ Ok (Some r) → specs.Read-in ways.now of.now.keep of.now.steps of.now.outs keys.now r.1 r.0 }
     total_if { 2 < this-call.lock_limit }
 {
-    let most = (last() / threads.max(1) as usize / KEY).min(u32::MAX as usize);
-    let Some(left) = of.left()? else { return Ok(None) };
+    let Some((left, _)) = of.left(&[], 0)? else { return Ok(None) };
     // Hashes with room for all rows never fill up.
-    if left > most && !cost::again(cost::passed(of.steps.len(), of.keep.len()), left, threads) {
+    if left > cost::room(threads) && !cost::again(cost::passed(of.steps.len(), of.keep.len()), left, threads) {
         return Ok(None);
     }
-    let Some(s) = joined(&Strewing { of, keys, ways, most }, of.keep.len(), usize::MAX, COST_NEAR, threads)? else { return shared(of, keys, ways, threads) };
-    let ix = keyed(&s.names.all[0], &s.c.order)?;
-    Ok(Some((s.c, ix)))
+    if let Some(r) = own(of, keys, ways, threads)? {
+        return Ok(Some(r));
+    }
+    shared(of, keys, ways, threads)
 }
