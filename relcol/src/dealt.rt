@@ -1,0 +1,226 @@
+//! Sums in cells that no two threads have in common: each thread reads all rows and adds those whose cell is in its range. So the cells of
+//! all threads take no more room than those of one, and are not added up in the end.
+
+use crate::cells::Sums;
+use crate::flow::{Flow, Run};
+use crate::laned;
+use crate::regs::{residual, Form, Line, Reg, Regs, Room};
+use crate::scatter::{blank, cells, number, place};
+use crate::strewn::{come, taken, Seats, Share, Unit};
+use relk::pool::{run_map, Fill, COST_ARITH, SPLIT};
+use relk::BLK;
+use segments::Keep;
+ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Rattle.relcol.types use Cells };
+ghost { from native.List use drop, get_elem?, get_or, length };
+ghost { from std.Bool use false, true };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// The rows whose cell is one of the `w` from `a` on, and the place of each among these cells.
+#[inline(never)]
+fn chosen(at: &[u32], a: u32, w: u32, own: &mut [u32; BLK], ix: &mut [u16; BLK]) -> usize
+    requires { (length at.now ≤ 1024) × (a + w < 2 ^ 32) }
+    ensures { specs.Dealt-in at.now (length at.now) a w own.new ix.new result }
+{
+    let (mut u, mut j) = (0, 0);
+    while j < at.len() {
+        let x = at[j].wrapping_sub(a);
+        // Written for each row and kept for some, as a branch on the cell would often be guessed wrong.
+        own[u] = x;
+        ix[u] = j as u16;
+        u += (x < w) as usize;
+        j += 1;
+    }
+    u
+}
+
+/// The numbers of the rows `ix` in a line.
+#[inline(never)]
+fn read(rooms: &[Room], x: Line, ix: &[u16], out: &mut Reg)
+    requires sound { specs.In-lane rooms.now x (length rooms.now) }
+    requires inside { (length ix.now ≤ 1024) × ((p : ℕ) → p < length ix.now → get_or ix.now p 0 < 1024) }
+    ensures { (p : ℕ) → p < length ix.now → specs.num out.new p ≡ specs.on-line rooms.now x (get_or ix.now p 0) }
+{
+    let mut p = 0;
+    while p < ix.len() {
+        out[p] = x.b.wrapping_add(x.s.wrapping_mul(residual(rooms, x.of, ix[p] as usize) as i64));
+        p += 1;
+    }
+}
+
+/// The numbers of the rows `ix` in each of the registers `outs`. False where one is in no lane.
+fn lines(regs: &Regs, outs: &[usize], ix: &[u16], vs: &mut [Reg]) -> bool
+    requires sound { specs.Sound regs.now (length regs.now.longs) }
+    requires named { (i r : ℕ) → get_elem? outs.now i ≡ some r → r < length regs.now.longs }
+    requires inside { (length vs.old ≡ length outs.now) × (length ix.now ≤ 1024) × ((p : ℕ) → p < length ix.now → get_or ix.now p 0 < 1024) }
+    ensures same { length vs.new ≡ length vs.old }
+    ensures rows { result ≡ true → specs.Fetched (specs.reg-cols regs.now outs.now) ix.now vs.new (length ix.now) }
+{
+    let mut i = 0;
+    while i < outs.len() {
+        let Form::In(x) = regs.forms[outs[i]] else { return false };
+        read(&regs.rooms, x, ix, &mut vs[i]);
+        i += 1;
+    }
+    true
+}
+
+/// The numbers of the rows `ix` in each column.
+fn copied(cols: &[Reg], ix: &[u16], vs: &mut [Reg])
+    requires inside { (length vs.old ≡ length cols.now) × (length ix.now ≤ 1024) × ((p : ℕ) → p < length ix.now → get_or ix.now p 0 < 1024) }
+    ensures same { length vs.new ≡ length vs.old }
+    ensures rows { specs.Fetched cols.now ix.now vs.new (length ix.now) }
+{
+    let mut i = 0;
+    while i < cols.len() {
+        let (xs, out) = (&cols[i], &mut vs[i]);
+        let mut p = 0;
+        while p < ix.len() {
+            out[p] = xs[ix[p] as usize];
+            p += 1;
+        }
+        i += 1;
+    }
+}
+
+/// The rows of a block that a thread takes: the cell of each among those of the thread, its place in the block and its numbers.
+#[derive(Drop)]
+struct Hand {
+    at: [u32; BLK],
+    own: [u32; BLK],
+    ix: [u16; BLK],
+    vs: Vec<Reg>,
+}
+
+impl Hand {
+    fn new(columns: usize) -> Hand
+        ensures { length result.vs ≡ columns }
+    {
+        let mut vs: Vec<Reg> = Vec::new();
+        while vs.len() < columns {
+            vs.push([0; BLK]);
+        }
+        Hand { at: [0; BLK], own: [0; BLK], ix: [0; BLK], vs }
+    }
+
+    /// Takes the rows left of a block, of which `z` are to be looked at, whose cell is one of the `w` from `a` on, and tells how many they
+    /// are. None where a row has no cell.
+    fn take(&mut self, run: &mut Run, keys: &[(i64, usize)], z: usize, a: u32, w: u32) -> Option<usize>
+        requires ranges {
+            specs.Ranges keys.now × (length keys.now ≤ length run.old.of.now.outs) × (length self.old.vs ≡ length run.old.of.now.outs - length keys.now)
+              × (a + w < 2 ^ 32)
+        }
+        requires few { (z ≤ 1024) × ((p : ℕ) → z ≤ p → specs.bit run.old.on p ≡ false) }
+        requires sound { 0 < z → specs.Sound run.old.regs (length run.old.regs.longs) }
+        ensures same { (run.new.of ≡ run.old.of) × (length self.new.vs ≡ length self.old.vs) }
+        ensures rows {
+            (u : ℕ) → result ≡ some u → (kept : _) (cols : _) (row nb : ℕ)
+              → specs.Standing kept cols row nb (specs.reg-cols run.old.regs run.old.of.now.outs) run.old.on z
+              → specs.In-hand kept cols row nb keys.now a w self.new.own self.new.ix self.new.vs u
+        }
+    {
+        if z == 0 {
+            return Some(0);
+        }
+        let k = keys.len();
+        if laned::cells(&run.regs, &run.of.outs, keys, &run.on, z, &mut self.at) {
+            let u = chosen(&self.at[..z], a, w, &mut self.own, &mut self.ix);
+            if lines(&run.regs, &run.of.outs[k..], &self.ix[..u], &mut self.vs) {
+                return Some(u);
+            }
+        }
+        let z = run.packed(z);
+        if !number(keys, &run.ends[..k], z, &mut self.at) {
+            return None;
+        }
+        let u = chosen(&self.at[..z], a, w, &mut self.own, &mut self.ix);
+        copied(&run.ends[k..], &self.ix[..u], &mut self.vs);
+        Some(u)
+    }
+}
+
+/// The `n` cells in `parts` ranges of `wide`, of which the last ones may have fewer.
+#[derive(Drop)]
+struct Dealing<'a> {
+    of: &'a Flow,
+    keys: &'a [(i64, usize)],
+    ways: &'a [Keep],
+    n: usize,
+    parts: usize,
+    wide: usize,
+    ghost cells: { (n ≡ specs.cells-of keys.now) × specs.Ranges keys.now },
+    ghost few: { length keys.now ≤ length of.now.outs },
+    ghost small: { (specs.tested of.now.keep < 4611686018427387904) × (parts < 2 ^ 32) × (0 < wide) × (wide < 2 ^ 32) },
+}
+
+impl Dealing<'_> {
+    fn share(&self, q: usize) -> Unit<Share>
+        requires { q < self.now.parts }
+        ensures {
+            (t : _) → result ≡ Ok (Some t) → specs.Share-in self.now.ways.now (specs.arrives self.now.of.now.keep self.now.of.now.steps) self.now.keys.now
+              (specs.asked-of self.now.of.now.steps self.now.of.now.outs (specs.tested self.now.of.now.keep)) self.now.wide (λ x. x / self.now.wide) q
+              (specs.tested self.now.of.now.keep) (specs.seat-words t.seats) t.c t.first
+        }
+        ensures { (t : _) → result ≡ Ok (Some t) → t.seats ≡ Cells (min (q * self.now.wide) self.now.n) (min (self.now.n - min (q * self.now.wide) self.now.n) self.now.wide) }
+    {
+        let Some(mut run) = self.of.run()? else { return Ok(None) };
+        let (columns, m) = (self.of.outs.len() - self.keys.len(), self.of.keep.len());
+        let a = (q * self.wide).min(self.n);
+        let w = (self.n - a).min(self.wide);
+        let mut c = blank(self.ways, columns, self.wide)?;
+        let mut hand = Hand::new(columns);
+        let mut first = Vec::new();
+        let mut row = 0;
+        while row < m {
+            let (b, nb) = (row / BLK, (m - row).min(BLK));
+            row += nb;
+            let Some(z) = run.made(b, nb) else { return Ok(None) };
+            let Some(u) = hand.take(&mut run, self.keys, z, a as u32, w as u32) else { return Ok(None) };
+            if !place(&hand.own[..u], &hand.vs, &mut c) {
+                return Ok(None);
+            }
+            if first.len() < c.order.len() {
+                come(&hand.own[..u], &c.order, &hand.ix, b * BLK, &mut first);
+            }
+        }
+        Ok(Some(Share { seats: Seats::Cells(a, w), c, first }))
+    }
+}
+
+impl Fill<Unit<Share>> for Dealing<'_> {
+    ghost len = { λ s. s.parts };
+    ghost units = { λ s. s.parts };
+    ghost start = { λ _ q. q };
+    ghost ready = { λ _. ⊤ };
+    ghost done = {
+        λ s q o. (t : _) → o ≡ Ok (Some t)
+          → specs.Share-in s.ways.now (specs.arrives s.of.now.keep s.of.now.steps) s.keys.now (specs.asked-of s.of.now.steps s.of.now.outs (specs.tested s.of.now.keep))
+              s.wide (λ x. x / s.wide) q (specs.tested s.of.now.keep) (specs.seat-words t.seats) t.c t.first
+            × (t.seats ≡ Cells (min (q * s.wide) s.n) (min (s.n - min (q * s.wide) s.n) s.wide))
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [Unit<Share>]) {
+        for q in lo..hi {
+            out[q - lo] = self.share(q);
+        }
+    }
+}
+
+/// `celled::celled` where each thread has the cells of a range of their numbers. None too where a cell's number may be no `u32`.
+pub fn dealt(of: &Flow, keys: &[(i64, usize)], ways: &[Keep], threads: u32) -> Unit<Sums>
+    requires { (specs.tested of.now.keep < 4611686018427387904) × (length keys.now ≤ length of.now.outs) }
+    ensures { (c : _) → result ≡ Ok (Some c) → specs.Read-in ways.now of.now.keep of.now.steps of.now.outs keys.now c.order c }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some(n) = cells(keys) else { return Ok(None) };
+    let parts = threads.max(1) as usize;
+    let wide = n.div_ceil(parts).max(1);
+    let mut out: Vec<Unit<Share>> = Vec::new();
+    while out.len() < parts {
+        out.push(Ok(None));
+    }
+    run_map(threads, &mut out, parts, 1, COST_ARITH, SPLIT, &Dealing { of, keys, ways, n, parts, wide });
+    let Some((c, _)) = taken(out, ways, of.outs.len() - keys.len(), of.keep.len(), threads)? else { return Ok(None) };
+    Ok(Some(c))
+}
