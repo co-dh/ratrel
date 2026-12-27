@@ -1,7 +1,9 @@
 //! The numbers of each key's rows side by side, in the order of the rows: each is put in its place by the counts of the keys, so
 //! neither the rows are sorted nor a column read at sorted places.
 use crate::calc::{kept, COST_NEAR};
+use crate::chunked::{self, Share};
 use crate::col::{take, Col};
+use crate::cost::in_lanes;
 use crate::failed::Failed;
 use crate::nums::Nums;
 use crate::parts::{joined, Parts};
@@ -12,8 +14,9 @@ use relk::enc::Producer;
 use relk::pod::{self, NoRoom};
 use relk::pool::{map_at, Fill, Starts, COST_ARITH, SPLIT};
 use relk::BLK;
-ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { use Rattle.rel.specs.Kernel.Total as sums };
+ghost { use Rattle.relcol.specs.Sewing as lanes };
 ghost { use Rattle.rel.specs.Values as values };
 ghost { use Rattle.rel.specs.Words as words };
 ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
@@ -47,11 +50,14 @@ fn count(ks: &[i64], lo: i64, at: &mut [usize], names: &mut Vec<usize>) -> bool
     true
 }
 
-/// The rows of each cell, and the cells with rows by their first ones.
+/// The rows of each cell among those up to `to`, and the cells with rows by their first ones. `shares` has the counts at each row where
+/// a part was added.
 #[derive(Drop)]
 struct Met {
     at: Vec<usize>,
     names: Vec<usize>,
+    to: usize,
+    shares: Vec<Share>,
 }
 
 /// Lists those of the cells `more` that have no row before, behind the others.
@@ -73,13 +79,17 @@ struct Counts<'a> {
     ks: &'a Nums,
     lo: i64,
     n: usize,
+    /// Whether shares are kept.
+    keep: bool,
     ghost cells: { lo +ℤ pos n ≤ℤ pos (2 ^ 63) },
     ghost few: { length ks.now < 2 ^ 62 },
 }
 
 impl Parts<Met> for Counts<'_> {
     ghost rows = { λ s. length s.ks.now };
-    ghost sums = { λ s from w c. specs.Met-in s.ks.now s.lo s.n from w c.at c.names };
+    ghost sums = {
+        λ s from w c. specs.Met-in s.ks.now s.lo s.n from w c.at c.names × (c.to ≡ from + w) × (from ≡ 0 → lanes.Every (λ _ s'. lanes.Shared s.ks.now s.lo s.n s') c.shares)
+    };
 
     fn part(&self, from: usize, to: usize) -> Result<Option<Met>, NoRoom> {
         let mut at: Vec<usize> = pod::zeroed("lists", "the rows of the keys", self.n)?;
@@ -94,10 +104,14 @@ impl Parts<Met> for Counts<'_> {
             }
             row += nb;
         }
-        Ok(Some(Met { at, names }))
+        Ok(Some(Met { at, names, to, shares: Vec::new() }))
     }
 
     fn join(&self, c: &mut Met, d: &Met) -> bool {
+        if self.keep {
+            c.shares.push(Share { row: c.to, at: c.at.to_vec() });
+        }
+        c.to = d.to;
         follow(&d.names, &c.at, &mut c.names);
         let mut x = 0;
         while x < c.at.len() && x < d.at.len() {
@@ -316,6 +330,9 @@ pub struct Lists<'a> {
     pub names: Vec<usize>,
     /// The first of those cells that each thread does, and their number.
     pub cuts: Vec<usize>,
+    /// How many rows of each cell come before each part of the rows, where their floats are to be summed in lanes.
+    pub shares: Vec<Share>,
+    pub ghost shared: { lanes.Every (λ _ s. lanes.Shared ks.now lo (length st) s) shares },
     pub ghost laid: { specs.Key-laid ks.now lo st cells ends names cuts },
 }
 
@@ -327,15 +344,21 @@ impl<'a> Lists<'a> {
         total_if { 2 < this-call.lock_limit }
     {
         let m = ks.len();
-        let Some(Met { mut at, names }) = joined(&Counts { ks, lo, n }, m, m / n.max(1), ks.cost().wrapping_add(COST_NEAR), threads)? else {
+        let own = if m < 65536 { 1 } else { threads.max(1) as usize };
+        let keep = in_lanes(m, n, own);
+        let Some(Met { mut at, names, mut shares, .. }) = joined(&Counts { ks, lo, n, keep }, m, m / n.max(1), ks.cost().wrapping_add(COST_NEAR), threads)? else {
             return Ok(None);
         };
+        if keep {
+            shares.push(Share { row: 0, at: pod::zeroed("lists", "no rows of the keys", n)? });
+            shares.push(Share { row: m, at: pod::copy_of("lists", "the rows of the keys", &at)? });
+        }
         let (cells, ends) = starts(&mut at, names.len())?;
         if cells.len() == 0 {
             return Ok(None);
         }
-        let cuts = cut(&ends, m, if m < 65536 { 1 } else { threads.max(1) as usize });
-        Ok(Some(Lists { ks, lo, st: at, cells, ends, names, cuts }))
+        let cuts = cut(&ends, m, own);
+        Ok(Some(Lists { ks, lo, st: at, cells, ends, names, cuts, shares }))
     }
 
     /// The numbers of each key's rows.
@@ -444,6 +467,28 @@ impl<'a> Lists<'a> {
         Ok(Col::Long(Nums::Stored(kept(&out, threads)?)))
     }
 
+    /// The sums of the lists that `dealt` gives.
+    fn summed(&self, xs: &Nums, threads: u32) -> Result<Vec<i64>, Failed>
+        requires { length xs.now ≡ length self.now.ks.now }
+        ensures { (out : _) → result ≡ Ok out → lanes.Summed self.now.ks.now xs.now self.now.lo self.now.cells out }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let at = self.dealt(xs, threads)?;
+        let mut out: Vec<i64> = pod::zeroed("lists", "the sums of the keys", self.cells.len())?;
+        map_at(threads, &mut out, self.cuts.len() - 1, &Cuts(&self.cuts), COST_ARITH, SPLIT, &Adds { of: self, xs: &at });
+        Ok(out)
+    }
+
+    /// The same sums by lanes in the cells, without the lists. None where no shares were kept. The parts are those that counted the rows.
+    fn laned(&self, xs: &Nums, threads: u32) -> Result<Option<Vec<i64>>, Failed>
+        requires { length xs.now ≡ length self.now.ks.now }
+        ensures { (out : _) → result ≡ Ok (Some out) → lanes.Summed self.now.ks.now xs.now self.now.lo self.now.cells out }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let (m, n) = (self.ks.len(), self.st.len());
+        chunked::sums(self.ks, self.lo, &self.shares, &self.cells, xs, m / n.max(1), self.ks.cost().wrapping_add(COST_NEAR), threads)
+    }
+
     /// The sum of the floats `xs` of each. None where one is no number.
     pub fn totals(&self, xs: &Nums, threads: u32) -> Result<Option<Col>, Failed>
         requires { length xs.now ≡ length self.now.ks.now }
@@ -453,9 +498,10 @@ impl<'a> Lists<'a> {
         }
         total_if { 2 < this-call.lock_limit }
     {
-        let at = self.dealt(xs, threads)?;
-        let mut out: Vec<i64> = pod::zeroed("lists", "the sums of the keys", self.cells.len())?;
-        map_at(threads, &mut out, self.cuts.len() - 1, &Cuts(&self.cuts), COST_ARITH, SPLIT, &Adds { of: self, xs: &at });
+        let out = match self.laned(xs, threads)? {
+            Some(out) => out,
+            None => self.summed(xs, threads)?,
+        };
         let mut i = 0;
         while i < out.len() {
             if out[i] == NO_SUM {

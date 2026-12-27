@@ -1,0 +1,338 @@
+//! The sums of the floats of each key in sixteen lanes a cell. A sum goes by chunks of 1024 of a key's rows, and a part of the rows starts
+//! and ends within one, so it adds up the chunks that lie whole among its rows and lists the others, and the sums are sewn from both.
+use crate::failed::Failed;
+use crate::nums::Nums;
+use crate::parts::{apart, Parts};
+use crate::totals::NO_SUM;
+use rel::{across, added, chunk, fits, float_of, rank, QAtomicType};
+use relk::enc::Producer;
+use relk::pod::{self, NoRoom};
+use relk::pool::{run_map, Fill, COST_ARITH};
+use relk::BLK;
+ghost { from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌ };
+ghost { use Rattle.rel.specs.Kernel.Total as sums };
+ghost { use Rattle.rel.specs.Kernel.Op as verbs };
+ghost { use Rattle.relcol.specs.Sewing as lanes };
+ghost { use Rattle.relcol.types as types };
+ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌≤ℤ◌ };
+ghost { from native.List use get_elem?, get_or, length };
+ghost { from std.List use List };
+ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.Option use some };
+ghost { from std.Path use ◌≡◌ };
+
+/// How many rows of each cell are among the first `row`.
+#[derive(Drop)]
+pub struct Share {
+    pub row: usize,
+    pub at: Vec<usize>,
+}
+
+/// Those with `row` rows.
+fn shared(shares: &[Share], row: usize) -> Option<usize>
+    ensures { (i : ℕ) → result ≡ Some i → (s : _) × (get_elem? shares.now i ≡ some s) × (s.row ≡ row) }
+{
+    let mut i = 0;
+    while i < shares.len() {
+        if shares[i].row == row {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The rows `g0` to `g1` of the list of a cell, which one part has. It adds up the chunks from `a` to `b` and lists the other rows,
+/// from `at` on: first those before `a`, then the sums, then those from `b` on.
+#[derive(Clone, Copy, Drop)]
+struct Span {
+    g0: usize,
+    g1: usize,
+    a: usize,
+    b: usize,
+    at: usize,
+}
+
+/// Of the rows `g0` to `g1` of a list of `n` those whose chunks lie whole among them.
+fn whole(g0: usize, g1: usize, n: usize) -> (usize, usize)
+    requires { (g0 ≤ g1) × (g1 ≤ n) × (n < 2 ^ 62) }
+    ensures { lanes.Whole g0 g1 n result.0 result.1 }
+{
+    let a = g0.div_ceil(BLK) * BLK;
+    let b = if g1 == n { n } else { g1 / BLK * BLK };
+    if a < b { (a, b) } else { (g1, g1) }
+}
+
+/// What the rows of each cell from the first share to the second need, and how much it is.
+fn spans(from: &[usize], to: &[usize], all: &[usize], n: usize) -> Result<Option<(Vec<Span>, usize)>, NoRoom>
+    requires long { (length from.now ≡ n) × (length to.now ≡ n) × (length all.now ≡ n) }
+    requires up { (x : ℕ) → x < n → (get_or from.now x 0 ≤ get_or to.now x 0) × (get_or to.now x 0 ≤ get_or all.now x 0) × (get_or all.now x 0 < 2 ^ 62) }
+    ensures {
+        (r : _) → result ≡ Ok (Some r) → (length r.0 ≡ n) × lanes.In-turn r.0
+          × lanes.Every (λ x p. (p.g0 ≡ get_or from.now x 0) × (p.g1 ≡ get_or to.now x 0) × lanes.Fits (get_or all.now x 0) r.1 p) r.0
+    }
+{
+    let mut out: Vec<Span> = pod::room("chunked", "the parts of the lists", n)?;
+    let mut at = 0usize;
+    while out.len() < n {
+        let c = out.len();
+        let (g0, g1) = (from[c], to[c]);
+        let (a, b) = whole(g0, g1, all[c]);
+        out.push(Span { g0, g1, a, b, at });
+        let Some(next) = at.checked_add(a - g0 + (b - a).div_ceil(BLK) + (g1 - b)) else { return Ok(None) };
+        at = next;
+    }
+    Ok(Some((out, at)))
+}
+
+/// A cell on its way through the rows: how far the next one is behind the first that is added up, or before it and then near 2^64, how many
+/// are added up, the next place for a row or a sum, and the lanes.
+#[derive(Drop)]
+struct Cell {
+    d: usize,
+    w: usize,
+    at: usize,
+    acc: [f64; 16],
+}
+
+/// The sum of a chunk that has `e` rows in its lanes: a row past the end of the list is 0.
+fn closed(acc: &mut [f64; 16], e: usize) -> f64
+    ensures sum {
+        (x : ℕ → _) (r : ℕ) → e % 16 ≡ r % 16 → ((i : ℕ) → r ≤ i → i < (r + 15) / 16 * 16 → x i ≡ verbs.fval (pos 0)) → lanes.In-lanes x r acc.old
+          → sums.OneFloat result (sums.chunk x r)
+    }
+    ensures none { (x : ℕ → _) → lanes.In-lanes x 0 acc.new }
+{
+    let mut i = e % 16;
+    while 0 < i && i < 16 {
+        acc[i] = added(acc[i], 0.0);
+        i += 1;
+    }
+    let sum = across(*acc);
+    *acc = [0.0; 16];
+    sum
+}
+
+/// Lists a row or a sum behind the others.
+fn write(s: &mut Cell, v: f64, out: &mut [f64])
+    requires { s.old.at < length out.old }
+    ensures cell { (s.new.d ≡ s.old.d) × (s.new.w ≡ s.old.w) × (s.new.acc ≡ s.old.acc) × (s.new.at ≡ s.old.at + 1) }
+    ensures out { (length out.new ≡ length out.old) × (sums.float-at out.new s.old.at ≡ v) × ((i : ℕ) → (i ≡ s.old.at → ⊥) → sums.float-at out.new i ≡ sums.float-at out.old i) }
+{
+    out[s.at] = v;
+    s.at += 1;
+}
+
+/// Takes the cell's next row.
+#[inline(always)]
+fn next(s: &mut Cell, v: f64, out: &mut [f64])
+    requires { s.old.at < length out.old }
+    ensures same { (length out.new ≡ length out.old) × ((i : ℕ) → (i ≡ s.old.at → ⊥) → sums.float-at out.new i ≡ sums.float-at out.old i) }
+    ensures {
+        (ns : List ℤ) (p : types.chunked-Span) (q : ℕ) → lanes.Fits (length ns) (length out.old) p → q < p.g1 → length ns < 2 ^ 62 → sums.row ns q ≡ v
+          → lanes.Stands-at ns p q s.old → lanes.Had ns p q out.old → lanes.Stands-at ns p (q + 1) s.new × lanes.Had ns p (q + 1) out.new
+    }
+{
+    let d = s.d;
+    let e = d.wrapping_add(1);
+    s.d = e;
+    if d < s.w {
+        let j = d % 16;
+        s.acc[j] = added(s.acc[j], v);
+        if e % BLK != 0 && e != s.w {
+            return;
+        }
+        let sum = closed(&mut s.acc, e);
+        write(s, sum, out);
+    } else {
+        write(s, v, out);
+    }
+}
+
+/// Takes rows by their keys.
+fn deal(ks: &[i64], xs: &[i64], lo: i64, cells: &mut [Cell], out: &mut [f64])
+    requires { (length xs.now ≡ length ks.now) × (lo +ℤ pos (length cells.old) ≤ℤ pos (2 ^ 63)) }
+    ensures same { (length cells.new ≡ length cells.old) × (length out.new ≡ length out.old) }
+    ensures {
+        (kk xx : List ℤ) (spans : List types.chunked-Span) (w0 w w1 : ℕ) → w + length ks.now ≤ w1 → w1 ≤ length kk → length kk < 2 ^ 62
+          → ((j : ℕ) → j < length ks.now → (specs.num kk (w + j) ≡ specs.num ks.now j) × (specs.num xx (w + j) ≡ specs.num xs.now j))
+          → lanes.Spanned kk lo (length cells.old) w0 w1 (length out.old) spans
+          → lanes.Dealing kk xx lo spans w cells.old out.old → lanes.Dealing kk xx lo spans (w + length ks.now) cells.new out.new
+    }
+{
+    let mut j = 0;
+    while j < ks.len() && j < xs.len() {
+        let c = ks[j].wrapping_sub(lo).cast_unsigned() as usize;
+        if c < cells.len() && cells[c].at < out.len() {
+            next(&mut cells[c], float_of(xs[j]), out);
+        }
+        j += 1;
+    }
+}
+
+/// What a part has of each cell.
+#[derive(Drop)]
+struct Piece {
+    spans: Vec<Span>,
+    got: Vec<f64>,
+}
+
+#[derive(Drop)]
+struct Laned<'a> {
+    ks: &'a Nums,
+    lo: i64,
+    n: usize,
+    xs: &'a Nums,
+    shares: &'a [Share],
+    all: &'a [usize],
+    ghost cells: { lo +ℤ pos n ≤ℤ pos (2 ^ 63) },
+    ghost few: { (length ks.now < 2 ^ 62) × (length xs.now ≡ length ks.now) },
+    ghost counted: { lanes.Every (λ _ s. lanes.Shared ks.now lo n s) shares.now },
+    ghost every: { (length all.now ≡ n) × ((x : ℕ) → x < n → get_or all.now x 0 ≡ lanes.met ks.now lo x (length ks.now)) },
+}
+
+impl Parts<Piece> for Laned<'_> {
+    ghost rows = { λ s. length s.ks.now };
+    ghost sums = { λ s from w c. lanes.Pieced s.ks.now s.xs.now s.lo s.n from w c };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<Piece>, NoRoom> {
+        let Some(i) = shared(self.shares, from) else { return Ok(None) };
+        let Some(j) = shared(self.shares, to) else { return Ok(None) };
+        let Some((spans, size)) = spans(&self.shares[i].at, &self.shares[j].at, self.all, self.n)? else { return Ok(None) };
+        let mut got: Vec<f64> = pod::zeroed("chunked", "the sums of the chunks", size)?;
+        let mut cells: Vec<Cell> = pod::room("chunked", "the lanes of the keys", self.n)?;
+        while cells.len() < self.n {
+            let s = spans[cells.len()];
+            cells.push(Cell { d: s.g0.wrapping_sub(s.a), w: s.b - s.a, at: s.at, acc: [0.0; 16] });
+        }
+        let (mut r0, mut r1, mut row) = ([0i64; BLK], [0i64; BLK], from);
+        while row < to {
+            let nb = (to - row).min(BLK);
+            let Some(ks) = self.ks.block(row / BLK, row, nb, r0.as_mut_slice()) else { return Ok(None) };
+            let Some(xs) = self.xs.block(row / BLK, row, nb, r1.as_mut_slice()) else { return Ok(None) };
+            deal(ks, xs, self.lo, &mut cells, &mut got);
+            row += nb;
+        }
+        Ok(Some(Piece { spans, got }))
+    }
+
+    // The parts stay apart.
+    fn join(&self, _: &mut Piece, _: &Piece) -> bool { false }
+}
+
+/// The sum of the first chunks of a list, and the rows behind them.
+#[derive(Drop)]
+struct Open {
+    sum: f64,
+    f: usize,
+    buf: [f64; BLK],
+}
+
+impl Open {
+    fn rows(&mut self, xs: &[f64])
+        ensures {
+            (ns : List ℤ) (g : ℕ) → g + length xs.now ≤ length ns → ((i : ℕ) → i < length xs.now → sums.OneFloat (sums.float-at xs.now i) (sums.row ns (g + i)))
+              → lanes.Sewn-to ns g self.old → lanes.Sewn-to ns (g + length xs.now) self.new
+        }
+    {
+        let mut i = 0;
+        while i < xs.len() && self.f < BLK {
+            self.buf[self.f] = xs[i];
+            self.f += 1;
+            if self.f == BLK {
+                self.sum = added(self.sum, chunk(&self.buf));
+                self.f = 0;
+            }
+            i += 1;
+        }
+    }
+
+    /// Adds the sums of whole chunks, which come where no row waits.
+    fn sums(&mut self, xs: &[f64])
+        ensures {
+            (ns : List ℤ) (a b : ℕ) → (a ≡ b) ⊎ ((a / 1024 * 1024 ≡ a) × ((b / 1024 * 1024 ≡ b) ⊎ (b ≡ length ns))) → a ≤ b → b ≤ length ns
+              → length xs.now ≡ (b - a + 1023) / 1024 → ((d : ℕ) → d < length xs.now → sums.OneFloat (sums.float-at xs.now d) (lanes.sum-at ns (a / 1024 + d)))
+              → lanes.Sewn-to ns a self.old → lanes.Sewn-to ns b self.new
+        }
+    {
+        let mut i = 0;
+        while i < xs.len() {
+            self.sum = added(self.sum, xs[i]);
+            i += 1;
+        }
+    }
+
+    fn end(&self) -> f64
+        ensures { (ns : List ℤ) → lanes.Sewn-to ns (length ns) self.now → sums.OneFloat result (sums.total ns) }
+    { if self.f > 0 && self.f <= BLK { added(self.sum, chunk(&self.buf[..self.f])) } else { self.sum } }
+
+    /// The rows of a list that a part has.
+    fn sew(&mut self, s: &Span, got: &[f64])
+        requires { (s.now.g0 ≤ s.now.a) × (s.now.a ≤ s.now.b) × (s.now.b ≤ s.now.g1) × (s.now.at + lanes.needs s.now ≤ length got.now) }
+        ensures {
+            (ns : List ℤ) → lanes.Fits (length ns) (length got.now) s.now → lanes.Had ns s.now s.now.g1 got.now
+              → lanes.Sewn-to ns s.now.g0 self.old → lanes.Sewn-to ns s.now.g1 self.new
+        }
+    {
+        let (x, y) = (s.at + (s.a - s.g0), s.at + (s.a - s.g0) + (s.b - s.a).div_ceil(BLK));
+        self.rows(&got[s.at..x]);
+        self.sums(&got[x..y]);
+        self.rows(&got[y..y + (s.g1 - s.b)]);
+    }
+}
+
+#[derive(Drop)]
+struct Sewn<'a> {
+    of: &'a Laned<'a>,
+    cells: &'a [usize],
+    pieces: &'a [Piece],
+}
+
+impl Fill<i64> for Sewn<'_> {
+    ghost len = { λ s. length s.cells.now };
+    ghost units = { λ s. length s.cells.now };
+    ghost start = { λ _ j. j };
+    ghost ready = {
+        λ s. ((i : ℕ) → i < length s.cells.now → get_or s.cells.now i 0 < s.of.now.n)
+          × specs.Apart-in (lanes.Pieced s.of.now.ks.now s.of.now.xs.now s.of.now.lo s.of.now.n) (length s.of.now.ks.now) s.pieces.now
+    };
+    ghost done = {
+        λ s i v. v ≡ specs.sum-or (sums.total (specs.told-of s.of.now.ks.now s.of.now.xs.now s.of.now.lo (length s.of.now.ks.now) (get_or s.cells.now i 0)))
+    };
+
+    fn fill(&self, lo: usize, hi: usize, out: &mut [i64]) {
+        let mut o = Open { sum: 0.0, f: 0, buf: [0.0; BLK] };
+        for i in lo..hi {
+            let c = self.cells[i];
+            o.sum = 0.0;
+            o.f = 0;
+            let mut u = 0;
+            while u < self.pieces.len() {
+                let p = &self.pieces[u];
+                o.sew(&p.spans[c], &p.got);
+                u += 1;
+            }
+            out[i - lo] = match rank(o.end()) {
+                Some(r) if fits(QAtomicType::F64, r) => r,
+                _ => NO_SUM,
+            };
+        }
+    }
+}
+
+/// The sum of the floats `xs` of each of the `cells`, by keys from `lo` on. None where no share starts with a part's rows.
+pub fn sums(ks: &Nums, lo: i64, shares: &[Share], cells: &[usize], xs: &Nums, most: usize, cost: u32, threads: u32) -> Result<Option<Vec<i64>>, Failed>
+    requires rows { (length xs.now ≡ length ks.now) × (length ks.now < 2 ^ 62) }
+    requires shares { (n : ℕ) × (lo +ℤ pos n ≤ℤ pos (2 ^ 63)) × lanes.Every (λ _ s. lanes.Shared ks.now lo n s) shares.now × ((i : ℕ) → i < length cells.now → get_or cells.now i 0 < n) }
+    ensures { (out : _) → result ≡ Ok (Some out) → lanes.Summed ks.now xs.now lo cells.now out }
+    total_if { 2 < this-call.lock_limit }
+{
+    let m = ks.len();
+    let Some(k) = shared(shares, m) else { return Ok(None) };
+    let all = &shares[k].at;
+    let of = Laned { ks, lo, n: all.len(), xs, shares, all };
+    let Some(pieces) = apart(&of, m, most, cost, threads)? else { return Ok(None) };
+    let mut out: Vec<i64> = pod::zeroed("chunked", "the sums of the keys", cells.len())?;
+    run_map(threads, &mut out, cells.len(), 1, COST_ARITH, 8 * (m / cells.len().max(1)).min(BLK), &Sewn { of: &of, cells, pieces: &pieces });
+    Ok(Some(out))
+}

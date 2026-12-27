@@ -1129,3 +1129,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A generic impl that nests, such as `Both`, states `panics_only_if` for each of its methods** — without it a method may panic with whatever
   any method of any type parameter may, so the cases multiply with the depth: `Folds` got a third method, and TPC-H's query 1, with six folds side
   by side, left six `-allowed` goals, while programs with two passed. A change of such a trait is proved with //codecol/tpch:tpch_cols_1.
+- **Sum the floats of a few keys in lanes in the keys' cells, not from lists** — the sum of a list is fixed as chunks of 1024 of sixteen lanes,
+  so a row's lane is its place in its own key's list. The counts at each part's first row, which the lists need anyway, give that place, and
+  only the chunks that go over the end of a part keep their rows. Summing 10 M floats by 100 keys on 8 threads: 13.1 ms -> 3.1. A cell of 160
+  bytes on each thread pays while all fit the last cache: `cost::in_lanes`.
