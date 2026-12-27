@@ -809,6 +809,8 @@ table, one thread, proved builds, unless a line says otherwise.
   again for each thread that starts: thread starts read 28 ms with inheritance and 19 ms without (22 TPC-H queries).
 - Before you call 3% a regression, compare the code of the hot function and its address mod 64 in both builds
   (`objdump -d`): `sd` was 3% slower where `unpack_add` began at 32 instead of 0, with equal instructions.
+- Equal instructions and equal misses with more cycles is the place of the code, not the method: distinct sizes took 13% longer where one
+  `cmp` and its jump lay across two cache lines. `perf annotate` names the pair.
 - Compare a way with the cheapest of all others, not with the next one, and time its step on several real columns: 50 keys were
   compared with each block because hashing cost a little more, while the set of bits cost a hundredth, and one block compared was
   put at 900 cycles where columns of 1 to 8 bits take 300 to 550.
@@ -1055,6 +1057,14 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Give a pass over a cut table its slots and a mask, never a copy of its rows** — the kernels then read the packed blocks and their
   metadata as they do for a file that isn't cut. 10 M ticks cut into 468 symbols: fr.signed went from 52.3 to 8.3 ms on one thread, and
   with 4 rows in each block of 1024 the slots still won, 2.2 against 13.4.
+- **Find the runs of picked rows from the mask's set bits, and keep a way out for strewn ones** — the statistics then read whole runs in the
+  slots and never an empty slot, so its number can't refuse an exact sum. The variance of 10 M cut prices went from 11.3 to 1 ms. A run cost
+  40 cycles and a copied row 5, so runs of a few rows are cheaper copied.
+- **Look for first rows in the slots, and check that each found slot is a row** — an empty slot repeats the row before it, so the first slot of
+  a key is a row, and the check costs one test a key where the copy costs every row: fr.top10 on a cut table went from 6.1 to 1.4 ms. With
+  more than an eighth of the slots empty, the copy is made.
+- **Count the kinds of a run over the run's length, not in one block** — ticks repeat their price from row to row, so one block of 1024 rows
+  shows few of a symbol's prices, and the rule for distinct pairs took slots that were too full. It costs 32 blocks read instead of 8.
 - **When a new way changes no time, print which way each program takes** — the first draft was never reached, because the row numbers
   beside the cut columns are a line of numbers and not picked. A trace of the calls in gdb found it at once.
 - **Test a bit before you store it only in a small set** — there the test is foretold wrongly once a bit at most. In a large one it is a coin
