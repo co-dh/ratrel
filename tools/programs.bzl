@@ -101,12 +101,12 @@ def _compile(ctx, cache, names, inputs, outputs, mnemonic, message):
 
 def _elaborated_impl(ctx):
     cache = ctx.actions.declare_directory(ctx.label.name)
-    _compile(ctx, cache, ["", "", "", "", "", ctx.attr.machine, "", ""], [], [cache], "RelElaborate", "Elaborating the libraries of %{label}")
+    _compile(ctx, cache, ["", "", "", "", "", ctx.attr.machine, "", "", ""], [], [cache], "RelElaborate", "Elaborating the libraries of %{label}")
     return [DefaultInfo(files = depset([cache]))]
 
 def _compiled_impl(ctx):
     outputs = [ctx.actions.declare_file(it) for it in ["src/lib.rt", "specs/Lib.antt", "proofs/Lib.antt"]]
-    names = [it.path for it in outputs] + [ctx.attr.specs, ctx.attr.crate, ctx.attr.machine, ",".join(ctx.attr.programs), ",".join(ctx.attr.listed)]
+    names = [it.path for it in outputs] + [ctx.attr.specs, ctx.attr.crate, ctx.attr.machine, ",".join(ctx.attr.programs), ",".join(ctx.attr.listed), "laws" if ctx.attr.laws else ""]
     _compile(ctx, ctx.file.libraries, names, [ctx.file.libraries], outputs, "RelCompile", "Compiling the programs of %{label}")
     return [
         DefaultInfo(files = depset(outputs[:1])),
@@ -136,6 +136,7 @@ _compiled = rule(
     attrs = _COMPILES | {
         "part": attr.int(),
         "crate": attr.string(mandatory = True),
+        "laws": attr.bool(doc = "Whether the crate depends on rel's laws."),
         "libraries": attr.label(mandatory = True, allow_single_file = True, doc = "The machine's `_elaborated`."),
         "programs": attr.string_list(mandatory = True),
         "listed": attr.string_list(doc = "The programs that give their table too."),
@@ -167,34 +168,38 @@ def rel_elaborated():
 # The theorem of a crate holds the proofs of all its programs at once, and one on columns has about a hundred.
 _MOST = 12
 
-def rel_code(name, specs, programs, listed = [], machine = "code"):
+def rel_code(name, specs, programs, listed = [], machine = "code", laws = False):
     """A crate with a type `P: Code<A>` for each program `P` that the specs of the crate `specs` define.
 
     Each of `listed`, some of the programs, is `Listed` too: `table()` gives its pairs. One that has no table doesn't build.
 
     With `machine = "codecol"` each is a function from the program's tables, held as columns, to the table that it gives.
 
+    A program with `less` needs `machine = "codecol"` and `laws = True`: `table` refuses it, so its contract states the pairs that it
+    means, and the proof of that cites rel's laws.
+
     It needs a package of its own, since its specs/ is written too.
     """
     if machine == "code" or len(programs) <= _MOST:
-        _crate(name, specs, programs, listed, machine, 0)
+        _crate(name, specs, programs, listed, machine, laws, 0)
         return
     parts = []
     for start in range(0, len(programs), _MOST):
         parts.append("%s_%d" % (name, len(parts) + 1))
-        _crate(parts[-1], specs, programs[start:start + _MOST], listed, machine, len(parts))
+        _crate(parts[-1], specs, programs[start:start + _MOST], listed, machine, laws, len(parts))
     _joined(name = name + ".source", parts = parts)
-    rattle_library(name = name, root = name + ".source", srcs = [name + ".source"], deps = parts + _deps(specs, machine))
+    rattle_library(name = name, root = name + ".source", srcs = [name + ".source"], deps = parts + _deps(specs, machine, laws))
 
-def _deps(specs, machine):
-    return [specs, "//code", "//rel", "@rattle//library/std"] + (["//codecol", "//relcol"] if machine == "codecol" else [])
+def _deps(specs, machine, laws):
+    return [specs, "//code", "//rel", "@rattle//library/std"] + (["//rel_laws"] if laws else []) + (["//codecol", "//relcol"] if machine == "codecol" else [])
 
-def _crate(name, specs, programs, listed, machine, part):
+def _crate(name, specs, programs, listed, machine, laws, part):
     crate = Label(specs).name
     _compiled(
         name = name + ".source",
         crate = name,
         crates = _libraries(machine) | {specs + "_files": crate},
+        laws = laws,
         libraries = "//tools:elaborated_" + machine,
         listed = listed,
         machine = machine,
@@ -212,5 +217,5 @@ def _crate(name, specs, programs, listed, machine, part):
         proofs = [name + ".proofs"],
         # Each list of pairs that a process keeps is a static, which starts as an empty cell.
         const_eval = machine == "code",
-        deps = _deps(specs, machine),
+        deps = _deps(specs, machine, laws),
     )

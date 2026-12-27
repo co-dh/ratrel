@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Takes ANTT CACHE RT WORDS PROOFS SPECS CRATE MACHINE PROGRAM,.. LISTED,.. LIBRARY=SOURCES.., and compiles each program of SPECS' specs:
+# Takes ANTT CACHE RT WORDS PROOFS SPECS CRATE MACHINE PROGRAM,.. LISTED,.. LAWS LIBRARY=SOURCES.., and compiles each program of SPECS' specs:
 # `pieces` cuts its term, each piece becomes a Rattle type in RT, and WORDS says which term the piece is. Both read the same
 # text, RT by the macros of MACHINE and WORDS by code's `Terms`. MACHINE is `code`, which runs on a value, or `codecol`, which
 # runs on columns: it gives the program's table, or the images of a column of values where the program's pairs can't be listed.
@@ -7,12 +7,15 @@
 # holds its tables as sets, and the function of its name makes a value of it. One of LISTED gives its table too.
 # A program's code stands in a module of its own, which imports only the libraries, so that no program's name is in its scope.
 # CACHE holds the libraries as antt has elaborated them. With an empty SPECS, it is written instead, and nothing is compiled.
+# On `codecol`, `settled` of a program with `less` runs in its place, and the contract states its pairs by their meaning, as `table` has
+# none. That proof cites rel's laws, so CRATE has to depend on them, which a LAWS that isn't empty says.
 # Nothing here is trusted: each function's contract names the program, so a wrong one is refused when CRATE is proved.
 set -euo pipefail
 antt=$PWD/$1 cache=$PWD/$2 rt=$PWD/$3 words=$PWD/$4 proofs=$PWD/$5 specs=$6 crate=$7 machine=$8
 IFS=, read -ra programs <<< "$9"
 IFS=, read -ra tabled <<< "${10}"
-shift 10
+laws=${11}
+shift 11
 case $machine in
 # A static's proof computes the word that it keeps. The proofs of columns open a word at a time.
 code) kernels=⊥ known=plain opacity=abbrev general='generals (' ;;
@@ -85,7 +88,7 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
@@ -98,13 +101,13 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
             type+="On-table $i ($applied) (" closing+=")" binders+=" $it ok-$it" tables+=" (typed.tab (mark $i) ok-$it)" applied+=" blank" standing+=" (stand $i)"
             values+="${values:+, }$it"
         done
-        whole=false program="(specs.$name$tables)"
+        whole=false program="(specs.$name$tables)" entries="Seq (Entry $kernels)" left=
         # On columns `ready` of the program runs in its place: `ready-same` says that their images and pairs are the same.
-        [[ $machine == code ]] || program="(ready (specs.$name$standing) $program)"
+        [[ $machine == code ]] || { left="left-over $program, " entries="(Option (Seq Side) × $entries)" program="(ready (settled (specs.$name$standing)) (settled $program))"; }
         [[ " ${tabled[*]} " != *" $name "* ]] || whole=true
         [[ $machine == code ]] || whole="(lists (typed.erase $program))"
-        printf '\nabbrev pub listed-%s : %sSeq (Entry %s)%s\nlisted-%s = %s%spieces %s %s [%s] %s)\n' \
-            "$name" "$type" "$kernels" "$closing" "$name" "${binders:+λ$binders. }" "$general" "$known" "$whole" "${values:+ $values }" "$program"
+        printf '\nabbrev pub listed-%s : %s%s%s\nlisted-%s = %s(%s%spieces %s %s [%s] %s))\n' \
+            "$name" "$type" "$entries" "$closing" "$name" "${binders:+λ$binders. }" "$left" "$general" "$known" "$whole" "${values:+ $values }" "$program"
         [[ $machine == code ]] || for i in "${!frames[@]}"; do
             printf '\nabbrev pub takes-%s-%s : %sTakes%s\ntakes-%s-%s = λ%s. need (typed.erase %s) every %s\n' "$name" "$i" "$type" "$closing" "$name" "$i" "$binders" "$program" "$i"
         done
@@ -164,6 +167,7 @@ ghost { use Rattle.rel.specs.Values as values };
 ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.rel.specs.Typed as typed };
 END
+        [[ -z $settles ]] || printf 'ghost { use Rattle.rel.specs.Settled as meant };\nghost { from std.Option use Option };\n'
     ;;
     esac
     printf 'ghost { use Rattle.%s.specs as programs };\n' "$specs"
@@ -172,6 +176,7 @@ END
 {
     printf 'from RattleGenerated.Prelude use ThisTarget\nmod proofs ⦃this_target : ThisTarget⦄ where\n\nfrom Rattle.core.specs.Lemmas.Auto use auto\n'
     [[ $machine == code ]] || printf 'use Rattle.%s.crate.needs as needs\nfrom RattleGenerated.Prelude use Ok\nuse Rattle.%s.specs as words\nuse Rattle.%s.specs as programs\nfrom Rattle.codecol.specs.Regroup use ready-same\nfrom std.List use [], ◌∷◌\nfrom Rattle.relcol.specs.Lemmas.Passing use passes\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Untyped use Gives\nuse Rattle.rel.specs.Typed as typed\nfrom Rattle.rel.specs.Values use members\nfrom Rattle.relcol.specs use Answers, ok-injective\nuse Rattle.relcol.specs as cols\nfrom std.Option use some-injective\nfrom std.Path use ap, ap₂, refl, subst, ◌∙◌\n' "$crate" "$crate" "$specs"
+    [[ -z $laws ]] || printf 'from Rattle.rel.specs.Settled use settled\nfrom Rattle.rel.specs.Untyped use run\nfrom Rattle.rel_laws.specs.Lemmas.Settled use finds-meaning, lists-meaning\n'
     printf '\npub ruleset default_tactic = (auto)\n'
 } > "$proofs"
 
@@ -558,14 +563,17 @@ program_codecol() { # N ENTRY
     if [[ -n ${capped[$1]:-} ]]; then
         trusted=' trusted' within=" → cols.Trusted by.now.files$within" call=trusted_$call asked=trusted_run
     fi
+    local promise="raw.Gives (raw.table (typed.erase $typed)) (values.members out)"
+    [[ -z $settles ]] || promise="meant.Lists $typed (values.members out)"
     if [[ $2 == Tabled* ]]; then
-        printf '\n    /// The table of `%s`.\n    pub fn program(%sby: &By) -> Result<Tab, Failed>\n        ensures { (out : Val) → result ≡ Ok out%s → raw.Gives (raw.table (typed.erase %s)) (values.members out) }\n        total_if { 2 < this-call.lock_limit }\n    { %s %s }\n' \
-        "$name" "$taken" "$within" "$typed" "$made" "$call"
+        printf '\n    /// The table of `%s`.\n    pub fn program(%sby: &By) -> Result<Tab, Failed>\n        ensures { (out : Val) → result ≡ Ok out%s → %s }\n        total_if { 2 < this-call.lock_limit }\n    { %s %s }\n' \
+        "$name" "$taken" "$within" "$promise" "$made" "$call"
     else
-        asked=batch given_out=at
+        asked=batch given_out=at promise="cols.Answers (raw.run (typed.erase $typed)) xs.now at.0 at.1"
+        [[ -z $settles ]] || promise="((f : Val → Option (List Val)) × (meant.Finds $typed f) × (cols.Answers f xs.now at.0 at.1))"
         [[ -z ${capped[$1]:-} ]] || asked=trusted
-        printf '\n    /// The images of every row under `%s`, whose pairs have no end.\n    pub fn program(%sxs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n        requires { cols.Fine xs.now }\n        ensures { (at : List ℕ × cols.Col) → result ≡ Ok at%s → cols.Answers (raw.run (typed.erase %s)) xs.now at.0 at.1 }\n        total_if { 2 < this-call.lock_limit }\n    { %s %s(&%s, xs, by) }\n' \
-            "$name" "$taken" "$within" "$typed" "$made" "$asked" "$rows"
+        printf '\n    /// The images of every row under `%s`, whose pairs have no end.\n    pub fn program(%sxs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n        requires { cols.Fine xs.now }\n        ensures { (at : List ℕ × cols.Col) → result ≡ Ok at%s → %s }\n        total_if { 2 < this-call.lock_limit }\n    { %s %s(&%s, xs, by) }\n' \
+            "$name" "$taken" "$within" "$promise" "$made" "$asked" "$rows"
     fi
     printf '}\n#[allow(non_snake_case)]\npub use %s::program as %s;\n' "$name$tail" "$name"
     for i in "${frames[@]}"; do printf '#[allow(non_snake_case)]\npub use %s::takes_%s as %s_%s;\n' "$name$tail" "$i" "$name" "$i"; done
@@ -575,8 +583,14 @@ program_codecol() { # N ENTRY
     for it in "${!frames[@]}"; do standing+=" (stand $it)"; done
     for it in "${frames[@]}"; do term=${term//"$it.now"/"known.args.$it.now"} held+="${held:+, }known.args.$it.now"; done
     [[ $2 == Tabled* ]] || same='subst (λ f. Answers f known.args.xs.now at.0 at.1)' side=0
-    printf '\npub %s-program-returns {𝓁} : needs.%s-program-returns-goal {𝓁}\n\nunfolding native.Decide.ℕ_discrete%s\n%s-program-returns known = λ %s is%s%s. %s (ready-same %s (programs.%s%s) %s refl refl).%s (%sknown.%s.ensures.value %s is%s)\n' \
-        "$name$tail" "$name$tail" "$words_are" "$name$tail" "$given_out" "$trusted" "${frames[*]/#/ ok-}" "$same" "[${held:+ $held }]" "$name" "$standing" "$term" "$side" "${copies:+rw ($copies) at }" "$asked" "$given_out" "$trusted" >> "$proofs"
+    local stood="programs.$name$standing" runs=$term ends=
+    # What `settled` runs is the program's meaning.
+    if [[ -n $settles ]]; then
+        stood="settled ($stood)" runs="(settled $term)"
+        if [[ $2 == Tabled* ]]; then same="lists-meaning $term (members out) ($same" ends=")"; else same="(run (typed.erase $runs), finds-meaning $term, $same" ends=")"; fi
+    fi
+    printf '\npub %s-program-returns {𝓁} : needs.%s-program-returns-goal {𝓁}\n\nunfolding native.Decide.ℕ_discrete%s\n%s-program-returns known = λ %s is%s%s. %s (ready-same %s (%s) %s refl refl).%s (%sknown.%s.ensures.value %s is%s)%s\n' \
+        "$name$tail" "$name$tail" "$words_are" "$name$tail" "$given_out" "$trusted" "${frames[*]/#/ ok-}" "$same" "[${held:+ $held }]" "$stood" "$runs" "$side" "${copies:+rw ($copies) at }" "$asked" "$given_out" "$trusted" "$ends" >> "$proofs"
 }
 
 for word in "${programs[@]}"; do
@@ -609,6 +623,18 @@ for word in "${programs[@]}"; do
     listed=${listed//Listing /$'\n'Listing }
     listed=${listed//Shared /$'\n'Shared }
     mapfile -t entries <<< "$listed"
+    # Before the pieces stands what `left-over` says of the program.
+    settles= lacks=
+    if [[ $machine == codecol && ${entries[0]} != *none* ]]; then
+        settles=1
+        [[ ${entries[0]} != *at-left* ]] || lacks='nothing bounds the left side of `less`'
+        [[ ${entries[0]} != *at-right* ]] || lacks='nothing bounds the right side of `less`'
+        [[ -z $lacks ]] || lacks+=': compare it with a number that is known, or meet it (⊓) with a relation that a table gives'
+        [[ ${entries[0]} != *of-converse* ]] || lacks='nothing lists the sources of a relation whose converse is asked for: meet it (⊓) with a relation that a table gives'
+        [[ -n $lacks || -n $laws ]] || lacks="its contract needs rel's laws: give the rel_code of $crate \`laws = True\`"
+    fi
+    [[ $listed != *Pieces.Less* || -n $lacks ]] || lacks='`less` has pairs only inside a context, and this machine runs on one value after another: compile it with machine = "codecol"'
+    [[ -z $lacks ]] || { echo "$specs.$name: $lacks" >&2; exit 1; }
     unset 'entries[0]'
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }

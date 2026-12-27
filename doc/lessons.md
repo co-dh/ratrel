@@ -1174,3 +1174,7 @@ table, one thread, proved builds, unless a line says otherwise.
   `less` where two sides or the pairs are known; a composition runs the operand that is bounded first and hands its ends to the other.
 - **A new `Op` needs an arm in `op` of `relcol/src/verbs.rt`** — without it the program builds with its proof, since a kernel may refuse, and
   every run says "missing". Only a run shows it: Q14 and Q17 stopped so when `sum` became a word.
+- **Rewrite a word without a list into one that the kernels know, by laws, before the compiler sees the program** — `settled` turns
+  `placed ≫ less ≫ the 9204 °` into the pair test `⟨ placed │ 9204 ⟩ ≫ lt`, and `settled-is` proves both equal, so no kernel and no rule of
+  the compiler is new. What it leaves of the rest matters too: `dom (r ⊓ the 1)` ran as a table of its own where `r ≫ {(1, ())}` is one
+  lookup, and the query took 6.5 ms for 3.6 until the converse of a constant became that one-row table.
