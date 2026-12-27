@@ -306,35 +306,65 @@ opened() { # GOAL PROOF [WORDS]
     printf '\npub %s {𝓁} : needs.%s-goal {𝓁}\n\nunfolding%s\n%s known = %s\n' "$1" "$1" "${3:- words.$name-w$n}" "$1" "$2"
 }
 
-# What a fused kernel asks of its parts: that they are those of the program, of `Common`, `Chained` and `Distinct` also that a table
-# answers for the first, and of `Forked` that its keys are what a pass finds.
-opened_parts() { # AT ENTRY [TIMES]
-    local rest of=of made=1 time
-    for ((time = 0; time < ${3:-1}; time++)); do
-        rest=$2
-        # `Columns` asks only for a table. Those of an entry are made before the kernel that holds them, and a second call has a number.
-        while [[ $rest == *'(Own Columns)'* ]]; do
-            rest=${rest/'(Own Columns)'/} made=$((made + 1))
-            opened "$1-rows!$of-requires" tt "$words_are"
-            of=of-$made
-        done
-        if [[ $rest =~ \(Own\ \(?(Chained|Common|Distinct)[\ \)] ]]; then
-            opened "$1-rows!$of-requires-clause-same" grind_qf "$words_are"
-            opened "$1-rows!$of-requires-clause-tabled" tt "$words_are"
-        elif [[ $rest == *'(Own (Forked '* ]]; then
-            opened "$1-rows!$of-requires-clause-same" "first_of (grind_qf only, grind_qf)" "$words_are"
-            opened "$1-rows!$of-requires-clause-keyed" grind_qf "$words_are"
-            # A bar over it is the call after it.
-            if [[ $rest == *'(Own (Having '* ]]; then
-                made=$((made + 1)) of=of-$made
-                opened "$1-rows!$of-requires" "(_, known.rows!from_array.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are"
+# The kernels of ENTRY that make a claim of their parts, in `claims`, in the order in which `rows!` calls them. One is called once its last
+# part is made: where the `With`s that begin with it end. So a kernel within a part of another one comes first.
+claims_in() { # ENTRY
+    local rest=$1 token='^ *(\(|\)|"([^"\\]|\\.)*"|[^ ()"]+)' depth=0 made= heads=() places=() kernels=()
+    [[ $1 != "${claimed:-}" ]] || return 0
+    claimed=$1 claims=()
+    while [[ $rest =~ $token ]]; do
+        rest=${rest:${#BASH_REMATCH[0]}}
+        case ${BASH_REMATCH[1]} in
+        '(')
+            depth=$((depth + 1)) heads[depth]= places[depth]=0 kernels[depth]=
+            ;;
+        ')')
+            made=${kernels[depth]} depth=$((depth - 1))
+            places[depth]=$((${places[depth]:-0} + 1))
+            if [[ ${heads[depth]:-} == With && ${places[depth]} == 1 ]]; then
+                kernels[depth]=$made
+            elif [[ $made == @(Cases|Chained|Columns|Common|Distinct|Either|Filled|Firsts|Forked|Having|Matches|Products|Rolled|Totals) ]]; then
+                claims+=("$made")
             fi
-        elif [[ $rest =~ \(Own\ \(?(Cases|Either|Filled|Firsts|Matches|Products|Rolled|Totals)[\ \)] ]]; then
-            opened "$1-rows!$of-requires" grind_qf "$words_are"
-        else
-            continue
-        fi
-        made=$((made + 1)) of=of-$made
+            ;;
+        *)
+            # The first word of `(Own (Forked …))` stands in parentheses of its own.
+            if [[ -z ${heads[depth]:-} ]]; then
+                heads[depth]=${BASH_REMATCH[1]}
+                [[ ${heads[depth - 1]:-} != Own || -n ${kernels[depth - 1]} ]] || kernels[depth - 1]=${BASH_REMATCH[1]}
+            else
+                [[ ${heads[depth]} != Own || -n ${kernels[depth]} ]] || kernels[depth]=${BASH_REMATCH[1]}
+                places[depth]=$((places[depth] + 1))
+            fi
+            ;;
+        esac
+    done
+    [[ -z ${rest// /} && $depth == 0 ]] || { echo "$specs.$name: the parentheses of a piece don't close: $1" >&2; exit 1; }
+}
+
+# What a fused kernel asks of its parts: that they are those of the program, of `Common`, `Chained` and `Distinct` also that a table
+# answers for the first, and of `Forked` that its keys are what a pass finds. A second call of `of` has a number.
+opened_parts() { # AT ENTRY [TIMES]
+    local of=of made=1 time kernel
+    claims_in "$2"
+    for ((time = 0; time < ${3:-1}; time++)); do
+        for kernel in "${claims[@]}"; do
+            case $kernel in
+            # It asks only for a table.
+            Columns) opened "$1-rows!$of-requires" tt "$words_are" ;;
+            Chained | Common | Distinct)
+                opened "$1-rows!$of-requires-clause-same" grind_qf "$words_are"
+                opened "$1-rows!$of-requires-clause-tabled" tt "$words_are"
+                ;;
+            Forked)
+                opened "$1-rows!$of-requires-clause-same" "first_of (grind_qf only, grind_qf)" "$words_are"
+                opened "$1-rows!$of-requires-clause-keyed" grind_qf "$words_are"
+                ;;
+            Having) opened "$1-rows!$of-requires" "(_, known.rows!from_array.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are" ;;
+            *) opened "$1-rows!$of-requires" grind_qf "$words_are" ;;
+            esac
+            made=$((made + 1)) of=of-$made
+        done
     done
 }
 
