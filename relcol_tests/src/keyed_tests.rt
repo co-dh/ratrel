@@ -1,0 +1,159 @@
+//! Sums by the key first: the groups and sums of a join are those of all its pairs.
+
+use relcol::caches::Caches;
+use relcol::calc::kept;
+use relcol::col::{copy, Col};
+use relcol::failed::Failed;
+use relcol::grid::{Grid, Side};
+use relcol::kin::Plan;
+use relcol::nums::{Nums, Stored};
+use relcol::pairing::{by_key, first};
+use segments::Keep;
+
+/// A group with the sum of the numbers and the count of the pairs.
+type Sums = Vec<(i64, i64, i64)>;
+
+fn long(xs: &[i64]) -> Col {
+    let Ok(c) = kept(xs, 1) else { panic!("no column") };
+    Col::Long(Nums::Stored(c))
+}
+
+/// The keys and the numbers of a table, each a column.
+fn table(xs: &[(i64, i64)]) -> (Col, Col) {
+    let (mut ks, mut vs) = (Vec::new(), Vec::new());
+    for x in xs {
+        ks.push(x.0);
+        vs.push(x.1);
+    }
+    (long(&ks), long(&vs))
+}
+
+fn pair(a: Col, b: Col) -> Col { Col::Pair(Box::new(a), Box::new(b)) }
+
+fn grid(c: Col) -> Grid {
+    let Some(g) = Grid::of(&c) else { panic!("no grid") };
+    g
+}
+
+fn sums(at: Result<Option<(Col, Vec<Stored>)>, Failed>) -> Option<Sums> {
+    match at {
+        Ok(Some((Col::Long(ks), zs))) => Some((0..ks.len()).map(|p| (ks.get(p), zs[0].get(p), zs[1].get(p))).collect()),
+        Ok(Some(_)) => panic!("no numbers"),
+        Ok(None) => None,
+        Err(why) => panic!("{}", why),
+    }
+}
+
+/// The groups in the order of the pairs, as the rows of `xs` come and for each those of `ys`.
+fn meant(xs: &[(i64, i64)], ys: &[(i64, i64)], by_key: bool) -> Sums {
+    let mut out: Sums = Vec::new();
+    for x in xs {
+        for y in ys {
+            if x.0 == y.0 {
+                let g = if by_key { x.0 } else { y.1 };
+                let p = match out.iter().position(|o| o.0 == g) {
+                    Some(p) => p,
+                    None => {
+                        out.push((g, 0, 0));
+                        out.len() - 1
+                    }
+                };
+                out[p].1 = out[p].1.wrapping_add(x.1);
+                out[p].2 += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The numbers of `xs` by the key of the join, over its pairs.
+fn paired(xs: &[(i64, i64)], ys: &[(i64, i64)], threads: u32) -> Option<Sums> {
+    let ((k, v), (l, w)) = (table(xs), table(ys));
+    let j = copy(&k);
+    let Ok(Some(h)) = grid(pair(pair(k, v), j)).crossed(grid(pair(l, w)), threads) else { return None };
+    let Side::Pair(l, _) = &h.xs else { panic!("no pairs") };
+    let Side::Pair(k, v) = &**l else { panic!("no key") };
+    sums(by_key(&h.keep, k, &[v.share(), Side::Same(1)], &[], threads))
+}
+
+/// The numbers of `xs` by the second number of the one row of `ys` with the key.
+fn looked(xs: &[(i64, i64)], ys: &[(i64, i64)], threads: u32) -> Option<Sums> {
+    let Ok(_) = Caches::read() else { panic!("no caches") };
+    let ((k, v), (l, w)) = (table(xs), table(ys));
+    let Grid { xs: Side::Pair(k, v), keep } = grid(pair(k, v)) else { panic!("no pair") };
+    let Ok(Some(h)) = (Grid { xs: *k, keep }).looked(grid(pair(l, w)), threads) else { return None };
+    sums(first(&h.keep, &h.xs, &[*v, Side::Same(1)], Plan { ways: &[Keep::Sum, Keep::Sum], tests: &[] }, threads))
+}
+
+/// `n` rows whose keys repeat every `m` from `from` on, with the numbers that `v` tells.
+fn rows(n: i64, step: i64, m: i64, from: i64, v: impl Fn(i64) -> i64 + Drop) -> Vec<(i64, i64)> {
+    let mut out = Vec::new();
+    for i in 0..n {
+        out.push((from + i * step % m, v(i)));
+    }
+    out
+}
+
+#[test]
+fn the_pairs_of_a_key_are_added_up_without_a_list_of_them() {
+    let mixed = |i: i64| i * 7919 % 2003 - 1000;
+    // keys that repeat in both tables, the first of them in another order than the numbers, and keys that only one table has
+    for (xs, ys) in [
+        (rows(5000, 7, 101, -50, mixed), rows(3000, 3, 90, 0, mixed)),
+        (rows(3000, 100, 101, 0, mixed), rows(5000, 1, 40, 20, mixed)),
+        (rows(2100, 0, 1, 5, mixed), rows(2100, 0, 1, 5, mixed)),
+    ] {
+        for threads in [1, 8] {
+            assert!(paired(&xs, &ys, threads) == Some(meant(&xs, &ys, true)));
+        }
+    }
+}
+
+#[test]
+fn a_sum_over_pairs_is_refused_only_where_it_may_not_fit() {
+    let ys = rows(2000, 0, 1, 5, |_| 0);
+    for threads in [1, 8] {
+        // 2^42 for each of 4 * 10^6 pairs, of one sign and of both
+        assert!(paired(&rows(2000, 0, 1, 5, |_| 1 << 42), &ys, threads) == None);
+        assert!(paired(&rows(2000, 0, 1, 5, |i| if i % 2 == 0 { 1 << 42 } else { -1 << 42 }), &ys, threads) == None);
+        // one great number among small ones of its sign
+        for sign in [1, -1] {
+            let xs = rows(2000, 0, 1, 5, |i| if i == 7 { sign << 50 } else { sign });
+            assert!(paired(&xs, &ys, threads) == Some(meant(&xs, &ys, true)));
+        }
+        // of both signs, which cancel out in each key
+        let xs = rows(9000, 1, 45, 0, |i| if i % 2 == 0 { 1 << 45 } else { -1 << 45 });
+        let ys = rows(9000, 7, 45, 0, |_| 0);
+        assert!(paired(&xs, &ys, threads) == Some(meant(&xs, &ys, true)));
+    }
+}
+
+#[test]
+fn a_sum_by_what_a_table_says_of_the_key_adds_up_the_key_first() {
+    let mixed = |i: i64| i * 7919 % 2003 - 1000;
+    let xs = rows(600000, 7, 101, -50, mixed);
+    // the groups come as their first rows do, not as the table has them, and some keys find no row
+    let ys = rows(90, 89, 90, -60, |i| i * 5 % 11);
+    let great = rows(600000, 7, 101, -50, |i| if i == 7 { 1 << 50 } else { i });
+    let over = rows(600000, 7, 101, -50, |i| if i % 2 == 0 { 1 << 58 } else { -1 << 58 });
+    for threads in [1, 8] {
+        assert!(looked(&xs, &ys, threads) == Some(meant(&xs, &ys, false)));
+        assert!(looked(&great, &ys, threads) == Some(meant(&great, &ys, false)));
+        assert!(looked(&over, &ys, threads) == None);
+    }
+}
+
+#[test]
+fn a_table_without_rows_has_no_sum() {
+    let (xs, ys) = (rows(3000, 7, 101, 0, |i| i), rows(90, 1, 90, 0, |i| i));
+    for threads in [1, 8] {
+        for (a, b) in [(&xs[..], &[][..]), (&[][..], &ys[..]), (&[][..], &[][..])] {
+            for at in [paired(a, b, threads), looked(a, b, threads)] {
+                assert!(at.map(|s| s.len()).unwrap_or(0) == 0);
+            }
+        }
+        let far = rows(90, 1, 90, 1000, |i| i);
+        assert!(paired(&xs, &far, threads).map(|s| s.len()).unwrap_or(0) == 0);
+        assert!(looked(&xs, &far, threads).map(|s| s.len()).unwrap_or(0) == 0);
+    }
+}

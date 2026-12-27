@@ -1157,3 +1157,9 @@ table, one thread, proved builds, unless a line says otherwise.
   sum of one column costs: 267 ms -> 63 on 10 M x 10 M rows. A sum's bound needs the number of pairs, which only the pass tells: pairs x the
   greatest product passed an `i64` where each table has several rows a time, and the pass was thrown away, 702 ms -> 771. Hold that bound
   against each range only, and add the ranges up with checks: where all products have one sign no part of the sum is beyond the whole, 61 ms.
+- **Add up by the key of a join first, then join the sums** — the sum of `v` over a join by a group that the key or the other table's row tells is
+  the sum of the key's sums: `s = Σ v by k`, and with several right rows a key, `s · count`. Size by price over 10 M trades x 10 M quotes asked for
+  56 G places and was refused; it takes 40 ms. Each partial sum may be too great where the numbers have both signs, so the bound is the greatest
+  number x the pairs of the group with the most, which the pass counts. How many keys occur is told by a sample of 1024 rows (Chao).
+- **A test that goes through `cost` calls `Caches::read()` first** — without it the last cache has 0 bytes, every table counts as beyond it, and
+  the test takes the other way without saying so.

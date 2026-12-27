@@ -36,7 +36,7 @@ ghost { from Rattle.rel.specs.Values use Val, fits, int, members, nil, order };
 ghost { use Rattle.rel.specs.Words as words };
 ghost { from Rattle.rel.specs.Words use apply, said };
 ghost { from RattleIntegers.Integer use pos, ℤ };
-ghost { from native.List use get_or, length };
+ghost { from native.List use get_elem?, get_or, length };
 ghost { from std.Bool use cond, false, true, ◌&&◌ };
 ghost { from std.List use List };
 ghost { from std.Option use Option, none, some };
@@ -947,6 +947,15 @@ impl Key {
         }
     }
 
+    pub(crate) fn side(&self) -> Side
+        ensures { result ≡ self.now }
+    {
+        match self {
+            Key::One(a) => Side::Due(a.share()),
+            Key::Two(a, b) => pair(Side::Due(a.share()), Side::Due(b.share())),
+        }
+    }
+
     /// Whether its columns have as many rows as `keep`.
     fn stays(&self, keep: &Mask) -> bool
         ensures { result ≡ true → specs.Stood keep.now self.now }
@@ -968,6 +977,21 @@ impl Key {
     }
 }
 
+/// Whether each is seen to have a value at each row that `keep` keeps.
+pub(crate) fn all_stay(vs: &[Side], keep: &Mask) -> bool
+    requires { (i : ℕ) (v : specs.Stand) → get_elem? vs.now i ≡ some v → specs.Fine-in v }
+    ensures { result ≡ true → specs.All-stood keep.now vs.now }
+{
+    let mut i = 0;
+    while i < vs.len() {
+        if !vs[i].stays(keep) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 impl Found {
     /// The rows of a table by a key that no two of them share. None where that is not so, or where nothing finds it out.
     pub fn of(xs: Key, ks: Key, of: Kept, threads: u32) -> Result<Option<Found>, Failed>
@@ -975,8 +999,31 @@ impl Found {
         ensures { (f : _) → result ≡ Ok (Some f) → (f ≡ record { xs = xs; ks = ks; of = of }) × specs.Lone f }
         total_if { 2 < this-call.lock_limit }
     {
-        let Some(table) = made(&ks, &of, xs.len(), threads)? else { return Ok(None) };
+        let asking = xs.len();
+        Found::asked(xs, ks, of, asking, threads)
+    }
+
+    /// The same, made as for `asking` rows.
+    pub(crate) fn asked(xs: Key, ks: Key, of: Kept, asking: usize, threads: u32) -> Result<Option<Found>, Failed>
+        requires { specs.Stood of ks × (specs.tested of < 2 ^ 62) }
+        ensures { (f : _) → result ≡ Ok (Some f) → (f ≡ record { xs = xs; ks = ks; of = of }) × specs.Lone f }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let Some(table) = made(&ks, &of, asking, threads)? else { return Ok(None) };
         Ok(Some(Found { xs, ks, of, table, abreast: false, within: None }))
+    }
+
+    /// The same table for other rows.
+    pub(crate) fn again(&self, xs: Key) -> Found
+        ensures { result ≡ record { xs = xs; ks = self.now.ks; of = self.now.of } }
+    {
+        let table = match &self.table {
+            Made::Unknown => Made::Unknown,
+            Made::Rising => Made::Rising,
+            Made::Direct(t) => Made::Direct(t.clone()),
+            Made::Offers { set, t } => Made::Offers { set: set.clone(), t: t.clone() },
+        };
+        Found { xs, ks: self.ks.share(), of: share(&self.of), table, abreast: false, within: None }
     }
 
     /// What gives the row of a key.
@@ -1168,14 +1215,7 @@ impl Mask {
         if !key.stays(&k) {
             return self;
         }
-        let mut i = 0;
-        while i < vs.len() {
-            if !vs[i].stays(&k) {
-                return self;
-            }
-            i += 1;
-        }
-        k
+        if all_stay(vs, &k) { k } else { self }
     }
 
     /// Whether each row that is left finds one in `f` already.
