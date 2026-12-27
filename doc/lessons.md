@@ -1085,6 +1085,9 @@ table, one thread, proved builds, unless a line says otherwise.
   column. Behind ten steps of tests and lookups each of 8 threads repeated them: 60 G instructions for 6 G, and a grouping of 60 M lines
   went from 31 ms to 173. `cost::again` weighs the pass and the rows that it leaves against a sort. Sums by runs, which stop at the first
   key that falls, come before any hash.
+- **Try keys that start at 1, not only at 0** — a block's base is added to its residuals where it fits, so its line starts at 0, below the least
+  key, and `laned::digit` refused it: every grouping by such a key left the lanes unseen. The trial tables' keys began at 0. One subtraction
+  that turns past the last cell took 200 k keys in 10 M rows from 17.0 to 11.9 ms on 1 thread.
 - **Turn a number so that an empty cell loses every comparison** — a least number in a cell needs a start that no value has, and an `i64` has none
   to spare. As `v ^ i64::MAX` for the least and `v ^ i64::MIN` for the greatest, both ways keep the greater `u64` and start from the zeros that
   `calloc` gives. Whether a cell has a row is told by its mark, never by its value. A greatest number by `time % 100`: 82 ms -> 11.
