@@ -509,27 +509,6 @@ fn told(x: &Side, files: &[Image], out: &mut Vec<Arc<Enc>>)
     }
 }
 
-/// All ranges as one.
-fn whole(met: &Met, k: usize) -> Met
-    requires { (q : ℕ) → q < length met.now.keys * k → q < length met.now.sums }
-    ensures {
-        (result.keys ≡ [ pos 0 ]) × (length result.sums ≡ k)
-          × ((q : ℕ) → q < k → specs.num result.sums q ≡ wrapped 64 (specs.tally specs.any-row (λ g. specs.num met.now.sums (g * k + q)) 0 (length met.now.keys)))
-    }
-{
-    let mut sums = vec![0i64; k];
-    let mut g = 0;
-    while g < met.keys.len() {
-        let mut q = 0;
-        while q < k {
-            sums[q] = sums[q].wrapping_add(met.sums[g * k + q]);
-            q += 1;
-        }
-        g += 1;
-    }
-    Met { keys: vec![0], sums }
-}
-
 /// Number `q` of the `k` that each of `rows` has in `xs`.
 fn picked(xs: &[i64], rows: &[usize], k: usize, q: usize) -> Vec<i64>
     requires { (p : ℕ) → p < length rows.now → get_or rows.now p 0 * k + q < length xs.now }
@@ -576,6 +555,53 @@ fn counted(vs: &[Side], s: &Factors, met: &Met) -> Option<(Vec<i64>, Vec<Vec<i64
     Some((picked(&met.keys, &rows, 1, 0), out))
 }
 
+/// Number `q` of the `k` of all ranges added up. None where a sum on the way is beyond an `i64`.
+fn total(met: &Met, k: usize, q: usize) -> Option<i64>
+    requires { (g : ℕ) → g < length met.now.keys → g * k + q < length met.now.sums }
+    ensures { (t : ℤ) → result ≡ Some t → t ≡ specs.tally specs.any-row (λ g. specs.num met.now.sums (g * k + q)) 0 (length met.now.keys) }
+{
+    let (mut sum, mut g) = (0i64, 0);
+    while g < met.keys.len() {
+        sum = sum.checked_add(met.sums[g * k + q])?;
+        g += 1;
+    }
+    Some(sum)
+}
+
+/// Whether no number is below 0, or none above.
+fn one_sign(v: &Side) -> bool
+    ensures { result ≡ true → specs.One-sign v.now }
+{
+    if let Some((lo, hi)) = v.span() { lo >= 0 || hi <= 0 } else { false }
+}
+
+/// What the columns come to over the pairs of all ranges, and of how many keys: one, or none where there is no pair. Where a column has one
+/// sign the sum of all is the farthest from 0 that a sum of some of its rows is, so that one is looked at, and else how far they may come.
+fn totals(vs: &[Side], s: &Factors, met: &Met) -> Option<(usize, Vec<Vec<i64>>)>
+    requires {
+        (length s.now.at ≡ suc (length vs.now)) × ((i : ℕ) (p : ℕ × ℕ) → get_elem? s.now.at i ≡ some p → (p.0 < length s.now.own) × (p.1 < length s.now.far))
+          × (0 < length s.now.own) × (0 < length s.now.far) × ((q : ℕ) → q < length met.now.keys * (length s.now.own * length s.now.far) → q < length met.now.sums)
+    }
+    ensures {
+        (at : ℕ × List (List ℤ)) → result ≡ Some at → specs.Totals-of vs.now s.now.at (length s.now.own) (length s.now.far) met.now at.0 at.1
+    }
+{
+    let k = s.own.len().checked_mul(s.far.len())?;
+    let few = total(met, k, 0)?;
+    let fit = within(vs, few);
+    let n = if few > 0 { 1 } else { 0 };
+    let mut out = Vec::new();
+    while out.len() < vs.len() {
+        let (a, b) = s.at[out.len()];
+        let t = total(met, k, a * s.far.len() + b)?;
+        if !fit && (t == i64::MIN || !one_sign(&vs[out.len()])) {
+            return None;
+        }
+        out.push(vec![t; n]);
+    }
+    Some((n, out))
+}
+
 /// The columns as they are stored.
 fn stored(xs: &[Vec<i64>], threads: u32) -> Result<Vec<Stored>, Failed>
     ensures { (out : List (List ℤ)) → result ≡ Ok out → out ≡ xs.now }
@@ -618,9 +644,10 @@ pub fn added(keep: &Mask, vs: &[Side], files: &[Image], threads: u32) -> Result<
     let Some(h) = halves(keep) else { return Ok(None) };
     let Some(s) = factored(vs, &h) else { return Ok(None) };
     if let Some(met) = met_by(&h, &s, files, threads)? {
-        let Some(k) = s.own.len().checked_mul(s.far.len()) else { return Ok(None) };
-        let Some((ks, zs)) = counted(vs, &s, &whole(&met, k)) else { return Ok(None) };
-        return Ok(Some((ks.len(), stored(&zs, 1)?)));
+        // The sums of each range fit, so they are what they stand for.
+        let Some(_) = counted(vs, &s, &met) else { return Ok(None) };
+        let Some((n, zs)) = totals(vs, &s, &met) else { return Ok(None) };
+        return Ok(Some((n, stored(&zs, 1)?)));
     }
     // A table by two numbers finds a row for each of the other table in less time than both are brought together in.
     if let Side::Pair(..) = &h.x {

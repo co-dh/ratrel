@@ -1154,5 +1154,6 @@ table, one thread, proved builds, unless a line says otherwise.
   every other, not only the one that it is meant to replace: without the sort in it TPC-H's query 10 tried a hash in vain, 32 ms -> 56.
 - **Add products over a join up by ranges of blocks, one column of each table at a time** — the sum of price x size over trades x quotes was
   added over the listed pairs. The pairs of one time come to the row's number times the sum of the other table's run, so a product costs what a
-  sum of one column costs: 267 ms -> 63 on 10 M x 10 M rows. A sum's bound needs the number of pairs, which only the pass tells: where pairs x the
-  greatest product passes an `i64` the pass is thrown away, 702 ms -> 771 where each table has several rows a time.
+  sum of one column costs: 267 ms -> 63 on 10 M x 10 M rows. A sum's bound needs the number of pairs, which only the pass tells: pairs x the
+  greatest product passed an `i64` where each table has several rows a time, and the pass was thrown away, 702 ms -> 771. Hold that bound
+  against each range only, and add the ranges up with checks: where all products have one sign no part of the sum is beyond the whole, 61 ms.
