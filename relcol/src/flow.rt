@@ -31,7 +31,7 @@ ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, �
 ghost { from Rattle.relcol.specs.Seek use missing };
 ghost { from RattleAssembly.Vector use with_bits };
 ghost { from RattleIntegers.Integer use ltb_ℤ, pos, ℤ };
-ghost { from native.Bool use eqb };
+ghost { from native.Bool use eqb, ltb };
 ghost { from native.List use get_elem?, get_or, length, take };
 ghost { from std.Bool use Bool, cond, false, not, true, ◌&&◌ };
 ghost { from std.Option use Option, none, some };
@@ -98,6 +98,20 @@ pub(crate) fn dropped(on: &mut [u64], p: usize)
     ensures bits { (q : ℕ) → specs.bit on.new q ≡ (specs.bit on.old q && not (eqb q p)) }
 {
     on[p / 64] &= !(1u64 << (p % 64));
+}
+
+/// None of the first `z` rows has a number: their bits go.
+fn refused(on: &mut [u64], z: usize)
+    requires { (length on.old ≡ 16) × (z ≤ 1024) }
+    ensures { (q : ℕ) → specs.bit on.new q ≡ (specs.bit on.old q && not (ltb q z)) }
+{
+    let mut us = [0u64; 16];
+    mask_fill(&mut us, z);
+    let mut j = 0;
+    while j < on.len() {
+        on[j] &= !us[j];
+        j += 1;
+    }
 }
 
 /// A row stays where its first number is below its second, or where it isn't.
@@ -489,24 +503,77 @@ impl Doing<'_> {
         matches!(self, Doing::Less { .. } | Doing::Within { .. } | Doing::Direct(..) | Doing::Rank(..) | Doing::Offer(..) | Doing::Climb(..))
     }
 
-    /// Register `i` in a lane, from others in lanes. False where that can't be.
-    fn narrow(&self, here: &Here, regs: &mut Regs, i: usize) -> bool
-        requires reads { specs.Reads self.now i here.now.n × (i < length regs.old.longs) }
-        requires sound { specs.Sound regs.old i }
-        ensures kept { specs.Kept-to regs.old regs.new i 1024 }
-        ensures next {
-            result ≡ true → specs.Sound regs.new (i + 1)
-              × ((p : ℕ) → p < length (specs.left-rows here.now.ws.now)
-                → (specs.gives self.now (specs.row-at here.now.b here.now.ws.now p) (specs.registered regs.old i p) ≡ some (specs.reg-at regs.new i p))
-                  × specs.Unshared self.now (specs.registered regs.old i p))
+    /// What it has for `x` and `y`, the numbers of the registers that it asks. None where that rests on more than these.
+    fn alone(&self, x: i64, y: i64) -> Option<Option<i64>>
+        ensures {
+            (o : _) → result ≡ some o → (j a b : ℕ) (r : _) → specs.Widens self.now (some (a, b)) → specs.num r a ≡ x → specs.num r b ≡ y
+              → (specs.gives self.now j r ≡ o) × specs.Unshared self.now r
         }
     {
         match self {
-            Doing::Of { c: Some(c), .. } => here.all && regs.column(c, here.b, i),
-            Doing::Const(v) => {
-                regs.constant(*v, i);
-                true
+            Doing::Calc { k, .. } => Some(Some(k.tell(x, y)?)),
+            Doing::Less { less, .. } => Some(Below { less: *less }.find(x, y)),
+            Doing::Within { lo, hi, .. } => Some(Lying { lo: *lo, hi: *hi }.find(x, y)),
+            Doing::Direct(f, _) => Some(f.find(x)),
+            Doing::Rank(f, _) => Some((*f).clone().find(x, y)),
+            Doing::Offer(f, _, _) => Some((*f).clone().find(x, y)),
+            Doing::Place { from, n, .. } => Some(Placed { from: *from, n: *n }.find(x, y)),
+            Doing::Fetch(f, _) => Some((*f).clone().find(x, y)),
+            Doing::Lower { most, n, .. } => Some(Lowers { most: *most, n: *n }.find(x, y)),
+            _ => None,
+        }
+    }
+
+    /// What all rows left have, where the block's metadata or the registers that it asks show that this is one answer.
+    fn settled(&self, here: &Here, regs: &Regs, i: usize) -> Option<Option<i64>>
+        requires reads { specs.Reads self.now i here.now.n × (i < length regs.now.longs) }
+        ensures {
+            (o : _) → result ≡ some o → (p : ℕ) → p < length (specs.left-rows here.now.ws.now)
+              → (specs.gives self.now (specs.row-at here.now.b here.now.ws.now p) (specs.registered regs.now i p) ≡ o)
+                × specs.Unshared self.now (specs.registered regs.now i p)
+        }
+    {
+        match self {
+            Doing::Of { a, .. } => {
+                let (lo, hi) = a.ends(here.b, here.nb)?;
+                if lo == hi { Some(Some(lo)) } else { None }
             }
+            Doing::Const(v) => Some(Some(*v)),
+            _ => {
+                let (a, b) = self.asks()?;
+                let x = regs.one(a)?;
+                let y = regs.one(b)?;
+                self.alone(x, y)
+            }
+        }
+    }
+
+    /// Register `i` in a lane, from others in lanes or since all `z` rows left have one answer, which none may be: then their bits go.
+    /// False where that can't be.
+    fn narrow(&self, here: &Here, regs: &mut Regs, i: usize, z: usize, on: &mut [u64]) -> bool
+        requires reads { specs.Reads self.now i here.now.n × (i < length regs.old.longs) }
+        requires sound { specs.Sound regs.old i }
+        requires count { (z ≡ length (specs.left-rows here.now.ws.now)) × (z ≤ 1024) × (length on.old ≡ 16) }
+        ensures kept { specs.Kept-to regs.old regs.new i 1024 }
+        ensures same { result ≡ false → on.new ≡ on.old }
+        ensures next {
+            result ≡ true → specs.Sound regs.new (i + 1)
+              × ((p : ℕ) → p < z
+                → specs.Answered (specs.gives self.now (specs.row-at here.now.b here.now.ws.now p) (specs.registered regs.old i p)) (specs.bit on.old p)
+                    (specs.bit on.new p) (specs.reg-at regs.new i p)
+                  × specs.Unshared self.now (specs.registered regs.old i p))
+        }
+        ensures behind { (p : ℕ) → z ≤ p → specs.bit on.new p ≡ specs.bit on.old p }
+    {
+        if let Some(v) = self.settled(here, regs, i) {
+            if v.is_none() {
+                refused(on, z);
+            }
+            regs.constant(v.unwrap_or(0), i);
+            return true;
+        }
+        match self {
+            Doing::Of { c: Some(c), .. } => here.all && regs.column(c, here.b, i),
             Doing::Calc { k, a, b } => regs.calc(k, *a, *b, i),
             _ => false,
         }
@@ -568,7 +635,7 @@ fn worked(steps: &mut [Doing], from: usize, here: &Here, regs: &mut Regs, z: usi
     let mut few = false;
     let mut i = from;
     while i < steps.len() && !few {
-        if !steps[i].narrow(here, regs, i) {
+        if !steps[i].narrow(here, regs, i, z, on) {
             if let Some((a, b)) = steps[i].asks() {
                 regs.widen(a, z);
                 regs.widen(b, z);
