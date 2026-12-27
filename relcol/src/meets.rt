@@ -6,7 +6,7 @@ use crate::cost::{listed as listed_keys, sought as sought_keys};
 use crate::failed::Failed;
 use crate::grid::Side;
 use crate::kept::Kept;
-use crate::nums::{Due, Stored};
+use crate::nums::{Due, Nums, Stored};
 use crate::parts::{joined, Parts};
 use crate::picks::ends_told;
 use asof::matches::{climbs, merged, under};
@@ -18,7 +18,7 @@ ghost { from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, �
 ghost { from Rattle.asof.specs use Ascends, Before };
 ghost { from Rattle.core.specs.Numbers.Int use wrapped };
 ghost { from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌+ℤ◌, ◌≤ℤ◌ };
-ghost { from native.List use get_or, length };
+ghost { from native.List use get_elem?, get_or, length };
 ghost { from std.Bool use true };
 ghost { from std.List use List, [] };
 ghost { from std.Logic use ◌↔◌ };
@@ -239,7 +239,7 @@ struct Meets<'a> {
     told: &'a [Arc<Enc>],
     ghost sizes: { (length lk.now ≡ length t.now) × (length rk.now ≡ length u.now) × (length t.now < 4611686018427387904) × (length u.now < 4611686018427387904) },
     ghost columns: { specs.All-reach own.now (length t.now) × specs.All-reach far.now (length u.now) },
-    ghost cells: { length own.now * length far.now < 18446744073709551616 },
+    ghost cells: { (0 < length own.now) × (0 < length far.now) × (length ls.now * length own.now * length far.now < 18446744073709551616) },
     ghost ranged: { specs.By-ranges lk.now ls.now (length t.now) },
     ghost placed: { (length ks.now ≡ length ls.now) × ((d : types.meets-Range) (g : ℕ) → g < length ls.now → specs.Timed rk.now u.now told.now (get_or ls.now g d).key (get_or ks.now g none)) },
 }
@@ -379,30 +379,72 @@ impl Meets<'_> {
         true
     }
 
-    /// Adds to the sums the products of the `nb` rows from `row` on.
-    fn weigh(&self, row: usize, nb: usize, got: &[Vec<i64>], sums: &mut [i64])
-        requires rows { (row + nb ≤ length self.now.t.now) × (nb ≤ 1024) }
-        requires cells { specs.Cell-cols (length self.now.far.now) got.now × (length sums.old ≡ length self.now.own.now * length self.now.far.now) }
-        ensures same { length sums.new ≡ length sums.old }
-        ensures sums {
-            (k : ℕ) (s : ℤ) → k < length sums.old → specs.num sums.old k ≡ wrapped 64 s
-              → specs.num sums.new k ≡ wrapped 64 (s +ℤ specs.tally specs.any-row (λ j. specs.worth (get_or self.now.own.now (k / length self.now.far.now) none) (row + j) *ℤ specs.cell-of got.now (k % length self.now.far.now) j) 0 nb)
+    /// Adds to the sums that a product with `own[o]` comes to, whose rows are `vs`, those of the `nb` rows from `row` on.
+    fn spread(&self, row: usize, nb: usize, g: usize, o: usize, vs: &[i64], got: &[Vec<i64>], at: &mut Spans)
+        requires rows { (row + nb ≤ length self.now.t.now) × (nb ≤ 1024) × (nb ≤ length vs.now) × specs.In-range self.now.ls.now (length self.now.t.now) row g }
+        requires column { (o < length self.now.own.now) × ((j : ℕ) → j < nb → specs.num vs.now j ≡ specs.worth (get_or self.now.own.now o none) (row + j)) }
+        requires cells { specs.Cell-cols (length self.now.far.now) got.now × (at.old.from ≤ g) }
+        ensures {
+            (at.new.from ≡ at.old.from)
+              × specs.Weighed self.now.ls.now self.now.own.now (length self.now.far.now) got.now at.old.from row nb (λ p. p ≡ o) at.old.sums at.new.sums
+        }
+    {
+        let (mut i, mut c) = (0, g);
+        while i < nb {
+            let to = self.ls[c].to;
+            let e = (to - row).min(nb);
+            let k = ((c - at.from) * self.own.len() + o) * self.far.len();
+            grow(&mut at.sums, k + self.far.len());
+            raise(at.sums.as_mut_slice(), k, vs, got, i, e);
+            if row + e == to { c += 1; }
+            i = e;
+        }
+    }
+
+    /// Adds to the sums of each range the products of its rows among the `nb` rows from `row` on, the first of which is of range `g`.
+    fn weigh(&self, row: usize, nb: usize, g: usize, got: &[Vec<i64>], at: &mut Spans)
+        requires rows { (row + nb ≤ length self.now.t.now) × (nb ≤ 1024) × specs.In-range self.now.ls.now (length self.now.t.now) row g }
+        requires cells { specs.Cell-cols (length self.now.far.now) got.now × (at.old.from ≤ g) }
+        ensures {
+            (at.new.from ≡ at.old.from)
+              × specs.Weighed self.now.ls.now self.now.own.now (length self.now.far.now) got.now at.old.from row nb (λ p. p < length self.now.own.now) at.old.sums at.new.sums
         }
     {
         let mut vs = [0i64; BLK];
-        let (mut k, mut o, mut f) = (0, 0, 0);
-        while k < sums.len() {
-            if f == 0 {
-                column(&self.own[o], row, nb, &mut vs);
-            }
-            sums[k] = dot(sums[k], &vs[..nb], &got[f][..nb]);
-            k += 1;
-            f += 1;
-            if f == self.far.len() {
-                o += 1;
-                f = 0;
-            }
+        let mut o = 0;
+        while o < self.own.len() {
+            column(&self.own[o], row, nb, &mut vs);
+            self.spread(row, nb, g, o, &vs, got, at);
+            o += 1;
         }
+    }
+}
+
+/// The sums of the products of a column of each table, one behind the other for each range from `from` on.
+#[derive(Drop)]
+struct Spans {
+    from: usize,
+    sums: Vec<i64>,
+}
+
+/// At least `n` sums, of which the new ones are 0.
+fn grow(sums: &mut Vec<i64>, n: usize)
+    ensures { (n ≤ length sums.new) × (length sums.old ≤ length sums.new) × ((q : ℕ) → specs.num sums.new q ≡ specs.num sums.old q) }
+{
+    while sums.len() < n {
+        sums.push(0);
+    }
+}
+
+/// Adds to the cells from `k` on what `vs` times each of the columns `got` comes to over the rows `i .. e` of a block.
+fn raise(sums: &mut [i64], k: usize, vs: &[i64], got: &[Vec<i64>], i: usize, e: usize)
+    requires { (k + length got.now ≤ length sums.old) × (i ≤ e) × (e ≤ 1024) × (e ≤ length vs.now) × specs.Cell-cols (length got.now) got.now }
+    ensures { specs.Raised (λ f. specs.tally specs.any-row (λ j. specs.num vs.now j *ℤ specs.cell-of got.now f j) i (e - i)) k (length got.now) sums.old sums.new }
+{
+    let mut f = 0;
+    while f < got.len() {
+        sums[k + f] = dot(sums[k + f], &vs[i..e], &got[f][i..e]);
+        f += 1;
     }
 }
 
@@ -430,36 +472,41 @@ fn blank(cols: usize) -> Result<Vec<Vec<i64>>, NoRoom>
     Ok(out)
 }
 
-impl Parts<Vec<i64>> for Meets<'_> {
+impl Parts<Spans> for Meets<'_> {
     ghost rows = { λ s. length s.t.now };
-    ghost sums = { λ s r w at. specs.Crossing s.told.now s.lk.now s.t.now s.rk.now s.u.now s.own.now s.far.now r w at };
+    ghost sums = { λ s r w at. specs.Spans-of s.told.now s.lk.now s.t.now s.rk.now s.u.now s.own.now s.far.now s.ls.now r w at };
 
-    fn part(&self, from: usize, to: usize) -> Result<Option<Vec<i64>>, NoRoom> {
+    fn part(&self, from: usize, to: usize) -> Result<Option<Spans>, NoRoom> {
         let mut ts = [0i64; BLK];
         let mut held = Held { at: 0, n: 0, xs: [0i64; BLK], full: false, sums: blank(self.far.len())? };
-        let mut sums: Vec<i64> = pod::zeroed("meets", "the sums", self.own.len() * self.far.len())?;
         let mut g = 0;
         while g < self.ls.len() && self.ls[g].to <= from {
             g += 1;
         }
+        let mut at = Spans { from: g, sums: Vec::new() };
         let mut row = from;
         while row < to {
             let nb = (to - row).min(BLK);
             rows(self.t, row, nb, &mut ts);
             let mut got = blank(self.far.len())?;
+            let first = g;
             if !self.beside(row, nb, &ts, &mut g, &mut held, &mut got) {
                 return Ok(None);
             }
-            self.weigh(row, nb, &got, sums.as_mut_slice());
+            self.weigh(row, nb, first, &got, &mut at);
             row += nb;
         }
-        Ok(Some(sums))
+        Ok(Some(at))
     }
 
-    fn join(&self, c: &mut Vec<i64>, d: &Vec<i64>) -> bool {
+    fn join(&self, c: &mut Spans, d: &Spans) -> bool {
+        // The first range of the one may be the last of the other.
+        let k = (d.from - c.from) * self.own.len() * self.far.len();
+        let Some(n) = k.checked_add(d.sums.len()) else { return false };
+        grow(&mut c.sums, n);
         let mut x = 0;
-        while x < c.len() && x < d.len() {
-            c[x] = c[x].wrapping_add(d[x]);
+        while x < d.sums.len() {
+            c.sums[k + x] = c.sums[k + x].wrapping_add(d.sums[x]);
             x += 1;
         }
         true
@@ -493,48 +540,103 @@ fn placed(ls: &[Range], rs: &[Range], rk: &Stored, u: &Stored, told: &[Arc<Enc>]
     Ok(Some(ks))
 }
 
-/// What each product of a column of `own` and one of `far` comes to over the pairs of a row of `lk` and `t` and one of `rk` and `u` that have
-/// the same key and time. None where a table's keys don't ascend, or are so many that a look for each row costs less, or a key's times
-/// don't ascend.
-fn ranged(lk: &Stored, t: &Stored, rk: &Stored, u: &Stored, own: &[Option<Stored>], far: &[Option<Stored>], told: &[Arc<Enc>], threads: u32)
-    -> Result<Option<Vec<i64>>, NoRoom>
+/// The columns, of which 1 at each row is None. What is calculated is stored.
+fn columns(vs: &[Side], threads: u32) -> Result<Option<Vec<Option<Stored>>>, Failed>
+    ensures {
+        (cs : List (Option (List ℤ))) → result ≡ Ok (Some cs) → (length cs ≡ length vs.now)
+          × ((i : ℕ) (b : specs.Stand) → get_elem? vs.now i ≡ some b → (j : ℕ) → specs.number-at b j ≡ specs.worth (get_or cs i none) j)
+          × ((n : ℕ) → specs.All-stood (specs.every n) vs.now → specs.All-reach cs n)
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let mut cols: Vec<Option<Stored>> = Vec::new();
+    while cols.len() < vs.len() {
+        cols.push(match &vs[cols.len()] {
+            Side::Same(1) => None,
+            Side::Due(d) => Some(Nums::of(d.share()).stored(threads)?),
+            _ => return Ok(None),
+        });
+    }
+    Ok(Some(cols))
+}
+
+/// The key of each range and the sums.
+#[derive(Drop)]
+pub struct Met {
+    pub keys: Vec<i64>,
+    pub sums: Vec<i64>,
+}
+
+/// The sum of each product of a column of `own` and one of `far` over the pairs of a row of `lk` and `t` and one of `rk` and `u` that have
+/// the same key and time, by the ranges of `lk`. None where a table's keys don't ascend, or are so many that a look for each row costs less,
+/// or a key's times don't ascend.
+fn ranged(lk: &Stored, t: &Stored, rk: &Stored, u: &Stored, own: &[Side], far: &[Side], told: &[Arc<Enc>], threads: u32) -> Result<Option<Met>, Failed>
     requires sizes { (length lk.now ≡ length t.now) × (length rk.now ≡ length u.now) × (length t.now < 4611686018427387904) × (length u.now < 4611686018427387904) }
-    requires columns { specs.All-reach own.now (length t.now) × specs.All-reach far.now (length u.now) }
-    requires cells { length own.now * length far.now < 18446744073709551616 }
-    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.Crossing told.now lk.now t.now rk.now u.now own.now far.now 0 (length t.now) zs }
+    requires columns { specs.All-stood (specs.every (length t.now)) own.now × specs.All-stood (specs.every (length u.now)) far.now }
+    ensures {
+        (m : _) → result ≡ Ok (Some m)
+          → specs.Met-by told.now (specs.every (length t.now)) (specs.stand-pair (specs.stand-long lk.now) (specs.stand-long t.now)) (specs.every (length u.now)) (specs.stand-pair (specs.stand-long rk.now) (specs.stand-long u.now)) own.now far.now m
+    }
     total_if { 2 < this-call.lock_limit }
 {
     let n = t.len().wrapping_add(u.len());
     let Some(ls) = ranges(lk, sought_keys(n))? else { return Ok(None) };
     let Some(rs) = ranges(rk, listed_keys(n, ls.len()))? else { return Ok(None) };
     let Some(ks) = placed(&ls, &rs, rk, u, told)? else { return Ok(None) };
-    joined(&Meets { lk, t, ls: &ls, rk, u, ks: &ks, own, far, told }, t.len(), usize::MAX, COST_NEAR, threads)
+    if own.is_empty() || far.is_empty() {
+        return Ok(None);
+    }
+    let Some(cells) = ls.len().checked_mul(own.len()) else { return Ok(None) };
+    if cells.checked_mul(far.len()).is_none() {
+        return Ok(None);
+    }
+    let (Some(own), Some(far)) = (columns(own, threads)?, columns(far, threads)?) else { return Ok(None) };
+    let Some(at) = joined(&Meets { lk, t, ls: &ls, rk, u, ks: &ks, own: &own, far: &far, told }, t.len(), usize::MAX, COST_NEAR, threads)? else { return Ok(None) };
+    let mut keys = Vec::new();
+    while keys.len() < ls.len() {
+        keys.push(ls[keys.len()].key);
+    }
+    Ok(Some(Met { keys, sums: at.sums }))
 }
 
 fn stored(x: &Side) -> Option<&Stored>
     ensures { (c : _) → result ≡ Some c → x.now ≡ specs.stand-long c.now }
 { if let Side::Due(Due::Leaf(c)) = x { Some(c) } else { None } }
 
-/// The sums of `vs`, columns of the right table, over the pairs of rows with the same key, modulo 2^64.
-pub fn met(l: &Kept, x: &Side, r: &Kept, y: &Side, vs: &[Side], told: &[Arc<Enc>], threads: u32) -> Result<Option<Vec<i64>>, Failed>
-    requires left { (specs.tested l.now < 4611686018427387904) × specs.Stood l.now x.now }
-    requires right { (specs.tested r.now < 4611686018427387904) × specs.Stood r.now y.now × specs.All-stood r.now vs.now }
-    ensures { (zs : List ℤ) → result ≡ Ok (Some zs) → specs.All-capped told.now → specs.Met-sums l.now x.now r.now y.now vs.now zs }
+/// By the first number of the key, the sum of each product of a column of `own`, of the left table, and one of `far` over the pairs of rows
+/// with the same key, modulo 2^64.
+pub fn met(l: &Kept, x: &Side, r: &Kept, y: &Side, own: &[Side], far: &[Side], told: &[Arc<Enc>], threads: u32) -> Result<Option<Met>, Failed>
+    requires left { (specs.tested l.now < 4611686018427387904) × specs.Stood l.now x.now × specs.All-stood l.now own.now }
+    requires right { (specs.tested r.now < 4611686018427387904) × specs.Stood r.now y.now × specs.All-stood r.now far.now }
+    ensures { (m : _) → result ≡ Ok (Some m) → specs.Met-by told.now l.now x.now r.now y.now own.now far.now m }
     total_if { 2 < this-call.lock_limit }
 {
     let (Kept::All(n), Kept::All(m)) = (l, r) else { return Ok(None) };
     let (Side::Pair(lk, t), Side::Pair(rk, u)) = (x, y) else { return Ok(None) };
     let (Some(lk), Some(t), Some(rk), Some(u)) = (stored(lk), stored(t), stored(rk), stored(u)) else { return Ok(None) };
-    let mut cols: Vec<Option<Stored>> = Vec::new();
-    while cols.len() < vs.len() {
-        cols.push(match &vs[cols.len()] {
-            Side::Same(1) => None,
-            v => {
-                let Some(c) = stored(v) else { return Ok(None) };
-                Some(c.share())
-            }
-        });
-    }
     // The few rows seek theirs among the many.
-    Ok(if m < n { ranged(rk, u, lk, t, &cols, &[None], told, threads)? } else { ranged(lk, t, rk, u, &[None], &cols, told, threads)? })
+    if m >= n {
+        return ranged(lk, t, rk, u, own, far, told, threads);
+    }
+    let Some(met) = ranged(rk, u, lk, t, far, own, told, threads)? else { return Ok(None) };
+    Ok(Some(turned(met, own.len(), far.len())))
+}
+
+/// The sums by `a` columns and then `b` ones, which stand by `b` and then `a`.
+fn turned(met: Met, a: usize, b: usize) -> Met
+    requires { (0 < a) × (0 < b) × (length met.keys * b * a < 18446744073709551616) × (length met.keys * a * b < 18446744073709551616) × ((q : ℕ) → q < length met.keys * b * a → q < length met.sums) }
+    ensures {
+        (result.keys ≡ met.keys)
+          × ((g o f : ℕ) → g < length met.keys → o < a → f < b
+            → ((g * a + o) * b + f < length result.sums) × (specs.num result.sums ((g * a + o) * b + f) ≡ specs.num met.sums ((g * b + f) * a + o)))
+    }
+{
+    let n = met.keys.len() * a * b;
+    let mut sums = Vec::new();
+    while sums.len() < n {
+        let q = sums.len();
+        let (g, o, f) = (q / b / a, q / b % a, q % b);
+        sums.push(met.sums[(g * b + f) * a + o]);
+    }
+    Met { keys: met.keys, sums }
 }

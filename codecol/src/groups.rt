@@ -35,7 +35,7 @@ ghost { use Rattle.relcol.specs as cols };
 ghost { from Rattle.relcol.types use kin-Check as kin_Check };
 ghost { use Rattle.codecol.specs.Sums as sums };
 ghost { from native.Bool use eqb };
-ghost { from native.List use length };
+ghost { from native.List use get_elem?, length };
 ghost { from std.Bool use Bool, true };
 ghost { from std.List use List, [], ◌++◌ };
 ghost { from std.Logic use ◌⊎◌ };
@@ -197,6 +197,7 @@ impl Weights {
                 → cols.Fine result.0 × (cols.size result.0 ≡ m)
                   × ((p : ℕ) → p < m → sums.Comes self.now (of p) n (cols.at result.0 p)))
         }
+        ensures shape { (m : ℕ) → ((i : ℕ) (ys : List ℤ) → get_elem? zs.now i ≡ some ys → length ys ≡ m) → cols.Fine result.0 × (cols.size result.0 ≡ m) }
     {
         match self {
             Weights::One(..) => (Col::Long(Nums::Stored(zs[0].share())), 1),
@@ -715,10 +716,43 @@ impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Rows> Forked<P, Q, B, F, G> {
         }
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.grid-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
     {
+        if self.keys.is_none() {
+            return Ok(None);
+        }
+        let Some(g) = self.rows(by)? else {
+            return Ok(None);
+        };
+        if !self.met(&g) {
+            return self.folded(g, false, tests, more, files, by);
+        }
+        if let Some(c) = self.folded(g, true, tests, more, files, &by.crossing())? {
+            return Ok(Some(c));
+        }
+        let Some(g) = self.tally.back.grid(by)? else {
+            return Ok(None);
+        };
+        self.folded(g, false, tests, more, files, by)
+    }
+
+    /// `pass` over the rows of `g`, which are `crossed` where they are pairs of two tables that nobody has to go over.
+    fn folded(&self, g: Grid, crossed: bool, tests: &[Check], more: usize, files: &[Image], by: &By) -> Result<Option<Col>, Failed>
+        requires { raw.table (B-Rows.word self.now.tally.back) ≡ some (cols.lines g.keep g.xs) }
+        ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
+        ensures value {
+            (c : cols.Col) → result ≡ Ok (Some c) → cols.Trusted files.now
+              → (tests.now ≡ [] → cols.Tables (raw.table (G-Rows.word self.now.general)) c)
+                × (0 < length tests.now → (s : Tm) → cols.Barred more tests.now s (G-Rows.word self.now.general) → cols.Tables (raw.table s) c)
+        }
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
+    {
+        // A test needs the sums of whole rows, which the pairs are not kept for.
+        if crossed && tests.len() > 0 {
+            return Ok(None);
+        }
         let Some(c) = &self.keys else {
             return Ok(None);
         };
-        let Some(Grid { xs: Side::Pair(at, key), keep }) = self.tally.back.grid(by)? else {
+        let Grid { xs: Side::Pair(at, key), keep } = g else {
             return Ok(None);
         };
         // A key of another object, or a row whose number is none of its own, has no image.
@@ -737,13 +771,38 @@ impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Rows> Forked<P, Q, B, F, G> {
         let mut ways = Vec::new();
         sums.columns(&mut vs);
         sums.ways(&mut ways);
-        let keep = g.keep.sharpened(&key, &vs, files);
-        let Some((ks, zs)) = grouped(&keep, &key, &vs, Plan { ways: &ways, tests }, by.threads)? else {
+        let found = if crossed {
+            if !relcol::grouped::all_add(&ways) {
+                return Ok(None);
+            }
+            relcol::pairing::by_key(&g.keep, &key, &vs, files, by.threads)?
+        } else {
+            grouped(&g.keep.sharpened(&key, &vs, files), &key, &vs, Plan { ways: &ways, tests }, by.threads)?
+        };
+        let Some((ks, zs)) = found else {
             return Ok(None);
         };
         let (made, _) = sums.made(&zs);
         Ok(Some(counted(Box::new(Col::Pair(Box::new(ks), Box::new(made))))?))
     }
+
+    /// The rows and their keys: all pairs of two tables where nobody has to go over them.
+    fn rows(&self, by: &By) -> Result<Option<Grid>, Failed>
+        ensures { (h : _) → result ≡ Ok (Some h) → raw.table (B-Rows.word self.now.tally.back) ≡ some (cols.lines h.keep h.xs) }
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → B-Listed.grid-total_if call s by) }
+    {
+        if let Some(g) = self.tally.back.grid(&by.crossing())? {
+            if !g.crosses() || self.met(&g) {
+                return Ok(Some(g));
+            }
+        }
+        self.tally.back.grid(by)
+    }
+
+    /// Whether the rows are pairs of two tables that are added up by the key that brings them together. No answer rests on it.
+    fn met(&self, g: &Grid) -> bool
+        total_if { ⊤ }
+    { if let Side::Pair(_, key) = &g.xs { g.crosses() && relcol::pairing::leads(&g.keep, key) } else { false } }
 
     /// The same where each row that is left has a key of its own: the row is the group, so nothing is added up.
     fn alone(&self, by: &By) -> Result<Option<Grid>, Failed>
@@ -753,9 +812,12 @@ impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Rows> Forked<P, Q, B, F, G> {
         let Some(c) = &self.keys else {
             return Ok(None);
         };
-        let Some(Grid { xs: Side::Pair(at, key), keep }) = self.tally.back.grid(by)? else {
+        let Some(Grid { xs: Side::Pair(at, key), keep }) = self.rows(by)? else {
             return Ok(None);
         };
+        if relcol::pairing::leads(&keep, &key) {
+            return Ok(None);
+        }
         if !at.counts(&keep) || !at.within(&self.tally.a) || !key.within(c) || !key.rises(by.threads) {
             return Ok(None);
         }

@@ -226,7 +226,7 @@ capping_codecol() { # N ENTRY
         '(Own Chained)') to=@ ;;
         '(Comp '*=*) by='&' ;;
         '(Forked '* | '(Own %)') to=% ;;
-        '(With % '*) [[ $at != *'?'* ]] || to='~' ;;
+        '(With % '*) [[ $at != *[\?\&]* ]] || to='~' ;;
         '(With ~'* | '(Comp '*~* | '(Both '*~*) to='~' ;;
         '(W'[0-9]* | '(Ref '*)
             [[ $at =~ W([0-9]+) ]] || { echo "$specs.$name: piece $1 refers to no piece: $at" >&2; exit 1; }
