@@ -1393,3 +1393,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A list that is printed from its end is ordered from its end** — `one-more` writes the rest of the conditions first. Putting the conditions with a table at the head of the list made four more plans refused.
 - **Choose a plan's form from the marks, and look at the tables' own term only in the proof** — the sort of Q9 took its column from a search on tables that are variables, and each later look at the plan did
   the search again: one claim passed 2,000 million steps. The marks are closed and say at once that the column is the whole key; the proof then asks the search once, by a match (`key-need`), not by an equation.
+- **Accepted by the compiler is not yet able to run** — Q11, Q15 and Q21 compile, and at scale 1 they ask for 0.9 to 3.6 billion places: Q15's 2,259,540,000 are its lines times all 10,000 suppliers. A new plan is run at
+  scale 1 with a limit on memory before it is called planned; the small tables can't show a product.
