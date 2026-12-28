@@ -691,6 +691,15 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Kernels: what to ask before a pass, and its price
 
+- **A list of more than 32 MiB costs new pages each time, a smaller one mostly doesn't** — the library's heap keeps freed
+  blocks for the next request, but only one between 32 and 64 MiB. Q21 before the mend of its order wrote a list of 8
+  bytes for each of 6,001,215 lines, 48 MB, twice, and two of 3.8 M rows that grew to 42 MB: 38,466 new pages a run and
+  144 M cycles in the operating system. After it the lists have 2.9 M rows, 23 MB: 4,203 pages and 17 M. A list that is as long as
+  the rows that enter a step is what a test asked too late costs, more than the test.
+- **Not all of a price is divided by the threads** — at 8 threads one thread works alone for 57 % of Q21's time, 58 % of
+  Q8's, 70 % of Q22's and 90 % of Q2's (`perf record --latency`, `perf report --sort latency,parallelism`). A pass over
+  blocks is divided; the ends of runs, a walk beside another table, the bits of a kept list and rows gathered by their
+  place aren't, nor is memory given back.
 - **A key of two columns is asked one column at a time first** — a row that finds a pair finds each half of it, so neither test drops a
   wanted row, and each needs only a bit for a number. 6 M lines asked for the offers (part, supplier) of the parts of size 15: the first
   halves leave few lines, and only those look their pair up. 11.3 ms with the offers written as a table, now 1.2 (8 threads, scale 1,
