@@ -1,69 +1,72 @@
-# The planner chooses by cost
+# 按代价选计划的 planner
 
-Status: a proposal, no code yet. Counts are from DuckDB on TPC-H at scale 1. Cycles are derived from the measured prices in
-`relcol/src/cost.rt`, not measured on these plans.
+状态：设计稿，还没有代码。行数是 DuckDB 在 TPC-H scale 1 上数的。周期数按 `relcol/src/cost.rt` 里实测的单价推算，没有实测这些计划。
 
-## The problem
+## 问题
 
-Today the planner applies its rules in one fixed order and ends with one plan. It never compares two plans, and it knows no
-table size. Q20 shows what goes wrong. It asks for the offers of parts named `forest…`, with the pieces shipped of each in 1994.
+现在的 planner 把规则按固定的次序各用一遍，只得到一个计划。它从不比较两个计划，也不知道表有多大。
 
-| Plan               | Steps, with the rows that are left                                                                  | Cycles |
-|--------------------|-----------------------------------------------------------------------------------------------------|--------|
-| 1, today           | lines 6,001,215 → of 1994 909,455 → 543,210 groups → keep the 5,843 groups of forest parts          | ~100 M |
-| 2, the names first | parts 200,000 → 2,127 → offers 8,508 → lines of 1994 909,455 → of these offers 9,741 → 5,843 groups | ~40 M  |
+以 Q20 为例：找出名字以 `forest` 开头的零件的供货，并算出每个供货在 1994 年运出多少件。
 
-Both plans are equal by proved laws. A rule "names first" was tried: Q20 went from 21 to 33 ms, because the names were then read
-three times. So a rule can't decide this. A price can: rows, times cycles a row, times how often the step runs.
+| 计划          | 每一步剩下的行                                                                               | 周期       |
+|---------------|----------------------------------------------------------------------------------------------|------------|
+| 1，现在的     | 发货行 6,001,215 → 1994 年的 909,455 → 分成 543,210 组 → 只留 forest 零件的 5,843 组         | 约 1 亿    |
+| 2，先筛零件名 | 零件 200,000 → 2,127 → 供货 8,508；1994 年的发货行 909,455 → 属于这些供货的 9,741 → 5,843 组 | 约 4000 万 |
 
-## The design
+两个计划意思相同，由已证明的定律保证。
 
-1. **Numbers of the tables that are open.** The rows of each table. For each column: least, greatest, distinct values, sorted or
-   not, equal values together or not. For texts also a sample of 1024 values. The writer of a column file writes them once, for any
-   data. The program reads them when it opens the files, so other tables give other numbers. The compiler sees none of them.
-2. **Rows left by each condition.** `column = value`: rows / distinct values. A range: its share of least to greatest. `like`:
-   its share of the sample. Two conditions together: the product of the shares.
-3. **What is known of each result**, carried from step to step: rows, distinct keys, sorted by what, unique by what.
-4. **Equal plans.** Only four choices make alternatives, each by laws that are proved already:
-   - the order of the conditions: `dom p ≫ dom q = dom q ≫ dom p`
-   - a condition on another table asked at each row, or made a set of keys first: `dom (f ≫ p)`
-   - a group made before or after a condition on its key: `dom c ≫ Λ r = Λ r` on the keys that are left
-   - a value used twice kept, or made again
-5. **The search.** The plans for each set of conditions are built up from smaller sets. With 6 conditions that is 64 sets.
-6. **The price** of a step is rows × cycles from `cost.rt`, a shared step counted once. The cycles belong to the machine, not to the data.
-7. **Who decides what.** The compiler knows no data. It drops a plan only where another one is never dearer, whatever the numbers
-   are, and keeps the others in the program. The program prices these on the tables that it opens, and runs the cheapest.
+试过一条固定的规则“先筛零件名”：Q20 反而从 21 ms 变成 33 ms，因为零件名被读了三遍。所以次序不能靠规则定，要算代价：
+**行数 × 每行的周期 × 这一步做几次**。
 
-Rules that always pay, such as two sums over the same rows in one pass, stay as they are and run before the search.
-A wrong number makes a plan slow, never wrong: each step is an equation with its proof.
+## 设计
 
-## Which slow queries this covers
+1. **打开的表的统计。** 每张表有多少行。每一列的最小值、最大值、不同值的个数、是否有序、相同的值是否挨在一起；文字列另存 1024 个值的样本。
+   写列文件时记下一次，对任何数据都一样做。程序打开文件时读这些数字，所以换一份数据，数字也跟着换。编译器看不到它们。
+2. **估每个条件剩下多少行。**
+   - `列 = 值`：行数 ÷ 不同值的个数
+   - 范围：它占最小值到最大值的几分之几
+   - `like`：样本里有几分之几符合
+   - 两个条件一起：两个比例相乘
+3. **每一步的结果带着已知的性质往下传**：行数、不同 key 的个数、按什么排好了序、按什么唯一。
+4. **列出等价的计划。** 只有四种选择会产生不同的计划，每种都用已证明的定律：
+   - 条件的次序：`dom p ≫ dom q = dom q ≫ dom p`
+   - 另一张表上的条件，是每行去查一次，还是先做成一个 key 的集合：`dom (f ≫ p)`
+   - 先分组，还是先筛 key：在留下的 key 上 `dom c ≫ Λ r = Λ r`
+   - 用到两次的值，是存下来，还是再算一次
+5. **搜索。** 从较少的条件开始，一步步拼出全部条件的计划。6 个条件只有 64 种组合。
+6. **代价。** 每一步是行数 × `cost.rt` 里的周期，共用的一步只算一次。周期取决于机器，不取决于数据。
+7. **谁来决定。**
+   - 编译器不知道数据。只有一个计划在任何数据上都不比另一个贵时，才去掉另一个；其余的都留在程序里。
+   - 程序打开表以后，给留下的计划算代价，跑最便宜的。
 
-| Query   | The choice that is missing                                                                              |
-|---------|---------------------------------------------------------------------------------------------------------|
-| Q20     | names first: 9,741 lines are added up and not 909,455                                                   |
-| Q7      | supplier before date: 478,523 lines are left and not 1,828,450                                          |
-| Q17     | the average made once for each of 204 parts, not again for each of 6,088 lines                          |
-| Q11     | the 31,680 German offers made once and used twice                                                       |
-| Q10     | the order looked up once, for its date and its customer; which side comes first makes little difference |
-| Q21, Q5 | likely the same choices; not worked out yet                                                             |
+总是划算的规则保持不变，在搜索之前用，例如同样的行上的两个求和合成一遍。
 
-## Steps
+统计不准，只会选到慢的计划，不会算错：每一步都是有证明的等式。
 
-1. The numbers of the tables, and the estimate of rows. Check: estimate against DuckDB's count, for each condition of the 22
-   queries, before any plan is changed.
-2. The search on Q20 alone. Check: it finds plan 2, and the time falls.
-3. The other queries. Rules that only guess an order are deleted, such as the four classes in `Plan/Normal.antt`.
-4. The 18 variants of Q3 and Q19, and 10 new ones, with the planner unchanged.
+## 能补上哪些慢的题
 
-## Not made for one benchmark
+| 题      | 现在缺的选择                                             |
+|---------|----------------------------------------------------------|
+| Q20     | 先筛零件名：只对 9,741 行求和，不是 909,455 行           |
+| Q7      | 先筛供应商，再筛日期：剩下 478,523 行，不是 1,828,450 行 |
+| Q17     | 204 个零件各算一次平均值，不是 6,088 行每行再算一次      |
+| Q11     | 德国的 31,680 个供货只找一次，用两次                     |
+| Q21、Q5 | 可能是同样的选择，还没有查清                             |
 
-- No number of TPC-H stands in the compiler, in a rule or in a program. The counts on this page are an example.
-- The estimate and the choice are also checked on data that isn't TPC-H: the ticks, and tables with other shares and with skewed
-  keys. One program has to take plan 2 of Q20 where few parts are named `forest…`, and plan 1 where nearly all are, if that is
-  the faster one there by the clock.
+## 步骤
 
-## The cost of this
+1. 做统计和行数估计。检验：22 题的每个条件，估计的行数和 DuckDB 数出来的对比。这一步不改任何计划。
+2. 只在 Q20 上做搜索。检验：它选到计划 2，时间也确实变短。
+3. 做其他的题。只靠猜次序的规则删掉，例如 `Plan/Normal.antt` 里的四个等级。
+4. planner 不再改动，编译 Q3、Q19 的 18 个变体，再加 10 个新的变体。
 
-A program grows by the text of each plan that it keeps, 4,000 to 8,000 lines for one query today. Step 2 measures how many are kept.
-If they are too many, plans have to share their steps' code before the other queries follow.
+## 不只适合一个 benchmark
+
+- 编译器、规则和程序里都没有 TPC-H 的数字。这一页上的行数只是例子。
+- 估计和选择也在别的数据上检验：tick 数据，以及比例不同、key 分布不均匀的表。
+- 同一个 Q20 程序，`forest` 零件很少时要选计划 2；几乎全是 `forest` 时，如果计划 1 实测更快，就要选计划 1。
+
+## 坏处
+
+每多留一个计划，程序就多出这个计划的代码；现在一个查询有 4,000–8,000 行。第 2 步会量出实际留下几个。
+如果太多，要先让各个计划共用相同步骤的代码，再做其他的题。
