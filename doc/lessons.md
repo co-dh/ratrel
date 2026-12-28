@@ -331,6 +331,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - A fact under a quantifier is given at its arguments before `grind_qf` is called (`tools/compile.sh`, `opened`), because it
   decides first-order facts only. With `has-all [ "Customer", "Complaints" ]` a piece's fact and goal differ by the equation of
   the literal list, and the whole fact was "outside". Only programs with literal texts get such an answer.
+- The generated `hull` goal of a kernel says "for each row an image within these bounds": it takes the call's claim at the row and
+  gives the tactic the equation alone. Left whole, `grind_qf` stopped at its limit for a `Masked` of Q12, where the other
+  hull goals had passed.
 - A generated `…-drop-value-ends` goal is answered by `grind_qf only`, because the goal unfolds to a truth about the nested type
   alone; with the facts of the function in reach `grind` reads those first and breaks off at its limit.
 - A part without order (TPC-H 11 sorts by value alone) changes places between two runs of DuckDB, so `answers.sh` asks for a
