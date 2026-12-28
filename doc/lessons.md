@@ -1308,3 +1308,7 @@ table, one thread, proved builds, unless a line says otherwise.
   pattern read. The test is the search of `like` with another question a row, so its blocks, threads and bits serve both.
 - **Write such a test as one word** (`starts-with n ss ok = take n ≫ is-one-of ss ok`) — in `c ≫ take n ≫ is-one-of ss` the column and
   `take` are grouped first, so no kernel sees `take` beside the test: the answer is right and the run slow.
+- **Pass on what a query needs through one module** — Q21 had five `use` lines, one of them empty, for words of the relation algebra. `Core` now has `pub from .. use` for them, and `unfoldable pub from` for `Symbol`, since
+  a proof that runs a query has to see the `long` in it. The types of a column stand in `Units`; `Tpch` keeps the rows alone, so another schema takes `Core` as it is.
+- **Expect at least one import line in a query file** — a glob `from M use *` is refused unless `M` lies below the file, a child file does not see its parent's names, and `open words use` wants a list, brings no fixity and needs a path.
+  Only a block `mod Q4 where` inside the file that has the words sees them all.
