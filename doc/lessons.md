@@ -1312,6 +1312,12 @@ table, one thread, proved builds, unless a line says otherwise.
   a proof that runs a query has to see the `long` in it. The types of a column stand in `Units`, so another schema takes `Core` as it is.
 - **Expect at least one import line in a query file** — a glob `from M use *` is refused unless `M` lies below the file, a child file does not see its parent's names, and `open words use` wants a list, brings no fixity and needs a path.
   Only a block `mod Q4 where` inside the file that has the words sees them all.
+- **Give a type no order where its order would answer wrongly** — a Symbol is a number, so `<` between the words of two columns compiled and compared their places in the list `symbols`: a wrong answer with exit 0. `sort`, `min` and
+  `max` read one column and are right. So `<`, `>` and `within` ask for a class of their own, `Compared`, which is made of the order and has no instance for Symbol: AnTT refuses the comparison and names the type.
+- **Keep all Symbol columns in one list of words, each column's words together and in order** — one table `symbols` then gives every symbol its text and two columns of one meaning share numbers, while a block's base keeps the numbers narrow:
+  Q1, Q4 and Q12 are as fast on the shifted numbers. The list as a whole is in no order, so a word is found by its text.
+- **Write a text's equality as a test of its first letters, one more than the longest word has** — `take 9 ≫ is-one-of [ "BUILDING" ]` reaches the kernel of the first characters, which compares 8 bytes at a time, where comparing whole texts is a join of
+  texts (33.8 ms against 25.6 ms for Q3 at scale 10). `spelled-is` proves it for every text and every list of words, `begins-is` the like for `"PROMO*"`, there only for a text whose length is a number, since `take` counts the letters.
 - **Give a table's record its row type as a field** — `line.Row ⟶ long` needs no second name `Line` for the rows of `line`. With `db` a variable, `line.Row` and `order.Row` differ by themselves, so `line.price` on an
   `order.Row` is refused; in a stored table both are `long`, and a proof needs no `unfolding` for them. What numbers the rows, such as Q1's hand-written plan, asks for the columns of a stored table, `LineColumns long`.
 - **Give the rows of a result a type of their own** — while they were `long`, `group orderId select key △ count` was read as a column of every number (`long ⟶ long ⊗ long`). `Row` is shut, so it is refused; `tpch/refused` checks that.
@@ -1324,6 +1330,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Read antt's warning on a variable spelled like a constructor as an error** — `Obj` has a constructor `L`, so `Rises {L}` passed antt with a warning and stopped the proved build. A left side
   that names the implicit argument writes `{L = J}`.
 - **Tell a program's fact about empty tables for each of its tables** — `q4-empty` asked only for the orders, on which Q4's key rests, and `compile.sh` gives every table with its proof, so the lines stood where a proof was due.
+- **Check every file of a crate, not its root alone** — `antt check Lib.antt` passed while `DatesTest`, which no other file uses, was broken by a changed class; only the proved build said so.
+- **Keep a stored table apart from the test of its text when a rule cuts a way** — `((symbols ≫ take 9) ≫ is-one-of ws)` gives the right answer without the kernel for first letters: Q3 by name took 28.8 ms at scale 10, and 24.7 ms
+  as `symbols ≫ (take 9 ≫ is-one-of ws)`, beside 24.5 ms by number.
+- **Let a rule split a relation only as far as its mark splits** — on marks a table is one number, on the real tables a variable whose `≫` can be matched too. `Asked.front` matched the term alone and rewrote one side further than the other.
 - **Bracket the reads of a column to the right: `T ≫ (π₁ ≫ (π₁ ≫ π₂))`** — written `((T ≫ π₁) ≫ π₁) ≫ π₂`, two columns of one table share the text `(T ≫ π₁) ≫ π₁`, which
   the compiler cuts out as a table that it looks up and keeps. Q3 took 100 ms so and 70 with the other brackets (scale 10, one thread), 54 and 25 on 8 threads.
 - **Compare two slow and fast terms by what the compiler keeps** — the profile showed only a few percent more in many functions. The count of kept pieces in the generated
@@ -1351,3 +1361,6 @@ table, one thread, proved builds, unless a line says otherwise.
   second that Q1's grid was never asked, after a profile and the generated text had left the cause open.
 - **Keep a word shut where another definition has to read its argument** — `unique c` was an `abbrev` and opened to `core (c ≫ c °) ≤ 𝟙`, from which antt can't find `c`, so the planner's list of keys wrote the eight columns again.
   `unfoldable`, it stays `unique c`, and `key-column db.order.key` reads the column off the declaration. Only the proofs that go inside it name it on their `unfolding` line.
+- **Hand out a premise only where somebody can meet it** — the planner asked "one value" of every word that it didn't know, also of the word that gives each end of a text, so `like "*gr*"` was cut into a test for `g` and one for `r`,
+  each free to use another end: `gxr` passed. `Facts.single` now gives `none` there and the tests stay behind the word. `Splits.antt` compares rows, since a plan with a false premise still passes antt.
+- **Run the plan on the small tables, not only the query** — `listed (plan ..).to ≡ listed query` over 16 queries took 12 s and showed that ten plans did not agree with their query before this change, and six after it.
