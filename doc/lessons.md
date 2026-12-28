@@ -1649,3 +1649,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A piece that keeps a form answers every question from it** — of the methods of a kept `Listing` only `met` ran the relation itself, so Q20
   searched the parts' names twice. When a piece seems to run twice, look for the method that goes past its cell before inventing a word
   for the plan.
+- **A list of what a plan does starts from what needs an answer** — the first `folds` looked for `Λ r ≫ elems` at the top of a term and said
+  nothing of Q15, whose sum stands under one more bracket. An empty row is a question: read the cut text once before you state it.
