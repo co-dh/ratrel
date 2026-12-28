@@ -1405,3 +1405,6 @@ table, one thread, proved builds, unless a line says otherwise.
   code decides only between equals, so the place in the text still doesn't matter. No kernel changed: `any` folds only what it is asked.
 - **A fold is no sign of a group** — the first `cost` counted every fold as dear, and Q17 was as slow as before: the length of a text is a fold too. What is
   dear is a list made of a table's rows (`Λ` over a table).
+- **Two questions to one thing are asked in one pass** — Q17's brand and container each led all 6,001,215 lines through the part's key. The law was there for groups
+  (`both-through`, `Plan/Asked.antt`); `Plan/Together.antt` uses it for any two neighbouring conditions behind the same key: Q17 18.4 to 10.9 ms, Q5 50 to 36, Q10 54 to 39.
+  Look for the same way twice in a plan before a kernel is looked at.
