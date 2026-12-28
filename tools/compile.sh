@@ -454,14 +454,15 @@ opened_codecol() { # N ENTRY
         for it in any core chain met pairs asks; do opened "$at-$it-returns" grind_qf; done
         # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
         [[ -z ${kept[$1]:-} ]] || grids=2
-        [[ $2 != Listing* ]] || chains=$grids
+        [[ $2 != Listing* && $chain == chain ]] || chains=$grids
         for it in run reads hull any core met; do opened_parts "$at-$it" "$2"; done
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
         # and with those of a shared `Forked` or `Boxed` the tactic breaks off at its limit.
         if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* && $2 =~ \((Lit|Own\ \(Begins)\  ) ]]; then
             for it in "$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
-        for it in chain pairs; do opened_parts "$at-$it" "$2" "$chains"; done
+        opened_parts "$at-chain" "$2" "$chains"
+        opened_parts "$at-pairs" "$2" $([[ $2 != Listing* ]] || echo "$grids")
         # Only a table with a cell seeks in the pairs that the cell has.
         opened_parts "$at-asks" "$2" $([[ $asks != sought ]] || echo $((grids + 1)))
         [[ $asks == sought || $chain != chain ]] || opened_parts "$at-chains" "$2"
