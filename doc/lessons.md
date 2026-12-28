@@ -1768,3 +1768,9 @@ table, one thread, proved builds, unless a line says otherwise.
   76.9 and 69.6 ms to 60.4 and 51.1 on 8 threads, 152 to 123 on one.
 - **An estimate that falls back in silence decides wrongly** — the first try matched only a grid whose mask stands by itself. The list was chained to its suppliers, so the
   keys were taken for as many as the rows, and the pass was turned down again. The report now says how many keys were reckoned with.
+- **A law of a row of conditions must not ask that two of them stand beside each other** — conditions commute, so a rule that looks only at neighbours depends
+  on the order in which the query's other conditions happen to be sorted. `together-rule` joined the dates and the customer of an order in one of Q8's two sums
+  and not in the other, where the supplier stood between them, as soon as the parts were asked for a size and not for a type: two sums of unlike rows, and lines
+  and orders read again. `size within 1 and 2` took 49.0 ms, and takes 9.0 now that the partner is sought in the whole row (`partner`, `commute`); 1 to 25
+  took 142.4 and takes 13.4; Q8 itself 9.3 and 6.4 (one thread, scale 1, in memory, least of 20). `PlanTest` holds the plan of an equality, a range, a list and
+  a not-equal against Q8's.
