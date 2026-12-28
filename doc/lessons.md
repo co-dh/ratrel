@@ -1465,3 +1465,8 @@ table, one thread, proved builds, unless a line says otherwise.
   its part was listed for all of them: Q21 from 36 to 77 ms. `share_chain` lists nothing for rows whose tests aren't counted yet, where the list is no shorter than the rows; they are written, and `shared` decides by
   their count, 75,871. Drafts, scale 1, 8 threads: 77 to 36 ms, as before that merge.
 - **A condition moved to the rows before it by `r ≫ (dom p ≫ s) = (r ≫ dom p) ≫ s` isn't always a gain** — tried in `Regroup.antt` for every program: Q21 stayed at 34 ms, Q15 went from 2.1 to 3.6, so it was dropped.
+- **Fill what has no rows after the pass, never inside it** — a customer without an order has the count 0, and the fold over a list of all customers looked each one's orders up. By the power transpose,
+  `Λ(b ≫ s') = b ≫ Λ s'`, the groups are one pass by the stored key, and `Filled` puts the fold's value for the empty list where a key has none: Q13 13.96 to 6.63 ms at scale 1, 155 to 60 at scale 10.
+- **Before a rule splits off the things without rows, ask whether the plan has any left** — Q20 keeps only offers that shipped something, so filling them made two passes over 909,455 lines for 5,843 offers:
+  30.5 ms and not 21.8. `key-rule` stays away where the plan holds the condition `dom s`.
+- **Look for a condition below a sort too** — `occurs` didn't go into `asc`, so that check found nothing in Q20 and changed no text, without any error.
