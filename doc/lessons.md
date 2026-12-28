@@ -844,6 +844,11 @@ table, one thread, proved builds, unless a line says otherwise.
   numbers of the rows left side by side, and deals these, wherever cells would pay for those rows alone. Groups depend on what stands at the rows left, not on where these lie (`written-groups`). And a thread's
   hash sees its own share of the rows, so `strewn` compares twice that share with the room, not all rows left.
   Drafts, 8 threads, load 9: Q10 62.7 to 36.0 ms at scale 10, 7.4 to 4.7 at scale 1.
+- **Conditions in one mask follow shares that change on the way, the steps of a chain don't** — `turns.rt` measures again whenever the tests
+  have cost 40 times a sample, `ordered.rt` once before the pass. Made orders of real lines, Q12, one thread: where the year keeps 96 % and the
+  modes 1 %, and from the middle on the reverse, the first sample behind the middle turns the order, within 45 blocks and 25 us (6.0 ms, 5.9
+  mixed). Where `ship < commit` and `commit < receipt` change places, the chain sees 50 % and 50 %, and half of the table has the wrong one first:
+  0.4 to 0.5 ms of 10.6 for 950,000 lines, 0.5 ns a line, and nothing that can be measured with 8 threads.
 
 ## Kernels: scans, runs, hashes and joins by ranges
 
