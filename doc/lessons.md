@@ -323,7 +323,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 
 - A fact under a quantifier is given at its arguments before `grind_qf` is called (`tools/compile.sh`, `opened`), because it
   decides first-order facts only. With `has-all [ "Customer", "Complaints" ]` a piece's fact and goal differ by the equation of
-  the literal list, and the whole fact was "outside".
+  the literal list, and the whole fact was "outside". Only programs with literal texts get such an answer.
+- Before a proved build, write the text of all generated crates at the base and at the change, without proofs, and `diff -r` the
+  two: a change of `compile.sh` for Q3 altered 13 other crates, and with its condition only 2 parts and `lazy` were left to prove.
 - A generated `…-drop-value-ends` goal is answered by `grind_qf only`, because the goal unfolds to a truth about the nested type
   alone; with the facts of the function in reach `grind` reads those first and breaks off at its limit.
 - A stage of a query gives only the columns that the next one reads, because a String column is copied for the rows that are

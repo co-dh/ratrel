@@ -450,7 +450,7 @@ opened_codecol() { # N ENTRY
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* ]] || chains=$grids
         for it in run reads hull any core met; do opened_parts "$at-$it" "$2"; done
-        # Dropping what a shared `Forked` is made of asks nothing of the facts at hand, and with them the tactic breaks off at its limit.
+        # Dropping the parts of a shared `Forked` asks none of the facts at hand, and with them the tactic breaks off at its limit.
         if [[ -n ${kept[$1]:-} && $2 == *'(Own (Forked'* ]]; then
             for it in "$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
@@ -467,8 +467,15 @@ opened_codecol() { # N ENTRY
     fi
     opened_trusting "$1" "$2" "$at" "$listed" "$run"
     opened "$at-run-returns" "λ at is. let said = known.$run.ensures.value at is in first_of (assumption, grind_qf)"
-    opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
-    opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in (said.0, said.1, λ i below. let each = said.2 i below in first_of (assumption, grind_qf))"
+    # Literal texts, in a table or in a `like`, are known by an equation, which no tactic uses under a quantifier: the claim is taken
+    # at the row asked.
+    if [[ ${text[*]} == *@('(pair (cons '|'Op.like [')* ]]; then
+        opened "$at-hull-returns" "λ g is x told. let (y, at, held) = known.$hull.ensures.value g is x told in (y, first_of (assumption, grind_qf), held)"
+        opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in (said.0, said.1, λ i below. let each = said.2 i below in first_of (assumption, grind_qf))"
+    else
+        opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
+        opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
+    fi
     opened "$at-core-returns" "λ is. let said = known.core.ensures.value is in first_of (assumption, grind_qf)"
     opened "$at-chain-returns" "λ h is. let said = known.$chain.ensures.value h is in first_of (assumption, grind_qf)"
     opened "$at-met-returns" "λ k is. let said = known.met.ensures.value k is in first_of (assumption, grind_qf)"
