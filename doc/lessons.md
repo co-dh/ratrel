@@ -1201,8 +1201,12 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Take a condition away from the rows only after every reader of its groups has it** — `dom T` beside a fold over `T` is asked twice for one answer, and `Plan/OneFold.antt` puts it before the groups.
   Q11 asks `dom T` in its filter and folds over `T` in the filter, the sort key and the output. With the rule in `shares` the last two lost the condition and got a branch for "no rows"; as the last rule of
   `own-groups`, after `tested` has given each reader the condition, only Q20's plan changes. Compare all 22 plans, not only the one the rule is for.
-- **Prove a rule on lists through the law with one number as its cell** — "a sum over the rows that pass `P` adds 0 for the others" took `Plan/Inside.antt` 118 lines of induction over the list of values,
+- **Prove a rule on lists through the law with one number as its cell** — "a sum over the rows that pass `P` adds 0 for the others" took the planner 118 lines of induction over the list of values,
   as that list has other lengths on the two sides. With the total as the cell both sides end in the same cell, so `sum-inside` (`RunningTotal.antt`) is `fold-filter` and 0 + u = u.
+- **A rule that finds its term and changes nothing answers with that term, not with "no"** — on "no" the walk goes on into the parts, and there it stands before a table that is a variable. In `Plan/OneFold.antt` the
+  sum of Q8 that has no condition of its own first gave `none`: the plan on marks was the same to the letter, and the proof of Q8 found no premises. Check the claims as well as the plans.
+- **Two rules that lead a condition to the groups are one walk with another test of the groups** — the rule for Q8's pair and the one for Q20's `dom T` differed in how they know the groups, so `Asked` holds that
+  test and both use `led`. With the joining of folds in the same file, `Folds` and `Inside` are gone, and the plans of the other 21 queries are the same to the letter.
 - **A rule that rarely applies says so from the marks first** — the same rule matched the typed terms of every chain before it gave up, and Q21's proof, whose plan it doesn't change, ran out of `search` steps.
 - **Measure a rule's limit again after the compiler has changed** — a total was split only where the query starts, because Q22's average took 79 to 504 ms when split. A total is kept now, so the split
   costs nothing there: Q22 11.5 and 11.4 ms, Q19 5.6 and 5.7 (scale 1), 138 and 136, 53 and 53 (scale 10). The limit is gone, and `at-start` with it.
@@ -1212,7 +1216,7 @@ table, one thread, proved builds, unless a line says otherwise.
   of Q9 and Q18 went over the step limit of `search`, though neither plan had changed.
 - **First see which premise a law needs, then ask who proves it** — "the groups can be listed" had no proof for a program, and "the program gave an answer" is not what its contract says.
   Neither was needed: without a value the set would be the empty one, so only a thing without a row has no set.
-- **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/Inside.antt` keeps the conditions
+- **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/OneFold.antt` keeps the conditions
   that both share as the rows and puts the rest into the fold, so the lines of Q8, Q12 and Q14 are read once; `Chained` already folds any number of columns. Look first at what the kernel folds, then lead the plan there.
 - **Share folds only once the conditions are settled** — asked together with the other rules, the law fired before conditions had moved to their place and found too few in common. It has its own phase (`shares`), after the rules.
 - **A union has one value where its sides start apart** — `dom` of one side within `E`, of the other within `𝟙 - E` (`Plan/Keeps.antt`, used by `single` in `Facts.antt`). Without the fact each rule behind such a value stayed silent.
