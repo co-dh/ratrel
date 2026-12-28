@@ -1469,3 +1469,6 @@ table, one thread, proved builds, unless a line says otherwise.
   column, wasn't wanted. It goes there only if the key or the test looks something up (`looks-up`, `Plan/Asked.antt`).
 - **An unproved draft runs the Rattle body of an `asm fn`** — the same plans take 4.7 and 3.5 ms (Q17), 100 and 75 ms (Q22) as draft and as proved program. Compare a draft with a draft, never
   with a proved program: every gap between the two that was named before this line is too large.
+- **Don't list a condition's pairs to ask it of the rows that are left** — "its order is urgent" was shared, so Q12 made its pairs for all 6,001,215 lines, though the common conditions had left
+  about 30,000; the list was then dropped, since it answers only if every row has a pair. A shared piece that can lack an image is asked of the batch's own rows (`drops` in
+  `tools/compile.sh`, `lists` in `codecol/src/kept.rt`); the list behind it, here the urgent orders, is still made once.

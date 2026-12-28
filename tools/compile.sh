@@ -288,7 +288,7 @@ piece_codecol() { # N ENTRY
             any="any(&held.g$1, &held.k$1, &$rows, xs, by)" asks="sought($pairs?, &$rows, g, by)"
             ;;
         Shared*)
-            run="share(&held.g$1, &held.k$1, &Whole($rows), xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
+            run="share(&held.g$1, &held.k$1, &Whole($rows), $([[ -z ${drops[$1]:-} ]] && echo true || echo false), xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
             edge="share_edge(&held.g$1, &held.k$1, &Whole($rows), by)"
             [[ -z ${sure[$1]:-} ]] || chains=true chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
@@ -742,6 +742,18 @@ for word in "${programs[@]}"; do
         *) sure[n]=1 ;;
         esac
     done
+    # What passes a condition or looks into a list of things that passed one. A list of its pairs answers rows only where each has a pair, so
+    # it would be made over the whole table and then left. What holds a fold isn't one: to run that again costs a pass.
+    drops=()
+    for n in "${!text[@]}"; do
+        entry=${text[n]//'(With (Own Columns) '/}
+        [[ ! $entry =~ \((With|Lam|Foldl|Foldr|Loop|Loopr|Nu)\  && ! $entry =~ ^[^@]*\((Join|Both)\  ]] || continue
+        [[ ! $entry =~ \((Dom|Diff|Meet)\  ]] || drops[n]=1
+        while [[ $entry =~ @([0-9]+) ]]; do
+            entry=${entry/"${BASH_REMATCH[0]}"/}
+            [[ -z ${drops[BASH_REMATCH[1]]:-} ]] || drops[n]=1
+        done
+    done
     # Whose images a search in a list of its pairs gives (`Tabled` of relcol/specs/Lookup.antt): what goes on from a list, a converse or an
     # order, and a kernel whose program as it is written, its last part, does so.
     searched=()
@@ -767,7 +779,11 @@ for word in "${programs[@]}"; do
         fi
         # The rows of an order are sorted only where a run asks for them, so what reads its sources alone goes by a cell.
         if ((times == 1)) && [[ $entry == Listing*'(Asc '* ]]; then times=2; fi
-        if ((times > 1)) && [[ $entry != Named* && $entry != *'(Tab '* ]]; then kept[n]="Kept<K$n>" times=1 often=1; fi
+        if ((times > 1)) && [[ $entry != Named* && $entry != *'(Tab '* ]]; then
+            kept[n]="Kept<K$n>"
+            # A condition runs again for each batch of rows, and its parts with it.
+            [[ $entry == Shared* && -n ${drops[n]:-} ]] || times=1 often=1
+        fi
         [[ -z ${kept[n]:-} && $entry != @(Tabled|Listing)* ]] || paired[n]=1
         # A fold asks its step again for every round, and the table of the groups asks for the pairs and then for their images.
         [[ ! $entry =~ \((Foldl|Foldr|Loop|Loopr|Nu)\  ]] || ((times *= 2, often *= 2))
