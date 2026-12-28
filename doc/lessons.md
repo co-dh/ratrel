@@ -1525,3 +1525,6 @@ table, one thread, proved builds, unless a line says otherwise.
   (`climb.rt`), but a look-up outside a pass filled a table of 1.5 M numbers on one thread, 3.6 ms, and one for 11,723 keys unpacked every order. `look::in_turn` now climbs wherever `cost::in_turn` says that
   it costs less than the table. Scale 1, 8 threads, drafts with their asm kernels, least of 48 runs in turn: Q10 13.2 to 9.7 ms, Q5 11.7 to 8.5, Q7 13.5 to 12.1; Q3, Q4, Q9, Q12 and Q18 don't move.
 - **"Out of memory" at the same place twice is a limit, not a busy machine** — `cap` gives a process 12 GB of addresses, and relcol's theorem needs more now, though it holds 8 GB at most. `CAP_MEM_MB=18432` before it.
+- **A rule that only moves brackets comes after the rules that read the brackets** — TPC-H 15 takes the greatest revenue of the suppliers that have a line, so `passed` may ask the table of revenues that one pass
+  makes. `beside-map` ran in the same phase and turned `(list ≫ map) ≫ max` into `list ≫ (map ≫ max)`, where `passed` finds no list: each supplier's lines were listed and added up a second time, 3.6 of 5.7 ms.
+  It now runs one phase later, and no other query's text changes. Drafts with their asm kernels, 8 threads, least of 32 runs in turn: Q15 5.71 to 2.15 ms at scale 1, 52.9 to 17.5 at scale 10.
