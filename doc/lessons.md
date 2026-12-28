@@ -1606,3 +1606,8 @@ table, one thread, proved builds, unless a line says otherwise.
   build. It has a crate of its own (`rel_tied` with `deps`), so that a change of a kernel doesn't check all plans again.
 - **Time the query that a change is for before the commit** — every bracket test was green while Q11 still stopped: its total is
   `⊤ ≫ (Λ G ≫ elems ≫ fold)`, with no condition before `Λ G`, and the rule took only gatherings that begin with one.
+- **Ask what a plan does of its pieces, not of its term** — the term of Q14 has two passes over `lines` and its pieces have three: the rows of
+  the month are kept, then read for each sum. Q15 and Q18 hid passes the same way. `codecol/specs/Passes.antt` reads the list that
+  `tools/compile.sh` writes out, so a test and a run speak of the same pieces.
+- **Number the tables before a cut is compared, and put their values in last** — with a table as a variable, `eqb` on two pieces is stuck and no
+  piece equals another. `mark k` is a value, so the cut runs through, and `steps-of-plan` puts the tables in where the text is printed.

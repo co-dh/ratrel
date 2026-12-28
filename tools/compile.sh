@@ -22,9 +22,9 @@ IFS=, read -ra unfolds <<< "${12}"
 shift 12
 case $machine in
 # A static's proof computes the word that it keeps. The proofs of columns open a word at a time.
-code) kernels=⊥ known=plain opacity=abbrev general='generals (' ;;
+code) kernels=⊥ known=plain opacity=abbrev general=generals ;;
 # Columns have one type.
-codecol) kernels=Kernel known=known opacity=unfoldable general='(' ;;
+codecol) kernels=Kernel known=known opacity=unfoldable general=steps-of-plan ;;
 *) echo "$machine: compiled programs run on code or codecol" >&2; exit 1 ;;
 esac
 work=$(mktemp -d "$PWD/work.XXXXXX")
@@ -93,7 +93,7 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.codecol.specs.Kept use Step, anew, kept, step, steps-of-plan\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
@@ -113,11 +113,11 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
         }
         whole=false program="(specs.$name$tables)" entries="Seq (Entry $kernels)" left=
         # On columns `ready` of the program runs in its place: `ready-same` says that their images and pairs are the same.
-        [[ $machine == code ]] || { left="left-over $program, " entries="(Option (Seq Side) × $entries)" program="(ready (settled (specs.$name$standing)) (settled $program))"; }
+        [[ $machine == code ]] || { left="left-over $program, " entries="(Option (Seq Side) × Seq Step)" program="(ready (settled (specs.$name$standing)) (settled $program))"; }
         [[ " ${tabled[*]} " != *" $name "* ]] || whole=true
         [[ $machine == code ]] || whole="(lists (typed.erase $program))"
-        printf '\nabbrev pub listed-%s : %s%s\nlisted-%s = %s(%s%spieces %s %s [%s] %s))\n' \
-            "$name" "$type" "$entries" "$name" "${binders:+λ$binders. }" "$left" "$general" "$known" "$whole" "${values:+ $values }" "$program"
+        printf '\nabbrev pub listed-%s : %s%s\nlisted-%s = %s(%s%s [%s] (pieces %s %s %s))\n' \
+            "$name" "$type" "$entries" "$name" "${binders:+λ$binders. }" "$left" "$general" "${values:+ $values }" "$known" "$whole" "$program"
         [[ $machine == code ]] || for i in "${!frames[@]}"; do
             printf '\nabbrev pub takes-%s-%s : %sTakes\ntakes-%s-%s = λ%s. need (typed.erase %s) every %s\n' "$name" "$i" "$type" "$name" "$i" "$binders" "$program" "$i"
         done
@@ -223,74 +223,7 @@ piece_code() { # N ENTRY
         "$life" "$1" "$life" "$2" "$2" "$2" "$with" "$table"
 }
 
-last_term() { # TEXT: $term is the term that ends it, from the end back to where as many parentheses open as close
-    local rest=$1 opens=0 closes=1
-    term=${1##* }
-    [[ $1 == *')' ]] || return 0
-    term=
-    while ((opens != closes)); do
-        term="(${rest##*'('}$term" rest=${rest%'('*} opens=${term//[^(]/} closes=${term//[^)]/}
-        opens=${#opens} closes=${#closes}
-    done
-}
-
-is_kernel() { # ENTRY OPENING: whether the entry's whole program is the kernel that OPENING begins
-    local before=${1%%"$2"*}
-    [[ $before != "$1" && $before != *@* ]] || return 1
-    before=${before//[^()]/}
-    while [[ $before == *'()'* ]]; do before=${before//'()'/}; done
-    [[ -z $before ]]
-}
-
-run_parts() { # ENTRY: $entry is it without the forms as they are written that its kernel never runs
-    entry=$1
-    if is_kernel "$1" '(With (With (With (With (Own (Filled '; then
-        last_term "${1%)}" && entry=${1%"$term)"}
-    elif is_kernel "$1" '(With (With (Own Boxed) '; then
-        # Of the fold it takes the pass alone.
-        local general by
-        last_term "${1%)}" && general=$term by=${1%" $term)"}
-        by=${by%)} && last_term "$by" && by=${by%)}
-        last_term "$by" && entry="${by%"$term"} $general"
-    fi
-}
-
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
-# Whether what a file stores of its blocks and its rows can decide an answer of this piece: an order's ranks, a greatest member or a
-# count of distinct images, asked through compositions and pairs alone. Then `trusting` differs from `run`, and a program with such a root says so in its contract.
-# So does the pass of a `Forked` (marked `~`) over rows that a comparison (marked `?`) leaves. Only its `listing` uses the ends, which a
-# piece that keeps its pairs in a cell doesn't have.
-# So does a sum over a join on a key of two columns: a `Chained` (marked `@`) whose groups reach a composition (marked `&`) with a
-# converse from a pair (marked `=`), as its kernel skips blocks by what the files say of them.
-capping_codecol() { # N ENTRY
-    local rest=$2 at to by=
-    [[ ! $rest =~ ^Listing\ [0-9]+\ \(Pair\ \(Atom\ [a-z0-9]+\)\ \(Atom\ [a-z0-9]+\)\)\ .*\(Conv\  ]] || turned[$1]=1
-    [[ ! $rest =~ [\ \(](Geq|Lt)[\ \)] ]] || compared[$1]=1
-    while [[ $rest =~ \([^()]*\) ]]; do
-        at=${BASH_REMATCH[0]} to=_ by=
-        case $at in
-        '(Asc '* | '(Peak '* | '(Distinct '* | '(Own ^)' | '(With ^'* | '(Comp '*^* | '(Both '*^* | '(With @'*'&'*) to=^ ;;
-        '(Own Chained)' | '(Tested '* | '(Own @)') to=@ ;;
-        '(Comp '*=*) by='&' ;;
-        '(Forked '* | '(Own %)') to=% ;;
-        '(With % '*) [[ $at != *[\?\&]* ]] || to='~' ;;
-        '(With ~'* | '(Comp '*~* | '(Both '*~*) to='~' ;;
-        '(W'[0-9]* | '(Ref '*)
-            [[ $at =~ W([0-9]+) ]] || { echo "$specs.$name: piece $1 refers to no piece: $at" >&2; exit 1; }
-            [[ -z ${turned[BASH_REMATCH[1]]:-} ]] || to==
-            [[ -z ${crossing[BASH_REMATCH[1]]:-} ]] || by='&'
-            [[ -z ${capped[BASH_REMATCH[1]]:-} ]] || to=^
-            [[ -z ${compared[BASH_REMATCH[1]]:-} ]] || by+='?' compared[$1]=1
-            ;;
-        esac
-        [[ $at != *'?'* && ! $at =~ [\ \(](Geq|Lt)[\ \)] ]] || by+='?'
-        [[ $at != *'&'* ]] || by+='&'
-        rest=${rest/"$at"/"$to$by"}
-    done
-    [[ $rest != *'&'* ]] || crossing[$1]=1
-    [[ $rest == *^*([?&]) || ( $rest == *~*([?&]) && -z ${kept[$1]:-} ) ]]
-}
-
 # The body of a method of piece N, which reports the rows that it is asked and those left. Only for tools/told.bzl.
 telling() { # N VARIABLE ASKED PATTERN LEFT
     local -n body=$2
@@ -299,7 +232,6 @@ telling() { # N VARIABLE ASKED PATTERN LEFT
 
 piece_codecol() { # N ENTRY
     local listed rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing=
-    ! capping_codecol "$1" "$2" || capped[$1]=1
     run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)"
     if [[ -n ${kept[$1]:-} ]]; then
@@ -315,10 +247,10 @@ piece_codecol() { # N ENTRY
             any="any(&held.g$1, &held.k$1, &$rows, xs, by)" asks="sought($pairs?, &$rows, g, by)"
             ;;
         Shared*)
-            run="share(&held.g$1, &held.k$1, &Whole($rows), $([[ -z ${drops[$1]:-} ]] && echo true || echo false), xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
+            run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
             edge="share_edge(&held.g$1, &held.k$1, &Whole($rows), by)"
-            [[ -z ${sure[$1]:-} ]] || chains=true chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
+            [[ ${sure[$1]} == false ]] || chains=true chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
         esac
@@ -481,7 +413,7 @@ opened_codecol() { # N ENTRY
             ;;
         Shared*)
             run=share hull=share_hull edge=share_edge
-            if [[ -n ${sure[$1]:-} ]]; then
+            if [[ ${sure[$1]} == true ]]; then
                 chain=share_chain
                 for clause in same own one; do opened "$at-chain-share_chain-requires-clause-$clause" grind_qf; done
                 opened "$at-chain-share_chain-requires-clause-meant" tt "$words_are"
@@ -715,10 +647,10 @@ for word in "${programs[@]}"; do
     ((${#frames[@]} == 0)) || typed="($typed)"
     listed=$(printed "listed-$name")
     # One entry on each line, the whole program first.
-    listed=${listed//Named /$'\n'Named }
-    listed=${listed//Tabled /$'\n'Tabled }
-    listed=${listed//Listing /$'\n'Listing }
-    listed=${listed//Shared /$'\n'Shared }
+    case $machine in
+    code) for kind in Named Tabled Listing Shared; do listed=${listed//"$kind "/$'\n'"$kind "}; done ;;
+    codecol) listed=${listed//step /$'\n'} ;;
+    esac
     mapfile -t entries <<< "$listed"
     # Before the pieces stands what `left-over` says of the program.
     settles= lacks=
@@ -735,40 +667,22 @@ for word in "${programs[@]}"; do
     unset 'entries[0]'
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
-    for i in "${!entries[@]}"; do
-        entry=${entries[i]}
+    root= text=() kept=() sure=() entire=() capped=()
+    words_are=${unfolds[*]/#/ programs.}
+    for entry in "${entries[@]}"; do
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
-        entry=${entry%% ∷*}
+        entry=${entry%% ∷*} form=anew
+        # On columns the plan says how each piece answers.
+        if [[ $machine == codecol ]]; then
+            [[ $entry =~ ^(anew|\(kept\ (true|false)\ (true|false)\))\ (true|false)\ \((.*)\)$ ]] || { echo "$specs.$name: no piece of a plan: $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]} entry=${BASH_REMATCH[5]}
+        fi
         n=${entry#* } n=${n%% *}
-        ((n == ${#entries[@]} - 1 - i)) || { echo "$specs.$name: piece $n stands in the wrong place" >&2; exit 1; }
-        entries[i]=$entry
-    done
-    # A piece names those before it. One that is cut twice is written once.
-    declare -A same=()
-    words_are=${unfolds[*]/#/ programs.}
-    number=() text=() uses=() sought=() kept=() paired=() capped=() compared=() turned=() crossing=()
-    for ((i = ${#entries[@]} - 1, n = 0; i >= 0; i--, n++)); do
-        entry=${entries[i]}
-        while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${number[BASH_REMATCH[1]]}}; done
-        # What is asked for its pairs and for its images is one piece, of the kind that has both.
-        kind=${entry%% *} body=${entry#* $n } it=
-        it=${same[$body]:=$n} number[n]=$it
-        case $kind:${text[it]:-} in *: | Shared:* | Tabled:Named*) text[it]="$kind $it $body" ;; esac
-    done
-    unset same
-    root=${number[n - 1]}
-    # A `Forked` names its general form last, and both are one relation. Whoever runs that form asks the `Forked`, whose table costs
-    # one pass.
-    for n in "${!text[@]}"; do
-        is_kernel "${text[n]}" '(With (With (With (Own (Forked ' || continue
-        last_term "${text[n]%)}"
-        general=$term
-        [[ ! $general =~ ^\(@([0-9]+)\)$ || ${text[BASH_REMATCH[1]]} == Shared* ]] || continue
-        for m in "${!text[@]}"; do
-            ((m > n)) && [[ ${text[m]} == *"$general"* ]] || continue
-            text[m]=${text[m]//"$general"/"(@$n)"}
-        done
+        [[ $machine == code || ${BASH_REMATCH[4]} == false ]] || capped[n]=1
+        [[ $form == anew ]] || kept[n]="Kept<K$n>" sure[n]=${BASH_REMATCH[2]} entire[n]=${BASH_REMATCH[3]}
+        while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${BASH_REMATCH[1]}}; done
+        text[n]=$entry root=${root:-$n}
     done
     # A piece is open where a table reaches it. On columns every piece takes the run.
     open=()
@@ -780,107 +694,6 @@ for word in "${programs[@]}"; do
             [[ -z ${open[BASH_REMATCH[1]]:-} ]] || open[n]=1
         done
     done
-    # Whose lookup in a list of its pairs is its meaning for every value: what goes on from a list, a converse or an order. Two parts side
-    # by side aren't, as the second may have no answer where the first has no image.
-    sure=()
-    for n in "${!text[@]}"; do
-        entry=${text[n]//'(With (Own Columns) '/}
-        [[ $entry =~ \((Both|With|Conv|Asc|Tab)\ |@([0-9]+) ]] || continue
-        case ${BASH_REMATCH[1]} in
-        Both | With) ;;
-        '') [[ -z ${sure[BASH_REMATCH[2]]:-} ]] || sure[n]=1 ;;
-        *) sure[n]=1 ;;
-        esac
-    done
-    # What passes a condition or looks into a list of things that passed one. A list of its pairs answers rows only where each has a pair, so
-    # it would be made over the whole table and then left. What holds a fold isn't one: to run that again costs a pass.
-    drops=()
-    for n in "${!text[@]}"; do
-        entry=${text[n]//'(With (Own Columns) '/}
-        [[ ! $entry =~ \((With|Lam|Foldl|Foldr|Loop|Loopr|Nu)\  && ! $entry =~ ^[^@]*\((Join|Both)\  ]] || continue
-        [[ ! $entry =~ \((Dom|Diff|Meet)\  ]] || drops[n]=1
-        while [[ $entry =~ @([0-9]+) ]]; do
-            entry=${entry/"${BASH_REMATCH[0]}"/}
-            [[ -z ${drops[BASH_REMATCH[1]]:-} ]] || drops[n]=1
-        done
-    done
-    # What makes a set for each row has no way on from the rows that are left, and what reads one has none either, unless it is a list.
-    folds=()
-    for n in "${!text[@]}"; do
-        entry=${text[n]}
-        [[ $entry != @(Listing|Tabled)* ]] || continue
-        [[ ! $entry =~ \(((Lam|Foldl|Foldr|Loop|Loopr|Nu)\ |Own\ Grouped\)) ]] || folds[n]=1
-        while [[ $entry =~ @([0-9]+) ]]; do
-            entry=${entry/"${BASH_REMATCH[0]}"/}
-            [[ -z ${folds[BASH_REMATCH[1]]:-} ]] || folds[n]=1
-        done
-    done
-    # Whose images a search in a list of its pairs gives (`Tabled` of relcol/specs/Lookup.antt): what goes on from a list, a converse or an
-    # order, and a kernel whose program as it is written, its last part, does so.
-    searched=()
-    for n in "${!text[@]}"; do
-        last_term "${text[n]}"
-        while [[ $term == '(With '* ]]; do last_term "${term%)}"; done
-        while [[ $term =~ ^\((Comp|Both|Dom)\ (.*)$ ]]; do term=${BASH_REMATCH[2]}; done
-        [[ ! $term =~ ^\((Conv|Asc|Tab)\  && ( ! $term =~ ^\(@([0-9]+)\) || -z ${searched[BASH_REMATCH[1]]:-} ) ]] || searched[n]=1
-    done
-    # How often a run asks each piece, from the whole program down. One that keeps its pairs asks its own parts once.
-    # `asks` counts as `sought` does, but not that a condition may run again.
-    beside=() asks=() back=()
-    uses[root]=1 sought[root]=1 asks[root]=1
-    for ((n = root; n >= 0; n--)); do
-        entry=${text[n]:-} times=${uses[n]:-0} often=${sought[n]:-0} ask=${asks[n]:-0}
-        # A sort or converse, or what is made of one, is kept too where one use may ask it twice. To make another table for that costs
-        # more than the images.
-        [[ $entry != @(Listing|Shared)* || $entry == *'(Tab '* ]] || times=$often
-        # A condition that is a part of a condition is asked in the chain of that one, beside its other tests, unless something else asks it:
-        # a table of its own would hold what the other tests drop.
-        [[ $entry != Shared* || -z ${drops[n]:-} ]] || times=$ask
-        # Rows beside their images ask the converse behind these which of them has one, and then for the images: it is kept.
-        if [[ $entry == *'(Both (Dom '* || ( -n ${beside[n]:-} && $entry != Listing*'(Conv '* ) ]]; then
-            [[ ! $entry =~ .*@([0-9]+) ]] || beside[BASH_REMATCH[1]]=1
-        elif [[ -n ${beside[n]:-} ]] && ((times == 1)); then
-            times=2
-        fi
-        # The rows of an order are sorted only where a run asks for them, so what reads its sources alone goes by a cell.
-        if ((times == 1)) && [[ $entry == Listing*'(Asc '* ]]; then times=2; fi
-        if ((times > 1)) && [[ $entry != Named* && $entry != *'(Tab '* ]]; then
-            kept[n]="Kept<K$n>"
-            # A condition runs again for each batch of rows, and its parts with it.
-            ask=1
-            [[ $entry == Shared* && -n ${drops[n]:-} ]] && times=${uses[n]} || times=1 often=1
-        elif [[ $entry == Shared* && -n ${drops[n]:-} ]]; then
-            times=${uses[n]:-0}
-        fi
-        [[ -z ${back[n]:-} || $entry == Named* || $entry == *'(Tab '* ]] || kept[n]="Kept<K$n>"
-        [[ -z ${kept[n]:-} && $entry != @(Tabled|Listing)* ]] || paired[n]=1
-        # A fold asks its step again for every round, and the table of the groups asks for the pairs and then for their images.
-        [[ ! $entry =~ \((Foldl|Foldr|Loop|Loopr|Nu)\  ]] || ((times *= 2, often *= 2, ask *= 2))
-        [[ -z ${paired[n]:-} || $entry != *'(Own Grouped)'* ]] || ((often *= 2, ask *= 2))
-        # Where a piece is asked for its pairs, its first part is too, and the images of the others.
-        [[ -z ${paired[n]:-} || ! $entry =~ @([0-9]+) ]] || paired[BASH_REMATCH[1]]=1
-        # Where a condition reads a fold, it can't go on from the rows that the part before it left, and asks that one for its pairs next.
-        # That part stands first, whatever constructors stand around it.
-        if [[ -n ${paired[n]:-} && $entry =~ ^[^@]*\(Comp\ (\((Comp|Both|Dom)\ )*\(@([0-9]+)\)(.*)$ && -n ${drops[BASH_REMATCH[3]]:-} ]]; then
-            part=${BASH_REMATCH[3]} behind=${BASH_REMATCH[4]}
-            # The conditions may be pieces of their own.
-            while [[ $behind =~ ^\)*\ \(@([0-9]+)\)(.*)$ ]]; do
-                behind=${BASH_REMATCH[2]}
-                [[ -z ${drops[BASH_REMATCH[1]]:-} || -z ${folds[BASH_REMATCH[1]]:-} ]] || back[part]=1
-            done
-            while [[ $behind == *'('@(Dom|Diff|Meet)' '*@* && $behind =~ @([0-9]+) ]]; do
-                behind=${behind/"${BASH_REMATCH[0]}"/}
-                [[ -z ${folds[BASH_REMATCH[1]]:-} ]] || back[part]=1
-            done
-        fi
-        run_parts "$entry"
-        while [[ $entry =~ @([0-9]+) ]]; do
-            entry=${entry/"${BASH_REMATCH[0]}"/} it=${BASH_REMATCH[1]}
-            uses[it]=$((${uses[it]:-0} + times)) sought[it]=$((${sought[it]:-0} + often)) asks[it]=$((${asks[it]:-0} + ask))
-        done
-    done
-    # A piece that keeps its pairs answers for its images too where a search in the pairs gives them, so its pass runs once.
-    for n in "${!kept[@]}"; do [[ $machine == code || ${text[n]} != Tabled* || -z ${searched[n]:-} ]] || text[n]="Shared ${text[n]#* }"; done
     # A run on values asks a piece for each value that it meets, so an open one that lists its pairs keeps them.
     if [[ $machine == code ]]; then
         kept=()
