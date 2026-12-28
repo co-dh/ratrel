@@ -1683,6 +1683,12 @@ table, one thread, proved builds, unless a line says otherwise.
   comparison stood on top. Q21's wanted orders had it below two look-ups, so `among` answered None without a line, and the listing wrote 2,901,744
   rows before it asked for the 75,871 orders: the pass, which orders its tests by `turns.rt`, never saw that one. Now each nesting is taken, the comparison last
   at the rows that the others leave: 222.6 → 163.3 ms at scale 10 on 8 threads, 622 → 586 on one; scale 1: 22.9 → 20.2 and 63.5 → 60.6.
+- **A number about a whole column is found at the first ask and stands with the column** — `grade::around` went over the metadata of every block each
+  time: Q7 asked it 710 times of 30 columns, 544 times of one, 34 us each at scale 10, on one thread. Now a stored column has a `KeyedOnce` for
+  its range, whose key is the column, so the contract of `around` is as before and no caller changed; a computed column works its own out from its
+  leaves. Q7 at scale 10 on 8 threads 75.5 → 48.5 ms, Q9 82.1 → 74.3, Q8 29.3 → 25.8; scale 1: 9.6 → 7.0, 10.9 → 10.2, 5.2 → 4.2. Ask
+  `around` for the range of a column, and never go over the blocks for it yourself.
+- **Count the calls of a function that a profile names, before you make it faster** — 34 us a call looked cheap; the 710 calls were the cost.
 - **A told report's own counts cost time** — `left 2901744` of a chain makes the set to count it, seven times in Q21, 45 ms that no product
   spends. A line that stands behind later ones by its time was counted so; take the shares of such a query from `perf` on the plain draft.
 - **A price of a plan names each count that it has not** — `codecol/specs/Price.antt` prices the list of `Passes` with counts that the test

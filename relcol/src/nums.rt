@@ -10,6 +10,7 @@ use crate::left::lanes_32;
 use crate::picks::{alike, constant, ends, ends_told, even, flat_from, kept, picked_ends, plain, sharper, Picks};
 use crate::turned::Turned;
 use core::marker::Model;
+use core::sync::{KeyedOnce, Suits};
 use rel::Op;
 use relk::blocks::{Blocks, Src};
 use relk::coc::Coc;
@@ -38,17 +39,27 @@ pub fn lined(from: i64, down: bool, lo: usize, n: usize) -> Option<(i64, i64)>
     if down { Some((from.checked_sub(far)?, from.checked_sub(near)?)) } else { Some((from.checked_add(near)?, from.checked_add(far)?)) }
 }
 
+/// Two numbers around every row of a column, where its blocks tell them.
+#[derive(Drop)]
+#[total]
+pub struct Ends(pub Option<(i64, i64)>);
+
+impl Suits<Enc> for Ends {
+    ghost suits = { λ c it. (r : ℤ × ℤ) → it.field-0 ≡ Some r → (i : ℕ) → i < length (specs.unpacked c) → specs.Ranged r (specs.num (specs.unpacked c) i) };
+}
+
 #[derive(Drop)]
 #[total]
 pub enum Stored {
-    For(Arc<Enc>),
+    /// The ends are kept with the column: a plan asks for them again at each word on it, and the answer takes a walk over all blocks.
+    For { c: Arc<Enc>, ends: Arc<KeyedOnce<Enc, Ends>>, ghost its_own: { ends ≡ c } },
     /// Row `i` is `from + i`, or `from - i` where it goes `down`.
     Pos { from: i64, down: bool, n: usize },
 }
 
 impl Model for Stored {
     ghost Value = { List ℤ };
-    ghost For = { specs.unpacked };
+    ghost For = { λ c ends. specs.unpacked c };
     ghost Pos = { λ from down n. specs.lined from down n };
 }
 
@@ -92,6 +103,13 @@ impl Model for Nums {
 }
 
 impl Stored {
+    pub fn of(c: Arc<Enc>) -> Stored
+        ensures { result ≡ specs.unpacked c }
+    {
+        let ends = Arc::new(KeyedOnce::new(&*c));
+        Stored::For { c, ends }
+    }
+
     /// The number of rows of a line that climbs, where each is an `i64`: past that a row wraps, and the line climbs no more.
     pub fn climbing(&self) -> Option<usize>
         ensures { (n : ℕ) → result ≡ Some n → (n ≡ length self.now) × (n < 2 ^ 63) × specs.Climbs self.now 0 n }
@@ -110,7 +128,7 @@ impl Stored {
         ensures { result ≡ self.now }
     {
         match self {
-            Stored::For(c) => Stored::For(c.clone()),
+            Stored::For { c, ends } => Stored::For { c: c.clone(), ends: ends.clone() },
             Stored::Pos { from, down, n } => Stored::Pos { from: *from, down: *down, n: *n },
         }
     }
@@ -119,7 +137,7 @@ impl Stored {
         ensures { result ≡ length self.now }
     {
         match self {
-            Stored::For(c) => c.n,
+            Stored::For { c, .. } => c.n,
             Stored::Pos { n, .. } => *n,
         }
     }
@@ -129,7 +147,7 @@ impl Stored {
         ensures { result ≡ true → self.now ≡ xs.now }
     {
         match (self, xs) {
-            (Stored::For(a), Stored::For(b)) => Arc::ptr_eq(a, b),
+            (Stored::For { c: a, .. }, Stored::For { c: b, .. }) => Arc::ptr_eq(a, b),
             (Stored::Pos { from, down, n }, Stored::Pos { from: f, down: d, n: m }) => *from == *f && *down == *d && *n == *m,
             _ => false,
         }
@@ -150,7 +168,7 @@ impl Stored {
         ensures { result ≡ specs.num self.now i }
     {
         match self {
-            Stored::For(c) => c.coc().get(i),
+            Stored::For { c, .. } => c.coc().get(i),
             Stored::Pos { from, down, .. } => {
                 let i = i64::wrap(i as u64);
                 if *down { from.wrapping_sub(i) } else { from.wrapping_add(i) }
@@ -163,7 +181,7 @@ impl Stored {
         ensures { (i : ℕ) → i < length self.now → fits (specs.num self.now i) ≡ true }
     {
         match self {
-            Stored::For(_) => {}
+            Stored::For { .. } => {}
             Stored::Pos { .. } => {}
         }
     }
@@ -173,7 +191,7 @@ impl Stored {
         ensures { specs.elements result ≡ self.now }
     {
         match self {
-            Stored::For(c) => Blocks::from(c.coc()),
+            Stored::For { c, .. } => Blocks::from(c.coc()),
             Stored::Pos { from, down, n } => Blocks::new(Src::Pos { from: *from, down: *down }, *n),
         }
     }
@@ -322,7 +340,7 @@ impl Due {
             Due::Leaf(xs) => xs.blocks().fill(lo, nb, buf),
             Due::Of { k, a, b: c } => Calc { k, a, b: c }.fill(b, lo, nb, buf).unwrap(),
             Due::Lowered(c) => {
-                Stored::For(c.clone()).blocks().fill(lo, nb, buf);
+                Blocks::<i64>::from(c.coc()).fill(lo, nb, buf);
                 lowered(buf, nb, c.maxv.as_slice()[b]);
             }
         }
@@ -332,7 +350,7 @@ impl Due {
     pub fn coc(&self) -> Option<Coc>
         ensures { (c : _) → result ≡ Some c → specs.Packed (specs.evaluated self.now) c }
     {
-        if let Due::Leaf(Stored::For(c)) = self { Some(c.coc()) } else { None }
+        if let Due::Leaf(Stored::For { c, .. }) = self { Some(c.coc()) } else { None }
     }
 
     /// The same column under what `files` say of its blocks, where it is of one of them and a test from `lo` to `hi` gains by it.
@@ -340,7 +358,7 @@ impl Due {
         ensures same { length (specs.evaluated result) ≡ length (specs.evaluated self.now) }
         ensures value { specs.Trusted files.now → specs.evaluated result ≡ specs.evaluated self.now }
     {
-        if let Due::Leaf(Stored::For(c)) = self {
+        if let Due::Leaf(Stored::For { c, .. }) = self {
             if !c.u && !c.exact_sums && plain(c) && among(c, files) && sharper(c, lo, hi) {
                 return Due::Lowered(c.clone());
             }
@@ -427,7 +445,7 @@ impl Due {
             Due::Of { a: _a, .. } => (),
             Due::Lowered(c) => {
                 let (_n, _most) = (c.n, c.maxv.as_slice());
-                Stored::For(c.clone()).fits()
+                Stored::of(c.clone()).fits()
             }
         }
     }
@@ -470,7 +488,7 @@ impl<'a> Whole<'a> {
         ensures same { length out.new ≡ 1024 }
         ensures lanes { (j : ℕ) → j < nb → 64 * r ≤ j → j < 64 * e → get_or out.new j 0 ≡ specs.beyond lo (specs.num self.now (1024 * b + j)) % 2 ^ 32 }
     {
-        if let Whole::Stored(Stored::For(c)) = self {
+        if let Whole::Stored(Stored::For { c, .. }) = self {
             let c = c.coc();
             return lanes_32(&c, b, nb, r, e, c.meta.base[b].cast_unsigned().wrapping_sub(lo.cast_unsigned()), c.meta.step[b], out);
         }
