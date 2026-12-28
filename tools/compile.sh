@@ -854,6 +854,8 @@ for word in "${programs[@]}"; do
         # Where a condition reads a fold, it can't go on from the rows that the part before it left, and asks that one for its pairs next.
         if [[ -n ${paired[n]:-} && $entry =~ ^[^@]*\(Comp\ \(@([0-9]+)\)(.*)$ && -n ${drops[BASH_REMATCH[1]]:-} ]]; then
             part=${BASH_REMATCH[1]} behind=${BASH_REMATCH[2]}
+            # The condition may be a piece of its own.
+            [[ ! $behind =~ ^\ \(@([0-9]+)\) || -z ${drops[BASH_REMATCH[1]]:-} || -z ${folds[BASH_REMATCH[1]]:-} ]] || back[part]=1
             while [[ $behind == *'('@(Dom|Diff|Meet)' '*@* && $behind =~ @([0-9]+) ]]; do
                 behind=${behind/"${BASH_REMATCH[0]}"/}
                 [[ -z ${folds[BASH_REMATCH[1]]:-} ]] || back[part]=1
