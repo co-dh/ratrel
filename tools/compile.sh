@@ -424,8 +424,9 @@ opened_codecol() { # N ENTRY
         opened "$listed-grid-grid-requires-clause-same" grind_qf
         opened "$listed-grid-grid-requires-clause-own" grind_qf
         opened "$listed-grid-grid-requires-clause-one" grind_qf
-        # Where the inner one may stop, so may this one, by the two clauses alone; with the facts of eight sums the tactic breaks off at its limit.
-        opened "$listed-grid-grid-allowed" "grind_qf only"
+        # Where the inner one may stop, so may this one, by the two clauses alone; a table of all folds brings the facts of each fold beside
+        # them, and the tactic breaks off at its limit.
+        [[ $2 != *"(Own Boxed)"* ]] || opened "$listed-grid-grid-allowed" "grind_qf only"
         case $2 in
         Listing*)
             run=look hull=hull edge=edge asks=sought
@@ -462,8 +463,8 @@ opened_codecol() { # N ENTRY
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* ]] || chains=$grids
         for it in run reads hull any core met; do opened_parts "$at-$it" "$2"; done
-        # Dropping the parts of a shared `Forked` asks none of the facts at hand, and with them the tactic breaks off at its limit.
-        if [[ -n ${kept[$1]:-} && $2 == *'(Own (Forked'* ]]; then
+        # Dropping the parts of a shared `Forked` or `Boxed` asks none of the facts at hand, and with them the tactic breaks off at its limit.
+        if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* ) ]]; then
             for it in "$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
         for it in chain pairs; do opened_parts "$at-$it" "$2" "$chains"; done
