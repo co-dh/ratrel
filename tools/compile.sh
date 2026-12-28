@@ -502,7 +502,9 @@ opened_codecol() { # N ENTRY
     if [[ $2 =~ \(Own\ \(?(Begins|Boxed|Cases|Chained|Columns|Common|Distinct|Either|Filled|Firsts|Forked|Masked|Matches|Products|Rolled|Tested|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
         opened_trusting "$1" "$2" "$at" "$listed" "$run"
-        for it in hull any core chain met pairs asks; do opened "$at-$it-returns" grind_qf; done
+        # The claim is taken at the row asked: over all rows the tactic stopped at its limit for a `Masked`.
+        opened "$at-hull-returns" "λ g is x told. let (y, at, held) = known.$hull.ensures.value g is x told in (y, grind_qf, held)"
+        for it in any core chain met pairs asks; do opened "$at-$it-returns" grind_qf; done
         # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* ]] || chains=$grids

@@ -68,17 +68,17 @@ def rel_programs(name, natives = [], laws = False):
         deps = ["//pilot", "//rel", "//rel_typed", "@rattle//library/std"] + (["//compiled"] if natives else []) + (["//rel_laws"] if laws else []),
     )
 
-def rel_tied(name, programs):
+def rel_tied(name, programs, deps = []):
     """A crate whose specs/ proves that the programs of the crate `programs` are rel's relations.
 
-    It stands apart so that no compiled program depends on rel's laws.
+    It stands apart so that no compiled program depends on rel's laws. `deps` are the crates besides rel's that its specs read.
     """
     _source(name = name + ".source", crate = name)
     rattle_library(
         name = name,
         root = name + ".source",
         srcs = [name + ".source"],
-        deps = [programs, "//pilot", "//rel", "//rel_laws", "//rel_typed", "@rattle//library/std"],
+        deps = [programs, "//pilot", "//rel", "//rel_laws", "//rel_typed", "@rattle//library/std"] + deps,
     )
 
 # Runs tools/compile.sh, for the programs of `_compiled` or for what `_elaborated` keeps of the libraries.
