@@ -1097,6 +1097,8 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **After a rule takes over, look at what the old result type still carries** — `Rows` held "the way to the rows, the tests left at the group, a proof for each".
+  With the conditions moved by one rule there is never a test left, so `listed-by-key` and `planned` need neither the record nor the premise `Single` of the link: 161 lines.
 - **A rule that returns its own result drops what the rule before it did** — `in-order` took the result of the other rules as an argument and, where it moved
   a bracket, returned `along r s` of the term as it was before them. Each step now works on the result of the last, through `then-under`.
 - **A half turned bracket hides a condition** — `along` made `((p ≫ o) ≫ s) ≫ t` into `(p ≫ o) ≫ (s ≫ t)`, so `p` was compared with `o` alone and not with what follows.
