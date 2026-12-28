@@ -1239,3 +1239,13 @@ table, one thread, proved builds, unless a line says otherwise.
   condition passes through it.
 - **Give a tactic only the facts that the goal needs** — "where the inner piece may stop, so may this one" follows from two clauses, but with the facts of Q1's eight sums beside
   them `grind_qf` broke off at its limit. `grind_qf only` proves it for every kept piece.
+- **A rule that leaves a term as it was has not fired** — counted as fired, it kept the planner from looking inside, and a sort that stood in a condition stayed
+  unplanned without a word. `changing` in `Plan/Rules.antt` asks whether the marked term changed.
+- **What is read of a pair's part stays one step behind the projection** — `(π₁ ≫ a) ≫ b` hid the `mapL c` that the program generator looks for, which then
+  took a kernel that floats can't use (47 errors). The normal form keeps `π₁ ≫ (a ≫ b)`.
+- **Fold one list once: `Z ≫ f` and `Z ≫ g` are the parts of `Z ≫ ⟨ f │ g ⟩`** — Q1 reads each group's rows for eight sums and averages, and planned as written
+  that took 23.1 ms; joined it takes 11.7. The law asks nothing, as a pair has no value where one of its parts has none.
+- **Say of each thing a plan asks who answers it** — one nested heap of facts, equal marks and "this can be listed" was too much for `search`, and the last kind was
+  found by its place. `onto facts`, `onto claims` and `onto lists` give one flat list each.
+- **An order read from the summed groups isn't the order of the groups** — a group whose sum leaves 64 bits has no row there, and all places behind it move up. So
+  the order of Q1 still costs a pass of its own (7 of 11.7 ms) until something says that every group has its sums.
