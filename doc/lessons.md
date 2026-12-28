@@ -1355,6 +1355,11 @@ table, one thread, proved builds, unless a line says otherwise.
   AnTT ask for one index twice ("state the function at two different indices"); `tidy-last` takes `s : M ⟶ B` and matches there.
 - **A claim that is slow at 50 million steps may never end** — run that one file with a larger `--step-limit` once, then switch the new clauses off
   one at a time: it names the clause, where the message names only a `refl` in the list of claims.
+- **Count a plan's passes in its term before a run** — `PlanTest.scans` lists what stands behind each converse with the table that it begins
+  with. Q20's lines come out as 2 for the plan of 419b910e and 1 for the plan of `one-fold`. Equal lists count once, but once more where
+  a condition asks for the keys alone: the first count had neither, and gave 1 for both plans, though the old draft reads the lines twice.
+- **A time at scale 1 says nothing against one at scale 10** — Q20's draft takes 23.2 ms at scale 1 with the part's condition first, 24.2
+  without (8 threads, asm kernels in). The old program's 28.4 ms are at scale 10, and there the draft is not measured yet.
 - **`sortedBy` erases to a turned relation** — a rule that matches `(raw.conv A a) (r °)` passes it by in silence, so it runs after the sort rule.
 - **Add up in a type that holds every total, and ask only the reading whether a `long` does** — with 8 bits 100 + 50 - 60 = 90 fits and
   100 + 50 doesn't, so a fold with `long`'s + loses an answer that the spec has. The kernels' contracts state their sums in ℤ; as an object ℤ is
