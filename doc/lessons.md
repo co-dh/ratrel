@@ -1353,6 +1353,12 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Count instructions when the machine is loaded** — over all 22 queries the times said up to 14 % slower, but `perf stat -e instructions:u` was equal to four digits.
 - **Look at what a goal comes to before giving a tactic more room** — "this grid may stop where the inner one may" of Q1's table of eight sums came to "no case of a long sum holds", every case empty. So it was
   only long: `grind_qf only` broke off at 4,000,000 steps and closes within 12,800,000, the most it takes. A table of many more sums will stop the build there, and needs a lemma for each part.
+- **A question about how a program runs must not run it** — whether a sort is put off was asked by `reads`, which listed the pairs of the relation to say so. The rows of Q1 were so
+  written before its fold could go over them with the test of the ship date left undone: 10.5 ms and now 8.2 (scale 10, 8 threads). `by.trying()` marks a question that may list nothing.
+- **Before asking for what `covers` compares, ask whether it can hold** — `Comp`'s grid had the look-ups of its right part made, threw them away as the left part had dropped rows, and made them again.
+  Q3's set of customers was built twice. The pieces were equal and nothing had to be kept: the first asking was in vain.
+- **Log which pieces run, in order, before reading the compiler** — breakpoints on all pieces that print the stack pointer give the tree of calls of a program without a rebuild. It showed in a
+  second that Q1's grid was never asked, after a profile and the generated text had left the cause open.
 - **Keep a word shut where another definition has to read its argument** — `unique c` was an `abbrev` and opened to `core (c ≫ c °) ≤ 𝟙`, from which antt can't find `c`, so the planner's list of keys wrote the eight columns again.
   `unfoldable`, it stays `unique c`, and `key-column db.order.key` reads the column off the declaration. Only the proofs that go inside it name it on their `unfolding` line.
 - **Hand out a premise only where somebody can meet it** — the planner asked "one value" of every word that it didn't know, also of the word that gives each end of a text, so `like "*gr*"` was cut into a test for `g` and one for `r`,
