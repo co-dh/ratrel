@@ -1224,3 +1224,7 @@ table, one thread, proved builds, unless a line says otherwise.
   orders have a stored number, and numbered by first rows it takes 47 ms against 13. `Numbered.by-places` proves that the group's list is the same either way.
 - **Read a sort's key from the table that holds the sums** — read from `distinct` beside it, the keys are a second pass that isn't done by blocks: 182 ms against 4.5. That asks
   that each group has its sums, which only fails where a sum leaves the `i64`.
+- **A step that a planner must see is a constructor, not a shape** — `is-sort` knew a sort by its unfolded term and found the column with `down 8`, so any other
+  wording of `sort` in `Core.antt` would have left it unplanned without a word. `sortedBy w c o u` keeps the rows, the column and the order beside the places `u`.
+- **A constructor that only names something still erases to one fixed head** — `sortedBy … t` first erased to `erase t`, and every proof that asks what stands under a
+  pair got stuck on it. It carries the places `u` and means `u °`, so it is a converse to all that reads the raw term.
