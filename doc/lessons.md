@@ -1715,9 +1715,12 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A guard's failure must say what grew, and antt's error can't** — two types that need a plan print as "more than 200000 steps". So `nowN` is a value beside the
   claim `priceN`, and `antt nf PlanTest.antt now12` prints `grew "Q12" 38398783 70914712` with the pass. One claim for all 22 plans met antt's step
   limit of 50 M; one for each query takes the file 3 s.
-- **What the price doesn't count yet, on 3a777ae8, one thread, scale 1** — 13 of the 22 plans are within 2 of the measured time. Too high: Q18 (15.8 ms
-  against 1.6) and Q1 (12.6 against 4.5), whose sums over runs and over 4 cells cost less a row than `add`. Too low: Q4, Q7, Q13, Q15, Q16 and Q22.
-  Q13's told report has 91 of 131 ms in a text test. Q2 has no price, as it lacks how often its least price is found again.
+- **With sorts, cells, sets and patterns counted, 20 of the 21 plans that have a price are within 2 of the measured time** (one thread, scale 1; the price is derived,
+  the times measured). Q15 is at 0.44, cause not found; the units aren't tuned to it. Before, Q18 was 15.8 ms against 1.6 and Q1 12.6 against 4.5: a row added to one of
+  few cells, or in a run, takes 4 cycles and not 8, and a block that a least sum refuses is never unpacked. `cost.rt` has no such lower cost of few cells: its `row` says 8
+  there, and `summed` 1 for rows that rise. Q2 has no price, as it lacks how often its least price is found again.
+- **A price says when it rests on an estimate** — `about n` instead of `cycles n` where a count is derived, and `against` then answers `close` for a gap below 2. It takes
+  out the parts that both plans have first, or an estimate that both share would blur each pair.
 - **A number that both Rattle and AnTT read stands in AnTT, and its crate is written from there** — `units/specs` holds the units that a plan's
   price needs, `rel_numbers` writes `units::UNPACK` and the like, and `relcol/src/cost.rt` uses them. The other way round, a Rattle constant
   is known to AnTT only inside a build, so `PlanTest` could no longer be checked by antt alone.
