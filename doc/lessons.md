@@ -1751,3 +1751,10 @@ table, one thread, proved builds, unless a line says otherwise.
   another name than those of the sort list, and offers was read twice: 16.8 ms instead of 10.8 (one thread, scale 1). Price had it right, 24 M cycles more.
   After a new shape, compare the passes in `PlanTest` before the times, and time on one thread too: 8 threads at scale 10 hid it.
 - **A before and after are two builds of one base** — Q16, Q17 and Q19 were timed against another branch's draft, and the gain of Q17 and Q19 wasn't there.
+- **A look-up is priced at the rows that ask it, not at those of the pass that stands next in the list** — Q8 with its orders looked up for the lines left was
+  priced 0.002 M cycles for that look-up, for one row of `words`. Measured: 6.34 M. `Pass.asker` now says who asks and which conditions stand before: 43,693 lines
+  of the wanted parts, 6.12 M. The same holds for a set: the second one is asked for the rows that the first leaves, 14.0 M for both of Q8 and not 29.9
+  (measured 18.9), and what goes into a set are the rows left, not all rows. 20 of the 21 plans that have a price are within 2 of the time (0.51 to 1.92, one
+  thread, scale 1; the price derived, the times measured once). Q16 is priced 2.25 times its 10.8 ms: 84 of its 131 M cycles are the look-ups in parts.
+- **A chain pays for each block that it comes to** — 730 cycles before it reads a column, and 120 for each column at a row or two: `units.enter`, from chains of
+  1, 2, 4 and 8 columns with one row left in each block of the lines at scale 1.
