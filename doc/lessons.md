@@ -1088,6 +1088,12 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- A rule may go when the one rule reaches the same rows in the other direction: `(only (f ≫ p) ≫ f) °` was read as
+  `only p ≫ f °` by `group-rule`, and is now `f °` over the rows whose key is among those that pass `p`. The test states the
+  new form, because it stands for "asked of each shop once", not for one way of writing it.
+- Compare two plans with their brackets: a comparison of terms with the brackets taken out called Q11 repaired, whose
+  total stood as `((• ≫ G) ≫ 𝟙) ≫ fold` and was listed for each of 29,818 parts, 944,634,240 places, where
+  `• ≫ ((G ≫ 𝟙) ≫ fold)` finds one result. Q15 stopped and Q18 was slow for the same reason.
 - **Compare the generated texts of all crates before a proved build** — one proof hint that Q1's table of eight sums needed went to every piece, so the proofs of 29 crates had a
   new text though no program had changed. Written only where a piece is `Boxed`, it leaves them as they were proved.
 - **Read antt's warning on a variable spelled like a constructor as an error** — `Obj` has a constructor `L`, so `Rises {L}` passed antt with a warning and stopped the proved build. A left side
