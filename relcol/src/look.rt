@@ -2,6 +2,7 @@
 use crate::failed::{full, Failed};
 use crate::apart::{by_parts, laid, parts, strung};
 use crate::calc::{fetched, offered, COST_NEAR};
+use crate::climb::Near;
 use crate::cost;
 use crate::grade;
 use crate::nums::{Nums, Reader, Stored};
@@ -25,7 +26,7 @@ use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌ };
 ghost { from Rattle.core.specs.Numbers.Int use signed, unsigned };
 ghost { from Rattle.relk_sort.specs use Ascending };
-ghost { from Rattle.relk.specs use ceil, of, residual, word };
+ghost { from Rattle.relk.specs use ceil, of, residual, span, word };
 ghost { from RattleIntegers.Integer use magnitude, pos, ℤ, ◌-ℤ◌, ◌≤ℤ◌ };
 ghost { from native.Bits use test_bit };
 ghost { from native.List use get_or, length, replicate };
@@ -494,6 +495,64 @@ fn among(n: usize, xs: &Nums, threads: u32) -> Result<(Runs, Places), Failed>
     }
     let out = picks::taken(xs, &p, &r, threads)?;
     Ok((Runs::Picked { p, r }, numbered(&out, n, threads)?))
+}
+
+/// The row of each number of `xs` in a column whose keys rise, or the number of its rows where none has it. A block of `xs` whose
+/// keys lie in one that doesn't rise is refused.
+#[derive(Clone, Copy)]
+struct Turn<'a> {
+    xs: &'a Nums,
+    near: &'a Near<'a>,
+    n: usize,
+    ghost all: { (n ≡ length near.now.at.of.now) × (n < 9223372036854775808) },
+}
+
+impl Producer<i64> for Turn<'_> {
+    ghost rows = { λ s. span (λ i. specs.row-or s.near.now.at.of.now (specs.num s.xs.now i)) 0 (length s.xs.now) };
+    ghost refused = { λ _. ⊤ };
+    ghost held = { λ s b. (i : ℕ) → i < length s.xs.now → i / 1024 ≡ b → specs.Sole s.near.now.at.of.now (specs.num s.xs.now i) };
+
+    fn block<'s>(&'s self, b: usize, lo: usize, nb: usize, buf: &'s mut [i64]) -> Option<&'s [i64]> {
+        let mut room = [0i64; BLK];
+        let x = self.xs.block(b, lo, nb, room.as_mut_slice())?;
+        let mut on = [u64::MAX; 16];
+        let mut near = self.near.again();
+        if !near.climb(x, &mut on, buf) {
+            return None;
+        }
+        let mut j = 0;
+        while j < nb {
+            if on[j / 64] >> (j % 64) & 1 == 0 {
+                buf[j] = self.n as i64;
+            }
+            j += 1;
+        }
+        Some(&buf[..nb])
+    }
+
+    fn konst(&self, _b: usize) -> Option<i64> {
+        None
+    }
+}
+
+/// `look` where both columns rise and no key has two rows: each key is sought from the row of the one before it on, and only blocks that
+/// may have one are read. None claims nothing.
+pub fn in_turn(ks: &Nums, xs: &Nums, threads: u32) -> Result<Option<(Runs, Places)>, Failed>
+    requires { length ks.now + length xs.now < 9223372036854775808 }
+    ensures { (at : List ℕ × List ℕ) → result ≡ Ok (Some at) → specs.Looked ks.now xs.now at.0 at.1 (length xs.now) }
+    total_if { 2 < this-call.lock_limit }
+{
+    let (Nums::Stored(l), Nums::Stored(r) | Nums::At { xs: r, .. }) = (ks, xs) else { return Ok(None) };
+    let n = l.len();
+    if !cost::in_turn(xs.len(), n, cost::span(grade::around(l)), threads) || !rises(r) {
+        return Ok(None);
+    }
+    let Some(near) = Near::of(l) else { return Ok(None) };
+    // Few keys read a block each. A cost counts 5 a cycle.
+    let cost = (cost::turned(xs.len(), n, 1) / xs.len().max(1)).min(1 << 20) as u32 * 5;
+    let Some(ix) = offered(&Turn { xs, near: &near, n }, xs.len(), cost, threads)? else { return Ok(None) };
+    let (ends, out) = among(n, &Nums::Stored(ix), threads)?;
+    Ok(Some((ends, match out { Places::Of(out) => beside(out), _ => out })))
 }
 
 /// The starts are cheaper than a search while they are about as many as the rows.

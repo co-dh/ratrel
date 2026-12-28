@@ -1521,3 +1521,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A step of a bare told draft is a reason, never a gain: time every query that you name before you claim it** — Q21 asked "late", "order finished" and "supplier in Saudi Arabia" one after the other, since
   `tools/compile.sh` kept a condition that only another condition repeats, and `codecol::written` gave a grid up where two columns are compared. Asked in one pass, the told draft's step fell from 62 to 3.4 ms and the
   told Q5 and Q7 fell by 2 to 4 ms too. With asm kernels (scale 1, 8 threads, least of 16 to 24 runs) Q21 goes from 86.9 to 73.3 ms, and Q5 (10.8) and Q7 (11.8) don't move.
+- **A choice by counts belongs to the look-up, not to the one kernel that had it first** — Q10 looks 114,705 order numbers, which rise, up among 1.5 M orders that rise too. A pass climbs both columns there
+  (`climb.rt`), but a look-up outside a pass filled a table of 1.5 M numbers on one thread, 3.6 ms, and one for 11,723 keys unpacked every order. `look::in_turn` now climbs wherever `cost::in_turn` says that
+  it costs less than the table. Scale 1, 8 threads, drafts with their asm kernels, least of 48 runs in turn: Q10 13.2 to 9.7 ms, Q5 11.7 to 8.5, Q7 13.5 to 12.1; Q3, Q4, Q9, Q12 and Q18 don't move.
+- **"Out of memory" at the same place twice is a limit, not a busy machine** — `cap` gives a process 12 GB of addresses, and relcol's theorem needs more now, though it holds 8 GB at most. `CAP_MEM_MB=18432` before it.
