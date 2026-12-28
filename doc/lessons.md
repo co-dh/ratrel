@@ -1437,6 +1437,15 @@ table, one thread, proved builds, unless a line says otherwise.
   `Plan/Together.antt`). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it. For a key of two columns
   it costs more (Q20: 77 to 124 ms), so such a key stays.
 - **Compare the plans, not the binaries, to see whom a rule touches** — `antt nf` of the 22 plans with and without the rule takes a minute and named Q4, Q11, Q15 and Q22; building all drafts takes five.
+- **A total stands apart from what it is without rows** — Q6's sum was worked out by the slow general fold, because the total of no rows is 0 and one pass gives no value there.
+  `Plan/Nothing.antt` puts the total in a set, `T`, that is empty where there are no rows: one pass answers `T` and with it whether there are rows, beside the fold of nothing.
+  Q6 1.6 to 0.42 ms, Q14 4.4 to 1.2 (scale 1, 8 threads, unproved drafts on 3d56b3bc). It needs only that the fold gives one value: no list, no answer of the program.
+- **One pass over a table pays where the rows' own columns say which rows are left, and what is summed** — the pass asks both of every row. Q17's first condition looks into the
+  parts: 3.5 to 5.5 ms with one pass. Q14's sums, shared into one fold with "is it a promotion" inside the column, took 12.7 ms, two passes over the lines' own columns 1.2.
+- **What stands behind a step may be asked for each thing** — Q22's average inside a condition on the customer was one kept value; as a union it was worked out for each
+  customer, 79 to 504 ms. So the rule holds only where the query starts. The same for groups: Q13 lists its customers once for each side of the union, 153 to 233 ms.
+- **First see which premise a law needs, then ask who proves it** — "the groups can be listed" had no proof for a program, and "the program gave an answer" is not what its contract says.
+  Neither was needed: without a value the set would be the empty one, so only a thing without a row has no set.
 - **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/Inside.antt` keeps the conditions
   that both share as the rows and puts the rest into the fold, so the lines of Q8, Q12 and Q14 are read once; `Chained` already folds any number of columns. Look first at what the kernel folds, then lead the plan there.
 - **Share folds only once the conditions are settled** — asked together with the other rules, the law fired before conditions had moved to their place and found too few in common. It has its own phase (`shares`), after the rules.
