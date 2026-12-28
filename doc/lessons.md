@@ -1495,3 +1495,8 @@ table, one thread, proved builds, unless a line says otherwise.
   showed a fast plan and the clock a slow one.
 - **A sum of all rows whose images may lack one asks whether one does** — `all_stay` in `codecol/src/groups.rt` marks the rows that the look-up drops (`outside`), and no bit left means none.
   No pass takes a fill (`Side::Else`), so a count in the same pass isn't to be had without a new step. The second pass costs 5 of 24 ms at scale 1 and about 46 of 124 at scale 10.
+- **A condition on a key can name a row at any step, not only in its own form** — Q11 compares each part's sum with the total over all German offers. `any-from` in `Plan/Passed.antt` saw that a
+  thing passed only when the condition's own things or its converse's were the rows of the total, and the condition had become "its key is a key of the rows left". So the total's rows were listed
+  once for each part: 29,818 parts times 31,680 offers is the 944,634,240 places that `gather` asked. `finds` now goes through every step of the condition.
+- **A draft is timed with the asm kernels in it, and after a first run** — bazel's draft has the compiler's own code for the 50 asm kernels, the proved program has the asm: Q6 is 3.05 ms bare and
+  0.48 with them, Q12 14.4 and 7.0. The two numbers after the directory are runs and threads: `1 8` is one cold run (Q6 1.5 ms, the least of eight 0.48), not scale 1.
