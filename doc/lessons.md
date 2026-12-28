@@ -327,8 +327,17 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 
 ## Build and tools
 
+- A fact under a quantifier is given at its arguments before `grind_qf` is called (`tools/compile.sh`, `opened`), because it
+  decides first-order facts only. With `has-all [ "Customer", "Complaints" ]` a piece's fact and goal differ by the equation of
+  the literal list, and the whole fact was "outside". Only programs with literal texts get such an answer.
+- Before a proved build, write the text of all generated crates at the base and at the change, without proofs, and `diff -r` the
+  two: a change of `compile.sh` for Q3 altered 13 other crates, and with its condition only 2 parts and `lazy` were left to prove.
 - A generated `…-drop-value-ends` goal is answered by `grind_qf only`, because the goal unfolds to a truth about the nested type
   alone; with the facts of the function in reach `grind` reads those first and breaks off at its limit.
+- A stage of a query gives only the columns that the next one reads, because a String column is copied for the rows that are
+  taken: with whole rows Q20 took 208 ms at scale 10, with three numbers 120.
+- A part without order (TPC-H 11 sorts by value alone) changes places between two runs of DuckDB, so `answers.sh` asks for a
+  second key; else a right answer fails now and then.
 - `antt check` on the specs is not the verdict: specs passed it while `bazel build //rel` failed on the contracts of
   `rel/src`, and an unproved build says nothing about a proof. Run `bazel build` before you hand in.
 - Name a new test module in `unproved_tests` of its BUILD.bazel, or prove it, because `bazel test` passes without and
@@ -808,6 +817,8 @@ table, one thread, proved builds, unless a line says otherwise.
   are packed or unpacked. Set both sides to the same number of threads.
 - After a rebase, build the old side again from the new base in the same clone, because the gain of others counts as yours
   otherwise. With the disk cache it takes seconds.
+- Check a new writer of column files byte for byte against the old one on real data (`diff -r` of two folders). TPC-H's files are
+  made at scale 10 by a streaming writer, because `engine_run load` holds the whole table, and at scale 1 the two give the same.
 - Write each join of a benchmark both ways round, because a rule may know a term in one order only: ticks joined to orders took
   3 ms and orders joined to ticks 42, as a row's number then stood behind a lookup.
 - Settle a difference of a few percent with `perf stat -e instructions:u` on one thread, because the count repeats to seven digits
@@ -845,6 +856,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A step that prepares a benchmark must stop when it fails** — the machine code was to be put in a draft from a binary that had been
   deleted; the message was cut off, the plain bodies ran, and a level query looked 5 times slower. Count the bodies put in, and throw
   on an exit code or an answer that differs.
+- **Check the answers at each scale that is timed, against the database and not against stored answers of an older build** — Q20 held
+  61013..63139 for 'forest%', which are the numbers of these names at scale 1. At scale 10 they are 'aquamarine salmon ..' to
+  'aquamarine steel ..', so the query gave 224 rows for 1804, and its times passed for good ones. A number that stands for a string is
+  looked up in the data at run time. `bench/tpch/answers.sh TPCH_RUN DB DIR` compares every value of the 22 answers.
 
 ## Working beside other lanes
 - Develop in a private copy and publish once it builds. Before you publish a shared file, compare it with the version
@@ -1188,9 +1203,9 @@ table, one thread, proved builds, unless a line says otherwise.
   wrote 16 columns where 3 were asked, and 8 M rows for 9,758 that asked. Both choices had been wrong before, and no one had come to them.
 - **Tell a table between two programs what the next one takes, as for a file** — `Tab::taken` with its `takes_frame` writes 3 columns of
   16. A table that two programs read stays whole, or each of them writes its own: 18 and 30 % more instructions in Q8 and Q2.
-- **A word whose pairs no list holds needs a run that is told what the context knows** — `placed < date` is `placed ≫ less ≫ date °`, and `run less 3`
-  would list every number above 3, so `run` and `table` give `none` for it. `run1 t K` takes the ends and pairs that bound the answer, and lists
-  `less` where two sides or the pairs are known; a composition runs the operand that is bounded first and hands its ends to the other.
+- **Rewrite before the old evaluator rather than write a second one** — `run1` told the evaluator what the context knows, so that it could list
+  `placed ≫ less ≫ date °`; no program came to use it, since `settled` gives the same pairs to `run` by a law. A context in `run` itself
+  would have changed 157 files that speak of `run` or `table`.
 - **A new `Op` needs an arm in `op` of `relcol/src/verbs.rt`** — without it the program builds with its proof, since a kernel may refuse, and
   every run says "missing". Only a run shows it: Q14 and Q17 stopped so when `sum` became a word.
 - **Rewrite a word without a list into one that the kernels know, by laws, before the compiler sees the program** — `settled` turns
@@ -1241,6 +1256,21 @@ table, one thread, proved builds, unless a line says otherwise.
   condition passes through it.
 - **Give a tactic only the facts that the goal needs** — "where the inner piece may stop, so may this one" follows from two clauses, but with the facts of Q1's eight sums beside
   them `grind_qf` broke off at its limit. `grind_qf only` proves it for every kept piece.
+- **A rule that leaves a term as it was has not fired** — counted as fired, it kept the planner from looking inside, and a sort that stood in a condition stayed
+  unplanned without a word. `changing` in `Plan/Rules.antt` asks whether the marked term changed.
+- **What is read of a pair's part stays one step behind the projection** — `(π₁ ≫ a) ≫ b` hid the `mapL c` that the program generator looks for, which then
+  took a kernel that floats can't use (47 errors). The normal form keeps `π₁ ≫ (a ≫ b)`.
+- **Fold one list once: `Z ≫ f` and `Z ≫ g` are the parts of `Z ≫ ⟨ f │ g ⟩`** — Q1 reads each group's rows for eight sums and averages, and planned as written
+  that took 23.1 ms; joined it takes 11.7. The law asks nothing, as a pair has no value where one of its parts has none.
+- **Say of each thing a plan asks who answers it** — one nested heap of facts, equal marks and "this can be listed" was too much for `search`, and the last kind was
+  found by its place. `onto facts`, `onto claims` and `onto lists` give one flat list each.
+- **An order read from the summed groups isn't the order of the groups** — a group whose sum leaves 64 bits has no row there, and all places behind it move up. So
+  a table of the groups holds each one's value in a set, empty where there is none (`dom R ≫ Λ X`): it has every group, the order is read
+  from it, and one pass fills it. Q1 went from 11.7 to 4.03 ms, with no premise about sums.
+- **Match one thing at a time in a planner's function** — one `joint` that matched both ways at once took 9.5 s and 2.2 GB to check and left Q3's
+  facts beyond `search`; the same function in two steps, first the last step of the way and then the way before it, takes 0.4 s.
+- **Say what a pass gives in one clause where the proofs share their facts** — "the keys are all of the relation's" as a clause of its own is a goal of its own, and
+  its proof would repeat the ten steps that read the key; as the second half of `value` it takes the facts that stand there.
 - **Let `filter` take any relation, not only one to `one`** — "an offer at its part's least cost" is `filter cost ⊓ (offerPart ≫ least)` and "every customer that exists" `filter customer.id`: `dom`
   needs no end point, and with the narrow type each of these wanted `≫ ⊤` or a word of its own. The price: `the 15 °` inside a `filter` has no known end, so such a set has its own typed definition.
 - **Compare two columns of one row on the pair of them** — `c ≫ lt ≫ d ° ⊓ 𝟙` means the same as `(c △ d) ≫ (π₂ ⊓ (π₁ ≫ lt))`, but the evaluator has no list of a constant's converse to begin
@@ -1254,6 +1284,13 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Choose between two readings of a word by an instance on the type** — `sort` puts the keys of a grouped table in order and the rows of any other; `by-key` and `by-row` say so, and Q1 and Q3 keep their text.
 - **Say an order of lists by a constructor of `By`, not by a second `sort`** — `sort` looks at `By` alone, so `words` and its `order-of` give texts, pairs with texts and `neg` of them at once.
 - **Read a fold's step with its left end known** — `max revenue` maps `revenue` over a list, and the `within` inside it answered nothing, since `Known3.go` ran the step by `run`, which has no context for `<`.
+- **A column beside a constant is a condition on the column** — `c < d` relates the pair of both, so `inOrder ≫ placed < date 1995 3 15` hid its first step `inOrder` in a pair and
+  no longer went to the orders. The normal form turns it to `c ≫ lt ≫ date °` (`Plan/Compared.antt`); two real columns stay a pair.
+- **Look at the parts of a term one at a time, through a type of views** — a clause with `π₂ ⊓ (π₁ ≫ n)` in place "cannot solve `B ⊗ y = y`"; `later` looks at the right part,
+  `compared` at the whole, each for free ends.
+- **A sort by the group's own key is no sort** — the pass that groups writes its keys in rising order, so `asc` of the keys is the list (`Plan/Rising.antt`); it holds for a key of
+  several columns in the same order and for more behind the key, and it is proved from the order of the values, not told by a mark that nobody checks.
+- **Test that a rule does not fire too** — a check that read `asc (ran ..)` as "no sort" passed for every query; only the query sorted by the count, which has to keep its sort, showed it.
 - **Put the query in the reader's own language into the head of its specification** — the user knows q, and asked of Q4 "why define `orders`?" as soon as the q text, `select count i by urgency`, stood above the steps.
 - **Let a step hand on the group, not only its keys** — `sort` gave `Rank ⟶ Symbol`, so `select` had to name the orders again (`count orders`). `Core.sort` hands on the places and the table, and `count` reads it from there; the unfolded term is the old one.
 - **Give what waits for a table a type without the key in it** — AnTT looks up no instance whose type has a blank. `sum net` as a function `(K ⟶ Line) → (K ⟶ long)` leaves `K` blank until `select` meets it; the record `Aggregate Line long` has none.
@@ -1266,6 +1303,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Let the written type of a definition choose between two readings of one step** — `lines select count` is a column with a 0 for every empty group (`K ⟶ long`, Q13's `orders`), and the answer's lines by rising key (`Rank ⟶ K ⊗ long`, Q4).
   The relation `K ⟶ long` can't be turned into the lines later, as a sum of 0 looks like no group. The class has the result's type as a parameter; the value's type, which only the column knows, is
   compared by a premise `Is c.Value C`, since AnTT refuses an instance whose `C` stands only in a computed place. The price: a `select` inside `△` or `listed` has no written type, so it gets a definition of its own.
+- **Test the first characters of a text where the text lies** — `take 2 ≫ is-one-of [ "13", .. ]` as it stands copies the characters of
+  each row and compares lists. One load of 8 bytes, a mask and a compare answer it, and only where these 8 agree is the rest of a longer
+  pattern read. The test is the search of `like` with another question a row, so its blocks, threads and bits serve both.
+- **Write such a test as one word** (`starts-with n ss ok = take n ≫ is-one-of ss ok`) — in `c ≫ take n ≫ is-one-of ss` the column and
+  `take` are grouped first, so no kernel sees `take` beside the test: the answer is right and the run slow.
 - **Pass on what a query needs through one module** — Q21 had five `use` lines, one of them empty, for words of the relation algebra. `Core` now has `pub from .. use` for them, and `unfoldable pub from` for `Symbol`, since
   a proof that runs a query has to see the `long` in it. The types of a column stand in `Units`, so another schema takes `Core` as it is.
 - **Expect at least one import line in a query file** — a glob `from M use *` is refused unless `M` lies below the file, a child file does not see its parent's names, and `open words use` wants a list, brings no fixity and needs a path.
@@ -1277,3 +1319,27 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Write a constant where it is used, behind `is`** — `asia = the "ASIA" °`, used once, sent the reader away from the filter. `filter region.name ≫ the "ASIA" °` alone is refused: a constant can start anywhere, so nothing says where `°` leads.
   `is c = c °` starts at `one`: `region.name ≫ is (the "ASIA")`, `mode ≫ is (the "MAIL" ⊔ the "SHIP")`, and the term is the old one.
 - **Try a new type on a query that reads another query's result** — no query of TPC-H sorts a result again, so only `Combos.twice` showed that `Row`, once it was no `long`, had no order.
+- **Compare the generated texts of all crates before a proved build** — one proof hint that Q1's table of eight sums needed went to every piece, so the proofs of 29 crates had a
+  new text though no program had changed. Written only where a piece is `Boxed`, it leaves them as they were proved.
+- **Read antt's warning on a variable spelled like a constructor as an error** — `Obj` has a constructor `L`, so `Rises {L}` passed antt with a warning and stopped the proved build. A left side
+  that names the implicit argument writes `{L = J}`.
+- **Tell a program's fact about empty tables for each of its tables** — `q4-empty` asked only for the orders, on which Q4's key rests, and `compile.sh` gives every table with its proof, so the lines stood where a proof was due.
+- **Bracket the reads of a column to the right: `T ≫ (π₁ ≫ (π₁ ≫ π₂))`** — written `((T ≫ π₁) ≫ π₁) ≫ π₂`, two columns of one table share the text `(T ≫ π₁) ≫ π₁`, which
+  the compiler cuts out as a table that it looks up and keeps. Q3 took 100 ms so and 70 with the other brackets (scale 10, one thread), 54 and 25 on 8 threads.
+- **Compare two slow and fast terms by what the compiler keeps** — the profile showed only a few percent more in many functions. The count of kept pieces in the generated
+  file (10 against 7) named the cause at once.
+- **Ask of several sort columns first only the first one** — `Plan/FirstN.antt`: the later columns decide only among rows that tie with one of the first n, so only
+  those rows need them looked up. `Plan/Ties.antt` applies the law where a later column is looked up in another
+  table: planned Q3 went from 6.38 to 5.19 ms (scale 1, one thread), 3.37 to 2.37 (8 threads) and 27.7 to 17.2 (scale 10, 8 threads).
+- **Take the premise of a rewrite from the terms, not from the schema** — the law needs that each row with the first column has the others. `Plan/Covers.antt` reads that off the first column: an order with
+  a revenue was reached through its stored key, so its date is there. Where that can't be read, the rule doesn't fire.
+- **After a rebase, look at the answer of one known query before timing** — `Stored.antt` read a new layout of the column files while the test's directory held the old one: Q3 gave 0 rows after 1 s,
+  or ran past its limit, with and without the change under test, and a round of timings was lost.
+- **Put a row test in its place where the tests are joined, not where they are read** — `met` (`relcol/src/grid.rt`) promises only which rows stay, so it may keep the
+  tests by rows dropped for their price, and no other contract changes. A price above 102,000 and a day after 1995-03-15 took 17.0 ms one way round and 18.8 the other
+  (scale 10, one thread); now both take the first time. A block that the first test empties is not read for the second.
+- **Judge a condition by the metadata of 64 blocks, never of all** — the ends of a whole column are found by a pass over its blocks: 14 million instructions of Q6's 589. With 64
+  blocks spread over the column 21 of the 22 queries run as many instructions as before, and Q16 1.5 % fewer.
+- **Count instructions when the machine is loaded** — over all 22 queries the times said up to 14 % slower, but `perf stat -e instructions:u` was equal to four digits.
+- **Look at what a goal comes to before giving a tactic more room** — "this grid may stop where the inner one may" of Q1's table of eight sums came to "no case of a long sum holds", every case empty. So it was
+  only long: `grind_qf only` broke off at 4,000,000 steps and closes within 12,800,000, the most it takes. A table of many more sums will stop the build there, and needs a lemma for each part.

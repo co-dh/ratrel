@@ -1,4 +1,5 @@
-//! The rows of text that have some patterns one after another, which SQL writes `LIKE '%special%requests%'`.
+//! The rows of text that have some patterns one after another, which SQL writes `LIKE '%special%requests%'`, and those whose first
+//! characters are one of some patterns.
 //!
 //! The text is one column of characters, as a file holds it, and another says where each row of it ends. `anchors` marks the places
 //! where the three rarest bytes of a pattern stand as in the pattern; only there is the text compared.
@@ -7,8 +8,10 @@
 #![total]
 
 pub mod anchors512;
+mod fronts;
 
 use anchors512::anchors;
+use fronts::{begun, leads};
 use relk::blocks::{Blocks, Src};
 use relk::codec::mask_fill;
 use relk::narrow::to_8;
@@ -258,48 +261,86 @@ impl From<NoRoom> for Refused {
 pub struct Search<'a> {
     ends: &'a Blocks<'a, i64>,
     xs: &'a Blocks<'a, i64>,
+    first: Option<usize>,
     ps: &'a [Vec<u8>],
+    keys: Vec<u64>,
     most: usize,
     x: Vec<u8>,
     ws: Vec<u64>,
     buf: [i64; BLK],
     row: [i64; BLK],
+    ghost keyed: { specs.Leads ps.now keys },
     ghost long: { ((k : ℕ) → k < length ps.now → length (get_or ps.now k []) ≤ most) × (most < 2 ^ 63) },
 }
 
 impl<'a> Search<'a> {
-    /// `ends` says where each row of `xs` ends; it begins where the one before ends.
-    pub fn new(ends: &'a Blocks<'a, i64>, xs: &'a Blocks<'a, i64>, ps: &'a [Vec<u8>]) -> Search<'a>
-        ensures { (result.ends ≡ ends) × (result.xs ≡ xs) × (result.ps ≡ ps) }
+    /// `ends` says where each row of `xs` ends; it begins where the one before ends. With `first` a row's first so many characters have
+    /// to be one of the patterns, without it the row has to have them all, one after another.
+    pub fn new(ends: &'a Blocks<'a, i64>, xs: &'a Blocks<'a, i64>, first: Option<usize>, ps: &'a [Vec<u8>]) -> Search<'a>
+        ensures { (result.ends ≡ ends) × (result.xs ≡ xs) × (result.first ≡ first) × (result.ps ≡ ps) }
     {
-        Search { ends, xs, ps, most: longest(ps), x: Vec::new(), ws: Vec::new(), buf: [0i64; BLK], row: [0i64; BLK] }
+        Search { ends, xs, first, ps, keys: leads(ps), most: longest(ps), x: Vec::new(), ws: Vec::new(), buf: [0i64; BLK], row: [0i64; BLK] }
     }
 
     /// Where row `lo` starts.
     pub fn start(&mut self, lo: usize) -> usize
         requires { lo ≤ self.old.ends.now.g.n }
         ensures { result ≡ specs.start self.old.ends.now lo }
-        ensures same { (self.new.ends ≡ self.old.ends) × (self.new.xs ≡ self.old.xs) × (self.new.ps ≡ self.old.ps) }
+        ensures same { (self.new.ends ≡ self.old.ends) × (self.new.xs ≡ self.old.xs) × (self.new.first ≡ self.old.first) × (self.new.ps ≡ self.old.ps) }
     {
         if lo == 0 { 0 } else { self.ends.range(lo - 1, 1, &mut self.row)[0].cast_unsigned() as usize }
     }
 
-    /// A bit for each of the rows `lo .. lo + nb` that is `LIKE` the patterns, and none behind them. Row `lo` starts at `from`; the
+    /// `rows` for the first `n` characters.
+    fn fronts(&mut self, lo: usize, nb: usize, from: usize, n: usize, out: &mut [u64]) -> Result<usize, Refused>
+        requires cut { specs.Cut self.old.ends.now self.old.xs.now }
+        requires block { (0 < nb) × (nb ≤ 1024) × (lo + nb ≤ self.old.ends.now.g.n) }
+        requires begins { from ≡ specs.start self.old.ends.now lo }
+        requires bits { nb ≤ 64 * length out.old }
+        ensures same { (self.new.ends ≡ self.old.ends) × (self.new.xs ≡ self.old.xs) × (self.new.first ≡ self.old.first) × (self.new.ps ≡ self.old.ps) }
+        ensures room { length out.new ≡ length out.old }
+        ensures next { (end : _) → result ≡ Ok end → end ≡ specs.start self.old.ends.now (lo + nb) }
+        ensures held {
+            (end : _) → result ≡ Ok end → (i : ℕ) → i < nb
+              → (specs.bit out.new i ≡ true) ↔ specs.Meets (Some n) self.old.ps.now (specs.text self.old.ends.now self.old.xs.now (lo + i))
+        }
+        ensures none { (end : _) → result ≡ Ok end → (i : ℕ) → nb ≤ i → specs.bit out.new i ≡ false }
+    {
+        let up = self.ends.range(lo, nb, &mut self.row);
+        let end = up[nb - 1].cast_unsigned() as usize;
+        out.fill(0);
+        let first = from / BLK;
+        let blocks = end.div_ceil(BLK) - first;
+        let long = blocks * BLK + 8;
+        if self.x.len() < long {
+            self.x = pod::zeros("like", "the text of a block of rows", long)?;
+        }
+        if !window(self.xs, first, blocks, &mut self.buf, &mut self.x) {
+            return Err(Refused::Wide);
+        }
+        begun(&self.x, self.ps, &self.keys, n, up, first * BLK, from, out);
+        Ok(end)
+    }
+
+    /// A bit for each of the rows `lo .. lo + nb` that meets the patterns, and none behind them. Row `lo` starts at `from`; the
     /// result is where the row behind the last does.
     pub fn rows(&mut self, lo: usize, nb: usize, from: usize, out: &mut [u64]) -> Result<usize, Refused>
         requires cut { specs.Cut self.old.ends.now self.old.xs.now }
         requires block { (0 < nb) × (nb ≤ 1024) × (lo + nb ≤ self.old.ends.now.g.n) }
         requires begins { from ≡ specs.start self.old.ends.now lo }
         requires bits { nb ≤ 64 * length out.old }
-        ensures same { (self.new.ends ≡ self.old.ends) × (self.new.xs ≡ self.old.xs) × (self.new.ps ≡ self.old.ps) }
+        ensures same { (self.new.ends ≡ self.old.ends) × (self.new.xs ≡ self.old.xs) × (self.new.first ≡ self.old.first) × (self.new.ps ≡ self.old.ps) }
         ensures room { length out.new ≡ length out.old }
         ensures next { (end : _) → result ≡ Ok end → end ≡ specs.start self.old.ends.now (lo + nb) }
         ensures held {
             (end : _) → result ≡ Ok end → (i : ℕ) → i < nb
-              → (specs.bit out.new i ≡ true) ↔ specs.Like self.old.ps.now (specs.text self.old.ends.now self.old.xs.now (lo + i))
+              → (specs.bit out.new i ≡ true) ↔ specs.Meets self.old.first self.old.ps.now (specs.text self.old.ends.now self.old.xs.now (lo + i))
         }
         ensures none { (end : _) → result ≡ Ok end → (i : ℕ) → nb ≤ i → specs.bit out.new i ≡ false }
     {
+        if let Some(n) = self.first {
+            return self.fronts(lo, nb, from, n, out);
+        }
         let up = self.ends.range(lo, nb, &mut self.row);
         let end = up[nb - 1].cast_unsigned() as usize;
         out.fill(0);
@@ -330,15 +371,14 @@ impl<'a> Search<'a> {
     }
 }
 
-/// Whether each of the rows `from .. to` of the text `xs` is `LIKE` the patterns, a bit a row. `ends` says where each row ends; it
-/// begins where the one before ends.
-pub fn like(ends: &Blocks<i64>, xs: &Blocks<i64>, ps: &[Vec<u8>], from: usize, to: usize) -> Result<Vec<u64>, Refused>
+/// Whether each of the rows `from .. to` of the text `xs` meets the patterns, a bit a row, as `Search::new` says.
+pub fn like(ends: &Blocks<i64>, xs: &Blocks<i64>, first: Option<usize>, ps: &[Vec<u8>], from: usize, to: usize) -> Result<Vec<u64>, Refused>
     requires cut { specs.Cut ends.now xs.now }
     requires rows { (from ≤ to) × (to ≤ ends.now.g.n) }
-    ensures { (out : _) → result ≡ Ok out → specs.Likes ends.now xs.now ps.now from (to - from) out }
+    ensures { (out : _) → result ≡ Ok out → specs.Likes ends.now xs.now first ps.now from (to - from) out }
 {
     let mut out: Vec<u64> = pod::zeros("like", "the answers", (to - from).div_ceil(64))?;
-    let (mut find, mut lo) = (Search::new(ends, xs, ps), from);
+    let (mut find, mut lo) = (Search::new(ends, xs, first, ps), from);
     let mut at = find.start(from);
     while lo < to {
         let (nb, w) = ((to - lo).min(BLK), (lo - from) / 64);

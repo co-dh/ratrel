@@ -87,7 +87,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Asof, Bar, Cases, Chained, Columns, Common, Count, Distinct, Either, Filled, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Map, Matches, Null, Peak, Place, Products, Reverse, Rolled, Tally, Totals'
+columns='Added, AddedReal, Asof, Bar, Begins, Boxed, Cases, Chained, Columns, Common, Count, Distinct, Either, Filled, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Map, Matches, Null, Peak, Place, Products, Reverse, Rolled, Tally, Totals'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
@@ -349,7 +349,7 @@ claims_in() { # ENTRY
             places[depth]=$((${places[depth]:-0} + 1))
             if [[ ${heads[depth]:-} == With && ${places[depth]} == 1 ]]; then
                 kernels[depth]=$made
-            elif [[ $made == @(Cases|Chained|Columns|Common|Distinct|Either|Filled|Firsts|Forked|Having|Matches|Products|Rolled|Totals) ]]; then
+            elif [[ $made == @(Begins|Boxed|Cases|Chained|Columns|Common|Distinct|Either|Filled|Firsts|Forked|Having|Matches|Products|Rolled|Totals) ]]; then
                 claims+=("$made")
             fi
             ;;
@@ -424,8 +424,9 @@ opened_codecol() { # N ENTRY
         opened "$listed-grid-grid-requires-clause-same" grind_qf
         opened "$listed-grid-grid-requires-clause-own" grind_qf
         opened "$listed-grid-grid-requires-clause-one" grind_qf
-        # Where the inner one may stop, so may this one, by the two clauses alone; with the facts of eight sums the tactic breaks off at its limit.
-        opened "$listed-grid-grid-allowed" "grind_qf only"
+        # Where the inner one may stop, so may this one, by the two clauses alone; a table of all folds brings the facts of each fold beside
+        # them, so the tactic gets all the steps it can have.
+        [[ $2 != *"(Own Boxed)"* ]] || opened "$listed-grid-grid-allowed" "grind_qf only steps 12800000"
         case $2 in
         Listing*)
             run=look hull=hull edge=edge asks=sought
@@ -454,7 +455,7 @@ opened_codecol() { # N ENTRY
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
-    if [[ $2 =~ \(Own\ \(?(Cases|Chained|Columns|Common|Distinct|Either|Filled|Firsts|Forked|Matches|Products|Rolled|Totals)[\ \)] ]]; then
+    if [[ $2 =~ \(Own\ \(?(Begins|Boxed|Cases|Chained|Columns|Common|Distinct|Either|Filled|Firsts|Forked|Matches|Products|Rolled|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
         opened_trusting "$1" "$2" "$at" "$listed" "$run"
         for it in hull any core chain met pairs asks; do opened "$at-$it-returns" grind_qf; done
@@ -462,8 +463,8 @@ opened_codecol() { # N ENTRY
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* ]] || chains=$grids
         for it in run reads hull any core met; do opened_parts "$at-$it" "$2"; done
-        # Dropping what a shared `Forked` is made of asks nothing of the facts at hand, and with them the tactic breaks off at its limit.
-        if [[ -n ${kept[$1]:-} && $2 == *'(Own (Forked'* ]]; then
+        # Dropping the parts of a shared `Forked` or `Boxed` asks none of the facts at hand, and with them the tactic breaks off at its limit.
+        if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* ) ]]; then
             for it in "$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
         for it in chain pairs; do opened_parts "$at-$it" "$2" "$chains"; done
@@ -479,8 +480,15 @@ opened_codecol() { # N ENTRY
     fi
     opened_trusting "$1" "$2" "$at" "$listed" "$run"
     opened "$at-run-returns" "λ at is. let said = known.$run.ensures.value at is in first_of (assumption, grind_qf)"
-    opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
-    opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
+    # Literal texts, in a table or in a `like`, are known by an equation, which no tactic uses under a quantifier: the claim is taken
+    # at the row asked.
+    if [[ ${text[*]} == *@('(pair (cons '|'Op.like [')* ]]; then
+        opened "$at-hull-returns" "λ g is x told. let (y, at, held) = known.$hull.ensures.value g is x told in (y, first_of (assumption, grind_qf), held)"
+        opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in (said.0, said.1, λ i below. let each = said.2 i below in first_of (assumption, grind_qf))"
+    else
+        opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
+        opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
+    fi
     opened "$at-core-returns" "λ is. let said = known.core.ensures.value is in first_of (assumption, grind_qf)"
     opened "$at-chain-returns" "λ h is. let said = known.$chain.ensures.value h is in first_of (assumption, grind_qf)"
     opened "$at-met-returns" "λ k is. let said = known.met.ensures.value k is in first_of (assumption, grind_qf)"
@@ -501,7 +509,7 @@ opened_codecol() { # N ENTRY
 # longer from some level of nesting on, so a piece nests at most `deep` levels; the proofs give up on one with too many constructors, so
 # it has at most `most`.
 inline() {
-    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Common|Distinct|Either|Filled|Firsts|Forked|Having|Products|Rolled|Totals) |Own (Cases|Chained|Columns|Matches)\))'
+    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Begins|Common|Distinct|Either|Filled|Firsts|Forked|Having|Products|Rolled|Totals) |Own (Boxed|Cases|Chained|Columns|Matches)\))'
     for n in "${!text[@]}"; do
         entry=${text[n]}
         while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
