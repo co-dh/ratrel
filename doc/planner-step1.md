@@ -201,3 +201,14 @@ Passed's sections 1 to 3 and, moved out of Groups, `Asks`, `Ends`, `Keyed` and `
 - Open, the fold's step: in Q11 and Q15 a group is read inside the step of a fold over a list, where nothing is known of the list's things yet.
   The clause for it checks by itself, but with it Q20's proof stops at the step limit, also at 600,000,000 steps. The cause isn't known, so
   the clause is left out. Until it stands, Passed can't be deleted.
+
+## 5. Step 3: one rule for folds over the same rows (proposed, not written)
+
+- The rule walks a term from one key by its constructors, `⟨r│s⟩` and `r ≫ s`, and collects each fold `Λ((c ≫ k)°) ≫ elems ≫ f`.
+- Same rows: the types meet (`Objects.meet`), the marks of `k` are equal (`Objects.is`), and conditions that `Implied` finds in every `c`
+  stay before the groups. What is left of each `c` goes into that fold's step (`fold-filter`); `one-fold` joins the folds.
+- `dom T` beside a fold over `T` is the condition before the same groups: `dom T ≫ dom (⟨a│F⟩ ≫ q) = dom (⟨a│dom T ≫ F⟩ ≫ q)`.
+- Q14 needs no new rule for one pass: with `shares` run before `totals` in `Steps`, today's rules give one list and a pair of sums (seen on marks).
+- But "same rows" doesn't say that one pass is faster. Q14 took 12.7 ms as one pass and 1.2 as two (doc/lessons.md, measured before the
+  later changes of the kernels). Q20 took 30 ms with its sums by a pass and 21 with a look-up for the few that ask (`Plan/Nothing`).
+- So the kernel must ask a fold's own condition only of rows that passed the common ones, or a cost must decide; first measure Q14 again.

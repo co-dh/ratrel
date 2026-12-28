@@ -1198,6 +1198,8 @@ table, one thread, proved builds, unless a line says otherwise.
   Neither was needed: without a value the set would be the empty one, so only a thing without a row has no set.
 - **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/Inside.antt` keeps the conditions
   that both share as the rows and puts the rest into the fold, so the lines of Q8, Q12 and Q14 are read once; `Chained` already folds any number of columns. Look first at what the kernel folds, then lead the plan there.
+- **Look for a measurement against a rule before writing it** — "one fold a key" was to start with Q14, whose one pass is on record as ten times slower than its two. The rule was easy to get
+  (`shares` before `totals` in `Plan/Steps.antt`); whether today's kernels still lose by it has to be measured first.
 - **Share folds only once the conditions are settled** — asked together with the other rules, the law fired before conditions had moved to their place and found too few in common. It has its own phase (`shares`), after the rules.
 - **A union has one value where its sides start apart** — `dom` of one side within `E`, of the other within `𝟙 - E` (`Plan/Keeps.antt`, used by `single` in `Facts.antt`). Without the fact each rule behind such a value stayed silent.
 - **A proof that counts its claims breaks with the next plan** — `Claims.antt` writes a tuple for Q8 and Q21, where one `search` runs out of steps. A change of the plan shows there as a type mismatch, not as a false claim.
