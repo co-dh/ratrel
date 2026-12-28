@@ -1528,3 +1528,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A rule that only moves brackets comes after the rules that read the brackets** — TPC-H 15 takes the greatest revenue of the suppliers that have a line, so `passed` may ask the table of revenues that one pass
   makes. `beside-map` ran in the same phase and turned `(list ≫ map) ≫ max` into `list ≫ (map ≫ max)`, where `passed` finds no list: each supplier's lines were listed and added up a second time, 3.6 of 5.7 ms.
   It now runs one phase later, and no other query's text changes. Drafts with their asm kernels, 8 threads, least of 32 runs in turn: Q15 5.71 to 2.15 ms at scale 1, 52.9 to 17.5 at scale 10.
+- **What a table lists for a key says whether a key that is missing has no answer** — `Chained` makes one table of all groups and looks the keys up in it. Where a key wasn't in it, it threw the table away and
+  asked the program as written, which listed the rows of each key: TPC-H 11 asks 200,000 parts, 29,818 have a group, and it paid 0.45 ms for the table and then 3.4 ms for the lists. But only a `pair` on the way
+  can hide an answer that a look-up would give (its second side may have none), so `Meant`, asked when the kernel is chosen, makes a missing key an empty answer. No text changes. Drafts with their asm kernels,
+  8 threads, least of 32 runs in turn: Q11 4.73 to 1.97 ms at scale 1, 33.9 to 13.2 at scale 10; Q13, Q15 and Q22 don't move.
