@@ -1660,3 +1660,7 @@ table, one thread, proved builds, unless a line says otherwise.
   the two `r` differed and Q7 lost the kernel: 10.8 -> 22.7 ms with the same rows. The generated text shows it: count each kernel's name.
 - **A price needs the rows that ask, not the rows of the table** — a table of the answers for 1.5 M orders was made for 2,603 lines of 6,001,215: Q8 took
   20.2 ms on one thread, and 9.6 with the number that the tests leave. At 8 threads the wrong price chose the same: time one thread as well.
+- **A choice between two calls with one contract is made before the call** — `keyed` called `planned` or `grouped` in two arms, and each fact of
+  the result needed a split in three proofs. With the way chosen first there is one call, one step, and the old proofs hold under its name.
+- **What is proved of a listed table is said of the table** — `met_in` promises for any pairs that its column lists. The converse adds in one line
+  that these are its own, and a kept piece the same, so the six goals were moved and not doubled.
