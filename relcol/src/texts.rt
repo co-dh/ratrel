@@ -1,4 +1,4 @@
-//! Which texts of a column have some patterns in them, one after another.
+//! Which texts of a column have some patterns in them, one after another, and which begin with one of some patterns.
 use crate::calc::kept;
 use crate::col::{size, Col};
 use crate::failed::{full, missing, Failed};
@@ -17,7 +17,7 @@ use std::sync::Arc;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { from Rattle.core.specs.Numbers.Int use unsigned };
 ghost { use Rattle.like.specs as places };
-ghost { use Rattle.rel.specs.Kernel.Like as patterns };
+ghost { use Rattle.rel.specs.Untyped as raw };
 ghost { use Rattle.rel.specs.Words as words };
 ghost { from Rattle.relk.specs use ceil };
 ghost { from native.List use get_or, length };
@@ -47,9 +47,10 @@ fn tops(ends: &Runs, threads: u32) -> Result<Stored, Failed>
     Ok(kept(&out, threads)?)
 }
 
-/// Whether each text has the patterns, a part of the texts on each thread. None where a character has more than a byte.
+/// Whether each text meets the patterns, a part of the texts on each thread. None where a character has more than a byte.
 #[derive(Clone, Copy)]
 struct Likes<'a> {
+    first: Option<usize>,
     ps: &'a [Vec<u8>],
     ends: &'a Blocks<'a, i64>,
     text: &'a Blocks<'a, i64>,
@@ -59,10 +60,10 @@ struct Likes<'a> {
 impl Parts<Vec<u64>> for Likes<'_> {
     ghost rows = { λ s. s.ends.now.g.n };
     // A part begins with a word's first row, so that its words go behind those of the rows before.
-    ghost sums = { λ s from m words. ((from % 64 ≡ 0) ⊎ (m ≡ 0)) × places.Likes s.ends.now s.text.now s.ps.now from m words };
+    ghost sums = { λ s from m words. ((from % 64 ≡ 0) ⊎ (m ≡ 0)) × places.Likes s.ends.now s.text.now s.first s.ps.now from m words };
 
     fn part(&self, from: usize, to: usize) -> Result<Option<Vec<u64>>, NoRoom> {
-        match like(self.ends, self.text, self.ps, from, to) {
+        match like(self.ends, self.text, self.first, self.ps, from, to) {
             Ok(words) => Ok(Some(words)),
             Err(Refused::Memory(why)) => Err(why),
             Err(Refused::Wide) => Ok(None),
@@ -75,14 +76,16 @@ impl Parts<Vec<u64>> for Likes<'_> {
     }
 }
 
-/// A bit for each text, set where it has the patterns.
-fn marks(ps: &[Vec<u8>], ends: &Runs, text: &Nums, threads: u32) -> Result<Vec<u64>, Failed>
+/// A bit for each text, set where it has the patterns, or where its `first` characters are one of them. None where a character has more
+/// than a byte.
+fn marks(first: Option<usize>, ps: &[Vec<u8>], ends: &Runs, text: &Nums, threads: u32) -> Result<Option<Vec<u64>>, Failed>
     requires cuts { specs.Cuts ends.now (length text.now) }
     requires few { length ends.now ≤ 4611686018427387904 }
     ensures {
-        (out : _) → result ≡ Ok out
+        (out : _) → result ≡ Ok (Some out)
           → (length out ≡ ceil (length ends.now - 1) 6) × specs.Clear (length ends.now - 1) out
-            × ((i : ℕ) → suc i < length ends.now → (specs.bit out i ≡ true) ↔ patterns.Like ps.now (specs.text ends.now text.now i))
+            × ((i : ℕ) → suc i < length ends.now → (specs.bit out i ≡ true) ↔ places.Meets first ps.now (specs.text ends.now text.now i))
+            × (length text.now < 2 ^ 63)
     }
     total_if { 2 < this-call.lock_limit }
 {
@@ -94,10 +97,7 @@ fn marks(ps: &[Vec<u8>], ends: &Runs, text: &Nums, threads: u32) -> Result<Vec<u
     let n = ends.g.n;
     // Unpacking a character and looking at it takes 0.07 to 0.13 ns, an addition 0.15.
     let cost = (text.g.n / n.max(1)).min(1 << 20) as u32 * COST_ARITH;
-    let Some(words) = joined(&Likes { ps, ends: &ends, text: &text }, n, n, cost, threads)? else {
-        return Err(Failed::Missing { operator: "like", case: "texts with a character of more than a byte" });
-    };
-    Ok(words)
+    Ok(joined(&Likes { first, ps, ends: &ends, text: &text }, n, n, cost, threads)?)
 }
 
 /// The rows whose text has the patterns, each with the one unit.
@@ -114,11 +114,29 @@ pub fn matched(ps: &[Vec<u8>], xs: &Col, threads: u32) -> Result<(Runs, Col), Fa
         let Col::Long(text) = &**m else {
             return Err(missing("like", xs));
         };
-        Picks::of(n, marks(ps, ends, text, threads)?)?
+        let Some(words) = marks(None, ps, ends, text, threads)? else {
+            return Err(Failed::Missing { operator: "like", case: "texts with a character of more than a byte" });
+        };
+        Picks::of(n, words)?
     } else if likes(ps, &[]) {
         Picks::all(n)
     } else {
         Picks::of(n, pod::words("like", "the bits of the rows", n.div_ceil(64))?)?
     };
     Ok(stay(Arc::new(Picks::all(n)), Arc::new(rows), &Col::One(n), threads)?)
+}
+
+/// The rows whose first `w` characters are one of the patterns, each with the one unit. None for a column in another form.
+pub fn begun(w: usize, ps: &[Vec<u8>], xs: &Col, threads: u32) -> Result<Option<(Runs, Col)>, Failed>
+    requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
+    requires once { specs.distinct ps.now ≡ true }
+    ensures { (at : List ℕ × specs.Col) → result ≡ Ok (Some at) → specs.Answers (raw.run (specs.begun w ps.now)) xs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Col::List(ends, m) = xs else { return Ok(None) };
+    let Col::Long(text) = &**m else { return Ok(None) };
+    let n = size(xs);
+    let Some(words) = marks(Some(w), ps, ends, text, threads)? else { return Ok(None) };
+    let rows = Picks::of(n, words)?;
+    Ok(Some(stay(Arc::new(Picks::all(n)), Arc::new(rows), &Col::One(n), threads)?))
 }

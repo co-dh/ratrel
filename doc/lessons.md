@@ -1212,3 +1212,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Give a word its atom as an argument, with the evidence that the atom has an order** — `less` was `long ⟶ long`, so `ordered ≫ less` on a
   column of dates had no type. `lessAt t e` serves every atom with an order, and no place that takes it asks which one. Only a proof whose `t` is a
   variable needs a step more: `row.lt` tests `has-order t` first and is stuck there, so `lt-is` rewrites by `e` once and the rest follows.
+- **Test the first characters of a text where the text lies** — `take 2 ≫ is-one-of [ "13", .. ]` as it stands copies the characters of
+  each row and compares lists. One load of 8 bytes, a mask and a compare answer it, and only where these 8 agree is the rest of a longer
+  pattern read. The test is the search of `like` with another question a row, so its blocks, threads and bits serve both.
+- **Write such a test as one word** (`starts-with n ss ok = take n ≫ is-one-of ss ok`) — in `c ≫ take n ≫ is-one-of ss` the column and
+  `take` are grouped first, so no kernel sees `take` beside the test: the answer is right and the run slow.
