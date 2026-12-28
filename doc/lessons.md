@@ -1375,3 +1375,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A comparison that is empty on both sides says nothing** — `listed` gives `none` for a query without groups, so Q6, Q14, Q17 and Q19 agreed whatever the plan did; their total is compared.
 - **A sort by a text needs a law, not a kernel** — "by the first letter that differs" is the order that lists have (`Plan/Lettered.antt`), so `asc` takes the text as its key; without it the plan
   counted the smaller ones for each row.
+- **What a claim says of the things sorted, look for among the columns that are read** — Q5, Q20 and Q21 asked "each nation, part or supplier has a value to sort by" of the stored tables, which no
+  schema says. The select reads the same columns, so a thing without a value has no line in the answer anyway: `Plan/Valued.antt` finds that by the parts, and no premise on the tables is left.
+- **Prove a large claim with one `search` for each part** — for Q21 one `search` ran out of steps and said only "no proof was found", which reads like a false claim; `search` for each part proved all.
