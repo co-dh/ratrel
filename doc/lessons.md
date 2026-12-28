@@ -688,6 +688,10 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Kernels: what to ask before a pass, and its price
 
+- **A key of two columns is asked one column at a time first** — a row that finds a pair finds each half of it, so neither test drops a
+  wanted row, and each needs only a bit for a number. 6 M lines asked for the offers (part, supplier) of the parts of size 15: the first
+  halves leave few lines, and only those look their pair up. 11.3 ms with the offers written as a table, now 1.2 (8 threads, scale 1,
+  draft). Whether the second half is asked is a question of price, by the rows counted when the first set is made.
 - Ask whether a table is worth its pass before you make it. For Q4 a table by `l_orderkey` was filled with the 60 million lines
   that ask nothing, only to meet a key twice: 380 ms against 100 ms once the metadata and the first 16 blocks answer that.
 - Whether a set is worth making hangs on the counts, which no rule on the terms sees: TPC-H's queries 12 and 17 are
