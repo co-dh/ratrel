@@ -1518,6 +1518,9 @@ table, one thread, proved builds, unless a line says otherwise.
   for a hash with room for 65,536. In Q20 it shows the same grid made twice, 36 and 39 ms of 88.
 - **A line for a trial belongs in a crate of two texts, not in the kernel** — a contract in Rattle forbids printing, and there is no `cfg` but `test`. `//told/quiet` turns the line into `()` and never
   reads its numbers, so they may cost a pass; `//told/loud` prints, and a proof of anything above it is refused.
+- **The left part of a composition is compiled for its pairs, though mostly its images are asked** — so `chosen` in `codecol/specs/Known.antt` gave `Columns` only on the right, and a table of 16 columns
+  asked for one column on the left of a turned relation fetched all 16. `Columns` hands every other question on, so it stands on both sides. Drafts, scale 1, 8 threads: Q5 11.0 to 7.7 ms, Q12 7.2 to 5.5,
+  Q8 4.8 to 4.4; the others within the noise.
 - **A step of a bare told draft is a reason, never a gain: time every query that you name before you claim it** — Q21 asked "late", "order finished" and "supplier in Saudi Arabia" one after the other, since
   `tools/compile.sh` kept a condition that only another condition repeats, and `codecol::written` gave a grid up where two columns are compared. Asked in one pass, the told draft's step fell from 62 to 3.4 ms and the
   told Q5 and Q7 fell by 2 to 4 ms too. With asm kernels (scale 1, 8 threads, least of 16 to 24 runs) Q21 goes from 86.9 to 73.3 ms, and Q5 (10.8) and Q7 (11.8) don't move.
@@ -1538,3 +1541,13 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A rule that only moves brackets comes after the rules that read the brackets** — TPC-H 15 takes the greatest revenue of the suppliers that have a line, so `passed` may ask the table of revenues that one pass
   makes. `beside-map` ran in the same phase and turned `(list ≫ map) ≫ max` into `list ≫ (map ≫ max)`, where `passed` finds no list: each supplier's lines were listed and added up a second time, 3.6 of 5.7 ms.
   It now runs one phase later, and no other query's text changes. Drafts with their asm kernels, 8 threads, least of 32 runs in turn: Q15 5.71 to 2.15 ms at scale 1, 52.9 to 17.5 at scale 10.
+- **What a table lists for a key says whether a key that is missing has no answer** — `Chained` makes one table of all groups and looks the keys up in it. Where a key wasn't in it, it threw the table away and
+  asked the program as written, which listed the rows of each key: TPC-H 11 asks 200,000 parts, 29,818 have a group, and it paid 0.45 ms for the table and then 3.4 ms for the lists. But only a `pair` on the way
+  can hide an answer that a look-up would give (its second side may have none), so `Meant`, asked when the kernel is chosen, makes a missing key an empty answer. No text changes. Drafts with their asm kernels,
+  8 threads, least of 32 runs in turn: Q11 4.73 to 1.97 ms at scale 1, 33.9 to 13.2 at scale 10; Q13, Q15 and Q22 don't move.
+- **A column that says nothing new still takes its bits** — a sort adds the thing's own number to its key, and Q10's key ends with that number by itself: revenue, customer, customer. Over 64 bits together,
+  the kernel for the first ranks can't take it, and 37,967 rows were sorted whole, two times, for 20. Where a column of the key is the thing's number (`Shared κ 𝟙`, wherever it stands), `own-rule` lists by the key
+  alone and reads the thing from it. Scale 1, 8 threads, drafts with their asm kernels, least of 64 runs in turn, load 29: Q10 9.31 to 7.95 ms, Q3 2.22 to 2.05.
+- **A test that can't be simplified is still a test** — Q12 asks for two ship modes among lines whose dates are compared column with column. `Conv::met` made the set of the modes and then wanted all tests of the rows
+  as tests of one column each. Two columns compared never are, so the set was dropped, and 108,434 rows were written before the mode was asked; 30,988 passed. Where the tests don't settle, the rows are now
+  returned with the look-up in their tests, and the pass asks it. Scale 1, 8 threads, drafts with their asm kernels, least of 24 runs in turn: Q12 6.46 to 3.52 ms, and the other 21 queries don't move.
