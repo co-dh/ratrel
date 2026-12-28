@@ -1365,6 +1365,11 @@ table, one thread, proved builds, unless a line says otherwise.
   AnTT ask for one index twice ("state the function at two different indices"); `tidy-last` takes `s : M ⟶ B` and matches there.
 - **A claim that is slow at 50 million steps may never end** — run that one file with a larger `--step-limit` once, then switch the new clauses off
   one at a time: it names the clause, where the message names only a `refl` in the list of claims.
+- **Count a plan's passes in its term before a run** — `PlanTest.scans` lists what stands behind each converse with the table that it begins
+  with. Q20's lines come out as 2 for the plan of 419b910e and 1 for the plan of `one-fold`. Equal lists count once, but once more where
+  a condition asks for the keys alone: the first count had neither, and gave 1 for both plans, though the old draft reads the lines twice.
+- **A time at scale 1 says nothing against one at scale 10** — Q20's draft takes 23.2 ms at scale 1 with the part's condition first, 24.2
+  without (8 threads, asm kernels in). The old program's 28.4 ms are at scale 10, and there the draft is not measured yet.
 - **`sortedBy` erases to a turned relation** — a rule that matches `(raw.conv A a) (r °)` passes it by in silence, so it runs after the sort rule.
 
 - **A recursive rule in AnTT looks one level into the term, and what it knows goes down as data.** A clause of `under` for `r ≫ ⦇ e │ f ⦈ʳ` that
@@ -1378,6 +1383,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - **What a thing is known by must not be thrown away because it can't be sent on.** A supplier with lines of the quarter is a condition that looks
   through rows, so it isn't asked of other rows; but at the one group of all things it is what says that the group isn't empty, and without it Q15
   and Q11 lost the table form. "Known" and "worth asking elsewhere" are two questions.
+- **Two key sets on the "many" side can make a second pass out of one list** — Q20's test "was shipped at all" and its sum were one group of lines, and
+  only the sum's group was given the parts and suppliers, so the lines were read twice. A row of the narrower group is a row of the wider one, so the
+  test follows from the narrower group's own: `Implied.below`. It showed in PlanTest's count at once, and in no comparison of the key sets.
+- **Conditions need one bracketing: `A ≫ (B ≫ t)`** — the spec wrote `(A ≫ B) ≫ t`, a rule put its condition last in the same brackets, and a rule that
+  reads the first step then missed what stands behind it. `tidy` turns the brackets once, for all rules.
 - **A key put first (`(x ≫ b °) °` as `b ≫ x °`) is not a better form by itself**: tried on every turned term it left Q15 as it was and took from Q13
   the fill for customers without orders, because the rule for the fill reads the other form.
 - **Add up in a type that holds every total, and ask only the reading whether a `long` does** — with 8 bits 100 + 50 - 60 = 90 fits and
