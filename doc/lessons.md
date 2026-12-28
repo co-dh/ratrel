@@ -322,11 +322,22 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - rel's joins number their rows with an `i64`, so a law that does without the join needs `fits (pos (n * suc m))`:
   write it as a premise with this reason, because rel has no answer for more rows.
 - `Bag A` is the ordered list of its members, so equal bags are equal; `lt_sorted_unique` gives equality of lists.
+- A law about groups takes no `flat C`, because whether a row is the first with its key is decided from the row's one image and not
+  by trying every key: `dec-first` asks `image`. So the ties cover a query that groups by a text (Q21 by `s_name`).
 
 ## Build and tools
 
+- A fact under a quantifier is given at its arguments before `grind_qf` is called (`tools/compile.sh`, `opened`), because it
+  decides first-order facts only. With `has-all [ "Customer", "Complaints" ]` a piece's fact and goal differ by the equation of
+  the literal list, and the whole fact was "outside". Only programs with literal texts get such an answer.
+- Before a proved build, write the text of all generated crates at the base and at the change, without proofs, and `diff -r` the
+  two: a change of `compile.sh` for Q3 altered 13 other crates, and with its condition only 2 parts and `lazy` were left to prove.
 - A generated `…-drop-value-ends` goal is answered by `grind_qf only`, because the goal unfolds to a truth about the nested type
   alone; with the facts of the function in reach `grind` reads those first and breaks off at its limit.
+- A stage of a query gives only the columns that the next one reads, because a String column is copied for the rows that are
+  taken: with whole rows Q20 took 208 ms at scale 10, with three numbers 120.
+- A part without order (TPC-H 11 sorts by value alone) changes places between two runs of DuckDB, so `answers.sh` asks for a
+  second key; else a right answer fails now and then.
 - `antt check` on the specs is not the verdict: specs passed it while `bazel build //rel` failed on the contracts of
   `rel/src`, and an unproved build says nothing about a proof. Run `bazel build` before you hand in.
 - Name a new test module in `unproved_tests` of its BUILD.bazel, or prove it, because `bazel test` passes without and
@@ -806,6 +817,8 @@ table, one thread, proved builds, unless a line says otherwise.
   are packed or unpacked. Set both sides to the same number of threads.
 - After a rebase, build the old side again from the new base in the same clone, because the gain of others counts as yours
   otherwise. With the disk cache it takes seconds.
+- Check a new writer of column files byte for byte against the old one on real data (`diff -r` of two folders). TPC-H's files are
+  made at scale 10 by a streaming writer, because `engine_run load` holds the whole table, and at scale 1 the two give the same.
 - Write each join of a benchmark both ways round, because a rule may know a term in one order only: ticks joined to orders took
   3 ms and orders joined to ticks 42, as a row's number then stood behind a lookup.
 - Settle a difference of a few percent with `perf stat -e instructions:u` on one thread, because the count repeats to seven digits
@@ -843,6 +856,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A step that prepares a benchmark must stop when it fails** — the machine code was to be put in a draft from a binary that had been
   deleted; the message was cut off, the plain bodies ran, and a level query looked 5 times slower. Count the bodies put in, and throw
   on an exit code or an answer that differs.
+- **Check the answers at each scale that is timed, against the database and not against stored answers of an older build** — Q20 held
+  61013..63139 for 'forest%', which are the numbers of these names at scale 1. At scale 10 they are 'aquamarine salmon ..' to
+  'aquamarine steel ..', so the query gave 224 rows for 1804, and its times passed for good ones. A number that stands for a string is
+  looked up in the data at run time. `bench/tpch/answers.sh TPCH_RUN DB DIR` compares every value of the 22 answers.
 
 ## Working beside other lanes
 - Develop in a private copy and publish once it builds. Before you publish a shared file, compare it with the version
