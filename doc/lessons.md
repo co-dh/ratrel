@@ -1291,3 +1291,15 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A sort by the group's own key is no sort** — the pass that groups writes its keys in rising order, so `asc` of the keys is the list (`Plan/Rising.antt`); it holds for a key of
   several columns in the same order and for more behind the key, and it is proved from the order of the values, not told by a mark that nobody checks.
 - **Test that a rule does not fire too** — a check that read `asc (ran ..)` as "no sort" passed for every query; only the query sorted by the count, which has to keep its sort, showed it.
+- **Put the query in the reader's own language into the head of its specification** — the user knows q, and asked of Q4 "why define `orders`?" as soon as the q text, `select count i by urgency`, stood above the steps.
+- **Let a step hand on the group, not only its keys** — `sort` gave `Rank ⟶ Symbol`, so `select` had to name the orders again (`count orders`). `Core.sort` hands on the places and the table, and `count` reads it from there; the unfolded term is the old one.
+- **Give what waits for a table a type without the key in it** — AnTT looks up no instance whose type has a blank. `sum net` as a function `(K ⟶ Line) → (K ⟶ long)` leaves `K` blank until `select` meets it; the record `Aggregate Line long` has none.
+- **Keep the `𝟙` of `sort key` in the term** — then a law can see that the sort is by the group's own key and drop it, with nothing to mark in the query.
+- **Read a named table by the step that reads any other** — `sum net lines` beside `select sum net` were two words `sum` and two imports; `lines select sum net` needs neither. The type of the column says which is read:
+  `price` in each row, `sum price` in the group, and the group of an ungrouped table is `one`. `price △ count` on rows has no instance, so it is refused with both types named.
+- **Let one `△` make a pair of columns, or a pair that waits, by the types of its two sides** — a `△` that always waited could not stand in `offerPart ≫ (brand △ type)`. Its sides must then have known types:
+  `π₁ △ neg π₂` in Q9 became two typed definitions, and `within a △ b` one operator of three operands.
+- **Remember that `t select count` answers for every key, with 0 where the group is empty** — Q8, Q12 and Q13 need that 0. So the relation `K ⟶ long` alone does not say which keys the table has.
+- **Let the written type of a definition choose between two readings of one step** — `lines select count` is a column with a 0 for every empty group (`K ⟶ long`, Q13's `orders`), and the answer's lines by rising key (`Rank ⟶ K ⊗ long`, Q4).
+  The relation `K ⟶ long` can't be turned into the lines later, as a sum of 0 looks like no group. The class has the result's type as a parameter; the value's type, which only the column knows, is
+  compared by a premise `Is c.Value C`, since AnTT refuses an instance whose `C` stands only in a computed place. The price: a `select` inside `△` or `listed` has no written type, so it gets a definition of its own.
