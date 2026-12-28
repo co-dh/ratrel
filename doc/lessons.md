@@ -856,6 +856,8 @@ table, one thread, proved builds, unless a line says otherwise.
   `c ⊔ v` by a register, so the other results of the pass keep their rows and share the register of `v`. As a value under a mask
   (`Side::Else`) `v` was a pass of its own. A set that holds the key 0 can't be asked by key there, as a column reads 0 behind its
   end: its rows are taken once and asked by number.
+- **A union `(P ≫ X) ⊔ ((𝟙 - P) ≫ Y)` needs one kernel for every `P`** — `Either` knew only comparisons of two numbers, so a test by a
+  set of parts was written down and asked twice. `Masked` asks only that the chain of `P` gives its own row back.
 
 ## Kernels: scans, runs, hashes and joins by ranges
 
