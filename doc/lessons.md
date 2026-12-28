@@ -1639,3 +1639,8 @@ table, one thread, proved builds, unless a line says otherwise.
   `tools/compile.sh` writes out, so a test and a run speak of the same pieces.
 - **Number the tables before a cut is compared, and put their values in last** — with a table as a variable, `eqb` on two pieces is stuck and no
   piece equals another. `mark k` is a value, so the cut runs through, and `steps-of-plan` puts the tables in where the text is printed.
+- **A mark of a part is taken from the term that is cut** — `ready` moves conditions side by side, so Q20's sum on the planner's term isn't a part of
+  what `pieces` cuts, while those of Q1 and Q18 are. The ways are therefore a function of the planner (`Plan/Ways.antt`) that is applied to
+  the term after `ready`: a list that was made before would name parts that aren't there.
+- **A question has no contract, a way has one** — `Rises`, `Pays` or `Repeats` only choose, and each way states the same sums. So a tree of
+  questions needs no law of its own, and a kernel that chose inside itself had its proof mixed with the prices.
