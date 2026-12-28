@@ -1754,8 +1754,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A look-up is priced at the rows that ask it, not at those of the pass that stands next in the list** — Q8 with its orders looked up for the lines left was
   priced 0.002 M cycles for that look-up, for one row of `words`. Measured: 6.34 M. `Pass.asker` now says who asks and which conditions stand before: 43,693 lines
   of the wanted parts, 6.12 M. The same holds for a set: the second one is asked for the rows that the first leaves, 14.0 M for both of Q8 and not 29.9
-  (measured 18.9), and what goes into a set are the rows left, not all rows. 20 of the 21 plans that have a price are within 2 of the time (0.51 to 1.92, one
-  thread, scale 1; the price derived, the times measured once). Q16 is priced 2.25 times its 10.8 ms: 84 of its 131 M cycles are the look-ups in parts.
+  (measured 18.9), and what goes into a set are the rows left, not all rows. All 21 plans that have a price are within 2 of the time (0.51 to 1.92, one
+  thread, scale 1; the price derived, the times measured once).
+- **Where the run takes the cheaper of two ways, the price takes the lesser of the two costs** — Q16's look-ups in parts were priced 84.3 of 131 M cycles, 24.3 ms
+  for a query of 10.8. The told report has "ran a set: 31826, 262144, 1": the run tests all parts and asks the 800,000 offers by a set. With `cost.put` and
+  `cost.sieved` the parts are 2.6 M and the query 9.1 ms.
 - **Run a draft query once and look at its rows before timing it, and check that the copy of a build succeeded** — copies of Q8 on `part.size` answered no row,
   since the draft's tables name only the columns that Q8 reads, and took 1.0 to 2.7 ms. The mended builds were then copied over read-only files, which failed unseen.
 - **A chain pays for each block that it comes to** — 730 cycles before it reads a column, and 120 for each column at a row or two: `units.enter`, from chains of
