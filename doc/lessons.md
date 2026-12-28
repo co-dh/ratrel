@@ -1231,3 +1231,9 @@ table, one thread, proved builds, unless a line says otherwise.
   wording of `sort` in `Core.antt` would have left it unplanned without a word. `sortedBy w c o u` keeps the rows, the column and the order beside the places `u`.
 - **A constructor that only names something still erases to one fixed head** — `sortedBy … t` first erased to `erase t`, and every proof that asks what stands under a
   pair got stuck on it. It carries the places `u` and means `u °`, so it is a converse to all that reads the raw term.
+- **Bring a query into one normal form before any rule looks at it** — `only (inOrder ≫ old) ≫ shipped group inOrder` and `old ≫ (shipped group inOrder)` ask the
+  same, and a rule written for one missed the other. `Plan/Normal.antt` makes both one block (a sorted list of conditions, then one way), with one theorem, `formed-is`.
+- **A condition that the way itself implies has to go too** — `x ≫ old ≫ total` asks only rows with an `x`; left as a condition, that is a second text of the same
+  query. `needed` drops a condition that starts the way after it.
+- **Keep a schema's key one step in the normal form** — a link like `inOrder` is itself made of two columns; taken apart, it is no longer among the known keys and no
+  condition passes through it.
