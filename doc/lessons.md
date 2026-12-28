@@ -1518,9 +1518,18 @@ table, one thread, proved builds, unless a line says otherwise.
   for a hash with room for 65,536. In Q20 it shows the same grid made twice, 36 and 39 ms of 88.
 - **A line for a trial belongs in a crate of two texts, not in the kernel** — a contract in Rattle forbids printing, and there is no `cfg` but `test`. `//told/quiet` turns the line into `()` and never
   reads its numbers, so they may cost a pass; `//told/loud` prints, and a proof of anything above it is refused.
+- **The left part of a composition is compiled for its pairs, though mostly its images are asked** — so `chosen` in `codecol/specs/Known.antt` gave `Columns` only on the right, and a table of 16 columns
+  asked for one column on the left of a turned relation fetched all 16. `Columns` hands every other question on, so it stands on both sides. Drafts, scale 1, 8 threads: Q5 11.0 to 7.7 ms, Q12 7.2 to 5.5,
+  Q8 4.8 to 4.4; the others within the noise.
 - **A step of a bare told draft is a reason, never a gain: time every query that you name before you claim it** — Q21 asked "late", "order finished" and "supplier in Saudi Arabia" one after the other, since
   `tools/compile.sh` kept a condition that only another condition repeats, and `codecol::written` gave a grid up where two columns are compared. Asked in one pass, the told draft's step fell from 62 to 3.4 ms and the
   told Q5 and Q7 fell by 2 to 4 ms too. With asm kernels (scale 1, 8 threads, least of 16 to 24 runs) Q21 goes from 86.9 to 73.3 ms, and Q5 (10.8) and Q7 (11.8) don't move.
+- **A part before a condition that reads a fold keeps its rows** — Q20 asks which offers have half the sum of their lines. No pass goes on from rows left to a set made for each row (`Lam` has no chain), so
+  the composition refused the grid of 5,843 offers that took 38 ms, and asked the same part for its pairs, another 38. `tools/compile.sh` now marks what reads a fold (`folds`) and gives the part before
+  such a condition its cell (`back`), and `kept::made` lists a grid that it has through `written`, also where the grid compares two columns. With asm kernels, scale 1, 8 threads: Q20 61 to 31 ms;
+  Q2, the only other text that changes, stays at 41 to 47. Kept before every condition, also those that never refuse, Q21 listed 1.8 M rows again that its next test drops.
+- **A pass that no longer refuses can lose at the next step: time the two together** — a chain for "two columns of a row are equal" makes Q7's join one pass (told draft, 20 to 7 ms), and yet the query goes from
+  12 to 16 ms: `relcol/src/grouped.rt` then goes over all 6,001,215 rows three times, to count, by runs and by a hash, for the 5,924 that are left. The chain waits for that.
 - **A choice by counts belongs to the look-up, not to the one kernel that had it first** — Q10 looks 114,705 order numbers, which rise, up among 1.5 M orders that rise too. A pass climbs both columns there
   (`climb.rt`), but a look-up outside a pass filled a table of 1.5 M numbers on one thread, 3.6 ms, and one for 11,723 keys unpacked every order. `look::in_turn` now climbs wherever `cost::in_turn` says that
   it costs less than the table. Scale 1, 8 threads, drafts with their asm kernels, least of 48 runs in turn: Q10 13.2 to 9.7 ms, Q5 11.7 to 8.5, Q7 13.5 to 12.1; Q3, Q4, Q9, Q12 and Q18 don't move.

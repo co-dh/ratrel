@@ -408,24 +408,24 @@ claims_in() { # ENTRY
 
 # What a fused kernel asks of its parts: that they are those of the program, of `Common`, `Chained` and `Distinct` also that a table
 # answers for the first, and of `Forked` that its keys are what a pass finds. A second call of `of` has a number.
-opened_parts() { # AT ENTRY [TIMES]
-    local of=of made=1 time kernel
+opened_parts() { # AT ENTRY [TIMES [MACRO]]
+    local of=of made=1 time kernel macro=${4:-rows!}
     claims_in "$2"
     for ((time = 0; time < ${3:-1}; time++)); do
         for kernel in "${claims[@]}"; do
             case $kernel in
             # It asks only for a table.
-            Columns) opened "$1-rows!$of-requires" tt "$words_are" ;;
+            Columns) opened "$1-$macro$of-requires" tt "$words_are" ;;
             Chained | Common | Distinct)
-                opened "$1-rows!$of-requires-clause-same" grind_qf "$words_are"
-                opened "$1-rows!$of-requires-clause-tabled" tt "$words_are"
+                opened "$1-$macro$of-requires-clause-same" grind_qf "$words_are"
+                opened "$1-$macro$of-requires-clause-tabled" tt "$words_are"
                 ;;
             Forked)
-                opened "$1-rows!$of-requires-clause-same" "first_of (grind_qf only, grind_qf)" "$words_are"
-                opened "$1-rows!$of-requires-clause-keyed" grind_qf "$words_are"
+                opened "$1-$macro$of-requires-clause-same" "first_of (grind_qf only, grind_qf)" "$words_are"
+                opened "$1-$macro$of-requires-clause-keyed" grind_qf "$words_are"
                 ;;
-            Having) opened "$1-rows!$of-requires" "(_, known.rows!from_array.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are" ;;
-            *) opened "$1-rows!$of-requires" grind_qf "$words_are" ;;
+            Having) opened "$1-$macro$of-requires" "(_, known.${macro}from_array.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are" ;;
+            *) opened "$1-$macro$of-requires" grind_qf "$words_are" ;;
             esac
             made=$((made + 1)) of=of-$made
         done
@@ -507,8 +507,9 @@ opened_codecol() { # N ENTRY
             for it in "$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
         for it in chain pairs; do opened_parts "$at-$it" "$2" "$chains"; done
-        opened_parts "$at-asks" "$2" $([[ $2 != Listing* ]] || echo $((grids + 1)))
-        [[ $2 == Listing* || $chain != chain ]] || opened_parts "$at-chains" "$2"
+        # Only a table with a cell seeks in the pairs that the cell has.
+        opened_parts "$at-asks" "$2" $([[ $asks != sought ]] || echo $((grids + 1)))
+        [[ $asks == sought || $chain != chain ]] || opened_parts "$at-chains" "$2"
         [[ $2 != Named* ]] || return 0
         for it in table lefts edge rights grid starts; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] || continue
@@ -632,13 +633,18 @@ program_codecol() { # N ENTRY
     local i
     for i in "${!frames[@]}"; do takes_codecol "$1" "$i"; done
     local rows="W$1(&held)" asked=run given_out=out trusted= call="run(&W$1(&held), by)"
-    local made= it
+    local made= it made_parts
     for it in "${frames[@]}"; do made+="${made:+ && }$it.has(&takes_$it())"; done
     [[ -z $made ]] || made="if !($made) { return Err(Failed::Missing { operator: \"$name\", case: \"a table that was opened without a column that it takes\" }); } "
     made+="let on = On($again); let held = Run { $(new_cells)on };"
     if [[ -n $joined ]]; then
         asked='asof!asof' trusted=' trusted' within=" → cols.Trusted by.now.files$within" call="${bound/self.0/"&held"} asof!($2, by)"
         opened "$name$tail-program-asof!asof-requires" "(tt, tt, tt)" "$words_are"
+        opened_parts "$name$tail-program" "$2" 1 'asof!'
+        # Each part that is made here is known by an equation alone, as the tables are.
+        made_parts=
+        for ((it = ${#claims[@]}; it > 0; it--)); do made_parts+="known.asof!of$( ((it == 1)) || echo "-$it").ensures.value, "; done
+        copies=$made_parts$copies
     fi >> "$proofs"
     if [[ -n ${capped[$1]:-} ]]; then
         trusted=' trusted' within=" → cols.Trusted by.now.files$within" call=trusted_$call asked=trusted_run
@@ -770,7 +776,8 @@ for word in "${programs[@]}"; do
     # by side aren't, as the second may have no answer where the first has no image.
     sure=()
     for n in "${!text[@]}"; do
-        [[ ${text[n]} =~ \((Both|With|Conv|Asc|Tab)\ |@([0-9]+) ]] || continue
+        entry=${text[n]//'(With (Own Columns) '/}
+        [[ $entry =~ \((Both|With|Conv|Asc|Tab)\ |@([0-9]+) ]] || continue
         case ${BASH_REMATCH[1]} in
         Both | With) ;;
         '') [[ -z ${sure[BASH_REMATCH[2]]:-} ]] || sure[n]=1 ;;
@@ -789,6 +796,17 @@ for word in "${programs[@]}"; do
             [[ -z ${drops[BASH_REMATCH[1]]:-} ]] || drops[n]=1
         done
     done
+    # What makes a set for each row has no way on from the rows that are left, and what reads one has none either, unless it is a list.
+    folds=()
+    for n in "${!text[@]}"; do
+        entry=${text[n]}
+        [[ $entry != @(Listing|Tabled)* ]] || continue
+        [[ ! $entry =~ \((Lam|Foldl|Foldr|Loop|Loopr|Nu)\  ]] || folds[n]=1
+        while [[ $entry =~ @([0-9]+) ]]; do
+            entry=${entry/"${BASH_REMATCH[0]}"/}
+            [[ -z ${folds[BASH_REMATCH[1]]:-} ]] || folds[n]=1
+        done
+    done
     # Whose images a search in a list of its pairs gives (`Tabled` of relcol/specs/Lookup.antt): what goes on from a list, a converse or an
     # order, and a kernel whose program as it is written, its last part, does so.
     searched=()
@@ -800,7 +818,7 @@ for word in "${programs[@]}"; do
     done
     # How often a run asks each piece, from the whole program down. One that keeps its pairs asks its own parts once.
     # `asks` counts as `sought` does, but not that a condition may run again.
-    beside=() asks=()
+    beside=() asks=() back=()
     uses[root]=1 sought[root]=1 asks[root]=1
     for ((n = root; n >= 0; n--)); do
         entry=${text[n]:-} times=${uses[n]:-0} often=${sought[n]:-0} ask=${asks[n]:-0}
@@ -826,12 +844,21 @@ for word in "${programs[@]}"; do
         elif [[ $entry == Shared* && -n ${drops[n]:-} ]]; then
             times=${uses[n]:-0}
         fi
+        [[ -z ${back[n]:-} || $entry == Named* || $entry == *'(Tab '* ]] || kept[n]="Kept<K$n>"
         [[ -z ${kept[n]:-} && $entry != @(Tabled|Listing)* ]] || paired[n]=1
         # A fold asks its step again for every round, and the table of the groups asks for the pairs and then for their images.
         [[ ! $entry =~ \((Foldl|Foldr|Loop|Loopr|Nu)\  ]] || ((times *= 2, often *= 2, ask *= 2))
         [[ -z ${paired[n]:-} || $entry != *'(Own Grouped)'* ]] || ((often *= 2, ask *= 2))
         # Where a piece is asked for its pairs, its first part is too, and the images of the others.
         [[ -z ${paired[n]:-} || ! $entry =~ @([0-9]+) ]] || paired[BASH_REMATCH[1]]=1
+        # Where a condition reads a fold, it can't go on from the rows that the part before it left, and asks that one for its pairs next.
+        if [[ -n ${paired[n]:-} && $entry =~ ^[^@]*\(Comp\ \(@([0-9]+)\)(.*)$ && -n ${drops[BASH_REMATCH[1]]:-} ]]; then
+            part=${BASH_REMATCH[1]} behind=${BASH_REMATCH[2]}
+            while [[ $behind == *'('@(Dom|Diff|Meet)' '*@* && $behind =~ @([0-9]+) ]]; do
+                behind=${behind/"${BASH_REMATCH[0]}"/}
+                [[ -z ${folds[BASH_REMATCH[1]]:-} ]] || back[part]=1
+            done
+        fi
         run_parts "$entry"
         while [[ $entry =~ @([0-9]+) ]]; do
             entry=${entry/"${BASH_REMATCH[0]}"/} it=${BASH_REMATCH[1]}
