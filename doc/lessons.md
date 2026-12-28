@@ -1309,9 +1309,16 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Write such a test as one word** (`starts-with n ss ok = take n ≫ is-one-of ss ok`) — in `c ≫ take n ≫ is-one-of ss` the column and
   `take` are grouped first, so no kernel sees `take` beside the test: the answer is right and the run slow.
 - **Pass on what a query needs through one module** — Q21 had five `use` lines, one of them empty, for words of the relation algebra. `Core` now has `pub from .. use` for them, and `unfoldable pub from` for `Symbol`, since
-  a proof that runs a query has to see the `long` in it. The types of a column stand in `Units`; `Tpch` keeps the rows alone, so another schema takes `Core` as it is.
+  a proof that runs a query has to see the `long` in it. The types of a column stand in `Units`, so another schema takes `Core` as it is.
 - **Expect at least one import line in a query file** — a glob `from M use *` is refused unless `M` lies below the file, a child file does not see its parent's names, and `open words use` wants a list, brings no fixity and needs a path.
   Only a block `mod Q4 where` inside the file that has the words sees them all.
+- **Give a table's record its row type as a field** — `line.Row ⟶ long` needs no second name `Line` for the rows of `line`. With `db` a variable, `line.Row` and `order.Row` differ by themselves, so `line.price` on an
+  `order.Row` is refused; in a stored table both are `long`, and a proof needs no `unfolding` for them. What numbers the rows, such as Q1's hand-written plan, asks for the columns of a stored table, `LineColumns long`.
+- **Give the rows of a result a type of their own** — while they were `long`, `group orderId select key △ count` was read as a column of every number (`long ⟶ long ⊗ long`). `Row` is shut, so it is refused; `tpch/refused` checks that.
+- **Never replace a name in a file without its strings in mind** — `Customer` to `customer.Row` also changed the pattern `"*Customer*Complaints*"` of Q16, which still type-checked. The term compared with the old one by `refl`, or the small table, shows it.
+- **Write a constant where it is used, behind `is`** — `asia = the "ASIA" °`, used once, sent the reader away from the filter. `filter region.name ≫ the "ASIA" °` alone is refused: a constant can start anywhere, so nothing says where `°` leads.
+  `is c = c °` starts at `one`: `region.name ≫ is (the "ASIA")`, `mode ≫ is (the "MAIL" ⊔ the "SHIP")`, and the term is the old one.
+- **Try a new type on a query that reads another query's result** — no query of TPC-H sorts a result again, so only `Combos.twice` showed that `Row`, once it was no `long`, had no order.
 - **Compare the generated texts of all crates before a proved build** — one proof hint that Q1's table of eight sums needed went to every piece, so the proofs of 29 crates had a
   new text though no program had changed. Written only where a piece is `Boxed`, it leaves them as they were proved.
 - **Read antt's warning on a variable spelled like a constructor as an error** — `Obj` has a constructor `L`, so `Rises {L}` passed antt with a warning and stopped the proved build. A left side
@@ -1342,3 +1349,5 @@ table, one thread, proved builds, unless a line says otherwise.
   Q3's set of customers was built twice. The pieces were equal and nothing had to be kept: the first asking was in vain.
 - **Log which pieces run, in order, before reading the compiler** — breakpoints on all pieces that print the stack pointer give the tree of calls of a program without a rebuild. It showed in a
   second that Q1's grid was never asked, after a profile and the generated text had left the cause open.
+- **Keep a word shut where another definition has to read its argument** — `unique c` was an `abbrev` and opened to `core (c ≫ c °) ≤ 𝟙`, from which antt can't find `c`, so the planner's list of keys wrote the eight columns again.
+  `unfoldable`, it stays `unique c`, and `key-column db.order.key` reads the column off the declaration. Only the proofs that go inside it name it on their `unfolding` line.
