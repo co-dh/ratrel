@@ -1343,3 +1343,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Count instructions when the machine is loaded** — over all 22 queries the times said up to 14 % slower, but `perf stat -e instructions:u` was equal to four digits.
 - **Look at what a goal comes to before giving a tactic more room** — "this grid may stop where the inner one may" of Q1's table of eight sums came to "no case of a long sum holds", every case empty. So it was
   only long: `grind_qf only` broke off at 4,000,000 steps and closes within 12,800,000, the most it takes. A table of many more sums will stop the build there, and needs a lemma for each part.
+- **Keep a word shut where another definition has to read its argument** — `unique c` was an `abbrev` and opened to `core (c ≫ c °) ≤ 𝟙`, from which antt can't find `c`, so the planner's list of keys wrote the eight columns again.
+  `unfoldable`, it stays `unique c`, and `key-column db.order.key` reads the column off the declaration. Only the proofs that go inside it name it on their `unfolding` line.
