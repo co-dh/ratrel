@@ -1125,8 +1125,12 @@ table, one thread, proved builds, unless a line says otherwise.
 
 - **Ask that each part's sum has a value before you take the total from the parts** — sums of the symbols, then of the sector: ibm's 2^63 and kx's
   -2^62 are 2^62 together, which a `long` holds, but ibm's sum has no value, so the sector would get kx's alone.
-  `Laws/TwoSteps.antt` runs the total in all whole numbers (`in-two-steps`) and lets a `long` in between only under that premise
-  (`sums-in-two-steps`). A row that belongs to two keys counts twice on one side: `T ≫ T ° ≤ 𝟙` is the other premise.
+  `in-two-steps` (`Laws/TwoSteps.antt`) has it as a premise. A row that belongs to two keys counts twice on one side:
+  `T ≫ T ° ≤ 𝟙` is the other premise.
+
+- **A law about totals of groups is the law of lists, `sum (flatten xss) = sum (map sum xss)`.** The first proof of `in-two-steps` proved the
+  parts by hand, with whole numbers between two folds. With `sum-append` and `foldr-eq` from std only one thing was left to prove, that the rows
+  of `S ≫ T` are the keys' rows in another order: 269 lines instead of 357, both formatted, and one law instead of two.
 
 - **A choice between two `Option`s was written nine times, once per type that a rule finds.** `or-that` twice,
   `or-gap`, `or-turned`, `or-fold`, `or-in`, `first-of`, `first-some` and `or-else` all give the first answer or else
