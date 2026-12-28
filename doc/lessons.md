@@ -1479,3 +1479,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **What the group's key has looked up is read from the key** — Q7 asks that seller and buyer be of two nations, and groups by both names: each line walked to both nations for
   the condition and again for the key. A condition that reads only columns which the key has stands behind the key, `(𝟙 - only w) ≫ f = f ≫ (𝟙 - only u)` for a single `f`
   (`Plan/Carried.antt`, for any key and column). It comes after the rules that take conditions to their tables. No time is measured yet.
+- **A rule that merges two must take what it made** — `Plan/Together.antt` put two conditions behind one key together only where each was a single `only a`. A range is two already, so in Q19 the
+  size stood apart from brand and container in each of three branches: six look-ups, now three. The union of the branches still leaves the one pass.
