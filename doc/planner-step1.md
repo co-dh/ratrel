@@ -65,7 +65,7 @@ A pass is one loop over a stored table's rows or blocks. A look-up by row number
 
 Over `lines` alone: 32 passes now, 18 in the old programs, 17 at least. The plans ask for 24.
 
-**What a plan asks for** is counted by `tpch/specs/PlanTest.antt`, and its numbers stand only there. This table counts what a run did, so
+**What a plan asks for** is counted by `tpch/brackets/specs/PlanTest.antt`, from the pieces, and its numbers stand only there. This table counts what a run did, so
 the two differ, and neither is wrong:
 
 - The run has more where a kernel writes bits first, gives up or makes a set twice: `lines` of Q1, Q3, Q4, Q7, Q9 and Q19, `orders` of Q4
