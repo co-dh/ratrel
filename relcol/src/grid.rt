@@ -894,6 +894,65 @@ fn tighter(k: &mut Kept, l: &Kept) -> bool
     }
 }
 
+/// How many of 1024 rows of `a` don't lie from `lo` to `hi`, as if the numbers of a block lay evenly between the ends that its
+/// metadata tells: at most `SAMPLE` blocks spread over the column are asked. One that tells nothing counts as kept.
+fn beyond(a: &Due, lo: i64, hi: i64) -> usize {
+    let blocks = a.len() / BLK;
+    let by = blocks / crate::flow::SAMPLE + 1;
+    let (mut dropped, mut asked, mut b) = (0usize, 0usize, 0usize);
+    while b < blocks {
+        if let Some((least, most)) = a.ends(b, BLK) {
+            let (from, to) = (lo.max(least), hi.min(most));
+            // The difference of two `i64` is a `u64`.
+            let all = most.wrapping_sub(least).cast_unsigned();
+            let kept = if from <= to { to.wrapping_sub(from).cast_unsigned().saturating_add(1) } else { 0 };
+            dropped = dropped.saturating_add(evenly(all.saturating_add(1), kept));
+        }
+        asked = asked.saturating_add(1);
+        b += by;
+    }
+    dropped / asked.max(1)
+}
+
+/// How many of 1024 are dropped where `kept` of `all` stay.
+fn evenly(all: u64, kept: u64) -> usize {
+    let dropped = all.saturating_sub(kept);
+    // The product fits below, and above a 1024th of `all` is exact enough.
+    if all == 0 { 0 } else if all < 1 << 53 { (dropped * 1024 / all) as usize } else { (dropped / (all / 1024)) as usize }
+}
+
+/// How many rows of 1024 a test drops, and what it costs a block.
+fn rank(k: &Kept) -> (usize, usize) {
+    match k {
+        Kept::All(_) => (0, 1),
+        Kept::Picked(p) => (evenly(p.n as u64, p.count as u64), 1),
+        Kept::Within { a, lo, hi, .. } => (beyond(a, *lo, *hi), cost::looks(false)),
+        Kept::Member { a, least, set, .. } => {
+            let out = beyond(a, *least, least.saturating_add((set.n as u64).cast_signed().max(0)));
+            // Of the rows inside the set's numbers those stay that find one of its keys.
+            let holes = evenly(set.n as u64, set.count as u64);
+            (out.saturating_add(1024usize.saturating_sub(out).saturating_mul(holes) / 1024), cost::looks(true))
+        }
+        Kept::Both { q, .. } => rank(q),
+    }
+}
+
+/// `k` with the test `l` before those that drop fewer rows for what they cost: a block that the first test empties is not read for the
+/// others. A price above 102,000 before a day after 1995-03-15 takes 17.1 ms, the other way round 18.8 (TPC-H, scale 10, one thread).
+fn first(k: Kept, l: Kept) -> Kept
+    requires { specs.tested l ≡ specs.tested k }
+    ensures { specs.Overlap k l result }
+{
+    let ((drops, price), (others, least)) = (rank(&l), rank(&k));
+    if drops.saturating_mul(least) <= others.saturating_mul(price) {
+        return Kept::Both { p: Box::new(k), q: Box::new(l), bits: None };
+    }
+    match k {
+        Kept::Both { p, q, .. } => Kept::Both { p: Box::new(first(*p, l)), q, bits: None },
+        k => Kept::Both { p: Box::new(l), q: Box::new(k), bits: None },
+    }
+}
+
 /// The rows that both keep. A program asks the same test many times, and a row is tested once.
 pub fn met(mut k: Kept, l: Kept) -> Kept
     requires { specs.tested l ≡ specs.tested k }
@@ -910,7 +969,7 @@ pub fn met(mut k: Kept, l: Kept) -> Kept
         Kept::All(_) => k,
         Kept::Both { p, q, .. } => met(met(k, *p), *q),
         l => {
-            if tighter(&mut k, &l) { k } else { Kept::Both { p: Box::new(k), q: Box::new(l), bits: None } }
+            if tighter(&mut k, &l) { k } else { first(k, l) }
         }
     }
 }

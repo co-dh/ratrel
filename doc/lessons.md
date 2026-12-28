@@ -1334,3 +1334,27 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Keep a stored table apart from the test of its text when a rule cuts a way** — `((symbols ≫ take 9) ≫ is-one-of ws)` gives the right answer without the kernel for first letters: Q3 by name took 28.8 ms at scale 10, and 24.7 ms
   as `symbols ≫ (take 9 ≫ is-one-of ws)`, beside 24.5 ms by number.
 - **Let a rule split a relation only as far as its mark splits** — on marks a table is one number, on the real tables a variable whose `≫` can be matched too. `Asked.front` matched the term alone and rewrote one side further than the other.
+- **Bracket the reads of a column to the right: `T ≫ (π₁ ≫ (π₁ ≫ π₂))`** — written `((T ≫ π₁) ≫ π₁) ≫ π₂`, two columns of one table share the text `(T ≫ π₁) ≫ π₁`, which
+  the compiler cuts out as a table that it looks up and keeps. Q3 took 100 ms so and 70 with the other brackets (scale 10, one thread), 54 and 25 on 8 threads.
+- **Compare two slow and fast terms by what the compiler keeps** — the profile showed only a few percent more in many functions. The count of kept pieces in the generated
+  file (10 against 7) named the cause at once.
+- **Ask of several sort columns first only the first one** — `Plan/FirstN.antt`: the later columns decide only among rows that tie with one of the first n, so only
+  those rows need them looked up. `Plan/Ties.antt` applies the law where a later column is looked up in another
+  table: planned Q3 went from 6.38 to 5.19 ms (scale 1, one thread), 3.37 to 2.37 (8 threads) and 27.7 to 17.2 (scale 10, 8 threads).
+- **Take the premise of a rewrite from the terms, not from the schema** — the law needs that each row with the first column has the others. `Plan/Covers.antt` reads that off the first column: an order with
+  a revenue was reached through its stored key, so its date is there. Where that can't be read, the rule doesn't fire.
+- **After a rebase, look at the answer of one known query before timing** — `Stored.antt` read a new layout of the column files while the test's directory held the old one: Q3 gave 0 rows after 1 s,
+  or ran past its limit, with and without the change under test, and a round of timings was lost.
+- **Put a row test in its place where the tests are joined, not where they are read** — `met` (`relcol/src/grid.rt`) promises only which rows stay, so it may keep the
+  tests by rows dropped for their price, and no other contract changes. A price above 102,000 and a day after 1995-03-15 took 17.0 ms one way round and 18.8 the other
+  (scale 10, one thread); now both take the first time. A block that the first test empties is not read for the second.
+- **Judge a condition by the metadata of 64 blocks, never of all** — the ends of a whole column are found by a pass over its blocks: 14 million instructions of Q6's 589. With 64
+  blocks spread over the column 21 of the 22 queries run as many instructions as before, and Q16 1.5 % fewer.
+- **Count instructions when the machine is loaded** — over all 22 queries the times said up to 14 % slower, but `perf stat -e instructions:u` was equal to four digits.
+- **Look at what a goal comes to before giving a tactic more room** — "this grid may stop where the inner one may" of Q1's table of eight sums came to "no case of a long sum holds", every case empty. So it was
+  only long: `grind_qf only` broke off at 4,000,000 steps and closes within 12,800,000, the most it takes. A table of many more sums will stop the build there, and needs a lemma for each part.
+- **Keep a word shut where another definition has to read its argument** — `unique c` was an `abbrev` and opened to `core (c ≫ c °) ≤ 𝟙`, from which antt can't find `c`, so the planner's list of keys wrote the eight columns again.
+  `unfoldable`, it stays `unique c`, and `key-column db.order.key` reads the column off the declaration. Only the proofs that go inside it name it on their `unfolding` line.
+- **Hand out a premise only where somebody can meet it** — the planner asked "one value" of every word that it didn't know, also of the word that gives each end of a text, so `like "*gr*"` was cut into a test for `g` and one for `r`,
+  each free to use another end: `gxr` passed. `Facts.single` now gives `none` there and the tests stay behind the word. `Splits.antt` compares rows, since a plan with a false premise still passes antt.
+- **Run the plan on the small tables, not only the query** — `listed (plan ..).to ≡ listed query` over 16 queries took 12 s and showed that ten plans did not agree with their query before this change, and six after it.

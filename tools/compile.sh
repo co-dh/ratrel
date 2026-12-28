@@ -425,8 +425,8 @@ opened_codecol() { # N ENTRY
         opened "$listed-grid-grid-requires-clause-own" grind_qf
         opened "$listed-grid-grid-requires-clause-one" grind_qf
         # Where the inner one may stop, so may this one, by the two clauses alone; a table of all folds brings the facts of each fold beside
-        # them, and the tactic breaks off at its limit.
-        [[ $2 != *"(Own Boxed)"* ]] || opened "$listed-grid-grid-allowed" "grind_qf only"
+        # them, so the tactic gets all the steps it can have.
+        [[ $2 != *"(Own Boxed)"* ]] || opened "$listed-grid-grid-allowed" "grind_qf only steps 12800000"
         case $2 in
         Listing*)
             run=look hull=hull edge=edge asks=sought
