@@ -1202,3 +1202,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A program that compares objects needs their names opened in its proof** — the planner asks whether `Order` is `Order`, and the proof that the
   program returns what its term says stops at `Order`, which the generated file doesn't open. `unfolds` of `rel_code` names what to open. Such a
   program compiles and answers right without it: only the proved build shows the gap, so run that before calling a query done.
+- **A planner is local rules and one traversal, never a match on the whole pipeline** — the first `plan` knew `list ≫ sort ≫ select`, so the sort of a table's own
+  rows, or a query inside another's condition, fell through to `unplanned`. Each rule in `tpch/specs/Plan/Steps.antt` now looks at one place, and `Rules.antt`
+  carries it through every constructor. Add a query to `Combos.antt` with `counts … ≡ false` for each new way to combine the steps.
+- **Give the traversal's marker the same step as its term** — `asc` had `second m` beside its part where the part is `first m`: it type-checks, the proof holds, and
+  the rules silently don't fire below. Only a test that the sort is gone shows it.
+- **Which columns are keys comes from the schema, not from the query's shape** — a column that the query leads back from needn't be unique, and the plan would then
+  ask for a premise that is false.
