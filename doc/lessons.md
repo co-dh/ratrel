@@ -1451,3 +1451,6 @@ table, one thread, proved builds, unless a line says otherwise.
   eight rows showed it, not the measurements of two versions of one program. In Core `sum size` takes the rows of its group.
 - **Ask a second domain of the planner before it is called general** — the two frame programs needed no change in `plan`: the tables and keys are
   arguments. Only `key-column` was private. Their first plan showed a look-up that is made twice: once for the filter, once for the group.
+- **A list asked for by an order is gone through for each row** — "the trades of my symbol, without the later ones" (`sym ≫ sym ° ∖ (at ≫ lt ≫ at °)`)
+  has no list that is made twice, so `Passes` first said once for each. But each trade reaches all later ones. A converse behind an order now
+  counts as `for-each`. None of the 22 plans changed by it: no TPC-H query compares the rows of a table with each other by an order.
