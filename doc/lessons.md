@@ -1670,3 +1670,9 @@ table, one thread, proved builds, unless a line says otherwise.
   the result needed a split in three proofs. With the way chosen first there is one call, one step, and the old proofs hold under its name.
 - **What is proved of a listed table is said of the table** — `met_in` promises for any pairs that its column lists. The converse adds in one line
   that these are its own, and a kept piece the same, so the six goals were moved and not doubled.
+- **A test that one kernel can't take as a set must say so, and be mended for every nesting** — `Mask::marked` compared two columns only where the
+  comparison stood on top. Q21's wanted orders had it below two look-ups, so `among` answered None without a line, and the listing wrote 2,901,744
+  rows before it asked for the 75,871 orders: the pass, which orders its tests by `turns.rt`, never saw that one. Now each nesting is taken, the comparison last
+  at the rows that the others leave: 222.6 → 163.3 ms at scale 10 on 8 threads, 622 → 586 on one; scale 1: 22.9 → 20.2 and 63.5 → 60.6.
+- **A told report's own counts cost time** — `left 2901744` of a chain makes the set to count it, seven times in Q21, 45 ms that no product
+  spends. A line that stands behind later ones by its time was counted so; take the shares of such a query from `perf` on the plain draft.
