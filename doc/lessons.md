@@ -1100,6 +1100,12 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **A map that climbs keeps a sorted list, once for every sort.** `asc (dom F) ≫ F = asc (ran F)` for an `F` that
+  gives one value, and a greater one to a greater thing (`rel_laws/specs/Lang/Laws/Climbs.antt`). Three proofs each
+  built the list again by hand: groups that lie in the order of their keys (Rising), a key that holds the thing's
+  number (Own), a set sorted by itself (`asc_corefl`). Asked of `dom F` instead of a separate set, the premise "has a
+  value everywhere" falls away, and the way back is the same law for `F°`. Choose the `F` that climbs without a case:
+  from the key to the pair `(v, part v)`, not from the pair to the key.
 - **An order that only makes equal lists equal still says what is asked first** — `one-order` fell back to the code of
   the term. So Q21 asked whether an order has a late line of a Saudi supplier, a set made through four tables, before
   it asked the order's own status. `earlier` now asks the condition that goes through more tables last, and the code
