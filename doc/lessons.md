@@ -1419,3 +1419,7 @@ table, one thread, proved builds, unless a line says otherwise.
   plan joins the lines with themselves through the order, which is why it asks for 3.6 billion places. No rule says this yet.
 - **Bracket a fold to the map before it, not to the groups** — `(groups ≫ map quantity) ≫ sum` first made a list of each order's lines, 6 million numbers in 1.5 million lists; `groups ≫ (map quantity ≫ sum)`
   is one pass (`Chained`). Q18 went from 66.0 to 16.3 ms (scale 1, 8 threads; 56.6 with no shared table). The kernels read one bracketing only, so a rule that builds a term ends with the bracketing that they read.
+- **A refused size names its cause: divide it by the rows** — Q13 stopped at 4,052,407,008 places, which looked like groups written out. It is the sum of
+  n·(n + 1) over the 1,500,000 order comments: `like "*special*requests*"` listed every split of every text at each star. The law that this is one search was proved
+  (`Texts.antt`), but no rule of the planner used it, and a rule that did at first never fired, because a String column is its own text and the pattern
+  stands behind an `𝟙`. A test on the planned term (`searched-once`, `Splits.antt`) says that a rule fires; that all files check doesn't.
