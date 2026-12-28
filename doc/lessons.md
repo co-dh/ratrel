@@ -1295,6 +1295,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **What the group's key has looked up is read from the key** — Q7 asks that seller and buyer be of two nations, and groups by both names: each line walked to both nations for
   the condition and again for the key. A condition that reads only columns which the key has stands behind the key, `(𝟙 - only w) ≫ f = f ≫ (𝟙 - only u)` for a single `f`
   (`Plan/Carried.antt`, for any key and column). It comes after the rules that take conditions to their tables. No time is measured yet.
+- **What two look-ups share is the way to the row, not the column read there** — `sizeBySector` asks a stock whether it is halted and groups by its sector: the key holds no `halted`, so a rule that looks for the condition's column in the key found nothing.
+  The condition is asked behind the part of the key that leads to the stock, `only (c ≫ (only p ≫ b) °) ≫ (c ≫ b °) = (c ≫ b °) ≫ only p`. A part that looks nothing up doesn't count: with it Q16 moved a condition behind `offer.partId` and saved no look-up.
 - **Several obstacles stand one behind the other: take all of them away in a trial before one is judged** — Q9's sum by nation and year was made by lists for three reasons: a pass had no cast
   of a day to a number, a look-up that may drop a row stopped the sum, and with 8 threads the hash was refused for its 320,743 rows though they have at most 57,440 keys. The first one gone,
   or the first two, no time was gained; all three gone it fell from 135 to 22 ms (unproved drafts, scale 1).
