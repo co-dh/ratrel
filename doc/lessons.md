@@ -1097,6 +1097,12 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **A rule that returns its own result drops what the rule before it did** — `in-order` took the result of the other rules as an argument and, where it moved
+  a bracket, returned `along r s` of the term as it was before them. Each step now works on the result of the last, through `then-under`.
+- **A half turned bracket hides a condition** — `along` made `((p ≫ o) ≫ s) ≫ t` into `(p ≫ o) ≫ (s ≫ t)`, so `p` was compared with `o` alone and not with what follows.
+  Q5 kept `only (meet)` in front of rows that end in the same `meet`. `along` now turns both sides.
+- **`(only k) °` is a set that is made once, not another way to write `only k`** — written as `only k` everywhere, 14 of the 22 plans changed. It is dropped where it is
+  known already, and otherwise left alone.
 - A rule may go when the one rule reaches the same rows in the other direction: `(only (f ≫ p) ≫ f) °` was read as
   `only p ≫ f °` by `group-rule`, and is now `f °` over the rows whose key is among those that pass `p`. The test states the
   new form, because it stands for "asked of each shop once", not for one way of writing it.
