@@ -688,6 +688,10 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Kernels: what to ask before a pass, and its price
 
+- **A key of two columns is asked one column at a time first** — a row that finds a pair finds each half of it, so neither test drops a
+  wanted row, and each needs only a bit for a number. 6 M lines asked for the offers (part, supplier) of the parts of size 15: the first
+  halves leave few lines, and only those look their pair up. 11.3 ms with the offers written as a table, now 1.2 (8 threads, scale 1,
+  draft). Whether the second half is asked is a question of price, by the rows counted when the first set is made.
 - Ask whether a table is worth its pass before you make it. For Q4 a table by `l_orderkey` was filled with the 60 million lines
   that ask nothing, only to meet a key twice: 380 ms against 100 ms once the metadata and the first 16 blocks answer that.
 - Whether a set is worth making hangs on the counts, which no rule on the terms sees: TPC-H's queries 12 and 17 are
@@ -1311,6 +1315,15 @@ table, one thread, proved builds, unless a line says otherwise.
   stuck, so the crate's last proof fails although the program runs.
 - **Count the look-ups beside the passes** — Q12 has one pass over its lines, as few as possible, and still asks the order of the same 30,988 lines four times, once for each branch of its two sums. A count of passes alone
   calls such a plan done. A told draft (`--define=told=1`) names each piece with the rows it was asked for, so the same piece with the same rows twice is work done twice.
+- **A filter goes into a fold's step for any step, not for sums alone** — `Inside` proved it for `sum` by adding 0 for a row that fails, which
+  a least value has no use for. `skip p f` passes the cell on unchanged, so nothing is asked of `f`: no neutral value, no order of the rows that
+  doesn't matter. The only thing used is that `elems` lists by rising keys, and that a part of a rising list is rising
+  (`rel_laws/specs/Lang/Laws/Banana.antt`).
+- **State a law on several folds over a data type of what is asked, never on a list of terms** — `Results` has a filter, a start, a step and a reading,
+  or two of these side by side, and `one-fold` follows by its two cases. `sum-of`, `count-of`, `avg-of`, `min-of` and `max-of` of `t ≫ dom p` are
+  `apart` of such a value by `refl`.
+- **A key without rows and a key whose rows all fail are two things** — over the unfiltered groups both have the start value from the one fold, but
+  `𝟙 - dom T` holds only the first. A rule that fills must ask `dom T` of the groups that the pass reads, not of `T ≫ dom p`.
 - **What is known of a thing goes to the rows of its group as one set of keys, and needs no single value** — `k ≫ w ≫ (d ≫ v)°` is
   `k ≫ w ≫ (only (v ≫ (k ≫ w)°) ≫ d ≫ v)°` for any `k ≤ 𝟙`. In Q20 the offers' set reaches the lines this way (`Plan/Under`).
 - **A condition that itself looks through a group is not sent on** — Q20's "has a line of 1994" would be asked of each of those lines again.
