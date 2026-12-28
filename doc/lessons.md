@@ -1432,3 +1432,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Two questions to one thing are asked in one pass** — Q17's brand and container each led all 6,001,215 lines through the part's key. The law was there for groups
   (`both-through`, `Plan/Asked.antt`); `Plan/Together.antt` uses it for any two neighbouring conditions behind the same key: Q17 18.4 to 10.9 ms, Q5 50 to 36, Q10 54 to 39.
   Look for the same way twice in a plan before a kernel is looked at.
+- **Ask "has it a row" by the thing's own key** — Q4's plan led every late line to its order's row, and only then looked which orders are asked for: 26 ms. The converse of
+  `line ≫ key °` is `key ≫ line °`, by `recip_comp` alone, and then the kernel compares the keys of the orders that are left: 2.9 ms (`pointed-rule`,
+  `Plan/Together.antt`). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it. For a key of two columns
+  it costs more (Q20: 77 to 124 ms), so such a key stays.
+- **Compare the plans, not the binaries, to see whom a rule touches** — `antt nf` of the 22 plans with and without the rule takes a minute and named Q4, Q11, Q15 and Q22; building all drafts takes five.
