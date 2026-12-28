@@ -185,3 +185,13 @@ The rule (`Plan/Under`) reads `t` from `x` to `y` with what is known of both end
 - Normal: covered for `pushed`, `pull` and `enter`. Not covered: the static order of tests, and the normal form itself (class 3).
 
 These are from reading the files; only Q20 has been run. A file goes when the 22 queries pass without it.
+
+**What the rule stands on, and the line count.** `Plan/Implied` (419 lines: what one condition says of another) holds what stays of
+Passed's sections 1 to 3 and, moved out of Groups, `Asks`, `Ends`, `Keyed` and `by-stored-key`. It imports neither Groups nor Narrowed.
+
+- Plan/ has 10,430 lines with old and new side by side; it had 9,508 before the rule. The step counts only when it is below 9,508.
+- Passed (841) and Narrowed (223) are what the rule replaces as a whole: without them 9,366. Each other file has parts that move no test.
+- Still imported by the rule: Asked (`front`, 3 names) and Through (`asked-there`, a law). Those move to a file that stays, or the file stays.
+- Through (48) and Branches (97) are laws that Normal uses too. They stay as laws, not as rules, unless Normal goes.
+- Groups' map beside a group and its tables of their own (class 1) aren't pushing: that part stays under its own name.
+- Plans on marks with the rule on and Passed's and Groups' own rules off: 1, 6 and 9 print as today. The others differ and are not judged yet.

@@ -1329,4 +1329,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A condition that itself looks through a group is not sent on** — Q20's "has a line of 1994" would be asked of each of those lines again.
 - **Test a mark for being a table before the match on the term, not inside the clause** — `(raw.diff a b) (r - s)` already takes the term
   apart, and a table there is a variable: the plan prints well on marks, and its needs are stuck in the proof.
+- **Move the laws out of a file that is to be deleted before the new file imports it** — `Implied` was copied with Passed's import block, which
+  named 26 things of Groups and Narrowed; its text used three. A copied import block hides that, since AnTT reports no unused name here.
+- **In a term, match `only p` at an end by a helper on the whole relation** — `r ≫ only p` in one clause beside other compositions makes
+  AnTT ask for one index twice ("state the function at two different indices"); `tidy-last` takes `s : M ⟶ B` and matches there.
 - **`sortedBy` erases to a turned relation** — a rule that matches `(raw.conv A a) (r °)` passes it by in silence, so it runs after the sort rule.
