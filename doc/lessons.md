@@ -1649,8 +1649,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A piece that keeps a form answers every question from it** — of the methods of a kept `Listing` only `met` ran the relation itself, so Q20
   searched the parts' names twice. When a piece seems to run twice, look for the method that goes past its cell before inventing a word
   for the plan.
-- **A list of what a plan does starts from what needs an answer** — the first `folds` looked for `Λ r ≫ elems` at the top of a term and said
-  nothing of Q15, whose sum stands under one more bracket. An empty row is a question: read the cut text once before you state it.
+- **A test of a plan is cut with the ways that the compiler gets** — the list of passes was read with `known`, so it said `Chained` for every sum and
+  not by which tree. `passes-of` takes the plan's `ways` as `compile.sh` does, and needs no second list of folds beside it.
 - **What several ways read is made once, before the first question** — sample, runs and hashes of Q9's sum each made the chain with its look-ups anew
   (18.1 ms; 13.3 with one chain; Q8 9.6 -> 6.0). A way takes the chain as an argument, so a further attempt costs its own pass and no more.
 - **A way that is handed a chain promises for any rows that the chain was made for** — `Chain-of … ks us` stands left of the arrow in `ensures`, with `ks` and `us`
