@@ -1181,3 +1181,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Put the side that has a list first in a pair, and test one program with each side bounded** — `table` lists `⟨ r │ s ⟩` from `r`, so
   `amount > 3` written by `less °` as `⟨ 3 │ amount ⟩ ≫ lt` compiled to images of a given column instead of a table, and only a test that
   wanted the table showed it. `comparing` and `beside` of `Settled` begin with the amounts, by proved laws.
+- **Give a word its atom as an argument, with the evidence that the atom has an order** — `less` was `long ⟶ long`, so `ordered ≫ less` on a
+  column of dates had no type. `lessAt t e` serves every atom with an order, and no place that takes it asks which one. Only a proof whose `t` is a
+  variable needs a step more: `row.lt` tests `has-order t` first and is stuck there, so `lt-is` rewrites by `e` once and the rest follows.
