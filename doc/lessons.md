@@ -1535,3 +1535,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A column that says nothing new still takes its bits** — a sort adds the thing's own number to its key, and Q10's key ends with that number by itself: revenue, customer, customer. Over 64 bits together,
   the kernel for the first ranks can't take it, and 37,967 rows were sorted whole, two times, for 20. Where a column of the key is the thing's number (`Shared κ 𝟙`, wherever it stands), `own-rule` lists by the key
   alone and reads the thing from it. Scale 1, 8 threads, drafts with their asm kernels, least of 64 runs in turn, load 29: Q10 9.31 to 7.95 ms, Q3 2.22 to 2.05.
+- **A test that can't be simplified is still a test** — Q12 asks for two ship modes among lines whose dates are compared column with column. `Conv::met` made the set of the modes and then wanted all tests of the rows
+  as tests of one column each. Two columns compared never are, so the set was dropped, and 108,434 rows were written before the mode was asked; 30,988 passed. Where the tests don't settle, the rows are now
+  returned with the look-up in their tests, and the pass asks it. Scale 1, 8 threads, drafts with their asm kernels, least of 24 runs in turn: Q12 6.46 to 3.52 ms, and the other 21 queries don't move.
