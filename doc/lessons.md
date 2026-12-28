@@ -1377,3 +1377,8 @@ table, one thread, proved builds, unless a line says otherwise.
   3.9 (drafts, scale 1, 8 threads). Reading the generated code beside that of the fast program showed it at once; no profile was needed.
 - **Make conditions of what is turned, not of everything that ends at the one point** — `(p ≫ ⊤) °` read as conditions gives a plan that starts at the table; read from its end it starts at the constant.
   The same rule for every relation to the one point also took a comparison inside a key apart, and the plan of Q3 lost its key.
+- **State a plan's theorem on tables that are variables, for every query, in a record with a field each** — `tpch/specs/Claims.antt`: on small tables all 22 plans gave the right rows, but
+  Q2, Q5 and Q18 didn't compute to a term on variable ones. A direct key is `𝟙`, the path of a column ends in `𝟙`, so the key seemed to occur in the column and the reader looked into the table.
+- **A comparison that is empty on both sides says nothing** — `listed` gives `none` for a query without groups, so Q6, Q14, Q17 and Q19 agreed whatever the plan did; their total is compared.
+- **A sort by a text needs a law, not a kernel** — "by the first letter that differs" is the order that lists have (`Plan/Lettered.antt`), so `asc` takes the text as its key; without it the plan
+  counted the smaller ones for each row.
