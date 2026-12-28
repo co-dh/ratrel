@@ -1758,7 +1758,7 @@ table, one thread, proved builds, unless a line says otherwise.
   thread, scale 1; the price derived, the times measured once).
 - **Where the run takes the cheaper of two ways, the price takes the lesser of the two costs** — Q16's look-ups in parts were priced 84.3 of 131 M cycles, 24.3 ms
   for a query of 10.8. The told report has "ran a set: 31826, 262144, 1": the run tests all parts and asks the 800,000 offers by a set. With `cost.put` and
-  `cost.sieved` the parts are 2.6 M and the query 9.1 ms.
+  `cost.sieved` the parts are 2.6 M and the query 9.1 ms, or 11.9 with its count by key priced twice, as it runs.
 - **Run a draft query once and look at its rows before timing it, and check that the copy of a build succeeded** — copies of Q8 on `part.size` answered no row,
   since the draft's tables name only the columns that Q8 reads, and took 1.0 to 2.7 ms. The mended builds were then copied over read-only files, which failed unseen.
 - **A chain pays for each block that it comes to** — 730 cycles before it reads a column, and 120 for each column at a row or two: `units.enter`, from chains of
@@ -1777,3 +1777,9 @@ table, one thread, proved builds, unless a line says otherwise.
   and orders read again. `size within 1 and 2` took 49.0 ms, and takes 9.0 now that the partner is sought in the whole row (`partner`, `commute`); 1 to 25
   took 142.4 and takes 13.4; Q8 itself 9.3 and 6.4 (one thread, scale 1, in memory, least of 20). `PlanTest` holds the plan of an equality, a range, a list and
   a not-equal against Q8's.
+- **A cell that is filled may still not be used** — `share` took a row's images from the kept table only where every row asked had some. Of 200,000 parts
+  29,818 have offers left, so a trial plan of Q11 filled the cell, found parts without a sum and summed the offers again: 2.80 ms instead of 1.46. No
+  pass list said so, the told report did. Where the relation is `Meant` (relcol/specs/Lookup.antt), a row without a pair has no image: `share` is told.
+- **Count a piece that isn't kept once for each time it is asked** — `Passes` joined all who ask one into one pass, and that plan cost 9.7 M cycles
+  by the list and 27.1 M with every asking counted, against 12.2 M of today's plan. Of the 22 only Q16's price changed, by 15.1 M: its count by key
+  was priced once, and the told report has it twice (5.6 and 5.2 ms, one thread, scale 1).

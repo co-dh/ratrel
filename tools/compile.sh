@@ -251,7 +251,7 @@ piece_codecol() { # N ENTRY
             met="met(&held.g$1, &held.k$1, &$rows, &$rows, g, by)"
             ;;
         Shared*)
-            run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
+            run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
             edge="share_edge(&held.g$1, &held.k$1, &Whole($rows), by)"
             [[ ${sure[$1]} == false ]] || chains=true chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
@@ -374,13 +374,21 @@ opened_parts() { # AT ENTRY [TIMES [MACRO]]
     done
 }
 
+# That a lookup in the piece's pairs answers every row, where the run is told so.
+meant_by() { # N
+    if [[ ${sure[$1]} == true ]]; then echo 'λ _. tt'; else echo grind_qf; fi
+}
+
 # What the ends that a file stores decide, for a piece that such an end can decide at all.
 opened_trusting() { # N ENTRY ROWS LISTED RUN
     local clause close='in first_of (assumption, grind_qf)'
     [[ -n ${capped[$1]:-} ]] || return 0
     if [[ -n ${kept[$1]:-} && $5 != run ]]; then
         for clause in same one; do opened "$3-trusting-trusted_$5-requires-clause-$clause" grind_qf; done
-        [[ $5 != share ]] || opened "$3-trusting-trusted_share-requires-clause-tabled" tt "$words_are"
+        if [[ $5 == share ]]; then
+            opened "$3-trusting-trusted_share-requires-clause-tabled" tt "$words_are"
+            opened "$3-trusting-trusted_share-requires-clause-meant" "$(meant_by "$1")" "$words_are"
+        fi
         opened "$3-trusting-returns" "record {
   shape = λ at is. subst (λ at. cols.Shaped (cols.size known.args.xs.now) at.0 at.1) (some-injective _ _ (ok-injective _ _ is)) (known.trusted_$5.ensures.shape known.in_ok-trusted_$5.field-0 known.in_ok-trusted_$5.is);
   value = λ at is trusted. let said = known.trusted_$5.ensures.value known.in_ok-trusted_$5.field-0 known.in_ok-trusted_$5.is trusted $close; }"
@@ -426,7 +434,10 @@ opened_codecol() { # N ENTRY
         esac
         if [[ $run != run ]]; then
             for clause in same one; do opened "$at-run-$run-requires-clause-$clause" grind_qf; done
-            [[ $run != share ]] || opened "$at-run-share-requires-clause-tabled" tt "$words_are"
+            if [[ $run == share ]]; then
+                opened "$at-run-share-requires-clause-tabled" tt "$words_are"
+                opened "$at-run-share-requires-clause-meant" "$(meant_by "$1")" "$words_are"
+            fi
             [[ $run == share ]] || for clause in same one; do opened "$at-reads-reads-requires-clause-$clause" grind_qf; done
             for clause in same one; do opened "$at-hull-$hull-requires-clause-$clause" grind_qf; done
             opened "$at-hull-$hull-requires-clause-tabled" tt "$words_are"
