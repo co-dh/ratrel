@@ -1194,7 +1194,14 @@ table, one thread, proved builds, unless a line says otherwise.
   `Plan/Nothing.antt` puts the total in a set, `T`, that is empty where there are no rows: one pass answers `T` and with it whether there are rows, beside the fold of nothing.
   Q6 1.6 to 0.42 ms, Q14 4.4 to 1.2 (scale 1, 8 threads, unproved drafts on 3d56b3bc). It needs only that the fold gives one value: no list, no answer of the program.
 - **One pass over a table pays where the rows' own columns say which rows are left, and what is summed** — the pass asks both of every row. Q17's first condition looks into the
-  parts: 3.5 to 5.5 ms with one pass. Q14's sums, shared into one fold with "is it a promotion" inside the column, took 12.7 ms, two passes over the lines' own columns 1.2.
+  parts: 3.5 to 5.5 ms with one pass.
+- **A union of two values has no chain, so a fold that adds one up writes its rows down** — `(P ≫ g) ⊔ ((𝟙 - P) ≫ 0)` is such a union. Q14's two sums as one fold took 6.5 ms and as two
+  passes 2.4 (scale 1, 8 threads, unproved drafts on 0493f1b2, no asm put in). The told report of the one pass has the date first ("W10 grid: left 75983 of 6001215"), then "gave up weighed: what is
+  added up is no column on these rows", then "W31 any: asked 75983" twice, as each arm of the union asks whether it is a promotion. One pass is no more work once `P` is a mask over the rows left.
+- **Take a condition away from the rows only after every reader of its groups has it** — `dom T` beside a fold over `T` is asked twice for one answer, and `Plan/OneFold.antt` puts it before the groups.
+  Q11 asks `dom T` in its filter and folds over `T` in the filter, the sort key and the output. With the rule in `shares` the last two lost the condition and got a branch for "no rows"; as the last rule of
+  `own-groups`, after `tested` has given each reader the condition, only Q20's plan changes. Compare all 22 plans, not only the one the rule is for.
+- **A rule that rarely applies says so from the marks first** — the same rule matched the typed terms of every chain before it gave up, and Q21's proof, whose plan it doesn't change, ran out of `search` steps.
 - **Measure a rule's limit again after the compiler has changed** — a total was split only where the query starts, because Q22's average took 79 to 504 ms when split. A total is kept now, so the split
   costs nothing there: Q22 11.5 and 11.4 ms, Q19 5.6 and 5.7 (scale 1), 138 and 136, 53 and 53 (scale 10). The limit is gone, and `at-start` with it.
 - **A limit that looks like a choice by counts may hide a gap in the compiler** — Q13 split by groups takes 13.6 to 61 ms because the table of 99,995 groups is built nine times. Q17's total in one pass takes 3.5 to
@@ -1205,8 +1212,6 @@ table, one thread, proved builds, unless a line says otherwise.
   Neither was needed: without a value the set would be the empty one, so only a thing without a row has no set.
 - **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/Inside.antt` keeps the conditions
   that both share as the rows and puts the rest into the fold, so the lines of Q8, Q12 and Q14 are read once; `Chained` already folds any number of columns. Look first at what the kernel folds, then lead the plan there.
-- **Look for a measurement against a rule before writing it** — "one fold a key" was to start with Q14, whose one pass is on record as ten times slower than its two. The rule was easy to get
-  (`shares` before `totals` in `Plan/Steps.antt`); whether today's kernels still lose by it has to be measured first.
 - **Share folds only once the conditions are settled** — asked together with the other rules, the law fired before conditions had moved to their place and found too few in common. It has its own phase (`shares`), after the rules.
 - **A union has one value where its sides start apart** — `dom` of one side within `E`, of the other within `𝟙 - E` (`Plan/Keeps.antt`, used by `single` in `Facts.antt`). Without the fact each rule behind such a value stayed silent.
 - **A proof that counts its claims breaks with the next plan** — `Claims.antt` writes a tuple for Q8 and Q21, where one `search` runs out of steps. A change of the plan shows there as a type mismatch, not as a false claim.

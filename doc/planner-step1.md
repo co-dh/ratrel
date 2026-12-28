@@ -202,13 +202,15 @@ Passed's sections 1 to 3 and, moved out of Groups, `Asks`, `Ends`, `Keyed` and `
   The clause for it checks by itself, but with it Q20's proof stops at the step limit, also at 600,000,000 steps. The cause isn't known, so
   the clause is left out. Until it stands, Passed can't be deleted.
 
-## 5. Step 3: one rule for folds over the same rows (proposed, not written)
+## 5. Step 3: one rule for folds over the same rows (`Plan/OneFold.antt`; the part for several folds is proposed)
 
 - The rule walks a term from one key by its constructors, `⟨r│s⟩` and `r ≫ s`, and collects each fold `Λ((c ≫ k)°) ≫ elems ≫ f`.
 - Same rows: the types meet (`Objects.meet`), the marks of `k` are equal (`Objects.is`), and conditions that `Implied` finds in every `c`
   stay before the groups. What is left of each `c` goes into that fold's step (`fold-filter`); `one-fold` joins the folds.
 - `dom T` beside a fold over `T` is the condition before the same groups: `dom T ≫ dom (⟨a│F⟩ ≫ q) = dom (⟨a│dom T ≫ F⟩ ≫ q)`.
+  Written and proved as `has-row-rule`; with it Q20's plan reads the lines of 1994 once and has no stored-key step left to ask for.
+- `has-row-rule (erase m) t` is asked last in `own-groups`. In `shares` it takes `dom T` from Q11's filter before the sort key and the
+  output, which fold over `T` too, have the condition: both then got an "or no rows" branch, and the plan 1.7 times the text.
 - Q14 needs no new rule for one pass: with `shares` run before `totals` in `Steps`, today's rules give one list and a pair of sums (seen on marks).
-- But "same rows" doesn't say that one pass is faster. Q14 took 12.7 ms as one pass and 1.2 as two (doc/lessons.md, measured before the
-  later changes of the kernels). Q20 took 30 ms with its sums by a pass and 21 with a look-up for the few that ask (`Plan/Nothing`).
-- So the kernel must ask a fold's own condition only of rows that passed the common ones, or a cost must decide; first measure Q14 again.
+- Q14 as one pass is 6.5 ms and as two 2.4: `(P ≫ g) ⊔ ((𝟙 - P) ≫ 0)` has no chain, so the rows are written down and `P` is asked twice.
+  `shares` goes before `totals` only with a kernel that asks `P` once, as a mask over the rows that the common conditions leave.
