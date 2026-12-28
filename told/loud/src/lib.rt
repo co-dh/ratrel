@@ -1,34 +1,42 @@
-//! `//told/quiet` with a voice: each line goes to the standard error, with the microseconds since the start and since the line before.
+//! `//told/quiet` with a voice: each line goes to the standard error in one piece, with its thread, the microseconds since the start
+//! and those since the thread's line before. What a thread counts is its own: two threads that print at once would else each take
+//! the other's pause from its clock, and a time could fall below zero.
 
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
 
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use core::sync::SetOnce;
+use core::cell::{Cell, RefCell};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::time::Instant;
 
-static START: SetOnce<Instant> = SetOnce::new();
-static LAST: AtomicU64 = AtomicU64::new(0);
-static STOPPED: AtomicU64 = AtomicU64::new(0);
-static DEPTH: AtomicUsize = AtomicUsize::new(0);
+static START: OnceLock<Instant> = OnceLock::new();
+static THREADS: AtomicUsize = AtomicUsize::new(0);
 
-fn clock() -> u64 {
-    if START.get().is_none() {
-        eprintln!("told: a draft that reports what it does. It is not the product, and its times are for reading only.");
-        eprintln!("told: us since the start, us since the line before, then what happened; a piece stands below what it did.");
-        let _ = START.set(Instant::now());
-    }
-    START.get().unwrap().elapsed().as_micros() as u64
+std::thread_local! {
+    static ME: Cell<usize> = Cell::new(THREADS.fetch_add(1, Ordering::Relaxed));
+    static LAST: Cell<u64> = const { Cell::new(0) };
+    static STOPPED: Cell<u64> = const { Cell::new(0) };
+    static DEPTH: Cell<usize> = const { Cell::new(0) };
+    static UNSAID: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The microseconds of the program without those of its reports.
-pub fn now() -> u64 { clock() - STOPPED.load(Ordering::Relaxed) }
+fn begin() -> Instant {
+    eprintln!("told: a draft that reports what it does. It is not the product, and its times are for reading only.");
+    eprintln!("told: thread, us since the start, us since the thread's line before, then what happened; a piece stands below what it did.");
+    Instant::now()
+}
 
-/// One line. The clock stands still from `t`, when its numbers began to be counted, until it is printed.
+fn clock() -> u64 { START.get_or_init(begin).elapsed().as_micros() as u64 }
+
+/// The microseconds of the program without those of this thread's reports. Only times of one thread may be subtracted.
+pub fn now() -> u64 { clock() - STOPPED.get() }
+
+/// One line. The thread's clock stands still from `t`, when its numbers began to be counted, until it is printed.
+/// The counting may itself report, after `t`: then no time has passed since the line before.
 pub fn say(t: u64, what: &str, why: &str, ns: &[String]) {
-    let since = t - LAST.swap(t, Ordering::Relaxed).min(t);
-    let mut line = format!("{:>9} {:>8} ", t, since);
-    for _ in 0..DEPTH.load(Ordering::Relaxed) { line.push_str("  "); }
+    let mut line = format!("{:>3} {:>9} {:>8} ", ME.get(), t + STOPPED.get(), t - LAST.replace(t).min(t));
+    for _ in 0..DEPTH.get() { line.push_str("  "); }
     line.push_str(what);
     line.push_str(why);
     for (i, n) in ns.iter().enumerate() {
@@ -36,23 +44,32 @@ pub fn say(t: u64, what: &str, why: &str, ns: &[String]) {
         line.push_str(n);
     }
     eprintln!("{}", line);
-    let _ = STOPPED.fetch_add(now() - t, Ordering::Relaxed);
+    STOPPED.set(STOPPED.get() + (now() - t));
 }
 
 /// The start of a piece.
 pub fn enter() -> u64 {
-    let _ = DEPTH.fetch_add(1, Ordering::Relaxed);
+    DEPTH.set(DEPTH.get() + 1);
     now()
 }
 
-/// The end of a piece at `to`: its microseconds are its own with those of all that it called.
+/// The end of a piece at `to`: its microseconds are its own with those of all that it called. Those since the line before are told by no
+/// kernel: at the end of the outermost piece they are added up, with the pieces that have most of them.
 pub fn leave(piece: &str, from: u64, to: u64, asked: Option<usize>, left: Option<String>) {
-    let _ = DEPTH.fetch_sub(1, Ordering::Relaxed);
+    DEPTH.set(DEPTH.get() - 1);
+    UNSAID.with_borrow_mut(|u| u.push((String::from(piece), to - LAST.get().min(to))));
     let mut ns = Vec::new();
     if let Some(n) = asked { ns.push(format!("asked {}", n)); }
     ns.push(match left { Some(n) => format!("left {}", n), None => String::from("no answer") });
     ns.push(format!("{} us", to - from));
     say(to, piece, "", &ns);
+    if DEPTH.get() == 0 {
+        let mut unsaid = UNSAID.take();
+        let all: u64 = unsaid.iter().map(|(_, us)| us).sum();
+        unsaid.sort_by_key(|(_, us)| core::cmp::Reverse(*us));
+        unsaid.truncate(5);
+        say(now(), "us that no kernel tells of", "", &[format!("{} of {}", all, to - from), format!("{:?}", unsaid)]);
+    }
 }
 
 /// The rows that a grid keeps of its table's, where they can be counted.
