@@ -1364,8 +1364,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Hand out a premise only where somebody can meet it** — the planner asked "one value" of every word that it didn't know, also of the word that gives each end of a text, so `like "*gr*"` was cut into a test for `g` and one for `r`,
   each free to use another end: `gxr` passed. `Facts.single` now gives `none` there and the tests stay behind the word. `Splits.antt` compares rows, since a plan with a false premise still passes antt.
 - **Run the plan on the small tables, not only the query** — `listed (plan ..).to ≡ listed query` over 16 queries took 12 s and showed that ten plans did not agree with their query before this change, and six after it.
-||||||| parent of ff40271e (tpch: the stored drafts of the planned queries, four of them run)
 - **A plan that antt admits is not yet a program: compile and run every query before calling it planned** — of 15 stored drafts of the TPC-H specs, 5 compiled. Seven of the ten refusals have a condition that
   begins at no table in front of a relation whose converse is asked for: `only (the group's sum ≫ …)` (Q11, Q15, Q18) or `𝟙 - …` (Q7, Q12, Q21, Q22). `listed` (`rel/specs/Settled.antt`) looks at the first factor alone.
 - **Reduce a projection of two constants before the kernels are chosen** — `within a △ b` reaches the compiler as `⟨ x │ ⟨ a │ b ⟩ ≫ π₁ ⟩ ≫ …`, so no kernel sees a bound: Q6 has the right answer
   after 195 ms where the program with bare bounds takes 1.6 (scale 1, 8 threads).
+- **What a rule takes apart and does not use, it must look at** — the sort rule read `sorted (rows ≫ x)` as sorted rows and left `x` to a claim that no one had proved: with `x` = "more than 300 pieces" the plan
+  was antt's to admit, listed every order, and only its claim was false. A plan is right once its claims are proved, as `Planned3` does with `refl`; a draft that doesn't prove them is checked by its answer alone.
