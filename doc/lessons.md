@@ -1644,3 +1644,5 @@ table, one thread, proved builds, unless a line says otherwise.
   the term after `ready`: a list that was made before would name parts that aren't there.
 - **A question has no contract, a way has one** — `Rises`, `Pays` or `Repeats` only choose, and each way states the same sums. So a tree of
   questions needs no law of its own, and a kernel that chose inside itself had its proof mixed with the prices.
+- **A question that can't be answered says no** — a sample that names no keys tells nothing of their order, and Q1 read it as "rises": 12.6 ms of
+  runs before the cells that it was sure of. Each question says what it knows, and the plan's order holds the attempts.
