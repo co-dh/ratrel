@@ -1385,3 +1385,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **What a claim says of the things sorted, look for among the columns that are read** — Q5, Q20 and Q21 asked "each nation, part or supplier has a value to sort by" of the stored tables, which no
   schema says. The select reads the same columns, so a thing without a value has no line in the answer anyway: `Plan/Valued.antt` finds that by the parts, and no premise on the tables is left.
 - **Prove a large claim with one `search` for each part** — for Q21 one `search` ran out of steps and said only "no proof was found", which reads like a false claim; `search` for each part proved all.
+- **The least of what the group's key already tells is that part of the key** — `sort min seller, max year` in a group by `seller & year` folded each group's rows twice to find one value.
+  `Plan/Least.antt` finds the column as a part of the key by its form and proves it once, for `least` and `greatest`. A fact that `single` lacks (a cast gives one number) hides the rule without an error: read the plan.
+- **Let a rule hand over the proof of what it built, and claim only what it matched** — a claim that compared the sort with its form compared the whole column again and ran out of 50 million steps; the form's rows alone are enough.
