@@ -2,9 +2,10 @@
 # usage: answers.sh TPCH_RUN DB DIR [QUERY..]
 # The answers of tpch_run on the column files in DIR against DuckDB's on DB, the database that the files were made from: every value of
 # every row, in order. Without a QUERY such as 20, all 22. Prints a line for each, and exits 1 unless all are the same.
-# The question is DuckDB's own text of the query. Only 11 is changed: TPC-H's fraction is 0.0001 / scale factor, and DuckDB keeps 0.0001.
-# Our answers hold a string's place in its column's sorted strings, so DB's strings turn the places back. What this can't see:
-# whether our program could name the string itself.
+# The question is DuckDB's own text of the query. Only 11 is changed: TPC-H's fraction is 0.0001 / scale factor, and DuckDB keeps
+# 0.0001; and parts of one value, which come in any order there and change places between two runs, are asked for by number.
+# A Symbol of ours is still a string's place in its column's sorted strings, so DB's strings turn the places back. What this can't
+# see: whether our program could name the string itself. A String is ours, a column NAME:text.
 set -euo pipefail
 [ $# -ge 3 ] || { sed -n '2,3s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 run=$1 db=$2 dir=$3
@@ -47,7 +48,9 @@ made=
 check() { # QUERY OUR_COLUMNS EXPRESSION.., one for each column of the SQL
     local q=$1 ours=$2 n=$(($# - 2)) i names= pairs= columns= differ= shown= c
     shift 2
-    for c in $ours; do columns+="${columns:+, }$c: 'BIGINT'"; done
+    for c in $ours; do
+        case $c in *:text) columns+="${columns:+, }${c%:text}: 'VARCHAR'" ;; *) columns+="${columns:+, }$c: 'BIGINT'" ;; esac
+    done
     for ((i = 1; i <= n; i++)); do
         names+=", w$i" pairs+=", ${!i} as o$i"
         differ+="${differ:+ or }not same(o$i, w$i)"
@@ -57,11 +60,12 @@ check() { # QUERY OUR_COLUMNS EXPRESSION.., one for each column of the SQL
     cat >> "$sql" << END
 set variable text = (select rtrim(query, chr(10) || '; ') from tpch_queries() where query_nr = $q);
 $( ((q != 11)) || echo "set variable text = (select if(contains(getvariable('text'), '0.0001000000'),
-    replace(getvariable('text'), '0.0001000000', '(select 1.0 / count(*) from supplier)::decimal(38, 12)'), error('query 11 has another fraction')));")
+    replace(getvariable('text'), '0.0001000000', '(select 1.0 / count(*) from supplier)::decimal(38, 12)'), error('query 11 has another fraction'))
+    || if(getvariable('text') like '%ORDER BY%value DESC', ', ps_partkey', error('query 11 has another order')));")
 create or replace temp table want as select row_number() over () as row, * from query(getvariable('text'));
 select if(count(*) = $n + 1, null, error('query $q has ' || count(*) - 1 || ' columns, and $n are checked')) from duckdb_columns() where table_name = 'want';
 create or replace temp table ours as select row_number() over () as row$pairs
-    from read_csv('$work/$q', auto_detect = false, delim = '\t', header = false, columns = {$columns});
+    from read_csv('$work/$q', auto_detect = false, delim = '\t', quote = '', escape = '', header = false, columns = {$columns});
 create or replace temp table unlike as select row, o.row is null as less, w.row is null as more, $shown as shown
     from ours o full join (select * from want) w(row$names) using (row) where o.row is null or w.row is null or $differ;
 insert into verdict select $q, count(*) = 0, (select count(*) from ours) || ' rows' || if(count(*) = 0, '',
@@ -82,11 +86,10 @@ for q; do
             check 1 'k flag status quantity price net gross discount rows' 'l_returnflag(flag)' 'l_linestatus(status)' quantity 'cents(price)' \
                 'ten_thousandths(net)' 'millionths(gross)' 'quantity / rows' 'price / rows / 100' 'discount / rows / 100' rows ;;
         2)
-            strings supplier s_name s_address s_phone s_comment
             strings nation n_name
             strings part p_mfgr
-            check 2 'k balance name nation part maker address phone comment' 'cents(balance)' 's_name(name)' 'n_name(nation)' part 'p_mfgr(maker)' \
-                's_address(address)' 's_phone(phone)' 's_comment(comment)' ;;
+            check 2 'k balance name:text nation part maker address:text phone:text comment:text' 'cents(balance)' name 'n_name(nation)' part \
+                'p_mfgr(maker)' address phone comment ;;
         3) check 3 'k orderkey placed priority revenue' orderkey 'ten_thousandths(revenue)' 'day(placed)' priority ;;
         4)
             strings orders o_orderpriority
@@ -103,34 +106,26 @@ for q; do
             strings nation n_name
             check 9 'k nation year profit' 'n_name(nation)' year 'ten_thousandths(profit)' ;;
         10)
-            strings customer c_name c_address c_phone c_comment
             strings nation n_name
-            check 10 'k custkey name balance nation address phone comment revenue' custkey 'c_name(name)' 'ten_thousandths(revenue)' \
-                'cents(balance)' 'n_name(nation)' 'c_address(address)' 'c_phone(phone)' 'c_comment(comment)' ;;
+            check 10 'k custkey name:text balance nation address:text phone:text comment:text revenue' custkey name 'ten_thousandths(revenue)' \
+                'cents(balance)' 'n_name(nation)' address phone comment ;;
         11) check 11 'k part worth' part 'cents(worth)' ;;
         12)
             strings lineitem l_shipmode
             check 12 'k mode high low' 'l_shipmode(mode)' high low ;;
         13) check 13 'k orders customers' orders customers ;;
         14) check 14 'promo total' '100 * (promo / total)' ;;
-        15)
-            strings supplier s_name s_address s_phone
-            check 15 'k supplier name address phone revenue' supplier 's_name(name)' 's_address(address)' 's_phone(phone)' 'ten_thousandths(revenue)' ;;
+        15) check 15 'k supplier name:text address:text phone:text revenue' supplier name address phone 'ten_thousandths(revenue)' ;;
         16)
             strings part p_brand p_type
             check 16 'k brand type size n' 'p_brand(brand)' 'p_type(type)' size n ;;
         17) check 17 total 'total / 100 / 7' ;;
         18)
-            strings customer c_name
-            check 18 'k name custkey orderkey placed total quantity' 'c_name(name)' custkey orderkey 'day(placed)' 'cents(total)' quantity ;;
+            check 18 'k name:text custkey orderkey placed total quantity' name custkey orderkey 'day(placed)' 'cents(total)' quantity ;;
         19) check 19 revenue 'ten_thousandths(revenue)' ;;
-        20)
-            strings supplier s_name s_address
-            check 20 'k name address' 's_name(name)' 's_address(address)' ;;
-        21)
-            strings supplier s_name
-            check 21 'k name n' 's_name(name)' n ;;
-        22) check 22 'k country n balance' 'country::varchar' n 'cents(balance)' ;;
+        20) check 20 'k name:text address:text' name address ;;
+        21) check 21 'k name:text n' name n ;;
+        22) check 22 'k country:text n balance' country n 'cents(balance)' ;;
         *) echo "answers.sh: no query $q" >&2; exit 2 ;;
     esac
 done

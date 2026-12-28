@@ -320,6 +320,14 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   by trying every key: `dec-first` asks `image`. So the ties cover a query that groups by a text (Q21 by `s_name`).
 
 ## Build and tools
+
+- A fact under a quantifier is given at its arguments before `grind_qf` is called (`tools/compile.sh`, `opened`), because it
+  decides first-order facts only. With `has-all [ "Customer", "Complaints" ]` a piece's fact and goal differ by the equation of
+  the literal list, and the whole fact was "outside".
+- A stage of a query gives only the columns that the next one reads, because a String column is copied for the rows that are
+  taken: with whole rows Q20 took 208 ms at scale 10, with three numbers 120.
+- A part without order (TPC-H 11 sorts by value alone) changes places between two runs of DuckDB, so `answers.sh` asks for a
+  second key; else a right answer fails now and then.
 - `antt check` on the specs is not the verdict: specs passed it while `bazel build //rel` failed on the contracts of
   `rel/src`, and an unproved build says nothing about a proof. Run `bazel build` before you hand in.
 - Name a new test module in `unproved_tests` of its BUILD.bazel, or prove it, because `bazel test` passes without and
