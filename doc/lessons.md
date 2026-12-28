@@ -1260,6 +1260,9 @@ table, one thread, proved builds, unless a line says otherwise.
   for a hash with room for 65,536. In Q20 it shows the same grid made twice, 36 and 39 ms of 88.
 - **A line for a trial belongs in a crate of two texts, not in the kernel** — a contract in Rattle forbids printing, and there is no `cfg` but `test`. `//told/quiet` turns the line into `()` and never
   reads its numbers, so they may cost a pass; `//told/loud` prints, and a proof of anything above it is refused.
+- **A clock that leaves out its own reports belongs to one thread** — `//told/loud` had one sum of pauses for all threads: A took its time,
+  B added the microseconds of its own line, A's next time lay below its first, and the draft stopped with "attempt to subtract with overflow".
+  Now each thread has its pauses, its line before and its depth; only the start is shared, and a line names its thread.
 - **The left part of a composition is compiled for its pairs, though mostly its images are asked** — so `chosen` in `codecol/specs/Known.antt` gave `Columns` only on the right, and a table of 16 columns
   asked for one column on the left of a turned relation fetched all 16. `Columns` hands every other question on, so it stands on both sides. Drafts, scale 1, 8 threads: Q5 11.0 to 7.7 ms, Q12 7.2 to 5.5,
   Q8 4.8 to 4.4; the others within the noise.
