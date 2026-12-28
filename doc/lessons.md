@@ -1100,6 +1100,20 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **An order that only makes equal lists equal still says what is asked first** — `one-order` fell back to the code of
+  the term, so a look-up through a key could stand before a column of the row itself. `earlier` now asks the condition
+  that goes through more tables last, and the code decides only between equals. Q21 at scale 1, 8 threads, drafts,
+  least of 8: 75 ms before, 38 with it; Q2 3.7 and 2.4, Q22 3.2 and 1.7, Q19 2.2 and 1.7.
+- **A cause read off two plans is a guess until that one change is timed** — Q8 had gone from 5.5 to 8.5 ms and its
+  conditions stood in a new order, so the order was named as the cause. The old order put back, it took 8.3 ms. The
+  told reports of both builds, side by side, show it: the grouping now stays in the pass over all lines and makes its
+  look-ups for each form that it tries.
+- **A condition of a chain is compared with what follows it, whichever stands first** — `drop-first` in `Under` looked
+  at the first condition only. Q5's `only (X ⊓ Y)` went while it stood first and stayed when the order put it last,
+  straight before `X ⊓ Y`. A new order that makes a plan longer shows a rule that depends on the place: mend the rule,
+  not the order.
+- **After a change of the plans' form, check every spec file, not only the tests that name plans** — `Few.antt` states
+  a plan as well, and only the build found it.
 - **Ask of each of the 22 where its program is proved, not of each crate whether it passes** — Q4's plan was proved
   and its draft gave the answer, but its code stood in `trial/`, which is built without proofs, so a build with every
   crate green said nothing about it. The reason in the file, "while it is slower", had been gone for some time. `c4`
