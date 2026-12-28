@@ -1399,3 +1399,9 @@ table, one thread, proved builds, unless a line says otherwise.
   n·(n + 1) over the 1,500,000 order comments: `like "*special*requests*"` listed every split of every text at each star. The law that this is one search was proved
   (`Texts.antt`), but no rule of the planner used it, and a rule that did at first never fired, because a String column is its own text and the pattern
   stands behind an `𝟙`. A test on the planned term (`searched-once`, `Splits.antt`) says that a rule fires; that all files check doesn't.
+- **The order of conditions is part of the plan: ask by cost, never by chance** — the normal form put conditions in the order of a code, so that two texts have
+  one order, and Q17 asked "less than a fifth of the average" before "the brand is 23": it folded the 6,001,215 lines of all 200,000 parts for 204 of them
+  (465 ms; 18 ms after). `cost` in `Plan/Normal.antt` counts what a condition reads for one thing: its columns, rows that point at it, or a group; the
+  code decides only between equals, so the place in the text still doesn't matter. No kernel changed: `any` folds only what it is asked.
+- **A fold is no sign of a group** — the first `cost` counted every fold as dear, and Q17 was as slow as before: the length of a text is a fold too. What is
+  dear is a list made of a table's rows (`Λ` over a table).
