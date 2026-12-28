@@ -2,7 +2,7 @@
 
 `--define=told=1` on the build of an `unproved_binary` makes it print, on the standard error,
 
-    us since the start, us since the line before, W64 grid: left 5843 of 800000, 36026 us
+    thread, us since the start, us since the thread's line before, W64 grid: left 5843 of 800000, 36026 us
 
 for each piece that the generated program enters: the rows asked and left, and its microseconds with all that it called, which stand
 above it, further in. W64 is a type of the generated src/lib.rt. A piece that gives no answer says so, and one that is made twice
