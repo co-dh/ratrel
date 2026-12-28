@@ -1081,8 +1081,8 @@ table, one thread, proved builds, unless a line says otherwise.
   the compiler cuts out as a table that it looks up and keeps. Q3 took 100 ms so and 70 with the other brackets (scale 10, one thread), 54 and 25 on 8 threads.
 - **Compare two slow and fast terms by what the compiler keeps** — the profile showed only a few percent more in many functions. The count of kept pieces in the generated
   file (10 against 7) named the cause at once.
-- **Ask of several sort columns first only the first one** — `Plan/FirstN.antt`: the later columns decide only among rows that tie with one of the first n, so only
-  those rows need them looked up. `Plan/Ties.antt` applies the law where a later column is looked up in another
+- **Ask of several sort columns first only the first one** — `Plan/Ties.antt`: the later columns decide only among rows that tie with one of the first n, so only
+  those rows need them looked up. The rule there applies the law where a later column is looked up in another
   table: planned Q3 went from 6.38 to 5.19 ms (scale 1, one thread), 3.37 to 2.37 (8 threads) and 27.7 to 17.2 (scale 10, 8 threads).
 - **Take the premise of a rewrite from the terms, not from the schema** — the law needs that each row with the first column has the others. `shows` in `Plan/Implied.antt` reads that off the first column: an order with
   a revenue was reached through its stored key, so its date is there. Where that can't be read, the rule doesn't fire.
