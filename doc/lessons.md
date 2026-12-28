@@ -1317,7 +1317,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Read antt's warning on a variable spelled like a constructor as an error** — `Obj` has a constructor `L`, so `Rises {L}` passed antt with a warning and stopped the proved build. A left side
   that names the implicit argument writes `{L = J}`.
 - **Tell a program's fact about empty tables for each of its tables** — `q4-empty` asked only for the orders, on which Q4's key rests, and `compile.sh` gives every table with its proof, so the lines stood where a proof was due.
-||||||| 575b8723
 - **Bracket the reads of a column to the right: `T ≫ (π₁ ≫ (π₁ ≫ π₂))`** — written `((T ≫ π₁) ≫ π₁) ≫ π₂`, two columns of one table share the text `(T ≫ π₁) ≫ π₁`, which
   the compiler cuts out as a table that it looks up and keeps. Q3 took 100 ms so and 70 with the other brackets (scale 10, one thread), 54 and 25 on 8 threads.
 - **Compare two slow and fast terms by what the compiler keeps** — the profile showed only a few percent more in many functions. The count of kept pieces in the generated
@@ -1337,3 +1336,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Count instructions when the machine is loaded** — over all 22 queries the times said up to 14 % slower, but `perf stat -e instructions:u` was equal to four digits.
 - **Look at what a goal comes to before giving a tactic more room** — "this grid may stop where the inner one may" of Q1's table of eight sums came to "no case of a long sum holds", every case empty. So it was
   only long: `grind_qf only` broke off at 4,000,000 steps and closes within 12,800,000, the most it takes. A table of many more sums will stop the build there, and needs a lemma for each part.
+- **A question about how a program runs must not run it** — whether a sort is put off was asked by `reads`, which listed the pairs of the relation to say so. The rows of Q1 were so
+  written before its fold could go over them with the test of the ship date left undone: 10.5 ms and now 8.2 (scale 10, 8 threads). `by.trying()` marks a question that may list nothing.
+- **Before asking for what `covers` compares, ask whether it can hold** — `Comp`'s grid had the look-ups of its right part made, threw them away as the left part had dropped rows, and made them again.
+  Q3's set of customers was built twice. The pieces were equal and nothing had to be kept: the first asking was in vain.
+- **Log which pieces run, in order, before reading the compiler** — breakpoints on all pieces that print the stack pointer give the tree of calls of a program without a rebuild. It showed in a
+  second that Q1's grid was never asked, after a profile and the generated text had left the cause open.
