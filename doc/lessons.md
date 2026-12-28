@@ -1180,7 +1180,7 @@ table, one thread, proved builds, unless a line says otherwise.
   place in the text still doesn't matter. No kernel changed: `any` folds only what it is asked.
 - **The planner orders only what the run can't** — the order also had "own columns before rows that point at the thing", for speed. A mask holds
   both in either order (`with` and `has`, `relcol/src/grid.rt`) and the pass orders its tests by the rows it samples, so that part is gone: of the 22 plans only Q4's
-  text changed, by the place of two conditions. Where `among` gives up a set of keys, the rows are matched step by step and the written order still counts. What stays has another
+  text changed, by the place of two conditions, and it takes 1.80 ms with either (scale 1, 8 threads): the pass asks the days first in both. Where `among` gives up a set of keys, the rows are matched step by step and the written order still counts. What stays has another
   reason: only what has a list can be gone through, a group's fold belongs to a later pass, and equal conditions must meet in one normal form. Ask of each part of a
   static order which of these it serves; speed within a pass is none of them.
 - **A fold is no sign of a group** — the first `cost` counted every fold as dear, and Q17 was as slow as before: the length of a text is a fold too. What is
