@@ -1695,8 +1695,16 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Not each complement is a pass** — with every `Diff _ (Dom _)` listed as one, Q16, Q21 and Q22 had 6 more, and their told reports had none: a
   condition of that form is asked at the rows left. Only the arm of a `Masked` is turned round for all rows. Run the told build on each query
   whose list changes, not on the one that the rule was made for.
-- **The price of a pass without its fold is low by half** — Q11 was priced at 1.59 ms against 3.7. A fold's columns are most of the rest: 2.96 ms with
-  a block unpacked for each column and a row added for each row left.
+- **A block has two prices: one where a key asks for it, one where a pass comes to it** — `unpack`, 1700, was measured on scattered blocks and stood for
+  the columns of every fold, so Q14 cost 16.8 ms against 3.1 and Q6 10.3 against 2.7. `cost.rt` had the other price already, `READ` and `ALONE`:
+  3.4 and 4.1 ms. Before a unit is used for a second step, read how it was measured.
+- **A condition is priced by the columns that it reads, not by its tables** — Q12 compares four columns of lines and was priced for one compare. `Pass.tests`
+  has the numbers of the columns, so a mask doesn't pay again for one that the asking pass has read: 13.6 ms against 15.0.
+- **A price is held against a run with the asm in it** — without it one thread took 49.4 ms for Q12 and 116 for Q1, with it 15.0 and 4.5, so the
+  first prices were judged by the compiler's own loops. `time.sh threads=1 draft=FILE` puts it in. The same goes for the shares in a told report.
+- **What the price doesn't count yet, on 3a777ae8, one thread, scale 1** — 13 of the 22 plans are within 2 of the measured time. Too high: Q18 (15.8 ms
+  against 1.6) and Q1 (12.6 against 4.5), whose sums over runs and over 4 cells cost less a row than `add`. Too low: Q4, Q7, Q13, Q15, Q16 and Q22.
+  Q13's told report has 91 of 131 ms in a text test. Q2 has no price, as it lacks how often its least price is found again.
 - **A number that both Rattle and AnTT read stands in AnTT, and its crate is written from there** — `units/specs` holds the units that a plan's
   price needs, `rel_numbers` writes `units::UNPACK` and the like, and `relcol/src/cost.rt` uses them. The other way round, a Rattle constant
   is known to AnTT only inside a build, so `PlanTest` could no longer be checked by antt alone.
