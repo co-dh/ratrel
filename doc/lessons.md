@@ -1097,6 +1097,8 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **Look for a law by its statement, not by its name** — `Normal` proved `dom w ≫ v = v` over its ways by six helpers (`Starts`), and `Implied` had it as `within` on terms, with
+  more cases. One call through `way-is` replaces the six; the 22 plans are the same text.
 - **A law takes relations, not the option type of its first caller** — `both-through` spoke of `Tests`, so every reader had to know that type and prove two empty cases.
 - **After a rule takes over, look at what the old result type still carries** — `Rows` held "the way to the rows, the tests left at the group, a proof for each".
   With the conditions moved by one rule there is never a test left, so `listed-by-key` and `planned` need neither the record nor the premise `Single` of the link: 161 lines.
