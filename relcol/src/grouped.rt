@@ -1,14 +1,15 @@
 //! Sums by key in one pass over the blocks of a table, where the metadata tells that there are few keys: the rows that a grid keeps go
 //! to the cells of their keys as they are read, and neither the keys nor the numbers that are added up are stored.
 
+use crate::arrived::arrived;
 use crate::celled::celled;
 use crate::cells::{unflip, Sums};
-use crate::col::{copy, size, Col};
+use crate::col::{copy, Col};
 use crate::cost;
 use crate::dealt::dealt;
 use crate::failed::Failed;
 use crate::flow::{Flow, SAMPLE};
-use crate::grid::{pair, Mask, Side};
+use crate::grid::{Mask, Side};
 use crate::kept::Kept;
 use crate::kin::{by_runs, Plan};
 use crate::maker::flowed;
@@ -18,7 +19,6 @@ use crate::scatter;
 use crate::strewn::{own, strewn};
 use crate::tally::told;
 use crate::walk::rises;
-use crate::written::laid;
 use told::{gave_up, ran};
 use relk::pod::NoRoom;
 use relk::BLK;
@@ -66,12 +66,7 @@ impl Side {
 
     /// Whether the metadata shows a packed column whose blocks fall somewhere. No answer rests on it.
     fn seems_fallen(&self) -> bool {
-        match self {
-            Side::Due(Due::Leaf(xs)) => matches!(xs, Stored::For(_)) && !rises(xs),
-            // Pairs go by their first number, then by the other.
-            Side::Pair(a, _) => a.seems_fallen(),
-            _ => false,
-        }
+        if let Side::Due(Due::Leaf(xs)) = self { matches!(xs, Stored::For(_)) && !rises(xs) } else { false }
     }
 
     /// What stands at `n` rows, from the numbers of its columns there, with which `cs` begins, and how many these are.
@@ -148,34 +143,24 @@ struct Seen {
     cells: usize,
 }
 
-/// The columns of the key with their ranges, and how many cells these make.
-fn ranged(key: &Side) -> Option<(Vec<Side>, Vec<(i64, usize)>, usize)>
-    ensures {
-        (r : _) → result ≡ Some r → (r.0 ≡ specs.leaves key.now) × (length r.1 ≡ length r.0) × specs.Wide r.1
-    }
+/// The ranges of the key's columns, and how many cells these make.
+fn ranged(key: &[Side]) -> Option<(Vec<(i64, usize)>, usize)>
+    ensures { (r : _) → result ≡ Some r → (length r.0 ≡ length key.now) × specs.Wide r.0 × (r.1 ≡ specs.cells-of r.0) }
 {
-    let (mut outs, mut keys) = (Vec::new(), Vec::new());
-    key.leaves(&mut outs);
-    while keys.len() < outs.len() {
-        let Some(r) = outs[keys.len()].range() else { gave_up!("grouped: the metadata gives the key no range"); return None };
+    let mut keys = Vec::new();
+    while keys.len() < key.len() {
+        let Some(r) = key[keys.len()].range() else { gave_up!("grouped: the metadata gives the key no range"); return None };
         keys.push(r);
     }
     let Some(n) = scatter::wide(&keys) else { gave_up!("grouped: the ranges of the keys are too wide to number"); return None };
-    Some((outs, keys, n))
+    Some((keys, n))
 }
 
 /// Takes the sample, once for all questions of a sum. Its keys are named only where that can change an answer.
-fn seen(keep: &Mask, key: &Side, vs: &[Side], threads: u32) -> Result<Option<Seen>, Failed>
-    requires { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
+fn seen(of: &Flow, key: &[Side], threads: u32) -> Result<Option<Seen>, Failed>
     total_if { 2 < this-call.lock_limit }
 {
-    let Some((mut outs, keys, n)) = ranged(key) else { return Ok(None) };
-    let mut i = 0;
-    while i < vs.len() {
-        outs.push(vs[i].share());
-        i += 1;
-    }
-    let Some(of) = flowed(keep, &outs, threads)? else { gave_up!("grouped: the columns are not made in one chain", keep.len()); return Ok(None) };
+    let Some((keys, n)) = ranged(key) else { return Ok(None) };
     let m = of.keep.len();
     let pass = cost::passed(of.steps.len(), m);
     let ask = cost::asks(pass, m, SAMPLE * BLK, n, threads);
@@ -184,18 +169,17 @@ fn seen(keep: &Mask, key: &Side, vs: &[Side], threads: u32) -> Result<Option<See
 }
 
 /// The answer, from the metadata alone where that tells it.
-fn answer(ask: Ask, keep: &Mask, key: &Side, vs: &[Side], known: &mut Option<Seen>, threads: u32) -> Result<bool, Failed>
-    requires { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
+fn answer(ask: Ask, of: &Flow, key: &[Side], known: &mut Option<Seen>, threads: u32) -> Result<bool, Failed>
     total_if { 2 < this-call.lock_limit }
 {
     if matches!(ask, Ask::Rises) {
-        return Ok(key.seems_risen());
+        return Ok(key.len() == 1 && key[0].seems_risen());
     }
-    if matches!(ask, Ask::Falls) && key.seems_fallen() {
+    if matches!(ask, Ask::Falls) && key.len() > 0 && key[0].seems_fallen() {
         return Ok(true);
     }
     if known.is_none() {
-        *known = seen(keep, key, vs, threads)?;
+        *known = seen(of, key, threads)?;
     }
     let Some(s) = *known else { return Ok(false) };
     Ok(match ask {
@@ -208,43 +192,33 @@ fn answer(ask: Ask, keep: &Mask, key: &Side, vs: &[Side], known: &mut Option<See
     })
 }
 
-/// `grouped` by cells or hashes, all keys: `how` is one of these ways. None where the metadata does not tell where the keys lie, more come
-/// than `Strewn` holds, a sum may pass an `i64`, or a side is not made in a chain.
-fn by_cells(how: &How, keep: &Mask, key: &Side, vs: &[Side], ways: &[Keep], known: &Option<Seen>, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
-    requires few { specs.tested keep.now < 4611686018427387904 }
-    requires stood { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
-    requires told { (i : ℕ) → specs.way-at ways.now i ≡ Last → ⊥ }
-    ensures { (at : _) → result ≡ Ok (Some at) → specs.Grouped-in ways.now keep.now key.now vs.now at.0 at.1 }
-    total_if { 2 < this-call.lock_limit }
+/// The rows of `of` by cells or hashes, all keys: `how` is one of these ways, and `key` are the columns of the first registers that the end
+/// asks. A column for each of them, the keys first. None where the metadata does not tell where the keys lie, more come than `Strewn` holds,
+/// or a sum may pass an `i64`.
+fn by_cells(how: &How, of: &Flow, key: &[Side], ways: &[Keep], known: &Option<Seen>, threads: u32) -> Result<Option<Vec<Stored>>, Failed>
 {
-    let Some((mut outs, keys, n)) = ranged(key) else { return Ok(None) };
-    let mut i = 0;
-    while i < vs.len() {
-        outs.push(vs[i].share());
-        i += 1;
-    }
-    let Some(of) = flowed(keep, &outs, threads)? else { gave_up!("grouped: the columns are not made in one chain", keep.len()); return Ok(None) };
+    let Some((keys, n)) = ranged(key) else { return Ok(None) };
     let m = of.keep.len();
     let left = if let Some(s) = known { s.left } else { m };
     let (mut c, ix) = match how {
         How::Cells => {
             let parts = cost::shares(cost::passed(of.steps.len(), m), left, n, threads).unwrap_or(1);
-            let Some(c) = celled(&of, &keys, ways, parts, threads)? else { gave_up!("grouped: a cell for each number that a key may take", m, n); return Ok(None) };
+            let Some(c) = celled(of, &keys, ways, parts, threads)? else { gave_up!("grouped: a cell for each number that a key may take", m, n); return Ok(None) };
             ran!("grouped: a cell for each number that a key may take", m, left);
             (c, None)
         }
         How::Dealt => {
-            let Some(c) = dealt(&of, &keys, ways, threads)? else { gave_up!("grouped: dealing the rows by their keys", m, n); return Ok(None) };
+            let Some(c) = dealt(of, &keys, ways, threads)? else { gave_up!("grouped: dealing the rows by their keys", m, n); return Ok(None) };
             ran!("grouped: rows dealt by their keys", m, left);
             (c, None)
         }
         How::Hashed => {
-            let Some((c, ix)) = own(&of, &keys, ways, threads)? else { gave_up!("grouped: a hash of the whole table on each thread", m, left); return Ok(None) };
+            let Some((c, ix)) = own(of, &keys, ways, threads)? else { gave_up!("grouped: a hash of the whole table on each thread", m, left); return Ok(None) };
             ran!("grouped: a hash of the whole table on each thread", m, left);
             (c, Some(ix))
         }
         _ => {
-            let Some((c, ix)) = strewn(&of, &keys, ways, left, threads)? else { gave_up!("grouped: a hash on each thread", m, n); return Ok(None) };
+            let Some((c, ix)) = strewn(of, &keys, ways, left, threads)? else { gave_up!("grouped: a hash on each thread", m, n); return Ok(None) };
             ran!("grouped: a hash on each thread, or parts of the keys", m, left);
             (c, Some(ix))
         }
@@ -252,45 +226,12 @@ fn by_cells(how: &How, keep: &Mask, key: &Side, vs: &[Side], ways: &[Keep], know
     unflip(&mut c);
     let ix: &[usize] = match &ix { Some(ix) => ix, None => &c.order };
     let cs = scatter::grouped(&c, ix, n, &keys, threads)?;
-    let (k, _) = key.rebuilt(&cs, c.order.len());
-    let mut zs = Vec::new();
-    while zs.len() < vs.len() {
-        let Col::Long(Nums::Stored(z)) = &cs[keys.len() + zs.len()] else { return Ok(None) };
-        zs.push(z.share());
+    let mut out = Vec::new();
+    while out.len() < cs.len() {
+        let Col::Long(Nums::Stored(z)) = &cs[out.len()] else { return Ok(None) };
+        out.push(z.share());
     }
-    Ok(Some((k, zs)))
-}
-
-/// The columns and the key as one side, the key last.
-fn along(vs: &[Side], key: &Side) -> Side
-    ensures { result ≡ specs.along vs.now key.now }
-{
-    let mut x = key.share();
-    let mut i = vs.len();
-    while i > 0 {
-        i -= 1;
-        x = pair(vs[i].share(), x);
-    }
-    x
-}
-
-/// `n` columns and the key of the rows of `c`, which is made as `along` puts them.
-fn parted(c: &Col, n: usize) -> Option<(Side, Vec<Side>)>
-    requires { specs.Fine c.now }
-    ensures {
-        (at : _) → result ≡ Some at → (length at.1 ≡ n) × specs.All-stood (specs.every (specs.size c.now)) at.1
-          × specs.Stood (specs.every (specs.size c.now)) at.0
-          × ((i : ℕ) → i < specs.size c.now → specs.stood-at (specs.along at.1 at.0) i ≡ specs.at c.now i)
-    }
-{
-    let mut us = Vec::new();
-    let mut rest = c;
-    while us.len() < n {
-        let Col::Pair(a, b) = rest else { return None };
-        us.push(Side::of(a));
-        rest = b;
-    }
-    Some((Side::of(rest), us))
+    Ok(Some(out))
 }
 
 /// Whether each number is added up.
@@ -321,48 +262,49 @@ fn untested(plan: Plan) -> bool
     plan.tests.len() == 0
 }
 
-/// `grouped` by the ways of a plan, which are asked in their order.
-fn walked(how: &How, keep: &Mask, key: &Side, vs: &[Side], plan: Plan, known: &mut Option<Seen>, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
-    requires few { specs.tested keep.now < 4611686018427387904 }
-    requires stood { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
-    ensures all { plan.tests.now ≡ [] → (at : _) → result ≡ Ok (Some at) → specs.Grouped-in plan.ways.now keep.now key.now vs.now at.0 at.1 }
-    ensures over {
-        (at : _) → result ≡ Ok (Some at)
-          → (c : specs.Col) × (zs : List (List ℤ)) × specs.Grouped-in plan.ways.now keep.now key.now vs.now c zs × specs.Over plan.tests.now c zs at.0 at.1
-    }
-    total_if { 2 < this-call.lock_limit }
+/// The rows of `of` by the ways of a plan, which are asked in their order: `key` are the columns of the first registers that the end asks,
+/// and of all of them each way makes a column, the keys first.
+fn walked(how: &How, of: &Flow, key: &[Side], plan: Plan, known: &mut Option<Seen>, threads: u32) -> Result<Option<Vec<Stored>>, Failed>
 {
     match how {
         How::General => Ok(None),
         How::When(ask, a, b) => {
-            let then = if answer(*ask, keep, key, vs, known, threads)? { a } else { b };
-            walked(then, keep, key, vs, plan, known, threads)
+            let then = if answer(*ask, of, key, known, threads)? { a } else { b };
+            walked(then, of, key, plan, known, threads)
         }
         How::Otherwise(a, b) => {
-            if let Some(at) = walked(a, keep, key, vs, plan, known, threads)? {
+            if let Some(at) = walked(a, of, key, plan, known, threads)? {
                 return Ok(Some(at));
             }
-            walked(b, keep, key, vs, plan, known, threads)
+            walked(b, of, key, plan, known, threads)
         }
         How::Runs => {
-            let at = by_runs(keep, key, vs, plan, threads)?;
-            ran!("grouped: runs of equal keys, or false where a key falls", keep.len(), at.is_some());
+            let at = by_runs(of, key.len(), plan, threads)?;
+            ran!("grouped: runs of equal keys, or false where a key falls", of.keep.len(), at.is_some());
             Ok(at)
         }
         // Cells know neither a last row nor a test.
         _ if !untested(plan) => Ok(None),
-        // The key and the columns stand beside one another then, and nothing is looked up again.
+        // The columns stand beside one another then, and nothing is looked up again.
         How::Written(then) => {
-            let Some(c) = laid(&along(vs, key), keep, threads)? else { gave_up!("grouped: the rows left can't be written down", keep.len()); return Ok(None) };
-            let Some((key, vs)) = parted(&c, vs.len()) else { return Ok(None) };
-            walked(then, &Mask::Own(Kept::All(size(&c))), &key, &vs, plan, &mut None, threads)
+            let Some(ls) = arrived(of, threads)? else { gave_up!("grouped: the rows left can't be written down", of.keep.len()); return Ok(None) };
+            if ls.len() == 0 {
+                return Ok(None);
+            }
+            let mut outs = Vec::new();
+            while outs.len() < ls.len() {
+                outs.push(Side::Due(Due::Leaf(ls[outs.len()].share())));
+            }
+            let Some(rest) = flowed(&Mask::Own(Kept::All(ls[0].len())), &outs, threads)? else { return Ok(None) };
+            walked(then, &rest, &outs[..key.len()], plan, &mut None, threads)
         }
-        _ => by_cells(how, keep, key, vs, plan.ways, known, threads),
+        _ => by_cells(how, of, key, plan.ways, known, threads),
     }
 }
 
 /// What stands in `key` at the rows that `keep` keeps, each value once in the order of its first row, and for each what `vs` come to over
-/// its rows by the ways of `plan`, of the keys whose numbers pass its tests. None where `how` ends in the program as it is written.
+/// its rows by the ways of `plan`, of the keys whose numbers pass its tests. None where `how` ends in the program as it is written. The
+/// chain with its look-ups is made once, for the sample and for each way that is tried.
 pub fn planned(how: &How, keep: &Mask, key: &Side, vs: &[Side], plan: Plan, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
     requires few { specs.tested keep.now < 4611686018427387904 }
     requires stood { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
@@ -373,8 +315,32 @@ pub fn planned(how: &How, keep: &Mask, key: &Side, vs: &[Side], plan: Plan, thre
     }
     total_if { 2 < this-call.lock_limit }
 {
+    if let How::General = how {
+        return Ok(None);
+    }
     let counted = key.counted(threads)?;
-    walked(how, keep, &counted, vs, plan, &mut None, threads)
+    let mut outs = Vec::new();
+    counted.leaves(&mut outs);
+    let k = outs.len();
+    let mut i = 0;
+    while i < vs.len() {
+        outs.push(vs[i].share());
+        i += 1;
+    }
+    let Some(of) = flowed(keep, &outs, threads)? else { gave_up!("grouped: the columns are not made in one chain", keep.len()); return Ok(None) };
+    let Some(ls) = walked(how, &of, &outs[..k], plan, &mut None, threads)? else { return Ok(None) };
+    if ls.len() != outs.len() || ls.len() == 0 {
+        return Ok(None);
+    }
+    let (mut cs, mut zs) = (Vec::new(), Vec::new());
+    while cs.len() < k {
+        cs.push(Col::Long(Nums::Stored(ls[cs.len()].share())));
+    }
+    while zs.len() < vs.len() {
+        zs.push(ls[k + zs.len()].share());
+    }
+    let (c, _) = counted.rebuilt(&cs, ls[0].len());
+    Ok(Some((c, zs)))
 }
 
 /// The ways for a sum that no plan has named: those of `usual` in the planner's `Ways.antt`.

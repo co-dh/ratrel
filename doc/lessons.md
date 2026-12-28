@@ -1651,3 +1651,7 @@ table, one thread, proved builds, unless a line says otherwise.
   for the plan.
 - **A list of what a plan does starts from what needs an answer** — the first `folds` looked for `Λ r ≫ elems` at the top of a term and said
   nothing of Q15, whose sum stands under one more bracket. An empty row is a question: read the cut text once before you state it.
+- **What several ways read is made once, before the first question** — sample, runs and hashes of Q9's sum each made the chain with its look-ups anew
+  (18.1 ms; 13.3 with one chain; Q8 9.6 -> 6.0). A way takes the chain as an argument, so a further attempt costs its own pass and no more.
+- **A kernel that leaves `Known` also leaves `Passed`** — `boxing` had moved to the planner's file, so `lean` no longer kept the tests of `dom r ≫ Λ …`,
+  the two `r` differed and Q7 lost the kernel: 10.8 -> 22.7 ms with the same rows. The generated text shows it: count each kernel's name.
