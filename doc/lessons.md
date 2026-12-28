@@ -1319,7 +1319,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Compare two slow and fast terms by what the compiler keeps** — the profile showed only a few percent more in many functions. The count of kept pieces in the generated
   file (10 against 7) named the cause at once.
 - **Ask of several sort columns first only the first one** — `Plan/FirstN.antt`: the later columns decide only among rows that tie with one of the first n, so only
-  those rows need them looked up. By hand Q3 gained 11 % at scale 1 (one thread) and 19 % at scale 10 (8 threads). No rule applies the law yet.
+  those rows need them looked up. `Plan/Ties.antt` applies the law where a later column is looked up in another
+  table: planned Q3 went from 6.38 to 5.19 ms (scale 1, one thread), 3.37 to 2.37 (8 threads) and 27.7 to 17.2 (scale 10, 8 threads).
+- **Take the premise of a rewrite from the terms, not from the schema** — the law needs that each row with the first column has the others. `Plan/Covers.antt` reads that off the first column: an order with
+  a revenue was reached through its stored key, so its date is there. Where that can't be read, the rule doesn't fire.
 - **After a rebase, look at the answer of one known query before timing** — `Stored.antt` read a new layout of the column files while the test's directory held the old one: Q3 gave 0 rows after 1 s,
   or ran past its limit, with and without the change under test, and a round of timings was lost.
 - **Put a row test in its place where the tests are joined, not where they are read** — `met` (`relcol/src/grid.rt`) promises only which rows stay, so it may keep the
