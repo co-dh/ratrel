@@ -180,7 +180,7 @@ def rel_code(name, specs, programs, listed = [], machine = "code", laws = False,
     A program with `less` needs `machine = "codecol"` and `laws = True`: `table` refuses it, so its contract states the pairs that it
     means, and the proof of that cites rel's laws.
 
-    Each of `unfolds` is a name of the specs, such as `Tpch.as-row`, that a program needs opened to be computed.
+    Each of `unfolds` is a name of the specs, such as `Units.as-long`, that a program needs opened to be computed.
 
     It needs a package of its own, since its specs/ is written too.
     """
