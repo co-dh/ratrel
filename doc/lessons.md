@@ -1237,3 +1237,5 @@ table, one thread, proved builds, unless a line says otherwise.
   query. `needed` drops a condition that starts the way after it.
 - **Keep a schema's key one step in the normal form** — a link like `inOrder` is itself made of two columns; taken apart, it is no longer among the known keys and no
   condition passes through it.
+- **Give a tactic only the facts that the goal needs** — "where the inner piece may stop, so may this one" follows from two clauses, but with the facts of Q1's eight sums beside
+  them `grind_qf` broke off at its limit. `grind_qf only` proves it for every kept piece.

@@ -424,6 +424,8 @@ opened_codecol() { # N ENTRY
         opened "$listed-grid-grid-requires-clause-same" grind_qf
         opened "$listed-grid-grid-requires-clause-own" grind_qf
         opened "$listed-grid-grid-requires-clause-one" grind_qf
+        # Where the inner one may stop, so may this one, by the two clauses alone; with the facts of eight sums the tactic breaks off at its limit.
+        opened "$listed-grid-grid-allowed" "grind_qf only"
         case $2 in
         Listing*)
             run=look hull=hull edge=edge asks=sought
