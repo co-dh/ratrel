@@ -1288,3 +1288,6 @@ table, one thread, proved builds, unless a line says otherwise.
   no longer went to the orders. The normal form turns it to `c ≫ lt ≫ date °` (`Plan/Compared.antt`); two real columns stay a pair.
 - **Look at the parts of a term one at a time, through a type of views** — a clause with `π₂ ⊓ (π₁ ≫ n)` in place "cannot solve `B ⊗ y = y`"; `later` looks at the right part,
   `compared` at the whole, each for free ends.
+- **A sort by the group's own key is no sort** — the pass that groups writes its keys in rising order, so `asc` of the keys is the list (`Plan/Rising.antt`); it holds for a key of
+  several columns in the same order and for more behind the key, and it is proved from the order of the values, not told by a mark that nobody checks.
+- **Test that a rule does not fire too** — a check that read `asc (ran ..)` as "no sort" passed for every query; only the query sorted by the count, which has to keep its sort, showed it.
