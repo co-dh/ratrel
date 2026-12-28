@@ -89,10 +89,8 @@ file only if its rule fires for Q20 alone. Which rules fire for which query was 
 | Carried  | 186   | `(𝟙 - dom w) ≫ f = f ≫ (𝟙 - dom u)`, f single, f ≫ u reads what w reads                                              | 2     | later: the key law for a "not"                                                |
 | Compared | 64    | `⟨R│v⟩ ≫ (π₂ ⊓ π₁ ≫ S) = R ≫ S ≫ v° ≫ v`, v constant                                                                 | 7     | stays: a comparison becomes a test of one column                              |
 | Facts    | 383   | `t° ≫ t ≤ 𝟙` and `t ≫ t° ≤ 𝟙`, found by parts                                                                        | 5     | stays: premise of every law here                                              |
-| Folds    | 286   | `⟨Z ≫ f│Z ≫ g⟩ = Z ≫ ⟨f│g⟩`, Z single, one list Z                                                                    | 1     | later: banana split                                                           |
 | Groups   | 390   | `dom (b ≫ R) ≫ Λ(b ≫ R) = b ≫ (dom R ≫ ΛR)`, b single; `(x ≫ b°)° = b ≫ x°`; one part (beside-map) is class 1        | 2     | later: `comp_Λ`                                                               |
 | Heads    | 82    | `t° = (dom F ≫ t)°` if t starts with F                                                                               | 7     | later: what a turned relation must list; a key set                            |
-| Inside   | 484   | `Λ(T ≫ P) ≫ elems ≫ sum g = ΛT ≫ elems ≫ sum (P ≫ g ⊔ (𝟙 - P) ≫ 0)`, P decidable, finite groups, 0 neutral           | 1     | later: a filter in the fold's step; its pair-led part is class 2              |
 | Keeps    | 89    | R ⊔ S is single if both are and they start apart                                                                     | 5     | stays: premise                                                                |
 | Laws     | 175   | `dom w ≫ R = dom w ≫ S` gives `dom w ≫ sumOf c R = dom w ≫ sumOf c S`; the same for sorts                            | 4     | stays: laws that others cite                                                  |
 | Least    | 348   | `Λt ≫ elems ≫ mapL c ≫ least = dom t ≫ c'`, c a part of the group's key                                              | 5     | stays: what the key tells isn't folded                                        |
@@ -100,10 +98,11 @@ file only if its rule fires for Q20 alone. Which rules fire for which query was 
 | Marks    | 25    | the marks of a bare table and of a table are equal                                                                   | 6     | stays: needed while terms are compared by marks                               |
 | Narrowed | 222   | `dom c ≫ r ≫ Λ(r°) ≫ g = dom c ≫ x ≫ Λ((dom c ≫ x)°) ≫ g`, x and b single, r = x ≫ b°, c reads x                     | 2     | later: same as Passed 7; `comp_Λ` with f = dom c                              |
 | Normal   | 966   | `C ≫ D = D ≫ C` for C, D ≤ 𝟙; the order is one of terms, whole groups last; it also pushes conditions (class 2)      | 3     | stays: normal form; the run orders the tests of one pass; pushing goes        |
-| Nothing  | 244   | `Λr ≫ elems ≫ f = (dom r ≫ Λr ≫ elems ≫ f) ⊔ ((𝟙 - dom r) ≫ nil ≫ f)`, f single                                      | 1     | later: a cell's start value                                                   |
+| Nothing  | 231   | `Λr ≫ elems ≫ f = (dom r ≫ Λr ≫ elems ≫ f) ⊔ ((𝟙 - dom r) ≫ nil ≫ f)`, f single                                      | 1     | later: a cell's start value                                                   |
 | Numbered | 111   | a group's rows, listed by places: the list of k is [b, e] through a rising S                                         | 4     | stays: kernel form                                                            |
 | Numbers  | 118   | `asc c` is `asc (g° ≫ c)` read through g, g single and rising along c                                                | 4     | stays: sort by a stored key                                                   |
 | Objects  | 76    | equality of objects as a value                                                                                       | 6     | stays: plumbing                                                               |
+| OneFold  | 686   | `⟨Z ≫ f│Z ≫ g⟩ = Z ≫ ⟨f│g⟩`; a filter into a sum's step; `d ≫ t` as `t` with d before its groups                     | 1     | stays: banana split; replaces Folds and Inside                                |
 | Orders   | 142   | an order is that of a key code: rising, falling, letters, first then second                                          | 4     | stays: sort key                                                               |
 | Others   | 250   | "another row of my group with a smaller c" = "the group's least or greatest c is not mine", w, c single, c decidable | 7     | stays: makes a self-join a fold; Q21                                          |
 | Own      | 110   | `asc (ran ⟨κ│𝟙⟩) ≫ π₂ = asc (ran κ) ≫ p`, κ ≫ p is the thing                                                         | 4     | stays: sort key                                                               |
@@ -146,9 +145,9 @@ Against the guess from the headers:
 | Asked (second law), Together                                                          | `dom (f ≫ a) ≫ dom (f ≫ b) = dom (f ≫ (dom a ≫ b))`, f single            |
 | Asked (first law), Through, Passed (8), Carried, Normal (pushing), Words (second law) | `f ≫ dom q = dom (f ≫ q) ≫ f`, f single; `dom (R ≫ dom S) = dom (R ≫ S)` |
 | Narrowed, Passed (7), Groups (by stored key)                                          | `f ≫ ΛR = dom f ≫ Λ(f ≫ R)`, f single                                    |
-| Folds, Inside, Tallies, Nothing                                                       | one fold a key with several results, a filter in its step, a start value |
+| OneFold, Tallies, Nothing                                                             | one fold a key with several results, a filter in its step, a start value |
 | Implied (Covers, Within, Valued are in it); parts of Passed, Heads, Narrowed, Normal  | `dom a ≤ dom b`, found in one place                                      |
-| Inside, Reads, Least, Branches: a test and a pair                                     | `d ≫ ⟨r│s⟩ = ⟨d ≫ r│s⟩`, d ≤ 𝟙                                           |
+| OneFold, Reads, Least, Branches: a test and a pair                                    | `d ≫ ⟨r│s⟩ = ⟨d ≫ r│s⟩`, d ≤ 𝟙                                           |
 | Facts (Cuts is in it)                                                                 | `t° ≫ t ≤ 𝟙`                                                             |
 
 ## 3. The general laws, and Q20
@@ -157,7 +156,7 @@ Against the guess from the headers:
    (`rel/specs/Core/Allegory/Basic/Allegory.antt`). For groups it is `comp_Λ` (`rel_laws/specs/Core/Allegory/Power.antt`). All three are proved.
 2. Class 1 needs banana split with a filter in the step. Banana split is proved: `foldRPair` (`rel_laws/specs/Lang/Laws/Prog.antt`) and
    `fold_split` (`rel_laws/specs/Core/Initial.antt`). The filter, `Λ(T ≫ dom P) ≫ elems ≫ fold = ΛT ≫ elems ≫ fold with P in its step`,
-   is proved only for sums, in Plan/Inside. A search by names found no general one.
+   is proved only for sums, in Plan/OneFold. A search by names found no general one.
 3. Q20 today starts from the "many" side: all 800,000 offers are asked for a line of 1994 before the part's name is tested.
 4. For three passes Q20 needs the part set carried to the offers, and the offers' set carried to the lines (law 1, exists).
 5. It needs one cell for each kept offer that the pass over the lines adds to, in place of the second look for the same lines (law 2).
