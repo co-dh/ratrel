@@ -1199,3 +1199,6 @@ table, one thread, proved builds, unless a line says otherwise.
   shows it (`needs` stays a `cond`), since the program is compiled by another evaluator.
 - **State that two objects are equal as data, `Same A B` with one constructor** — a rewrite by an equation of objects doesn't compute, even where the
   equation is `refl`, so the planned term would hold a `subst` that no compiler reads. A match on `same` computes.
+- **A program that compares objects needs their names opened in its proof** — the planner asks whether `Order` is `Order`, and the proof that the
+  program returns what its term says stops at `Order`, which the generated file doesn't open. `unfolds` of `rel_code` names what to open. Such a
+  program compiles and answers right without it: only the proved build shows the gap, so run that before calling a query done.

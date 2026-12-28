@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Takes ANTT CACHE RT WORDS PROOFS SPECS CRATE MACHINE PROGRAM,.. LISTED,.. LAWS LIBRARY=SOURCES.., and compiles each program of SPECS' specs:
+# Takes ANTT CACHE RT WORDS PROOFS SPECS CRATE MACHINE PROGRAM,.. LISTED,.. LAWS UNFOLDS,.. LIBRARY=SOURCES.., and compiles each program of SPECS' specs:
 # `pieces` cuts its term, each piece becomes a Rattle type in RT, and WORDS says which term the piece is. Both read the same
 # text, RT by the macros of MACHINE and WORDS by code's `Terms`. MACHINE is `code`, which runs on a value, or `codecol`, which
 # runs on columns: it gives the program's table, or the images of a column of values where the program's pairs can't be listed.
@@ -11,13 +11,15 @@
 # CACHE holds the libraries as antt has elaborated them. With an empty SPECS, it is written instead, and nothing is compiled.
 # On `codecol`, `settled` of a program with `less` runs in its place, and the contract states its pairs by their meaning, as `table` has
 # none. That proof cites rel's laws, so CRATE has to depend on them, which a LAWS that isn't empty says.
+# UNFOLDS are names of SPECS that a program needs opened to be computed, such as the objects that a planner compares.
 # Nothing here is trusted: each function's contract names the program, so a wrong one is refused when CRATE is proved.
 set -euo pipefail
 antt=$PWD/$1 cache=$PWD/$2 rt=$PWD/$3 words=$PWD/$4 proofs=$PWD/$5 specs=$6 crate=$7 machine=$8
 IFS=, read -ra programs <<< "$9"
 IFS=, read -ra tabled <<< "${10}"
 laws=${11}
-shift 11
+IFS=, read -ra unfolds <<< "${12}"
+shift 12
 case $machine in
 # A static's proof computes the word that it keeps. The proofs of columns open a word at a time.
 code) kernels=⊥ known=plain opacity=abbrev general='generals (' ;;
@@ -660,7 +662,7 @@ for word in "${programs[@]}"; do
     done
     # A piece names those before it. One that is cut twice is written once.
     declare -A same=()
-    words_are=
+    words_are=${unfolds[*]/#/ programs.}
     number=() text=() uses=() sought=() kept=() paired=() capped=() compared=() turned=() crossing=()
     for ((i = ${#entries[@]} - 1, n = 0; i >= 0; i--, n++)); do
         entry=${entries[i]}
