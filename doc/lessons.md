@@ -1761,4 +1761,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A hand-in quotes the told line of the new pass, not the plan** — the plan of Q16 listed the count of suppliers as one pass, and the hand-in said so. The told report
   of 8 threads at scale 10 had no line `images`: `Total` turned the pass down, as 27,840 keys asked for are fewer than one in 16 of 1,186,602 rows, and counted key by key.
 - **How many keys are asked for says nothing without the rows of a key** — these 27,840 keys are all that the list has, so all its rows are read either way. `Total` now
-  compares two prices, `cost::at_once`: one pass and a look-up of each key, against the rows of the keys asked for sought and sorted. The keys come from a sample of the list.
+  compares two prices, `cost::at_once`: one pass and a look-up of each key, against the rows of the keys asked for sought and sorted. The keys come from a sample of the list,
+  29,657 by it. Told: `ran images: rows, and keys with the count of their distinct values: 1186602, 27840`. Q16, scale 10, drafts with their asm in turn, load 18:
+  76.9 and 69.6 ms to 60.4 and 51.1 on 8 threads, 152 to 123 on one.
+- **An estimate that falls back in silence decides wrongly** — the first try matched only a grid whose mask stands by itself. The list was chained to its suppliers, so the
+  keys were taken for as many as the rows, and the pass was turned down again. The report now says how many keys were reckoned with.
