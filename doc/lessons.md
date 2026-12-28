@@ -1446,3 +1446,9 @@ table, one thread, proved builds, unless a line says otherwise.
   `compile.sh` states the whole table as one equation and gives the tactic that and the call's fact: the time no longer grows with what else is known.
 - **A goal exists only where there is something to prove** — `…-drop-value-ends` of a shared `Boxed` is asked if the piece holds a value (a `Lit`), not otherwise, and an answer to a goal that doesn't exist is an error too.
   The theorem step alone knows the names, so the condition is the reason for the goal, checked against the `needs` that a failed step leaves in its cache.
+||||||| 7df19796
+- **Group only what a condition on the group's key let pass** — the old Q17 first took the 6,088 lines of the 204 wanted parts and grouped these; the new plan tested the
+  part of each line and still grouped all 6,001,215 lines, because the fold stood behind its own way to the group. `Plan/Narrowed.antt` groups what passed, by the key that the
+  row holds: Q17 11.7 to 4.9 ms in unproved drafts, 3.5 ms proved. No cost is compared: the condition is asked of every row either way.
+- **An unproved draft runs the Rattle body of an `asm fn`** — the same plans take 4.7 and 3.5 ms (Q17), 100 and 75 ms (Q22) as draft and as proved program. Compare a draft with a draft, never
+  with a proved program: every gap between the two that was named before this line is too large.
