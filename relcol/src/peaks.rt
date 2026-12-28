@@ -1,13 +1,16 @@
 //! The least or the greatest member of each list, from the blocks whose metadata leaves room for a better one.
 use crate::calc::kept;
-use crate::col::{size, Col};
+use crate::col::{chain, size, Col};
+use crate::cost;
 use crate::failed::{missing, Failed};
 use crate::image::{among, Image};
 use crate::nums::{Nums, Reader, Stored};
+use crate::parts::{apart, Parts};
 use crate::picks::ends_told;
 use crate::reduce::{bare, silent};
 use crate::runs::Runs;
 use relk::pod::{self, NoRoom};
+use relk::pool::MAX_THREADS;
 use relk::sink::Enc;
 use relk::BLK;
 use std::sync::Arc;
@@ -102,25 +105,61 @@ fn peak<'a>(most: bool, xs: &Stored, read: &mut Reader<'a>, lo: usize, hi: usize
     m
 }
 
-/// The best member of each list that has one.
-fn each(most: bool, ends: &[usize], xs: &Stored, told: &[Arc<Enc>]) -> Result<(Vec<usize>, Vec<i64>), NoRoom>
-    requires { specs.Cuts ends.now (length xs.now) }
-    ensures same { (out : _) → result ≡ Ok out → specs.Cuts out.0 (length out.1) × (length out.0 ≡ length ends.now) }
-    ensures best { (out : _) → result ≡ Ok out → specs.All-capped told.now → specs.Runs (pos 0) (specs.peak-row most ends.now xs.now) out.0 out.1 (length ends.now - 1) }
-{
-    let mut new = pod::room("est", "the ends of the lists", ends.len())?;
-    let mut out = pod::room("est", "the best members", ends.len())?;
-    let mut read = Reader::of(xs);
-    new.push(0);
-    let mut i = 0;
-    while i < ends.len() - 1 {
-        if ends[i] < ends[i + 1] {
-            out.push(peak(most, xs, &mut read, ends[i], ends[i + 1], told));
+/// The lists whose best members are taken in parts.
+#[derive(Clone, Copy)]
+struct Peaks<'a> {
+    most: bool,
+    ends: &'a [usize],
+    xs: &'a Stored,
+    told: &'a [Arc<Enc>],
+    ghost cut: { specs.Cuts ends.now (length xs.now) },
+}
+
+impl Parts<(Vec<usize>, Vec<i64>)> for Peaks<'_> {
+    ghost rows = { λ s. length s.ends.now - 1 };
+    ghost sums = { λ s. specs.Best-in s.most s.ends.now s.xs.now s.told.now };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<(Vec<usize>, Vec<i64>)>, NoRoom> {
+        let ends = self.ends;
+        // The first part takes the lists of the others behind its own.
+        let n = if from == 0 { ends.len() } else { to - from + 1 };
+        let mut new = pod::room("est", "the ends of the lists", n)?;
+        let mut out = pod::room("est", "the best members", n)?;
+        let mut read = Reader::of(self.xs);
+        new.push(0);
+        let mut i = from;
+        while i < to {
+            if ends[i] < ends[i + 1] {
+                out.push(peak(self.most, self.xs, &mut read, ends[i], ends[i + 1], self.told));
+            }
+            new.push(out.len());
+            i += 1;
         }
-        new.push(out.len());
-        i += 1;
+        Ok(Some((new, out)))
     }
-    Ok((new, out))
+
+    // The parts stay apart: a list that gets no memory has to say so.
+    fn join(&self, _c: &mut (Vec<usize>, Vec<i64>), _d: &(Vec<usize>, Vec<i64>)) -> bool { false }
+}
+
+/// The best member of each list that has one. No part is none.
+fn each(most: bool, ends: &[usize], xs: &Stored, told: &[Arc<Enc>], threads: u32) -> Result<Option<(Vec<usize>, Vec<i64>)>, NoRoom>
+    requires { specs.Cuts ends.now (length xs.now) × (length ends.now ≤ 4611686018427387904) }
+    ensures same { (out : _) → result ≡ Ok (Some out) → specs.Cuts out.0 (length out.1) × (length out.0 ≡ length ends.now) }
+    ensures best { (out : _) → result ≡ Ok (Some out) → specs.All-capped told.now → specs.Runs (pos 0) (specs.peak-row most ends.now xs.now) out.0 out.1 (length ends.now - 1) }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = ends.len() - 1;
+    let cost = cost::share(cost::peaked(n, xs.len(), 1), n);
+    let Some(parts) = apart(&Peaks { most, ends, xs, told }, n, MAX_THREADS as usize, cost, threads)? else { return Ok(None) };
+    let mut parts = parts.into_iter();
+    let Some((mut new, mut out)) = parts.next() else { return Ok(None) };
+    for (more, best) in parts {
+        chain(&mut new, &more, out.len())?;
+        pod::more("est", "the best members", &mut out, best.len())?;
+        out.extend_from_slice(&best);
+    }
+    Ok(Some((new, out)))
 }
 
 /// `Λ ∋ ≫ est lt`, the least member of each list, or with `most` `Λ ∋ ≫ est geq`, the greatest. No block of a column in `files` is
@@ -140,8 +179,9 @@ pub fn peaks(most: bool, xs: &Col, files: &[Image], threads: u32) -> Result<(Run
                     told.push(c.clone());
                 }
             }
-            let (new, out) = each(most, &ends.whole()?, &xs, &told)?;
-            return Ok((Runs::of(new), Col::Long(Nums::Stored(kept(&out, threads)?))));
+            if let Some((new, out)) = each(most, &ends.whole()?, &xs, &told, threads)? {
+                return Ok((Runs::of(new), Col::Long(Nums::Stored(kept(&out, threads)?))));
+            }
         }
         // The members of lists that are all empty don't tell their object.
         if bare(xs) {

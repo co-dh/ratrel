@@ -1,9 +1,13 @@
 //! The rows that have a key, where both columns lie nearly in order: each search starts where the last one ended.
-use crate::failed::Failed;
+use crate::col::chain;
+use crate::cost;
+use crate::failed::{full, Failed};
 use crate::nums::Stored;
+use crate::parts::{apart, Parts};
 use crate::places::{extend, Places};
 use crate::runs::Runs;
-use relk::pod;
+use relk::pod::{self, NoRoom};
+use relk::pool::MAX_THREADS;
 use relk::BLK;
 ghost { from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌ };
 ghost { from RattleIntegers.Integer use ℤ, ◌≤ℤ◌ };
@@ -85,6 +89,57 @@ fn past(ks: &[i64], from: usize, x: i64) -> usize
     j
 }
 
+/// Two such columns, whose rows of `xs` are walked in parts: each finds where its first row starts, and goes on from there.
+#[derive(Clone, Copy)]
+struct Walk<'a> {
+    ks: &'a [i64],
+    xs: &'a [i64],
+    ghost up: { specs.Nondecreasing ks.now (length ks.now) },
+    ghost fits: { length ks.now + length xs.now < 9223372036854775808 },
+}
+
+impl Parts<(Vec<usize>, Places)> for Walk<'_> {
+    ghost rows = { λ s. length s.xs.now };
+    ghost sums = { λ s. specs.Looked-in s.ks.now s.xs.now };
+
+    fn part(&self, from: usize, to: usize) -> Result<Option<(Vec<usize>, Places)>, NoRoom> {
+        let (ks, xs) = (self.ks, self.xs);
+        // The first part takes the ends of the others behind its own.
+        let mut cuts = pod::room("walk", "the ends", if from == 0 { xs.len() + 1 } else { to - from + 1 })?;
+        cuts.push(0);
+        if from == to {
+            return Ok(Some((cuts, Places::Span(0, 0))));
+        }
+        let first = below(ks, 0, xs[from]);
+        // Where each row of `ks` is found once and in order, as in those that a test left, the places are all of them and none is written.
+        let (mut i, mut p, mut m) = (from, first, first);
+        while i < to {
+            p = below(ks, p, xs[i]);
+            if p != m {
+                break;
+            }
+            m = past(ks, p, xs[i]);
+            cuts.push(m - first);
+            i += 1;
+        }
+        if i == to {
+            return Ok(Some((cuts, Places::Span(first, m))));
+        }
+        let mut out = Vec::new();
+        extend("walk", &mut out, first, m)?;
+        while i < to {
+            p = below(ks, p, xs[i]);
+            extend("walk", &mut out, p, past(ks, p, xs[i]))?;
+            cuts.push(out.len());
+            i += 1;
+        }
+        Ok(Some((cuts, Places::Each(out))))
+    }
+
+    // The parts stay apart: a list that gets no memory has to say so.
+    fn join(&self, _c: &mut (Vec<usize>, Places), _d: &(Vec<usize>, Places)) -> bool { false }
+}
+
 /// `look` where `ks` ascends and `xs` ascends or nearly does: a foreign key in stored order is such a pair. The least numbers of the
 /// blocks of both must rise, and the rows of `ks` never fall; the rows of `xs` may lie in another order inside a block. None for
 /// other columns, before any row is searched.
@@ -102,29 +157,20 @@ pub fn walked(ks: &Stored, xs: &Stored, threads: u32) -> Result<Option<(Runs, Pl
     }
     let xs = xs.whole(threads)?;
     let n = xs.len();
-    let mut cuts = pod::room("walk", "the ends", n + 1)?;
-    cuts.push(0);
-    // Where each row of `ks` is found once and in order, as in those that a test left, the places are all of them and none is written.
-    let (mut i, mut p, mut m) = (0, 0, 0);
-    while i < n {
-        p = below(&ks, p, xs[i]);
-        if p != m {
-            break;
+    if n >= 4611686018427387904 {
+        return Ok(None);
+    }
+    let cost = cost::share(cost::walked(n, 1), n);
+    let Some(parts) = apart(&Walk { ks: &ks, xs: &xs }, n, MAX_THREADS as usize, cost, threads)? else { return Ok(None) };
+    let mut parts = parts.into_iter();
+    let Some((mut ends, mut out)) = parts.next() else { return Ok(None) };
+    for (more, at) in parts {
+        let m = out.len();
+        if m.saturating_add(at.len()) >= 9223372036854775808 {
+            return Err(full("walk", "the places", m.saturating_add(at.len())));
         }
-        m = past(&ks, p, xs[i]);
-        cuts.push(m);
-        i += 1;
+        chain(&mut ends, &more, m)?;
+        out.follow(at)?;
     }
-    if i == n {
-        return Ok(Some((Runs::of(cuts), Places::Span(0, m))));
-    }
-    let mut out = Vec::new();
-    extend("walk", &mut out, 0, m)?;
-    while i < n {
-        p = below(&ks, p, xs[i]);
-        extend("walk", &mut out, p, past(&ks, p, xs[i]))?;
-        cuts.push(out.len());
-        i += 1;
-    }
-    Ok(Some((Runs::of(cuts), Places::Each(out))))
+    Ok(Some((Runs::of(ends), out)))
 }

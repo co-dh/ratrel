@@ -990,6 +990,13 @@ table, one thread, proved builds, unless a line says otherwise.
   the least, which is true of every row and overflows in the first sum of ends, so an empty table loses its fast way without a wrong answer.
 - **A new `Op` needs an arm in `op` of `relcol/src/verbs.rt`** — without it the program builds with its proof, since a kernel may refuse, and
   every run says "missing". Only a run shows it: Q14 and Q17 stopped so when `sum` became a word.
+- **A pass that hands back lists is cut by `apart`, and its lists are joined behind the first** — `peaks::each` (the best member of each list) and
+  `walk::walked` (the lookup in two ascending columns) ran on one thread and were 14 and 7 % of Q21 with one thread at work. A part has its own ends from 0;
+  `col::chain` moves them by what is before, and `runs-chained` says that the runs of two parts are those of one pass. An invariant over the parts that
+  are left is `Rest-in`, with `rest-first` and `rest-next`. The walk needs no state from the part before: its first row is found by binary search.
+  Q21, scale 1, 8 threads, 60 runs in turn with asm put in: least 41.9 → 34.5 ms, median 44.7 → 38.0; on one thread least 92.9 → 93.5.
+- **A draft without the hand-written asm says nothing about main** — the compiler's code for these kernels is up to 8 times slower, so Q21 took
+  87 ms in a draft and 42 with asm put in. Time as `bench/draft/time.sh` does.
 
 ## Planner: normal form and first rules
 
