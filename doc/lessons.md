@@ -1261,3 +1261,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Let one `△` make a pair of columns, or a pair that waits, by the types of its two sides** — a `△` that always waited could not stand in `offerPart ≫ (brand △ type)`. Its sides must then have known types:
   `π₁ △ neg π₂` in Q9 became two typed definitions, and `within a △ b` one operator of three operands.
 - **Remember that `t select count` answers for every key, with 0 where the group is empty** — Q8, Q12 and Q13 need that 0. So the relation `K ⟶ long` alone does not say which keys the table has.
+- **Let the written type of a definition choose between two readings of one step** — `lines select count` is a column with a 0 for every empty group (`K ⟶ long`, Q13's `orders`), and the answer's lines by rising key (`Rank ⟶ K ⊗ long`, Q4).
+  The relation `K ⟶ long` can't be turned into the lines later, as a sum of 0 looks like no group. The class has the result's type as a parameter; the value's type, which only the column knows, is
+  compared by a premise `Is c.Value C`, since AnTT refuses an instance whose `C` stands only in a computed place. The price: a `select` inside `△` or `listed` has no written type, so it gets a definition of its own.
