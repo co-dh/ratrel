@@ -324,6 +324,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - `Bag A` is the ordered list of its members, so equal bags are equal; `lt_sorted_unique` gives equality of lists.
 
 ## Build and tools
+
+- A generated `…-drop-value-ends` goal is answered by `grind_qf only`, because the goal unfolds to a truth about the nested type
+  alone; with the facts of the function in reach `grind` reads those first and breaks off at its limit.
 - `antt check` on the specs is not the verdict: specs passed it while `bazel build //rel` failed on the contracts of
   `rel/src`, and an unproved build says nothing about a proof. Run `bazel build` before you hand in.
 - Name a new test module in `unproved_tests` of its BUILD.bazel, or prove it, because `bazel test` passes without and
