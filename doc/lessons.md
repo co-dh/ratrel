@@ -1364,3 +1364,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Hand out a premise only where somebody can meet it** — the planner asked "one value" of every word that it didn't know, also of the word that gives each end of a text, so `like "*gr*"` was cut into a test for `g` and one for `r`,
   each free to use another end: `gxr` passed. `Facts.single` now gives `none` there and the tests stay behind the word. `Splits.antt` compares rows, since a plan with a false premise still passes antt.
 - **Run the plan on the small tables, not only the query** — `listed (plan ..).to ≡ listed query` over 16 queries took 12 s and showed that ten plans did not agree with their query before this change, and six after it.
+- **A constant is known by its form, not by its text** — `discount within the 5 △ the 7` hands on its bounds as parts of a pair, `⟨ 5 │ 7 ⟩ ≫ π₁`, and the rule for a column beside a constant looked for a written
+  constant, so both bounds stayed in one step that no kernel reads. The planner now takes a part of a pair (`pair-first`) and asks the column's form whether it is one constant.
