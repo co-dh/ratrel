@@ -1472,3 +1472,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Don't list a condition's pairs to ask it of the rows that are left** — "its order is urgent" was shared, so Q12 made its pairs for all 6,001,215 lines, though the common conditions had left
   about 30,000; the list was then dropped, since it answers only if every row has a pair. A shared piece that can lack an image is asked of the batch's own rows (`drops` in
   `tools/compile.sh`, `lists` in `codecol/src/kept.rt`); the list behind it, here the urgent orders, is still made once.
+- **What the group's key has looked up is read from the key** — Q7 asks that seller and buyer be of two nations, and groups by both names: each line walked to both nations for
+  the condition and again for the key. A condition that reads only columns which the key has stands behind the key, `(𝟙 - only w) ≫ f = f ≫ (𝟙 - only u)` for a single `f`
+  (`Plan/Carried.antt`, for any key and column). It comes after the rules that take conditions to their tables. No time is measured yet.
