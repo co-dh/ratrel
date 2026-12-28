@@ -1404,7 +1404,9 @@ table, one thread, proved builds, unless a line says otherwise.
   lines twice. A run can loop more often (a kernel gives up) or less (it keeps a set), so a report's count is not set against the test's.
 - **Test a set of tests by turning each rule off, and compare terms, not counts** — of 25 rules in `Steps` (all but `totals`) 12 could go
   without a failure while `PlanTest` only counted passes. The terms of the 22 plans told them apart: 11 of the 12 change a plan (`best`
-  Q2, Q15 and Q21, `tested` Q18, `few` Q21, ...), and only `before-group` changes none. Each of the 11 has its smallest plan in `PlanTest` now.
+  Q2, Q15 and Q21, `tested` Q18, `few` Q21, ...), and only `before-group` changed none. Each of the others has its smallest plan in `PlanTest` now.
+- **An example's condition must be able to fail** — `only c ≫ q` with a column `c : long ⟶ one` of the table that `q` reads asks nothing,
+  since each row has the one value; `known-under` drops it, rightly, and a test that was to show a filter shows none. Use `days > the 7`.
 - **A time at scale 1 says nothing against one at scale 10** — Q20's draft takes 23.2 ms at scale 1 with the part's condition first, 24.2
   without (8 threads, asm kernels in). The old program's 28.4 ms are at scale 10, and there the draft is not measured yet.
 - **`sortedBy` erases to a turned relation** — a rule that matches `(raw.conv A a) (r °)` passes it by in silence, so it runs after the sort rule.
