@@ -1487,3 +1487,6 @@ table, one thread, proved builds, unless a line says otherwise.
   That is read from the rule, not measured; cost has to choose between the two forms.
 - **Equal plans in other brackets give other generated text** — `compile.sh` cuts the pieces along the brackets, so Q5's word filter was one piece
   or two. PlanTest counts passes and does not see it. Compare the sources (`q3spec_cN.source`) and run the queries whose text differs once.
+- **A count of passes does not say that a plan compiles** — with the rules of `by-keys` in `shares` each query kept its line in `PlanTest`, but
+  `compile.sh` refused Q3 ("nothing lists the sources of a relation whose converse is asked for") and Q7, Q10, Q18 and Q21 had other texts.
+  Before a phase goes, build the sources of all queries with `-k` and read the exit status: the files of an older build stay in `bazel-bin`.
