@@ -1551,3 +1551,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A test that can't be simplified is still a test** — Q12 asks for two ship modes among lines whose dates are compared column with column. `Conv::met` made the set of the modes and then wanted all tests of the rows
   as tests of one column each. Two columns compared never are, so the set was dropped, and 108,434 rows were written before the mode was asked; 30,988 passed. Where the tests don't settle, the rows are now
   returned with the look-up in their tests, and the pass asks it. Scale 1, 8 threads, drafts with their asm kernels, least of 24 runs in turn: Q12 6.46 to 3.52 ms, and the other 21 queries don't move.
+- **Whether to list a table is asked with the count of rows that ask** — `shared` listed every pair as soon as several pieces asked: the text of 800,000 offers' suppliers for 460 rows. `Reads::rows` says how many
+  rows the list is made from, and `cost::fans` compares. Drafts, scale 1, 8 threads: Q2 42.0 to 3.7 ms, Q21 65.6 to 29.7.
+- **A kernel's form that needs a premise may have a sister that needs none** — the first letters by `take n` count the text, so `like "PROMO*"` was equal to it only behind a test of the length. `splitAt n` and its
+  first part is the same test where every word has n letters, and the equation holds for every text. Drafts, scale 1: Q14 1.20 to 1.00 ms, Q20 23.1 to 21.6, Q16 8.9 to 8.6.
