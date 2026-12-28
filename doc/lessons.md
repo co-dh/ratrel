@@ -1190,3 +1190,12 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Give a word its atom as an argument, with the evidence that the atom has an order** — `less` was `long ⟶ long`, so `ordered ≫ less` on a
   column of dates had no type. `lessAt t e` serves every atom with an order, and no place that takes it asks which one. Only a proof whose `t` is a
   variable needs a step more: `row.lt` tests `has-order t` first and is stuck there, so `lt-is` rewrites by `e` once and the rest follows.
+- **Sort by the number that is stored with each thing, not by the thing's row** — Q3's sums by the row of the order need a lookup for each line and one
+  more for each result: 18.9 ms. Summed by `line.orderId` and sorted by the key `⟨ -1 - revenue │ placed │ id ⟩` it takes 12.0, on one thread.
+- **Ask the first `n` places of the list, not of the numbers** — `𝟙 < the n` holds every negative number, so nothing lists it. `dom (dom list < the n) ≫ list`
+  means the same before `list` and has a list.
+- **Read a decision that needs equal terms off the same query on tables that are numbers** — a table that is a variable equals nothing, not even itself, by
+  computation. Ask that marker before the term is matched too: `orders ≫ field 1` matched for a sum's shape gets stuck at `orders`, and only the proof
+  shows it (`needs` stays a `cond`), since the program is compiled by another evaluator.
+- **State that two objects are equal as data, `Same A B` with one constructor** — a rewrite by an equation of objects doesn't compute, even where the
+  equation is `refl`, so the planned term would hold a `subst` that no compiler reads. A match on `same` computes.
