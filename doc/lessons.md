@@ -1314,3 +1314,11 @@ table, one thread, proved builds, unless a line says otherwise.
   Only a block `mod Q4 where` inside the file that has the words sees them all.
 - **Compare the generated texts of all crates before a proved build** — one proof hint that Q1's table of eight sums needed went to every piece, so the proofs of 29 crates had a
   new text though no program had changed. Written only where a piece is `Boxed`, it leaves them as they were proved.
+- **Bracket the reads of a column to the right: `T ≫ (π₁ ≫ (π₁ ≫ π₂))`** — written `((T ≫ π₁) ≫ π₁) ≫ π₂`, two columns of one table share the text `(T ≫ π₁) ≫ π₁`, which
+  the compiler cuts out as a table that it looks up and keeps. Q3 took 100 ms so and 70 with the other brackets (scale 10, one thread), 54 and 25 on 8 threads.
+- **Compare two slow and fast terms by what the compiler keeps** — the profile showed only a few percent more in many functions. The count of kept pieces in the generated
+  file (10 against 7) named the cause at once.
+- **Ask of several sort columns first only the first one** — `Plan/FirstN.antt`: the later columns decide only among rows that tie with one of the first n, so only
+  those rows need them looked up. By hand Q3 gained 11 % at scale 1 (one thread) and 19 % at scale 10 (8 threads). No rule applies the law yet.
+- **After a rebase, look at the answer of one known query before timing** — `Stored.antt` read a new layout of the column files while the test's directory held the old one: Q3 gave 0 rows after 1 s,
+  or ran past its limit, with and without the change under test, and a round of timings was lost.
