@@ -1509,7 +1509,14 @@ table, one thread, proved builds, unless a line says otherwise.
   branch. Now a grid carries the rows left, and what either branch leaves is outside of what both drop (`Join::met`). Drafts with their asm kernels, scale 1, 8 threads: Q19 12.7 to 3.7 ms, Q8 16.4 to 4.5,
   Q7 23.9 to 12.0; Q12 6.4 to 6.7, and Q6, Q14, Q16 and Q20 as before.
 - **Time a rule by hand again on top of the change before it** — asking the parts first for "one of the three kinds" (the bound that DuckDB draws out of an "or") took Q19 from 12.7 to 8.6 ms while its
-  branches were lists. On the one pass it makes the query slower: 4.3 to 6.1 ms at scale 1, 49 to 67 at scale 10 (8 threads). So the rule isn't written.
+  branches were lists. On the one pass it makes the query slower: 4.3 to 6.1 ms at scale 1, 49 to 67 at scale 10 (8 threads). So the rule wasn't written then; it is now.
+- **What all parts of an "or" ask behind one key is asked before it, once** — the old Q19 finds the parts of the three deals first, 1 in 412, and looks each line's part up once; the new plan did it in each of the
+  three branches. The laws are `r ≫ p ⊔ r ≫ q = r ≫ (p ⊔ q)` (`comp_sup`) and `dom (R ⊔ S) = dom R ⊔ dom S` (`dom_sup`), with no premise: `bound-rule` in `Plan/Together.antt`. By itself it was slower, since each
+  branch still went over all blocks for the few rows left. `Join::met` now marks the rows once, and asks the rows that are left as a list where they are fewer than the blocks (5,074 of 60 million lines).
+  Q19 at scale 10, 8 threads, drafts with their asm kernels, least of 16 runs: 45.8 ms before, 41.3 to 44.1 with the kernel alone, 26.6 with both. The hand trial had judged the law by a kernel that couldn't use it.
+- **After a merge look whether each rule of your side still stands** — the merge 3383c0d3 took the other side's older text of `Together.antt`, so "conditions behind one key are put together however many they are" was
+  lost, and Q19 had six look-ups again instead of three. No test failed, because the plan was still right, only slower.
+- **`search` may run out of steps because the plan got longer to compute** — a phase over every query broke the claims of Q9, Q15 and Q18, whose plans it doesn't change. It is skipped where no "or" stands.
 - **Time a draft with `bench/draft/time.sh query=p6 scale=1 old=TPCH_RUN`, never by hand** — it builds the draft, puts the proved programs' asm kernels in, runs both in turn in one hold of the lock and prints
   the least and the first run. By hand two faults gave Q6 as 3.7 ms where it is 0.41: a draft as bazel builds it has the compiler's own code for the 50 asm kernels (3.05), and the program's bare
   `1 8` was read as scale 1 and 8 threads, while it is 1 run and 8 threads: one cold run (1.3 to 1.8 for the old Q6, 0.44 for the least of eight).
