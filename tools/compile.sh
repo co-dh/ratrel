@@ -387,24 +387,24 @@ claims_in() { # ENTRY
 
 # What a fused kernel asks of its parts: that they are those of the program, of `Common`, `Chained` and `Distinct` also that a table
 # answers for the first, and of `Forked` that its keys are what a pass finds. A second call of `of` has a number.
-opened_parts() { # AT ENTRY [TIMES]
-    local of=of made=1 time kernel
+opened_parts() { # AT ENTRY [TIMES [MACRO]]
+    local of=of made=1 time kernel macro=${4:-rows!}
     claims_in "$2"
     for ((time = 0; time < ${3:-1}; time++)); do
         for kernel in "${claims[@]}"; do
             case $kernel in
             # It asks only for a table.
-            Columns) opened "$1-rows!$of-requires" tt "$words_are" ;;
+            Columns) opened "$1-$macro$of-requires" tt "$words_are" ;;
             Chained | Common | Distinct)
-                opened "$1-rows!$of-requires-clause-same" grind_qf "$words_are"
-                opened "$1-rows!$of-requires-clause-tabled" tt "$words_are"
+                opened "$1-$macro$of-requires-clause-same" grind_qf "$words_are"
+                opened "$1-$macro$of-requires-clause-tabled" tt "$words_are"
                 ;;
             Forked)
-                opened "$1-rows!$of-requires-clause-same" "first_of (grind_qf only, grind_qf)" "$words_are"
-                opened "$1-rows!$of-requires-clause-keyed" grind_qf "$words_are"
+                opened "$1-$macro$of-requires-clause-same" "first_of (grind_qf only, grind_qf)" "$words_are"
+                opened "$1-$macro$of-requires-clause-keyed" grind_qf "$words_are"
                 ;;
-            Having) opened "$1-rows!$of-requires" "(_, known.rows!from_array.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are" ;;
-            *) opened "$1-rows!$of-requires" grind_qf "$words_are" ;;
+            Having) opened "$1-$macro$of-requires" "(_, known.${macro}from_array.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are" ;;
+            *) opened "$1-$macro$of-requires" grind_qf "$words_are" ;;
             esac
             made=$((made + 1)) of=of-$made
         done
@@ -612,13 +612,18 @@ program_codecol() { # N ENTRY
     local i
     for i in "${!frames[@]}"; do takes_codecol "$1" "$i"; done
     local rows="W$1(&held)" asked=run given_out=out trusted= call="run(&W$1(&held), by)"
-    local made= it
+    local made= it made_parts
     for it in "${frames[@]}"; do made+="${made:+ && }$it.has(&takes_$it())"; done
     [[ -z $made ]] || made="if !($made) { return Err(Failed::Missing { operator: \"$name\", case: \"a table that was opened without a column that it takes\" }); } "
     made+="let on = On($again); let held = Run { $(new_cells)on };"
     if [[ -n $joined ]]; then
         asked='asof!asof' trusted=' trusted' within=" → cols.Trusted by.now.files$within" call="${bound/self.0/"&held"} asof!($2, by)"
         opened "$name$tail-program-asof!asof-requires" "(tt, tt, tt)" "$words_are"
+        opened_parts "$name$tail-program" "$2" 1 'asof!'
+        # Each part that is made here is known by an equation alone, as the tables are.
+        made_parts=
+        for ((it = ${#claims[@]}; it > 0; it--)); do made_parts+="known.asof!of$( ((it == 1)) || echo "-$it").ensures.value, "; done
+        copies=$made_parts$copies
     fi >> "$proofs"
     if [[ -n ${capped[$1]:-} ]]; then
         trusted=' trusted' within=" → cols.Trusted by.now.files$within" call=trusted_$call asked=trusted_run
