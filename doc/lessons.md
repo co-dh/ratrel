@@ -1231,8 +1231,8 @@ table, one thread, proved builds, unless a line says otherwise.
   passes 2.4 (scale 1, 8 threads, unproved drafts on 0493f1b2, no asm put in). The told report of the one pass has the date first ("W10 grid: left 75983 of 6001215"), then "gave up weighed: what is
   added up is no column on these rows", then "W31 any: asked 75983" twice, as each arm of the union asks whether it is a promotion. One pass is no more work once `P` is a mask over the rows left.
 - **Take a condition away from the rows only after every reader of its groups has it** — `dom T` beside a fold over `T` is asked twice for one answer, and `Plan/OneFold.antt` puts it before the groups.
-  Q11 asks `dom T` in its filter and folds over `T` in the filter, the sort key and the output. With the rule in `shares` the last two lost the condition and got a branch for "no rows"; as the last rule of
-  `own-groups`, after each reader has the condition, only Q20's plan changes. Compare all 22 plans, not only the one the rule is for.
+  Q11 asks `dom T` in its filter and folds over `T` in the filter, the sort key and the output. While its readers did not have the
+  condition yet, the last two lost it and got a branch for "no rows". Compare all 22 plans, not only the one the rule is for.
 - **Prove a rule on lists through the law with one number as its cell** — "a sum over the rows that pass `P` adds 0 for the others" took the planner 118 lines of induction over the list of values,
   as that list has other lengths on the two sides. With the total as the cell both sides end in the same cell, so `sum-inside` (`RunningTotal.antt`) is `fold-filter` and 0 + u = u.
 - **A rule that finds its term and changes nothing answers with that term, not with "no"** — on "no" the walk goes on into the parts, and there it stands before a table that is a variable. In `Plan/OneFold.antt` the
@@ -1479,3 +1479,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A list asked for by an order is gone through for each row** — "the trades of my symbol, without the later ones" (`sym ≫ sym ° ∖ (at ≫ lt ≫ at °)`)
   has no list that is made twice, so `Passes` first said once for each. But each trade reaches all later ones. A converse behind an order now
   counts as `for-each`. None of the 22 plans changed by it: no TPC-H query compares the rows of a table with each other by an order.
+- **Two rules that seem to undo each other: ask first whether one of them is needed** — `tested` and `fold-rule` could not stand in one list
+  (Q8: lines twice). `known-under` already gave what `tested` gave, so there was one form too many, not an order to find. With `tested` gone
+  `own-table` stands in `shares`, and the phase `own-groups` is no more.
+- **One pass for two sums is no gain by itself** — `fold-rule` asks the shared condition `d` of every row before the own tests. For "day 1 and
+  a green part" beside "day 2 and a green part", `d` is the look-up of the part: one pass looks up every line, two passes only those of two days.
+  That is read from the rule, not measured; cost has to choose between the two forms.
+- **Equal plans in other brackets give other generated text** — `compile.sh` cuts the pieces along the brackets, so Q5's word filter was one piece
+  or two. PlanTest counts passes and does not see it. Compare the sources (`q3spec_cN.source`) and run the queries whose text differs once.
