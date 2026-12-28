@@ -1311,3 +1311,12 @@ table, one thread, proved builds, unless a line says otherwise.
   stuck, so the crate's last proof fails although the program runs.
 - **Count the look-ups beside the passes** — Q12 has one pass over its lines, as few as possible, and still asks the order of the same 30,988 lines four times, once for each branch of its two sums. A count of passes alone
   calls such a plan done. A told draft (`--define=told=1`) names each piece with the rows it was asked for, so the same piece with the same rows twice is work done twice.
+- **A filter goes into a fold's step for any step, not for sums alone** — `Inside` proved it for `sum` by adding 0 for a row that fails, which
+  a least value has no use for. `skip p f` passes the cell on unchanged, so nothing is asked of `f`: no neutral value, no order of the rows that
+  doesn't matter. The only thing used is that `elems` lists by rising keys, and that a part of a rising list is rising
+  (`rel_laws/specs/Lang/Laws/Banana.antt`).
+- **State a law on several folds over a data type of what is asked, never on a list of terms** — `Results` has a filter, a start, a step and a reading,
+  or two of these side by side, and `one-fold` follows by its two cases. `sum-of`, `count-of`, `avg-of`, `min-of` and `max-of` of `t ≫ dom p` are
+  `apart` of such a value by `refl`.
+- **A key without rows and a key whose rows all fail are two things** — over the unfiltered groups both have the start value from the one fold, but
+  `𝟙 - dom T` holds only the first. A rule that fills must ask `dom T` of the groups that the pass reads, not of `T ≫ dom p`.
