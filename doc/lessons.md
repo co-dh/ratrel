@@ -1373,3 +1373,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Read a group's fold from one table of all groups** — TPC-H 11 asks for each part the total of all stock, and the plan led every part to a list of its own: `gather: no room for the 944634240 elements`,
   29,818 parts times 31,680 offers. The normal form moves `only` to the front, so `only (r ≫ s) ≫ r ≫ fold s` hides that the fold is `r ≫ (only s ≫ fold s)`, one table that `r` looks up (`Plan/Groups.antt`).
 - **A condition may skip the empty groups when it fails on an empty list** — "more than 300 pieces" is false of no lines. `run (erase (settled g)) nil ≡ some []` decides it on the closed program, with no list of functions that behave so.
+  Run it with `π₂` as the fold's step: `settled` asks the whole program for what is to be settled, and doesn't compute on a column of a table that is a variable, so `Claims.antt` refused Q18.
+- **State a plan's theorem on tables that are variables, for every query, in a record with a field each** — `tpch/specs/Claims.antt`: on small tables all 22 plans gave the right rows, but
+  Q2, Q5 and Q18 didn't compute to a term on variable ones. A direct key is `𝟙`, the path of a column ends in `𝟙`, so the key seemed to occur in the column and the reader looked into the table.
+- **A comparison that is empty on both sides says nothing** — `listed` gives `none` for a query without groups, so Q6, Q14, Q17 and Q19 agreed whatever the plan did; their total is compared.
+- **A sort by a text needs a law, not a kernel** — "by the first letter that differs" is the order that lists have (`Plan/Lettered.antt`), so `asc` takes the text as its key; without it the plan
+  counted the smaller ones for each row.
