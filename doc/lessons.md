@@ -1085,8 +1085,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Write a constant where it is used, behind `is`** — `asia = the "ASIA" °`, used once, sent the reader away from the filter. `filter region.name ≫ the "ASIA" °` alone is refused: a constant can start anywhere, so nothing says where `°` leads.
   `is c = c °` starts at `one`: `region.name ≫ is (the "ASIA")`, `mode ≫ is (the "MAIL" ⊔ the "SHIP")`, and the term is the old one.
 - **Try a new type on a query that reads another query's result** — no query of TPC-H sorts a result again, so only `Combos.twice` showed that `Row`, once it was no `long`, had no order.
-- **Let one word take a second type by a class with the operations that differ** — `sum` and `avg` read `long` and `f64` through `Number` (product, sum of a list, quotient by a count). The type of the column chooses, and for `long` the
+- **Let one word take a second type by a class with the operations that differ** — `sum` and `avg` read `long` and `f64` through `Number` (sum, difference, product, quotient, sum of a list), and so do `+`, `-` and `*`. The type of the column chooses, and for `long` the
   term stays the old one, so no plan changed. `cov`, `var` and `cor` are then sums, counts and averages of one group: one pass over the table with no rule of their own.
+- **An operator between two `select`s must say their type itself** — `/` on `long` and `f64` by the same class refused Q14: in `(promoted select sum net) / (lines select sum net)` neither side has a type until `/` gives one, and AnTT looks up no
+  instance with a blank. So `/` takes `long` alone, and a quotient of `f64` columns is a word of its own that waits, as `float size wavg price`.
 - **Expect a line of the answer to go away with one missing value** — a pair has no image where one side has none, so `cor` of a symbol with one trade takes the whole line of the symbol with it, where q shows a null.
 - **Ask an aggregation for a class of lists, not for a word of its own** — `sums`, `mins` and `maxs` are `sum`, `min` and `max` over `up-to`, the rows of a key that are not later, and `aj` is the last of `up-to` in another
   table. The first form of `runningSize` gave 0 for each number that is no trade; `dom k` in front leaves these out.
