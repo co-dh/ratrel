@@ -1446,3 +1446,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A kernel's room test asks more than that the total fits** — `grown` adds up the largest absolute values, so with 8 bits 100, 50, -60 needs
   room for at least 210 and is refused, though the total 90 fits. The contracts allow it, as they speak only of an answer that is given. So
   `as-long` can't be read off a refusal: "no value" is a fact on the total, and a refusal is not.
+- **An aggregate reads its columns from the table that it groups, or the row numbers are another table's** — `aggregate π₁ (mapL (x ≫ size) ≫ sum)
+  (filterBy p x)` has a proper type and adds the sizes of the wrong rows: for the kept rows 2 and 5 it reads rows 1 and 3 of `x`. A hand answer on
+  eight rows showed it, not the measurements of two versions of one program. In Core `sum size` takes the rows of its group.
+- **Ask a second domain of the planner before it is called general** — the two frame programs needed no change in `plan`: the tables and keys are
+  arguments. Only `key-column` was private. Their first plan showed a look-up that is made twice: once for the filter, once for the group.
