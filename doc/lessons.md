@@ -1382,3 +1382,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A comparison that is empty on both sides says nothing** — `listed` gives `none` for a query without groups, so Q6, Q14, Q17 and Q19 agreed whatever the plan did; their total is compared.
 - **A sort by a text needs a law, not a kernel** — "by the first letter that differs" is the order that lists have (`Plan/Lettered.antt`), so `asc` takes the text as its key; without it the plan
   counted the smaller ones for each row.
+- **Ask the compiler's own test of every plan in antt before a build** — `left-over` of the 22 plans on marks takes 4 s and names the queries that `compile.sh` would refuse. It showed that nine refusals
+  had two causes: conditions were ordered by marks alone, so "no order" came before "the code is 13", and no law said that a cast has one value, so a sort by the year stayed a bare `less`.
+- **A list that is printed from its end is ordered from its end** — `one-more` writes the rest of the conditions first. Putting the conditions with a table at the head of the list made four more plans refused.
