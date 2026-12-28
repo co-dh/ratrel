@@ -852,6 +852,8 @@ table, one thread, proved builds, unless a line says otherwise.
   kept rows once before the way is chosen; a table that no set can be made of keeps the old bound.
 - **A lookup by two keys asks the second one first as a set, also where the row found is the answer** — `among` did, `looked` did not, so
   the pass for a sum by the row found looked up a pair for each row whose supplier no kept offer has.
+  The quantity of 1994 by kept offer (6,001,215 lines, scale 1, draft with proved kernels, least of 12 runs): 1.71 ms on 8 threads and
+  3.88 on one, against 3.13 and 7.60 where a pass for the offers that have a line comes first. Three results take 3.93 ms on one thread.
 - **A test that one result has for itself is a number 0 or 1, no mask of the pass** — `Grid::filled` over a constant gives
   `c ⊔ v` by a register, so the other results of the pass keep their rows and share the register of `v`. As a value under a mask
   (`Side::Else`) `v` was a pass of its own. A set that holds the key 0 can't be asked by key there, as a column reads 0 behind its
@@ -1282,6 +1284,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A clock that leaves out its own reports belongs to one thread** — `//told/loud` had one sum of pauses for all threads: A took its time,
   B added the microseconds of its own line, A's next time lay below its first, and the draft stopped with "attempt to subtract with overflow".
   Now each thread has its pauses, its line before and its depth; only the start is shared, and a line names its thread.
+- **A price is told where it is compared, and a report ends with the time that no kernel tells of** — a report said "gave up" and left the
+  prices to be worked out by hand. `cost::less!` prints both prices and gives the comparison, while the choices
+  for each block or row stay silent. The outermost piece adds up the time between a kernel's last line and its piece's. In Q20's one-pass plan that is 2.1 ms of 26.5,
+  of which `W46 run`, the lookup by two keys, has 0.5. Where a proof names the comparison by its label, a `ran!` line stands beside it.
 - **The left part of a composition is compiled for its pairs, though mostly its images are asked** — so `chosen` in `codecol/specs/Known.antt` gave `Columns` only on the right, and a table of 16 columns
   asked for one column on the left of a turned relation fetched all 16. `Columns` hands every other question on, so it stands on both sides. Drafts, scale 1, 8 threads: Q5 11.0 to 7.7 ms, Q12 7.2 to 5.5,
   Q8 4.8 to 4.4; the others within the noise.
