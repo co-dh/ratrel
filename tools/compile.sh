@@ -771,6 +771,17 @@ for word in "${programs[@]}"; do
             [[ -z ${drops[BASH_REMATCH[1]]:-} ]] || drops[n]=1
         done
     done
+    # What makes a set for each row has no way on from the rows that are left, and what reads one has none either, unless it is a list.
+    folds=()
+    for n in "${!text[@]}"; do
+        entry=${text[n]}
+        [[ $entry != @(Listing|Tabled)* ]] || continue
+        [[ ! $entry =~ \((Lam|Foldl|Foldr|Loop|Loopr|Nu)\  ]] || folds[n]=1
+        while [[ $entry =~ @([0-9]+) ]]; do
+            entry=${entry/"${BASH_REMATCH[0]}"/}
+            [[ -z ${folds[BASH_REMATCH[1]]:-} ]] || folds[n]=1
+        done
+    done
     # Whose images a search in a list of its pairs gives (`Tabled` of relcol/specs/Lookup.antt): what goes on from a list, a converse or an
     # order, and a kernel whose program as it is written, its last part, does so.
     searched=()
@@ -782,7 +793,7 @@ for word in "${programs[@]}"; do
     done
     # How often a run asks each piece, from the whole program down. One that keeps its pairs asks its own parts once.
     # `asks` counts as `sought` does, but not that a condition may run again.
-    beside=() asks=()
+    beside=() asks=() back=()
     uses[root]=1 sought[root]=1 asks[root]=1
     for ((n = root; n >= 0; n--)); do
         entry=${text[n]:-} times=${uses[n]:-0} often=${sought[n]:-0} ask=${asks[n]:-0}
@@ -808,12 +819,21 @@ for word in "${programs[@]}"; do
         elif [[ $entry == Shared* && -n ${drops[n]:-} ]]; then
             times=${uses[n]:-0}
         fi
+        [[ -z ${back[n]:-} || $entry == Named* || $entry == *'(Tab '* ]] || kept[n]="Kept<K$n>"
         [[ -z ${kept[n]:-} && $entry != @(Tabled|Listing)* ]] || paired[n]=1
         # A fold asks its step again for every round, and the table of the groups asks for the pairs and then for their images.
         [[ ! $entry =~ \((Foldl|Foldr|Loop|Loopr|Nu)\  ]] || ((times *= 2, often *= 2, ask *= 2))
         [[ -z ${paired[n]:-} || $entry != *'(Own Grouped)'* ]] || ((often *= 2, ask *= 2))
         # Where a piece is asked for its pairs, its first part is too, and the images of the others.
         [[ -z ${paired[n]:-} || ! $entry =~ @([0-9]+) ]] || paired[BASH_REMATCH[1]]=1
+        # Where a condition reads a fold, it can't go on from the rows that the part before it left, and asks that one for its pairs next.
+        if [[ -n ${paired[n]:-} && $entry =~ ^[^@]*\(Comp\ \(@([0-9]+)\)(.*)$ && -n ${drops[BASH_REMATCH[1]]:-} ]]; then
+            part=${BASH_REMATCH[1]} behind=${BASH_REMATCH[2]}
+            while [[ $behind == *'('@(Dom|Diff|Meet)' '*@* && $behind =~ @([0-9]+) ]]; do
+                behind=${behind/"${BASH_REMATCH[0]}"/}
+                [[ -z ${folds[BASH_REMATCH[1]]:-} ]] || back[part]=1
+            done
+        fi
         while [[ $entry =~ @([0-9]+) ]]; do
             entry=${entry/"${BASH_REMATCH[0]}"/} it=${BASH_REMATCH[1]}
             uses[it]=$((${uses[it]:-0} + times)) sought[it]=$((${sought[it]:-0} + often)) asks[it]=$((${asks[it]:-0} + ask))

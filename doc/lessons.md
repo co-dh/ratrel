@@ -1517,3 +1517,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A step of a bare told draft is a reason, never a gain: time every query that you name before you claim it** — Q21 asked "late", "order finished" and "supplier in Saudi Arabia" one after the other, since
   `tools/compile.sh` kept a condition that only another condition repeats, and `codecol::written` gave a grid up where two columns are compared. Asked in one pass, the told draft's step fell from 62 to 3.4 ms and the
   told Q5 and Q7 fell by 2 to 4 ms too. With asm kernels (scale 1, 8 threads, least of 16 to 24 runs) Q21 goes from 86.9 to 73.3 ms, and Q5 (10.8) and Q7 (11.8) don't move.
+- **A part before a condition that reads a fold keeps its rows** — Q20 asks which offers have half the sum of their lines. No pass goes on from rows left to a set made for each row (`Lam` has no chain), so
+  the composition refused the grid of 5,843 offers that took 38 ms, and asked the same part for its pairs, another 38. `tools/compile.sh` now marks what reads a fold (`folds`) and gives the part before
+  such a condition its cell (`back`), and `kept::made` lists a grid that it has through `written`, also where the grid compares two columns. With asm kernels, scale 1, 8 threads: Q20 61 to 31 ms.
+  Kept before every condition, also those that never refuse, Q21 listed 1.8 M rows again that its next test drops.
+- **A pass that no longer refuses can lose at the next step: time the two together** — a chain for "two columns of a row are equal" makes Q7's join one pass (told draft, 20 to 7 ms), and yet the query goes from
+  12 to 16 ms: `relcol/src/grouped.rt` then goes over all 6,001,215 rows three times, to count, by runs and by a hash, for the 5,924 that are left. The chain waits for that.
