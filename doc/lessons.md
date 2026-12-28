@@ -1441,6 +1441,16 @@ table, one thread, proved builds, unless a line says otherwise.
   rows is 0 and one pass gives no value there. `fold-is` (`Plan/Nothing.antt`) splits it without a premise into the fold for the things that have rows, in one pass, beside
   the fold of nothing for the others: Q6 1.8 to 0.9 ms (scale 1, 8 threads), 18.8 to 10.0 (scale 10). But the split asks "has it a row" a second time, and Q13, whose counts are
   turned round into groups again, lists its customers once for each side and once for both: 153 to 233 ms. So the plan does not use the rule yet.
+- **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/Inside.antt` keeps the conditions
+  that both share as the rows and puts the rest into the fold, so the lines of Q8, Q12 and Q14 are read once; `Chained` already folds any number of columns. Look first at what the kernel folds, then lead the plan there.
+- **Share folds only once the conditions are settled** — asked together with the other rules, the law fired before conditions had moved to their place and found too few in common. It has its own phase (`shares`), after the rules.
+- **A union has one value where its sides start apart** — `dom` of one side within `E`, of the other within `𝟙 - E` (`Plan/Keeps.antt`, used by `single` in `Facts.antt`). Without the fact each rule behind such a value stayed silent.
+- **A proof that counts its claims breaks with the next plan** — `Claims.antt` writes a tuple for Q8 and Q21, where one `search` runs out of steps. A change of the plan shows there as a type mismatch, not as a false claim.
+- **Join the equations of a long literal before the tactic sees them** — a table with "DELIVER IN PERSON" is made letter by letter, 17 facts, and `grind_qf` ran out of steps with everything at hand.
+  `compile.sh` states the whole table as one equation and gives the tactic that and the call's fact: the time no longer grows with what else is known.
+- **A goal exists only where there is something to prove** — `…-drop-value-ends` of a shared `Boxed` is asked if the piece holds a value (a `Lit`), not otherwise, and an answer to a goal that doesn't exist is an error too.
+  The theorem step alone knows the names, so the condition is the reason for the goal, checked against the `needs` that a failed step leaves in its cache.
+||||||| 7df19796
 - **Group only what a condition on the group's key let pass** — the old Q17 first took the 6,088 lines of the 204 wanted parts and grouped these; the new plan tested the
   part of each line and still grouped all 6,001,215 lines, because the fold stood behind its own way to the group. `Plan/Narrowed.antt` groups what passed, by the key that the
   row holds: Q17 11.7 to 4.9 ms in unproved drafts, 3.5 ms proved. No cost is compared: the condition is asked of every row either way.
