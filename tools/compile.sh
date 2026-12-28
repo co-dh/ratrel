@@ -213,6 +213,17 @@ piece_code() { # N ENTRY
         "$life" "$1" "$life" "$2" "$2" "$2" "$with" "$table"
 }
 
+last_term() { # TEXT: $term is the term that ends it, from the end back to where as many parentheses open as close
+    local rest=$1 opens=0 closes=1
+    term=${1##* }
+    [[ $1 == *')' ]] || return 0
+    term=
+    while ((opens != closes)); do
+        term="(${rest##*'('}$term" rest=${rest%'('*} opens=${term//[^(]/} closes=${term//[^)]/}
+        opens=${#opens} closes=${#closes}
+    done
+}
+
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
 # Whether what a file stores of its blocks and its rows can decide an answer of this piece: an order's ranks, a greatest member or a
 # count of distinct images, asked through compositions and pairs alone. Then `trusting` differs from `run`, and a program with such a root says so in its contract.
@@ -668,16 +679,12 @@ for word in "${programs[@]}"; do
         before=${BASH_REMATCH[1]//[^()]/}
         while [[ $before == *'()'* ]]; do before=${before//'()'/}; done
         [[ -z $before ]] || continue
-        # The last term in parentheses: from the end back to where as many open as close.
-        rest=${text[n]%)} general= opens=0 closes=1
-        while ((opens != closes)); do
-            general="(${rest##*'('}$general" rest=${rest%'('*} opens=${general//[^(]/} closes=${general//[^)]/}
-            opens=${#opens} closes=${#closes}
-        done
+        last_term "${text[n]%)}"
+        general=$term
         [[ ! $general =~ ^\(@([0-9]+)\)$ || ${text[BASH_REMATCH[1]]} == Shared* ]] || continue
         for m in "${!text[@]}"; do
             ((m > n)) && [[ ${text[m]} == *"$general"* ]] || continue
-            text[m]=${text[m]//"$general"/"(@$n)"} text[n]="Shared ${text[n]#* }"
+            text[m]=${text[m]//"$general"/"(@$n)"}
         done
     done
     # A piece is open where a table reaches it. On columns every piece takes the run.
@@ -700,6 +707,15 @@ for word in "${programs[@]}"; do
         '') [[ -z ${sure[BASH_REMATCH[2]]:-} ]] || sure[n]=1 ;;
         *) sure[n]=1 ;;
         esac
+    done
+    # Whose images a search in a list of its pairs gives (`Tabled` of relcol/specs/Lookup.antt): what goes on from a list, a converse or an
+    # order, and a kernel whose program as it is written, its last part, does so.
+    searched=()
+    for n in "${!text[@]}"; do
+        last_term "${text[n]}"
+        while [[ $term == '(With '* ]]; do last_term "${term%)}"; done
+        while [[ $term =~ ^\((Comp|Both|Dom)\ (.*)$ ]]; do term=${BASH_REMATCH[2]}; done
+        [[ ! $term =~ ^\((Conv|Asc|Tab)\  && ( ! $term =~ ^\(@([0-9]+)\) || -z ${searched[BASH_REMATCH[1]]:-} ) ]] || searched[n]=1
     done
     # How often a run asks each piece, from the whole program down. One that keeps its pairs asks its own parts once.
     beside=()
@@ -729,6 +745,8 @@ for word in "${programs[@]}"; do
             uses[it]=$((${uses[it]:-0} + times)) sought[it]=$((${sought[it]:-0} + often))
         done
     done
+    # A piece that keeps its pairs answers for its images too where a search in the pairs gives them, so its pass runs once.
+    for n in "${!kept[@]}"; do [[ $machine == code || ${text[n]} != Tabled* || -z ${searched[n]:-} ]] || text[n]="Shared ${text[n]#* }"; done
     # A run on values asks a piece for each value that it meets, so an open one that lists its pairs keeps them.
     if [[ $machine == code ]]; then
         kept=()
