@@ -735,6 +735,13 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Split a slowdown by forcing each half of the change in a throwaway draft, before mending a price** — because TPC-H's query 12
   got 7 % slower by a new order of its tests, and two guesses (the price of a comparison, the cost of the samples) were mended and
   taken back; the written order forced took the old time, which cleared the samples, and each swap alone showed its part.
+- **Keep an order that was learnt from the data where each thread keeps its scratch room, and let the answer hold for any order** —
+  because then no contract names it, and one loop serves every reader of a mask. `Seen::words` (relcol) asks the tests by the order in
+  `Lent` and gives each place a last turn behind it, so the proof needs no permutation. Two masks that share a room need an order each.
+- Sample a pass for its order by cost, not by count of blocks: one full test of a block for each 40 times its price that was spent. Samples
+  then stay under 3 %, come again as the table goes on, and tests that drop the same rows are judged on the rows that are left.
+- Count what a loop over tests does a block beside the kernels: walking the tree of tests to each test and past the last took 880
+  instructions, 9 % of a pass of three tests. The count of the tests stands in the tree now, and 3 % are left.
 - A price a place hides two things that vary, how wide a place is and how many there are. 5.4 M places of 2 bytes were charged as 8.4 M
   of 4: 34 M cycles for 7 M. One thread's rows outweighed that; on 8 threads their price shrinks, the table's doesn't, and a hash won.
 - One column without a chain gives up the grid of the whole join, and 10 M rows are then written as tables. Its pairs were listed and kept
@@ -1074,8 +1081,8 @@ table, one thread, proved builds, unless a line says otherwise.
   the compiler cuts out as a table that it looks up and keeps. Q3 took 100 ms so and 70 with the other brackets (scale 10, one thread), 54 and 25 on 8 threads.
 - **Compare two slow and fast terms by what the compiler keeps** — the profile showed only a few percent more in many functions. The count of kept pieces in the generated
   file (10 against 7) named the cause at once.
-- **Ask of several sort columns first only the first one** — `Plan/FirstN.antt`: the later columns decide only among rows that tie with one of the first n, so only
-  those rows need them looked up. `Plan/Ties.antt` applies the law where a later column is looked up in another
+- **Ask of several sort columns first only the first one** — `Plan/Ties.antt`: the later columns decide only among rows that tie with one of the first n, so only
+  those rows need them looked up. The rule there applies the law where a later column is looked up in another
   table: planned Q3 went from 6.38 to 5.19 ms (scale 1, one thread), 3.37 to 2.37 (8 threads) and 27.7 to 17.2 (scale 10, 8 threads).
 - **Take the premise of a rewrite from the terms, not from the schema** — the law needs that each row with the first column has the others. `shows` in `Plan/Implied.antt` reads that off the first column: an order with
   a revenue was reached through its stored key, so its date is there. Where that can't be read, the rule doesn't fire.
@@ -1167,10 +1174,15 @@ table, one thread, proved builds, unless a line says otherwise.
   n·(n + 1) over the 1,500,000 order comments: `like "*special*requests*"` listed every split of every text at each star. The law that this is one search was proved
   (`Texts.antt`), but no rule of the planner used it, and a rule that did at first never fired, because a String column is its own text and the pattern
   stands behind an `𝟙`. A test on the planned term (`searched-once`, `Splits.antt`) says that a rule fires; that all files check doesn't.
-- **The order of conditions is part of the plan: ask by cost, never by chance** — the normal form put conditions in the order of a code, so that two texts have
+- **The order of conditions is part of the plan: a group's fold is asked last** — the normal form put conditions in the order of a code, so that two texts have
   one order, and Q17 asked "less than a fifth of the average" before "the brand is 23": it folded the 6,001,215 lines of all 200,000 parts for 204 of them
-  (465 ms; 18 ms after). `cost` in `Plan/Normal.antt` counts what a condition reads for one thing: its columns, rows that point at it, or a group; the
-  code decides only between equals, so the place in the text still doesn't matter. No kernel changed: `any` folds only what it is asked.
+  (465 ms; 18 ms after). `rank` in `Plan/Normal.antt` puts a condition that needs whole groups after the others; the code decides between the rest, so the
+  place in the text still doesn't matter. No kernel changed: `any` folds only what it is asked.
+- **The planner orders only what the run can't** — the order also had "own columns before rows that point at the thing", for speed. A mask holds
+  both in either order (`with` and `has`, `relcol/src/grid.rt`) and the pass orders its tests by the rows it samples, so that part is gone: of the 22 plans only Q4's
+  text changed, by the place of two conditions, and it takes 1.80 ms with either (scale 1, 8 threads): the pass asks the days first in both. Where `among` gives up a set of keys, the rows are matched step by step and the written order still counts. What stays has another
+  reason: only what has a list can be gone through, a group's fold belongs to a later pass, and equal conditions must meet in one normal form. Ask of each part of a
+  static order which of these it serves; speed within a pass is none of them.
 - **A fold is no sign of a group** — the first `cost` counted every fold as dear, and Q17 was as slow as before: the length of a text is a fold too. What is
   dear is a list made of a table's rows (`Λ` over a table).
 - **Two questions to one thing are asked in one pass** — Q17's brand and container each led all 6,001,215 lines through the part's key. The law was there for groups
@@ -1347,3 +1359,17 @@ table, one thread, proved builds, unless a line says otherwise.
   same call from a clause for `⦇ e │ f ⦈ʳ` alone costs nothing that shows. So `r` tells what it knows of the list's things as a condition on the
   list (`all c`), and the clause for the fold reads that. For the same reason `after` has no clause for `s ≫ elems` beside the one for `r ≫ s`: a
   helper that isn't recursive looks at the last step.
+- **A term that enters in two forms is brought to one where it enters, not in each rule.** The schema wrote `offer.partId` as a path that ends in
+  `≫ 𝟙`, and a rule that had normalised it wrote it without, so `is` took them for two columns and Q20's parts reached the lines through a set of
+  offers. `Stored.back` now ends in the last step.
+- **What a thing is known by must not be thrown away because it can't be sent on.** A supplier with lines of the quarter is a condition that looks
+  through rows, so it isn't asked of other rows; but at the one group of all things it is what says that the group isn't empty, and without it Q15
+  and Q11 lost the table form. "Known" and "worth asking elsewhere" are two questions.
+- **A key put first (`(x ≫ b °) °` as `b ≫ x °`) is not a better form by itself**: tried on every turned term it left Q15 as it was and took from Q13
+  the fill for customers without orders, because the rule for the fill reads the other form.
+- **Add up in a type that holds every total, and ask only the reading whether a `long` does** — with 8 bits 100 + 50 - 60 = 90 fits and
+  100 + 50 doesn't, so a fold with `long`'s + loses an answer that the spec has. The kernels' contracts state their sums in ℤ; as an object ℤ is
+  `nat ⊕ nat`, and no `atom` can be it, because each atom is one interval (`rel_laws/specs/Lang/Laws/RunningTotal.antt`).
+- **A kernel's room test asks more than that the total fits** — `grown` adds up the largest absolute values, so with 8 bits 100, 50, -60 needs
+  room for at least 210 and is refused, though the total 90 fits. The contracts allow it, as they speak only of an answer that is given. So
+  `as-long` can't be read off a refusal: "no value" is a fact on the total, and a refusal is not.
