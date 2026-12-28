@@ -752,7 +752,8 @@ for word in "${programs[@]}"; do
     # by side aren't, as the second may have no answer where the first has no image.
     sure=()
     for n in "${!text[@]}"; do
-        [[ ${text[n]} =~ \((Both|With|Conv|Asc|Tab)\ |@([0-9]+) ]] || continue
+        entry=${text[n]//'(With (Own Columns) '/}
+        [[ $entry =~ \((Both|With|Conv|Asc|Tab)\ |@([0-9]+) ]] || continue
         case ${BASH_REMATCH[1]} in
         Both | With) ;;
         '') [[ -z ${sure[BASH_REMATCH[2]]:-} ]] || sure[n]=1 ;;
