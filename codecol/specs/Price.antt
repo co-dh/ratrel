@@ -2,7 +2,7 @@
 -- tests of each pass and the columns that they read, the rows looked up or tested later, and what a fold reads and adds up of the rows left, on one thread. Not counted: a set or a
 -- table made, the cells of a fold, a sort, and the bytes of a text that a condition reads.
 
-from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌/◌
+from Prim.Native.Nat use min, zero, ℕ, ◌*◌, ◌+◌, ◌/◌
 from Prim.Native.String use String as Letters, compare
 from Rattle.codecol.specs.Kept use Form, anew, kept
 from Rattle.codecol.specs.Passes use Fold, Means, Pass, folding, kernel, turned
@@ -10,7 +10,8 @@ use Rattle.units.specs as units
 from native.Bool use eqb, ltb
 from native.Compare use is_eq
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], any, foldr, ◌++◌, ◌∷◌
+from std.List use List, [], any, foldr, map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
 
 -- So many rows of a table are left by conditions that read the tables `limits`; by none, all its rows.
 pub record Counted : Type 0 where
@@ -35,6 +36,16 @@ both (cycles m) (cycles n) = cycles (m + n)
 both (cycles _) p = p
 both p (cycles _) = p
 both (uncounted ls) (uncounted ms) = uncounted (ls ++ ms)
+
+-- What one pass costs, or without a `by` one fold of the rows that are left.
+pub record Part : Type 0 where
+  pub table : Letters
+  pub by : Option Means
+  pub limits : List Letters
+  pub costs : Price
+
+abbrev pub total : List Part → Price
+total ps = foldr (λ p old. both p.costs old) (cycles 0) ps
 
 abbrev same : Letters → Letters → Bool
 same a b = is_eq (compare a b)
@@ -116,9 +127,9 @@ mod _ (counts : List Counted) where
         on _ _ = made p all
 
     -- A pass stands before those that it waits for, so the nearest one before that isn't turned asks.
-    abbrev sum : List (Pass Letters) → List (Pass Letters) → Price
-    sum _ [] = cycles 0
-    sum before (p ∷ ps) = both (alone before p) (sum (cond (is-turned p.by) before (p ∷ [])) ps)
+    abbrev each : List (Pass Letters) → List (Pass Letters) → List Part
+    each _ [] = []
+    each before (p ∷ ps) = record { table = p.table; by = some p.by; limits = p.limits; costs = alone before p } ∷ each (cond (is-turned p.by) before (p ∷ [])) ps
 
   -- A pass comes to the blocks in turn, so a column costs far less a block than where keys ask for it, and one with few rows left is read at these.
   -- A column of another table is read at the place that a look-up has told.
@@ -126,12 +137,21 @@ mod _ (counts : List Counted) where
   fold d = rows d.table d.limits (λ xs. rows d.table [] (λ n.
       cycles (foldr (λ u old. cond (same u d.table) (let bs = blocks (min (xs * block) n) in bs * units.read + min (xs * units.alone) (bs * units.lanes)) (xs * units.land) + old) (xs * units.add) d.reads)))
 
+  abbrev pub parts : List (Pass Letters) → List (Fold Letters) → List Part
+  parts ps ds = each ps [] ps ++ map (λ d. record { table = d.table; by = none; limits = d.limits; costs = fold d }) ds
+
   abbrev pub price : List (Pass Letters) → List (Fold Letters) → Price
-  price ps ds = both (sum ps [] ps) (foldr (λ d old. both (fold d) old) (cycles 0) ds)
+  price ps ds = total (parts ps ds)
 
 pub data Verdict : Type 0 where
   dearer no-dearer : Verdict
   unknown : List Lack → Verdict
+
+-- How a plan stands to its recorded price.
+pub data Standing : Type 0 where
+  holds : Standing
+  unpriced : (query : Letters) → List Lack → Standing
+  grew : (query : Letters) → (recorded now : ℕ) → List Part → Standing
 
 -- The first of two plans held against the second.
 abbrev pub against : Price → Price → Verdict
@@ -143,3 +163,43 @@ against p q = say (both p q)
     say : Price → Verdict
     say (uncounted ls) = unknown ls
     say (cycles _) = cond (less q p) dearer no-dearer
+
+-- What a part of a plan took when its price was recorded, in cycles.
+abbrev Recorded : Type 0
+Recorded = List (Letters × ℕ)
+
+-- The parts that find none of the recorded ones for themselves.
+abbrev unmatched : (Letters × ℕ → Part → Bool) → List Part → Recorded → List Part × Recorded
+unmatched f ps old = foldr (λ p (left, rs). on p left (without p rs) rs) ([], old) ps
+  where
+    without : Part → Recorded → Option Recorded
+    without _ [] = none
+    without p (r ∷ rs) = cond (f r p) (some rs) (keep r (without p rs))
+      where
+        keep : Letters × ℕ → Option Recorded → Option Recorded
+        keep r none = none
+        keep r (some rs) = some (r ∷ rs)
+    on : Part → List Part → Option Recorded → Recorded → List Part × Recorded
+    on p left none rs = (p ∷ left, rs)
+    on _ left (some rs) _ = (left, rs)
+
+-- A plan held against its recorded price: one that got dearer is named, with both prices and the parts that grew or are new.
+abbrev pub held : (query : Letters) → Recorded → List Part → Standing
+held q old ps = say (total ps)
+  where
+    before : ℕ
+    before = foldr (λ (_, c) k. c + k) 0 old
+    by-cycles : (ℕ → ℕ → Bool) → Letters × ℕ → Part → Bool
+    by-cycles f (t, c) p = same t p.table && on p.costs
+      where
+        on : Price → Bool
+        on (cycles n) = f n c
+        on _ = false
+    free : Price → Bool
+    free (cycles zero) = true
+    free _ = false
+    grown : List Part
+    grown = let (left, rs) = unmatched (by-cycles eqb) (foldr (λ p qs. cond (free p.costs) qs (p ∷ qs)) [] ps) old in let (left, _) = unmatched (by-cycles (λ n c. not (ltb c n))) left rs in left
+    say : Price → Standing
+    say (uncounted ls) = unpriced q ls
+    say (cycles n) = cond (ltb before n) (grew q before n grown) holds

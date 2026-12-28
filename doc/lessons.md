@@ -1702,6 +1702,9 @@ table, one thread, proved builds, unless a line says otherwise.
   has the numbers of the columns, so a mask doesn't pay again for one that the asking pass has read: 13.6 ms against 15.0.
 - **A price is held against a run with the asm in it** — without it one thread took 49.4 ms for Q12 and 116 for Q1, with it 15.0 and 4.5, so the
   first prices were judged by the compiler's own loops. `time.sh threads=1 draft=FILE` puts it in. The same goes for the shares in a told report.
+- **A guard's failure must say what grew, and antt's error can't** — two types that need a plan print as "more than 200000 steps". So `nowN` is a value beside the
+  claim `priceN`, and `antt nf PlanTest.antt now12` prints `grew "Q12" 38398783 70914712` with the pass. One claim for all 22 plans met antt's step
+  limit of 50 M; one for each query takes the file 3 s.
 - **What the price doesn't count yet, on 3a777ae8, one thread, scale 1** — 13 of the 22 plans are within 2 of the measured time. Too high: Q18 (15.8 ms
   against 1.6) and Q1 (12.6 against 4.5), whose sums over runs and over 4 cells cost less a row than `add`. Too low: Q4, Q7, Q13, Q15, Q16 and Q22.
   Q13's told report has 91 of 131 ms in a text test. Q2 has no price, as it lacks how often its least price is found again.
