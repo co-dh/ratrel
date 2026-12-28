@@ -31,10 +31,11 @@ for it before any work.
 
 None of these is always cheaper, so each needs its two prices before a rule writes it.
 
-| law                                                                                             | rows that it saves                                                                |
-|-------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------|
-| `k ≫ f` passes a test where `k` is in a set whose members all passed it: the test is dropped    | Q21: the status is asked of 2,901,744 rows, and the 75,871 orders have it already |
-| `⟨fold over R, fold over dom p ≫ R⟩` = one fold over `R` whose second part is guarded by `p`    | Q21: 378,274 and 264,031 rows listed by the same key, the second among the first  |
-| `(n ≫ k°) ≫ (n ≫ k°)° = n ≫ n°` for a one-to-one `k`, on the rows that have a partner           | Q21: the supplier's row is made for 6,001,215 lines, and 378,274 are asked        |
-| a kept piece is written where making it again, times its readers, costs more than writing it    | Q7: 11,723 rows read by two pieces; the table over 1.5 M orders is made 4 times   |
-| `R ≫ dom p ≫ dom q = R ≫ dom (p ∩ q)`: a test on what a pass gives is one more test of the pass | Q7: 11,723 rows are listed, 5,924 have a seller and a buyer of different nations  |
+| law                                                                                             | rows that it saves                                                                    |
+|-------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------|
+| `k ≫ f` passes a test where `k` is in a set whose members all passed it: the test is dropped    | Q21: the status is asked of 2,901,744 rows, and the 75,871 orders have it already     |
+| `⟨fold over R, fold over dom p ≫ R⟩` = one fold over `R` whose second part is guarded by `p`    | Q21: 378,274 and 264,031 rows listed by the same key, the second among the first      |
+| `(n ≫ k°) ≫ (n ≫ k°)° = n ≫ n°` for a one-to-one `k`, on the rows that have a partner           | Q21: the supplier's row is made for 6,001,215 lines, and 378,274 are asked            |
+| a kept piece is written where making it again, times its readers, costs more than writing it    | Q7: 11,723 rows read by two pieces; the table over 1.5 M orders is made 4 times       |
+| `R ≫ dom p ≫ dom q = R ≫ dom (p ∩ q)`: a test on what a pass gives is one more test of the pass | Q7: 11,723 rows are listed, 5,924 have a seller and a buyer of different nations      |
+| `⟨f, id⟩ ≫ outr ≫ f = ⟨f, id⟩ ≫ outl` for a function `f`: a sort by `f x` has `f x` in its key  | Q16: the distinct suppliers of 27,840 groups are counted twice, over 1,186,602 offers |

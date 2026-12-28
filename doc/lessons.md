@@ -1731,6 +1731,9 @@ table, one thread, proved builds, unless a line says otherwise.
   there, and `summed` 1 for rows that rise. Q2 has no price, as it lacks how often its least price is found again.
 - **A price says when it rests on an estimate** — `about n` instead of `cycles n` where a count is derived, and `against` then answers `close` for a gap below 2. It takes
   out the parts that both plans have first, or an estimate that both share would blur each pair.
+- **A total function has no pairs to keep** — Q16's count `Λ R ≫ elems ≫ count` stands in two pieces and is made for each. `Kept.antt` can't
+  share it: it answers 0 for each key that `R` lacks, so no list has all its pairs. Nor does `Chained` know it, which needs `dom R` in front.
+  Look at what the term gives for a key without a row before you search the cut for a gap.
 - **A number that both Rattle and AnTT read stands in AnTT, and its crate is written from there** — `units/specs` holds the units that a plan's
   price needs, `rel_numbers` writes `units::UNPACK` and the like, and `relcol/src/cost.rt` uses them. The other way round, a Rattle constant
   is known to AnTT only inside a build, so `PlanTest` could no longer be checked by antt alone.
