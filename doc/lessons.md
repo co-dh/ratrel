@@ -1437,3 +1437,7 @@ table, one thread, proved builds, unless a line says otherwise.
   `Plan/Together.antt`). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it. For a key of two columns
   it costs more (Q20: 77 to 124 ms), so such a key stays.
 - **Compare the plans, not the binaries, to see whom a rule touches** — `antt nf` of the 22 plans with and without the rule takes a minute and named Q4, Q11, Q15 and Q22; building all drafts takes five.
+- **A union for the things without a row pays only where nothing reads the union as a table** — Q6's sum is worked out by the slow general fold, because the total of no
+  rows is 0 and one pass gives no value there. `fold-is` (`Plan/Nothing.antt`) splits it without a premise into the fold for the things that have rows, in one pass, beside
+  the fold of nothing for the others: Q6 1.8 to 0.9 ms (scale 1, 8 threads), 18.8 to 10.0 (scale 10). But the split asks "has it a row" a second time, and Q13, whose counts are
+  turned round into groups again, lists its customers once for each side and once for both: 153 to 233 ms. So the plan does not use the rule yet.
