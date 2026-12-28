@@ -1331,3 +1331,9 @@ table, one thread, proved builds, unless a line says otherwise.
   `apart` of such a value by `refl`.
 - **A key without rows and a key whose rows all fail are two things** — over the unfiltered groups both have the start value from the one fold, but
   `𝟙 - dom T` holds only the first. A rule that fills must ask `dom T` of the groups that the pass reads, not of `T ≫ dom p`.
+- **Add up in a type that holds every total, and ask only the reading whether a `long` does** — with 8 bits 100 + 50 - 60 = 90 fits and
+  100 + 50 doesn't, so a fold with `long`'s + loses an answer that the spec has. The kernels' contracts state their sums in ℤ; as an object ℤ is
+  `nat ⊕ nat`, and no `atom` can be it, because each atom is one interval (`rel_laws/specs/Lang/Laws/RunningTotal.antt`).
+- **A kernel's room test asks more than that the total fits** — `grown` adds up the largest absolute values, so with 8 bits 100, 50, -60 needs
+  room for at least 210 and is refused, though the total 90 fits. The contracts allow it, as they speak only of an answer that is given. So
+  `as-long` can't be read off a refusal: "no value" is a fact on the total, and a refusal is not.
