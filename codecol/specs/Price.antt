@@ -1,0 +1,141 @@
+-- What the passes of a plan cost, from the units of `units` and the rows counted in the data, to say which of two plans is dearer. It counts the
+-- tests of each pass, the rows looked up or tested later, and what a fold reads and adds up of the rows left, on one thread. Not counted: a set or a
+-- table made, the cells of a fold, and a sort.
+
+from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌/◌
+from Prim.Native.String use String as Letters, compare
+from Rattle.codecol.specs.Kept use Form, anew, kept
+from Rattle.codecol.specs.Passes use Fold, Means, Pass, folding, kernel, turned
+use Rattle.units.specs as units
+from native.Bool use ltb
+from native.Compare use is_eq
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], any, foldr, ◌++◌, ◌∷◌
+
+-- So many rows of a table are left by conditions that read the tables `limits`; by none, all its rows.
+pub record Counted : Type 0 where
+  pub table : Letters
+  pub limits : List Letters
+  pub rows : ℕ
+
+abbrev pub count : Letters → List Letters → ℕ → Counted
+count t ls n = record { table = t; limits = ls; rows = n }
+
+-- What a price would need and has not: a count, how often a pass is made again, or which pass asks a column turned round.
+pub data Lack : Type 0 where
+  rows-of : (table : Letters) → (limits : List Letters) → Lack
+  times-of asker-of : (table : Letters) → Lack
+
+pub data Price : Type 0 where
+  cycles : ℕ → Price
+  uncounted : List Lack → Price
+
+abbrev both : Price → Price → Price
+both (cycles m) (cycles n) = cycles (m + n)
+both (cycles _) p = p
+both p (cycles _) = p
+both (uncounted ls) (uncounted ms) = uncounted (ls ++ ms)
+
+abbrev same : Letters → Letters → Bool
+same a b = is_eq (compare a b)
+
+abbrev among : List Letters → Letters → Bool
+among ls a = any ls (same a)
+
+abbrev within : List Letters → List Letters → Bool
+within ls ms = not (any ls (λ l. not (among ms l)))
+
+abbrev block : ℕ
+block = 1024
+
+abbrev blocks : ℕ → ℕ
+blocks n = (n + 1023) / block
+
+-- As `relcol::cost::turned`: rows that rise take `each` cycles in a column of `n`, and each unpacks one block at most.
+abbrev at-rows : (each xs n : ℕ) → ℕ
+at-rows each xs n = xs * each + blocks (min (xs * block) n) * units.unpack
+
+-- A mask has no result of its own: it is read by who asks it.
+abbrev folds : Means → Bool
+folds (kernel k) = folding k
+folds _ = false
+
+abbrev is-kept : Form → Bool
+is-kept anew = false
+is-kept (kept _ _) = true
+
+mod _ (counts : List Counted) where
+  abbrev rows : Letters → List Letters → (ℕ → Price) → Price
+  rows t ls f = find counts
+    where
+      find : List Counted → Price
+      find [] = uncounted (rows-of t ls ∷ [])
+      find (c ∷ cs) = cond (same c.table t && (within c.limits ls && within ls c.limits)) (f c.rows) (find cs)
+
+  mod _ (all : List (Pass Letters)) where
+    abbrev limited : Letters → Letters → Bool
+    limited t u = any all (λ p. same p.table t && among p.limits u)
+
+    -- A condition on orders by their customer limits lines by both, and lines are tested by their orders alone.
+    abbrev through : Pass Letters → Letters → Bool
+    through p u = any p.limits (λ v. not (same v u || same v p.table) && (limited v u && not (limited u v)))
+
+    abbrev tests : Pass Letters → List Letters → ℕ → ℕ
+    tests _ [] _ = 0
+    tests p (u ∷ us) n = cond (same u p.table) (blocks n * units.compare) (cond (through p u) 0 (blocks n * (block * units.test + units.unpack))) + tests p us n
+
+    -- The conditions of `p` that `q` hasn't tested already, at `xs` rows that `q` leaves of `n`.
+    abbrev later : Pass Letters → Pass Letters → List Letters → (xs n : ℕ) → ℕ
+    later _ _ [] _ _ = 0
+    later p q (u ∷ us) xs n =
+        cond (among q.limits u || through p u) 0 (cond (same u p.table) (blocks (min (xs * block) n) * units.compare) (at-rows units.test xs n))
+          + later p q us xs n
+
+    abbrev asking : Pass Letters → (ℕ → Price) → Price
+    asking p = rows p.table p.limits
+
+    -- Rows that are kept without a fold are no pass of their own where a fold goes over the same table: it asks them at the rows it leaves.
+    abbrev made : Pass Letters → List (Pass Letters) → Price
+    made p [] = rows p.table [] (λ n. cycles (tests p p.limits n))
+    made p (q ∷ qs) = cond (is-kept p.form && not (folds p.by) && (folds q.by && same p.table q.table))
+      (asking q (λ xs. rows p.table [] (λ n. cycles (later p q p.limits xs n)))) (made p qs)
+
+    abbrev alone : List (Pass Letters) → Pass Letters → Price
+    alone before p = cond p.again (uncounted (times-of p.table ∷ [])) (on p.by before)
+      where
+        on : Means → List (Pass Letters) → Price
+        on turned [] = uncounted (asker-of p.table ∷ [])
+        on turned (q ∷ _) = asking q (λ xs. rows p.table [] (λ n. cycles (at-rows units.climb xs n)))
+        on _ _ = made p all
+
+    abbrev is-turned : Means → Bool
+    is-turned turned = true
+    is-turned _ = false
+
+    -- A pass stands before those that it waits for, so the nearest one before that isn't turned asks.
+    abbrev sum : List (Pass Letters) → List (Pass Letters) → Price
+    sum _ [] = cycles 0
+    sum before (p ∷ ps) = both (alone before p) (sum (cond (is-turned p.by) before (p ∷ [])) ps)
+
+  -- Each column takes a block unpacked at most for a row; one of another table is read at the place that a look-up has told.
+  abbrev fold : Fold Letters → Price
+  fold d = rows d.table d.limits (λ xs. rows d.table [] (λ n.
+      cycles (foldr (λ u old. cond (same u d.table) (at-rows 0 xs n) (xs * units.land) + old) (xs * units.add) d.reads)))
+
+  abbrev pub price : List (Pass Letters) → List (Fold Letters) → Price
+  price ps ds = both (sum ps [] ps) (foldr (λ d old. both (fold d) old) (cycles 0) ds)
+
+pub data Verdict : Type 0 where
+  dearer no-dearer : Verdict
+  unknown : List Lack → Verdict
+
+-- The first of two plans held against the second.
+abbrev pub against : Price → Price → Verdict
+against p q = say (both p q)
+  where
+    less : Price → Price → Bool
+    less (cycles m) (cycles n) = ltb m n
+    less _ _ = false
+    say : Price → Verdict
+    say (uncounted ls) = unknown ls
+    say (cycles _) = cond (less q p) dearer no-dearer

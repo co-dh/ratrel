@@ -19,7 +19,7 @@ def _source_impl(ctx):
         layout.append("Rattle.%s.specs=%s" % (name, root.dirname))
         files += specs
     ctx.actions.run(
-        executable = ctx.executable._script,
+        executable = ctx.executable.script,
         arguments = [ctx.executable._antt.path, output.path, ctx.attr.crate, ",".join(ctx.attr.natives)] + layout,
         inputs = depset(files, transitive = [logic.sources]),
         tools = [ctx.executable._antt],
@@ -38,9 +38,14 @@ _source = rule(
         # Rattle doesn't export this repository to other modules, so this is its canonical name.
         "_antt": attr.label(default = "@@rattle++antt_src+antt_src//:antt", executable = True, cfg = "target"),
         "_logic": attr.label(default = "@rattle//bazel:logic"),
-        "_script": attr.label(default = "//tools:programs.sh", allow_single_file = True, executable = True, cfg = "exec"),
+        "script": attr.label(default = "//tools:programs.sh", allow_single_file = True, executable = True, cfg = "exec"),
     },
 )
+
+def rel_numbers(name, numbers):
+    """A crate with a constant for each of `numbers`, which the package's specs/Lib.antt defines and says where they come from."""
+    _source(name = name + ".source", crate = name, crates = {name + "_files": name}, natives = numbers, script = "//tools:numbers.sh")
+    rattle_library(name = name, root = name + ".source", srcs = [name + ".source"], visibility = ["//visibility:public"])
 
 def rel_programs(name, natives = [], laws = False, planned = False):
     """A crate of the programs that the package's specs/Lib.antt defines, which `rel_code` compiles.
@@ -164,7 +169,7 @@ def _libraries(machine):
         "//rel:rel_files": "rel",
         "//rel_typed:rel_typed_files": "rel_typed",
         "//code:code_files": "code",
-    } | ({"//relcol:relcol_files": "relcol", "//codecol:codecol_files": "codecol"} if machine == "codecol" else {})
+    } | ({"//units:units_files": "units", "//relcol:relcol_files": "relcol", "//codecol:codecol_files": "codecol"} if machine == "codecol" else {})
 
 def rel_elaborated():
     """The libraries of each machine as antt has elaborated them, once for all crates of `rel_code`."""

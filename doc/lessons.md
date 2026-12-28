@@ -1685,3 +1685,18 @@ table, one thread, proved builds, unless a line says otherwise.
   at the rows that the others leave: 222.6 → 163.3 ms at scale 10 on 8 threads, 622 → 586 on one; scale 1: 22.9 → 20.2 and 63.5 → 60.6.
 - **A told report's own counts cost time** — `left 2901744` of a chain makes the set to count it, seven times in Q21, 45 ms that no product
   spends. A line that stands behind later ones by its time was counted so; take the shares of such a query from `perf` on the plain draft.
+- **A price of a plan names each count that it has not** — `codecol/specs/Price.antt` prices the list of `Passes` with counts that the test
+  gives, and `against` answers `unknown [rows-of "orders" []]` where one is missing: a default would order two plans by a made up number.
+- **Before a kernel's name stands for a number of rows, find the line that counts them** — the price said that `Chained` looks up an order for
+  all 6,001,215 lines of Q8. The kernel looks up only for the 2,603 lines left; `maker.rt` chose a table of all orders because it was told the
+  number of all lines. With that number put right in the kernel, a price by the name would have stayed wrong and still have proved.
+- **A mask that is kept is no pass where a fold goes over its table** — Q12's urgent lines are kept, and told says 42 us: the sum asks the mask at
+  the rows it leaves. The rows that are not urgent took 4,287 us, since `outside` goes over all rows to turn a mask round. `Passes` lists that as a pass now.
+- **Not each complement is a pass** — with every `Diff _ (Dom _)` listed as one, Q16, Q21 and Q22 had 6 more, and their told reports had none: a
+  condition of that form is asked at the rows left. Only the arm of a `Masked` is turned round for all rows. Run the told build on each query
+  whose list changes, not on the one that the rule was made for.
+- **The price of a pass without its fold is low by half** — Q11 was priced at 1.59 ms against 3.7. A fold's columns are most of the rest: 2.96 ms with
+  a block unpacked for each column and a row added for each row left.
+- **A number that both Rattle and AnTT read stands in AnTT, and its crate is written from there** — `units/specs` holds the units that a plan's
+  price needs, `rel_numbers` writes `units::UNPACK` and the like, and `relcol/src/cost.rt` uses them. The other way round, a Rattle constant
+  is known to AnTT only inside a build, so `PlanTest` could no longer be checked by antt alone.
