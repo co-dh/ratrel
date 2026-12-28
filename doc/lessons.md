@@ -1309,3 +1309,5 @@ table, one thread, proved builds, unless a line says otherwise.
   `can-fail` wants a converse, a test, a meet or a difference in `p`.
 - **`Regroup` may look only at patterns, never compare parts** — `ready-same` holds by `refl` between marks and tables that are variables. A condition that calls `chaining` compares a table with itself there and stays
   stuck, so the crate's last proof fails although the program runs.
+- **Count the look-ups beside the passes** — Q12 has one pass over its lines, as few as possible, and still asks the order of the same 30,988 lines four times, once for each branch of its two sums. A count of passes alone
+  calls such a plan done. A told draft (`--define=told=1`) names each piece with the rows it was asked for, so the same piece with the same rows twice is work done twice.
