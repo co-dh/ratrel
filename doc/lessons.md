@@ -1248,4 +1248,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Say of each thing a plan asks who answers it** — one nested heap of facts, equal marks and "this can be listed" was too much for `search`, and the last kind was
   found by its place. `onto facts`, `onto claims` and `onto lists` give one flat list each.
 - **An order read from the summed groups isn't the order of the groups** — a group whose sum leaves 64 bits has no row there, and all places behind it move up. So
-  the order of Q1 still costs a pass of its own (7 of 11.7 ms) until something says that every group has its sums.
+  a table of the groups holds each one's value in a set, empty where there is none (`dom R ≫ Λ X`): it has every group, the order is read
+  from it, and one pass fills it. Q1 went from 11.7 to 4.03 ms, with no premise about sums.
