@@ -834,6 +834,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A step that prepares a benchmark must stop when it fails** — the machine code was to be put in a draft from a binary that had been
   deleted; the message was cut off, the plain bodies ran, and a level query looked 5 times slower. Count the bodies put in, and throw
   on an exit code or an answer that differs.
+- **Check the answers at each scale that is timed, against the database and not against stored answers of an older build** — Q20 held
+  61013..63139 for 'forest%', which are the numbers of these names at scale 1. At scale 10 they are 'aquamarine salmon ..' to
+  'aquamarine steel ..', so the query gave 224 rows for 1804, and its times passed for good ones. A number that stands for a string is
+  looked up in the data at run time. `bench/tpch/answers.sh TPCH_RUN DB DIR` compares every value of the 22 answers.
 
 ## Working beside other lanes
 - Develop in a private copy and publish once it builds. Before you publish a shared file, compare it with the version
