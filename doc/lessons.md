@@ -670,6 +670,10 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   threads fill memory together and join them in the end: 10 M rows of 2 M keys took 40 ms on 8 threads and take 25, 60 M rows 142 and 61.
   To deal the rows out to their threads first was slower on 8 threads (records of 10 bytes 28.8 ms, of 4 bytes 24.5, all rows read 20.4),
   because a row that is only looked at costs 2 cycles and one that is written and read again costs more.
+- **Group the rows of a rising key in the pass that folds them, and put the keys in their own order after it** — `Chained` folded only where
+  one key stood at every row and left the sources of order lines to three passes. `grouped` lists keys by their first rows, but a set of
+  sources rises, so a draft with `grouped` alone gave the right rows in the wrong order as soon as a key came back. `distinct` puts them
+  in order, and where they rise already it looks at them once: 11620 sums by order took 11.3 ms and take 4.9, that look included.
 - **Compare and move together in one pass, not through a mask that is stored** — of 10 M rows by 2 M keys on 8 threads, a mask and then two
   squeezes over it took 26.2 ms and one pass over cells and rows 25.7, from 28.2 row by row; of 60 M rows 64.9 and 59.2, from 84.6. A row
   looked at fell from 2 cycles to 0.55. The rest of the time is the cells' own misses, which no vector shortens.
