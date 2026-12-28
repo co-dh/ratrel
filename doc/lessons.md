@@ -1244,3 +1244,4 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Compare two columns of one row on the pair of them** — `c ≫ lt ≫ d ° ⊓ 𝟙` means the same as `(c △ d) ≫ (π₂ ⊓ (π₁ ≫ lt))`, but the evaluator has no list of a constant's converse to begin
   with and answers nothing; on the pair, both sides are known when `lt` is asked.
 - **Give a module that all queries read its table as a header, `mod Links (db : Db) where`** — a query then writes `from Links db use inOrder, buyer` once, where Q3 repeats a definition with its type for each way.
+- **Move a word to `Core` with only the definition that it is made of** — `within` came with `compare`, while `<` on one row stayed in `Core2`: `Core` has a `<` that relates different rows, and two meanings of one sign in one file would need a rule of choice.
