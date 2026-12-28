@@ -1450,5 +1450,12 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Group only what a condition on the group's key let pass** — the old Q17 first took the 6,088 lines of the 204 wanted parts and grouped these; the new plan tested the
   part of each line and still grouped all 6,001,215 lines, because the fold stood behind its own way to the group. `Plan/Narrowed.antt` groups what passed, by the key that the
   row holds: Q17 11.7 to 4.9 ms in unproved drafts, 3.5 ms proved. No cost is compared: the condition is asked of every row either way.
+- **One of several words is one question, however the query writes it** — `is (the "13" ⊔ the "31" ⊔ …)` was planned as seven tests, each letter by letter over a list, for all
+  150,000 customers. `Plan/Words.antt` reads any union of constants as one look-up in a table of the words (`joined-is`, `Texts.antt`), which the kernel `Begins` already took. A text that
+  the query has cut (`first 2 phone`) isn't cut again.
+- **A term's type doesn't say what it is** — the normal form took every `String ⟶ one` for a test of a text and left it unread. The groups that a sort wants have that type too when
+  the key is a text, so in Q22 all filters stayed unread below it. A test of a text reads no table; asking that brought Q22's draft from 64 to 13 ms.
+- **Ask behind the group's key only where that saves a look-up** — a condition on the key was always asked behind it, so Q12 looked the order up for lines whose ship mode, a stored
+  column, wasn't wanted. It goes there only if the key or the test looks something up (`looks-up`, `Plan/Asked.antt`).
 - **An unproved draft runs the Rattle body of an `asm fn`** — the same plans take 4.7 and 3.5 ms (Q17), 100 and 75 ms (Q22) as draft and as proved program. Compare a draft with a draft, never
   with a proved program: every gap between the two that was named before this line is too large.
