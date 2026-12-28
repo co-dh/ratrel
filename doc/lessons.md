@@ -1100,6 +1100,11 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **A choice between two `Option`s was written nine times, once per type that a rule finds.** `or-that` twice,
+  `or-gap`, `or-turned`, `or-fold`, `or-in`, `first-of`, `first-some` and `or-else` all give the first answer or else
+  the second. std's `or` holds types of the lowest level only, so each file made its own. `or-else {ℓ}` in
+  `Plan/Facts` holds for every level, as `decided` there does for every test. Look for a copy by the shape of its body
+  (`none q = q`), since the names all differ.
 - **A path to a part of the key had two types, one per rule that walked it.** The sort's rule had `Way` (a term, its
   proof that it has one value, its proof that it is whole, its marks) and the key's rule had `Part` (first, second,
   all). For the key `(a △ b) △ c` both said "the first of the first". `Part` stays, since it is data and the term, the
