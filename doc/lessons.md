@@ -1314,3 +1314,7 @@ table, one thread, proved builds, unless a line says otherwise.
   Only a block `mod Q4 where` inside the file that has the words sees them all.
 - **Give a type no order where its order would answer wrongly** — a Symbol is a number, so `<` between the words of two columns compiled and compared their places in the list `symbols`: a wrong answer with exit 0. `sort`, `min` and
   `max` read one column and are right. So `<`, `>` and `within` ask for a class of their own, `Compared`, which is made of the order and has no instance for Symbol: AnTT refuses the comparison and names the type.
+- **Keep all Symbol columns in one list of words, each column's words together and in order** — one table `symbols` then gives every symbol its text and two columns of one meaning share numbers, while a block's base keeps the numbers narrow:
+  Q1, Q4 and Q12 are as fast on the shifted numbers. The list as a whole is in no order, so a word is found by its text.
+- **Write a text's equality as a test of its first letters, one more than the longest word has** — `take 9 ≫ is-one-of [ "BUILDING" ]` reaches the kernel of the first characters, which compares 8 bytes at a time, where comparing whole texts is a join of
+  texts (33.8 ms against 25.6 ms for Q3 at scale 10). `spelled-is` proves it for every text and every list of words, `begins-is` the like for `"PROMO*"`, there only for a text whose length is a number, since `take` counts the letters.
