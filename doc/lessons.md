@@ -141,8 +141,6 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - State a premise about a table, such as a unique key, only of the columns that the program takes: the others are blank in its
   frame, so `unique (orderId △ lineId)` is false there, and a contract with it says nothing. Give the program a `Db` whose other
   columns are empty, prove that a `Db` with the same taken columns has the same answer, and test the premises on such a frame.
-- Give a row the types that the files hold: `ok-frame` is asked of the whole row, so a `String` column that is stored as
-  numbers makes the contract say nothing, also for a query that never reads the column.
 - Write an order as `lessAt t e`, not as `π₁ ° ≫ ltAt t e ≫ π₂`: `settled` knows only the first.
 - A typed program uses only verbs that `tools/compile.sh` imports. A long literal needs `max_macro_depth` and
   `max_macro_steps` (values in `.bazelrc`).
@@ -427,9 +425,6 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   included, because `q` need not be transitive: a member that is already dropped can be the only one that beats a
   survivor. So rounds are sound only if each faces the next members of the whole list, never of the survivors.
   Rounds also avoid building all m*m pairs of a list at once.
-- A left fold steps every value it reached, so a search grows as 2^rounds: fold on one set, with `Λ (…)` as the step.
-- A set that a program reads often is paired with the input once and read by `app`: Quicksort went from minutes to 0.3
-  s. Arithmetic is a verb, not a fold over a list: one Tex program went from 1432 ms to 14.6 ms.
 - An argument that a word names n times is written out n times, and a closed table at each use (one made a crate 15 MB
   instead of 0.25 MB): make it the parameter of a `NAME/frame` program. A goal left unproved in `X_term` at 29000 nodes
   passed at 5600.
@@ -468,8 +463,7 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - `match room(..) { Ok(_) => ..` keeps the probed vector until the arm ends, so the step needs twice the memory: name it
   and drop it first. A test of a refusal asks for more than 2^47 bytes, because a machine without `ulimit` grants 2^35.
 - A column made on read must answer the same questions about its blocks (one constant, bounds) as a stored one. A reader
-  that asks only stored columns falls back to every row in silence: `join` went from 2.4 to 22.9 ms. After a change of what
-  kind of column a verb gives, run all queries, because the gain was in `sd` and the loss in `join`. It came back with the
+  that asks only stored columns falls back to every row in silence: `join` went from 2.4 to 22.9 ms. The gain was in `sd` and the loss in `join`. It came back with the
   columns still to be computed: `matching` on two of them, each one number, took 32 ms instead of 0.1 ms at 10^7 rows. Ask
   `Nums::ends` and `Nums::constant`, which match every form, and not `Nums::Stored`.
 - Where the place gives the row's number, return a shift of the places and not the rows: `sd` went from 135 to 110 ms.
@@ -509,16 +503,6 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   method: the old proofs stay, and the new one has one goal.
 - Before you prove a shortcut, break on the slow function with `gdb` and read which columns enter it. A first shortcut for
   two `Nums::Stored` was proved in full and never ran, because the columns were `Nums::At`.
-- One rank out of the middle needs no sort: two words from a sample enclose it, the blocks' ends count or skip whole
-  blocks, and only the words between the two are sorted. The answer never rests on the sample: the count says whether it
-  held the rank. `stat.g50` went from 71 to 11 ms. A trial showed no gain at first, because the caller listed the set
-  itself: check with a profile that the new code runs.
-- Ask the spec which rows can count before you make a filter fast. `quantile` weighs rank i by `1 - |h - i|` and keeps the
-  weights above 0: these are only ranks `floor h` and the next, so it asks for two ranks and builds no weights. The law is
-  proved for floats, where each step rounds (`FrameStatCalc/Near.antt`); a C loop over 2 * 10^8 cases tested it first.
-- `dom q` and then `q` on the same ranks ran the selection twice. `Order` keeps the rows of the ranks that it found, and
-  that alone gained nothing: `kept::rank` made a new order for each ask. A breakpoint on the selection showed both calls,
-  and the stack of each named the piece that made the order. `median` went from 80 to 10 ms, as fast as `stat.g50`.
 - A try that may end in None must not do the work of the other way first. `written` asked an order for its whole table to
   make a grid, 60 ms for the first 10 of 10^7 rows, and the table way that followed asked for ten ranks. The piece's `reads`
   tells beforehand that it goes by an order.
@@ -595,10 +579,6 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   `Parts` with no new loop, and the query went from 24.2 to 15.8 ms on eight threads (scale 1).
 - Let a fold by group say which groups have an answer: one row has no sample variance, and 562 of the 2770 sizes are one row. A fold
   that gave up at the first of them never ran on real data.
-- Count the distinct values of a group as the size of its set, `agg (kind ≫ (x ≫ a) ° ≫ x ≫ c) (length 𝟙)`, not as
-  `valueCounts` of `distinct x`: `distinct` numbers its rows by where they came first, which costs a sort, a search and a second
-  sort that the count throws away. Take the groups in their own order, `asc (ran (x ≫ a))`, where the answer is sorted
-  anyway. TPC-H 16's grouping and sort: 8.9 → 3.5 ms.
 - To count the distinct images of each key, write key and image as one word and sort once: a key's count is the length of
   its run. The program as written lists the images of each key as a set of its own. The kernel stands on the pair of the
   keys and the counts, since one pass gives both columns. TPC-H 16 at scale 10: 54.8 → 28.7 ms; `distinctCounts` on 10^7
@@ -641,8 +621,6 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   of the next, so a row costs two joins whatever w and the keys are, any associative join does, and a block that lies in a window gives its
   sum unread. Doubling by the binary digits of w (`segments/src/rolling.rt`) is faster only for a few rows of one key, w = 2, 3, 7
   (`cost::doubles`), and the walk over each window is for sums that the metadata doesn't show to be small.
-- Say a window as the last w of the rows up to one, `rolling = cumAgg of rtake w ≫ f`: running sums and windows are then one
-  program and one kernel, by key or not. 10 million rows, one thread, w = 3: 835 → 27 ms; w = 20 by sym 29 ms.
 - A running greatest moves one way, so a block whose greatest is not above the number that it starts from is that number in each
   row: one constant block, with no loop over its rows. The first pass knows both numbers. By symbol at 10^7 rows, one thread, 1,507
   of 10,037 blocks raise the greatest, and the answer went from 24 to 7 ms. Reading the greatest from the metadata, with no row
@@ -650,8 +628,6 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   run, and half of all are in the operating system.
 - What `Known.antt` reads may name no Rattle type: `tools/compile.sh` runs it on the specs alone, and `//codecol` builds all the
   same. Name the fold by its term there, and tie it to the kernel's enum in a module of its own (`relcol/specs/Windows.antt`).
-- Put a restriction of the rows into the key, `cumAggBy (U ≫ ⊤)`, not before the column. `dom (U ≫ x)` starts with a step that
-  no kernel can list, even for U = 𝟙, while `dom x` stays the first step and the key is one more column.
 - **Where all rows of a block stay, go from its lanes to the cells, and choose the lane's width outside the loop** — a sum by key wrote each
   key and number out as an `i64` first, though its residuals lay in bytes: the most frequent of 27 k keys took 13.8 ms on one thread and
   takes 7.1. A `match` on the lane inside the loop stopped the vectors; one generic loop for each width has them.
@@ -780,20 +756,14 @@ table, one thread, proved builds, unless a line says otherwise.
   no key. Query 20 sought 8,508 pairs of a part and a supplier in 9.1 million rows, and packed all of these to find out.
 
 ## Measuring
-- Time an `asm fn` only in a proved `rattle_binary` (`bench/decode`, `bench/engines`), because `unproved.sh`, its demos
-  and every `proved = False` binary run the Rattle bodies.
 - An unproved program is timed with `-O3 --whole-program` (`tools/unproved.bzl` sets it): at the default level a hash join
   ran 1.7-2.2 times slower, because nothing is inlined across crates.
 - Time against the Rust crate built with `-C target-cpu=native`: the generic build is 2 to 4 times slower where blocks
   are packed or unpacked. Set both sides to the same number of threads.
-- After a rebase, build the old side again from the new base in the same clone, because the gain of others counts as yours
-  otherwise. With the disk cache it takes seconds.
 - Check a new writer of column files byte for byte against the old one on real data (`diff -r` of two folders). TPC-H's files are
   made at scale 10 by a streaming writer, because `engine_run load` holds the whole table, and at scale 1 the two give the same.
 - Write each join of a benchmark both ways round, because a rule may know a term in one order only: ticks joined to orders took
   3 ms and orders joined to ticks 42, as a row's number then stood behind a lookup.
-- Settle a difference of a few percent with `perf stat -e instructions:u` on one thread, because the count repeats to seven digits
-  where times spread by half: two binaries with the same count do the same work.
 - Count how often a program calls the kernel (`gdb`, `rbreak`) and work out its gain before the proof: 3 sums in
   `variance` and 9 in `correlation` gave 14 and 69 ms from the prototype, and the proved build took 13 and 59.
 - Compare `OWN_VERSION` of `relk_agg/src/own.rt` with byte 8 of the column files before you build a timing program,
@@ -817,10 +787,6 @@ table, one thread, proved builds, unless a line says otherwise.
   shows only `0x1`. `perf record -g` may need `-m 32`.
 - For the main thread's share of a run on several threads, record with `--no-inherit`, because perf sets up its events
   again for each thread that starts: thread starts read 28 ms with inheritance and 19 ms without (22 TPC-H queries).
-- Before you call 3% a regression, compare the code of the hot function and its address mod 64 in both builds
-  (`objdump -d`): `sd` was 3% slower where `unpack_add` began at 32 instead of 0, with equal instructions.
-- Equal instructions and equal misses with more cycles is the place of the code, not the method: distinct sizes took 13% longer where one
-  `cmp` and its jump lay across two cache lines. `perf annotate` names the pair.
 - Compare a way with the cheapest of all others, not with the next one, and time its step on several real columns: 50 keys were
   compared with each block because hashing cost a little more, while the set of bits cost a hundredth, and one block compared was
   put at 900 cycles where columns of 1 to 8 bits take 300 to 550.
@@ -843,6 +809,9 @@ table, one thread, proved builds, unless a line says otherwise.
   arguments only in its header, so its tables stand in a child module.
 - A second checkout needs its own Bazel output base, where a script names it after a directory both share, or it stops
   the first one's build.
+
+## Kernels: what to ask before a pass, and its price
+
 - Ask whether a table is worth its pass before you make it. For Q4 a table by `l_orderkey` was filled with the 60 million lines
   that ask nothing, only to meet a key twice: 380 ms against 100 ms once the metadata and the first 16 blocks answer that.
 - Whether a set is worth making hangs on the counts, which no rule on the terms sees: TPC-H's queries 12 and 17 are
@@ -852,9 +821,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - Size a table by its keys before you share it. Query 7 made a table of 4,194,304 places three times for keys up to 1.5 million,
   as the range came from the widths of blocks. To keep the first table for the next lookup needed a type and an argument, and
   saved 2 % of the cycles. To read the least and the greatest key saved as many, with three lines.
-- The same instructions may take 10 to 18 % more cycles at another place in the binary: `cd price` never calls the changed kernel, and
-  went 6.4 -> 7.4 ms in one build and 7.3 -> 6.1 ms in the next. Compare `perf stat -e instructions:u,cycles:u` and the function's
-  `objdump` before you look for a cause in the code.
 - A test that only comes before the exact one needs one half of a proof: a row that would be kept keeps its bit. Then a set of
   keys needs no ranks, no key that is there once, and no rising keys inside a block (`relcol/src/band.rt`).
 - Weigh a choice by the rows that are left, not by those that are tested. A pass over 60 M rows left 1.15 M for 1.5 M keys, was
@@ -881,8 +847,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - A lookup that gets cheaper can make its rows wait in the grid, and a later test on them may then have no block step: q19 went
   from 30 ms to 2 s. Time filters over both tables after a join, and a result that two programs read, not only the join itself.
 
-- **A frame that is slower in every round may still not run the changed code: look at the profile before you mend the change** — the
-  frame `cd price` went from 7.0 to 8.0 ms with a new price that it never asks; a loop of four bytes had moved to another address.
 - Orders first with 50 keys far apart: to write the pairs in a pass and sort them back by the left row takes 18.3 ms, the plan by
   runs 15.6, because the scattered read stays. A sum needs only the least pair of each group, which would be one more fold.
 - The step that is chosen and the step that is made must ask the same question of the metadata. `rises` read the greatest number of
@@ -915,16 +879,13 @@ table, one thread, proved builds, unless a line says otherwise.
   calling thread, 8 of its 37 ms; the parts stay apart now and the packing threads read across them.
 - **A rewrite that runs before the kernels are recognised asks the recogniser whether it takes the result** — `narrow` wrote both arms of
   every union anew, for the choice by a comparison, and query 13's count of matches, a union too, lost its kernel: 29.7 -> 279 ms, with
-  all proofs passing and the five queries timed level. Now it keeps the term unless `choosing` takes the new one. A change there touches
-  every program: time all 22 queries once.
-- To prove that a program answers another plan than the SQL's, say of each stage which list of rows it is (`Listing` in tpch/tied), and
-  compare the two lists at the end: query 21's sum over orders and its count of lines then differ by one induction on a list.
+  all proofs passing and the five queries timed level. Now it keeps the term unless `choosing` takes the new one.
 - Exact sums of 64-bit products don't need 128-bit additions in the loop. Adding the low and the high 32 bits of each product apart
   keeps both sums below 2^42 for 1024 rows, so a plain loop runs in vector lanes: variance of 10 M rows on 1 thread 2.5 to 0.73 ms.
 - **A rewrite compares terms on the program with numbers for its tables** — `narrow` asked whether two comparisons are the same term
   while they held the program's tables, which are variables in the theorem. The answer never computed there and query 13's theorem was
   refused, although `compile.sh` printed the right pieces and `//codecol` was proved. Take the marked program `m` beside the program, as
-  `lean` and `rowwise` do, and prove `//codecol/tpch/text:tpch_text_1` after a change of a rewrite (2 minutes).
+  `lean` and `rowwise` do.
 - Look at the profile before building what a gap seems to ask for. The ten greatest of 10 M rows took 4.2 ms and were to get blocks opened by
   their max; `order.rt` did that already, in 1 % of the time. The time went to walking a falling line, `from - i`, to see that it falls.
 - **A left join on a key that is there once is a function: read it row by row** — listing the pairs, sorting them and looking each up again
@@ -954,16 +915,12 @@ table, one thread, proved builds, unless a line says otherwise.
   cycles on one thread instead of 993. All readers of the pairs go through one function that looks at the grid first.
   Pick those columns, but don't write them out: a reader of one column paid for all, and query 5 went from 3.1 to 4.9 G instructions.
   Only the 22 queries showed it, for each shape that the change was made for had become faster.
-- **Compare an unproved build with an unproved build of main, never with main's proved one** — it runs the plain body of each `asm fn` that
-  wasn't put in, and query 10 looked 20 % slower for that alone; built alike the two are level.
 - **Count a row's number, don't read it** — a hash table of all rows kept the list 0, 1, 2, … beside its seats, and each row found paid a
   second miss of the cache for it: 10 M rows against 1 M strewn keys took 840 M cycles, now 620. The values are a stored column, which
   counts such a list.
 - A time that is the same on 1 and on 8 threads, and the same for 3 rows as for 10, is fixed work. Sort the trace by what each step depends
   on: half of the 1.7 ms of a top ten were steps of all rows (a bit for each member, a weight added at each row) that a constant column
   or a line answers in one step.
-- Compare a draft only with a draft of the same base. A proved build runs 20 to 30 % faster than a draft on a join of 1 ms, and a draft
-  of an older base showed query 4 slower by a commit that was only missing.
 - **A part that starts inside a run rebuilds its state from the run's start, and claims it only for the rows from there** — the set of bits
   started with the leading part of the row before its thread's first one, so the lower rows in that block looked like a fall, the part gave
   up and the slow way answered: right answers, 4.0 instead of 1.6 ms. Time the form that is proved too, not only the draft before it.
@@ -1035,6 +992,9 @@ table, one thread, proved builds, unless a line says otherwise.
   the rows copied in the order of the groups. Now the pages come from `pod::zeroed`, the order stays unpacked, and the lookup only says which
   places of it make up the answer, so all threads write that: 17 ms, and 38 instead of 87 on one thread. Where 8 threads gain little, look
   in the profile for page faults before you change the algorithm.
+
+## Kernels: scans, runs, hashes and joins by ranges
+
 - **Ask for the shape that a way can't serve, not for one that hints at the shape it can** — `falls` (a block's least number below that of the
   block before) missed the runs of 100 rows, since most blocks of a mixed table hold a low key: 93 ms. `!rises` finds them: 47 ms.
 - **A pass is priced by the blocks that it will read, not by its rows** — sums over the runs of a rising key asked for 8 threads for 10 M rows,
@@ -1108,8 +1068,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Look for a repeated key before a table by two columns too** — a table of rows needs keys that differ, and a key of one column was looked
   at in 16 blocks first, one of two columns was not. Where a program tries several plans each made a set of 10 M keys in vain: 5 sets, 40 %
   more time than the way it fell back to.
-- **Compare with the base's own build, never with your draft with its kernel off** — the draft kept the other changes of the piece, so both
-  sides had the same loss and the comparison called it level.
 - **Ask the plan that may be refused before anything is built, and time a table whose keys never repeat** — the join by ranges was asked after
   a table of 10 M keys had been made, which its refusal threw away to make again: 204 ms -> 328. Every timed table had repeated keys, where no
   such table is ever finished, so nothing showed it. Asked first, a refusal costs what reading the blocks' ends costs.
@@ -1117,9 +1075,6 @@ table, one thread, proved builds, unless a line says otherwise.
   its ends, so the join is given up when that block is read. 10 M trades of which 101 near the end fall, 468 keys, no pair repeated: 144 ms
   -> 198. It is accepted. If a program ever has such data, sort that block in memory, so that only the ends can refuse; an order check of the
   whole column first is a pass over all rows.
-- **Time all queries again after a draft is moved to another function for its proof** — the range test for consecutive keys was level as an arm
-  of `masked`; in `members` it also answered `settled`, which until then had declined, so a chain replaced the old way and q17 and q20 took twice
-  as long, with the same answers and with no frame program slower.
 
 - **A generic impl that nests, such as `Both`, states `panics_only_if` for each of its methods** — without it a method may panic with whatever
   any method of any type parameter may, so the cases multiply with the depth: `Folds` got a third method, and TPC-H's query 1, with six folds side
@@ -1155,10 +1110,11 @@ table, one thread, proved builds, unless a line says otherwise.
   the test takes the other way without saying so.
 - **Give the range of no row a case of its own where ends are reckoned with** — the least of nothing is the greatest `i64` and the greatest
   the least, which is true of every row and overflows in the first sum of ends, so an empty table loses its fast way without a wrong answer.
-- **Tell a table between two programs what the next one takes, as for a file** — `Tab::taken` with its `takes_frame` writes 3 columns of
-  16. A table that two programs read stays whole, or each of them writes its own: 18 and 30 % more instructions in Q8 and Q2.
 - **A new `Op` needs an arm in `op` of `relcol/src/verbs.rt`** — without it the program builds with its proof, since a kernel may refuse, and
   every run says "missing". Only a run shows it: Q14 and Q17 stopped so when `sum` became a word.
+
+## Planner: normal form and first rules
+
 - **Rewrite a word without a list into one that the kernels know, by laws, before the compiler sees the program** — `settled` turns
   `placed ≫ less ≫ the 9204 °` into the pair test `⟨ placed │ 9204 ⟩ ≫ lt`, and `settled-is` proves both equal, so no kernel and no rule of
   the compiler is new. What it leaves of the rest matters too: `dom (r ⊓ the 1)` ran as a table of its own where `r ≫ {(1, ())}` is one
@@ -1188,7 +1144,6 @@ table, one thread, proved builds, unless a line says otherwise.
   the rules silently don't fire below. Only a test that the sort is gone shows it.
 - **Which columns are keys comes from the schema, not from the query's shape** — a column that the query leads back from needn't be unique, and the plan would then
   ask for a premise that is false.
-- **Several sums over one group have to become one** — Q1's eight columns each group the 6 million lines again: 142 to 152 ms against 4.4 for the single tally of today's Q1.
 - **Number the rows of a group of values, not those of a stored key** — with its rows numbered by `asc (dom flags)` Q1 is one tally (4.5 ms, today's program 4.4 ms); Q3's
   orders have a stored number, and numbered by first rows it takes 47 ms against 13. `Numbered.by-places` proves that the group's list is the same either way.
 - **Read a sort's key from the table that holds the sums** — read from `distinct` beside it, the keys are a second pass that isn't done by blocks: 182 ms against 4.5. That asks
@@ -1220,10 +1175,11 @@ table, one thread, proved builds, unless a line says otherwise.
   facts beyond `search`; the same function in two steps, first the last step of the way and then the way before it, takes 0.4 s.
 - **Say what a pass gives in one clause where the proofs share their facts** — "the keys are all of the relation's" as a clause of its own is a goal of its own, and
   its proof would repeat the ten steps that read the key; as the second half of `value` it takes the facts that stand there.
+
+## Words of the specifications
+
 - **Let `filter` take any relation, not only one to `one`** — "an offer at its part's least cost" is `filter cost ⊓ (offerPart ≫ least)` and "every customer that exists" `filter customer.id`: `dom`
   needs no end point, and with the narrow type each of these wanted `≫ ⊤` or a word of its own. The price: `the 15 °` inside a `filter` has no known end, so such a set has its own typed definition.
-- **Compare two columns of one row on the pair of them** — `c ≫ lt ≫ d ° ⊓ 𝟙` means the same as `(c △ d) ≫ (π₂ ⊓ (π₁ ≫ lt))`, but the evaluator has no list of a constant's converse to begin
-  with and answers nothing; on the pair, both sides are known when `lt` is asked.
 - **Give a module that all queries read its table as a header, `mod Links (db : Db) where`** — a query then writes `from Links db use inOrder, buyer` once, where Q3 repeats a definition with its type for each way.
 - **Let `<` compare two columns of one row, and give the order of two rows its own word** — `commit < receipt` and `ship < date 1998 9 3` are then one definition (`compare lt`), and only `sort` uses `lt` between rows. With one sign for both, `filter commit < receipt` related each line to other lines.
 - **Test a specification by leaving out one `filter` at a time** — each time the small table must give another answer. All queries passed at first, yet ten filters could go unnoticed: in Q19 no line had the right box and the wrong brand, in Q21 no order had come wholly in time, and in Q18 the filter was needless.
@@ -1232,7 +1188,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Give an ungrouped table the type `one ⟶ A`, not `A ⟶ A`** — `sum price lines` over a whole table needed `group ⊤` as long as `filter` gave a part of `𝟙`: the set of its rows is already "one group", so every aggregation `(K ⟶ A) → (K ⟶ C)` serves both, and `group` only changes `K`.
 - **Choose between two readings of a word by an instance on the type** — `sort` puts the keys of a grouped table in order and the rows of any other; `by-key` and `by-row` say so, and Q1 and Q3 keep their text.
 - **Say an order of lists by a constructor of `By`, not by a second `sort`** — `sort` looks at `By` alone, so `words` and its `order-of` give texts, pairs with texts and `neg` of them at once.
-- **Read a fold's step with its left end known** — `max revenue` maps `revenue` over a list, and the `within` inside it answered nothing, since `Known3.go` ran the step by `run`, which has no context for `<`.
 - **A column beside a constant is a condition on the column** — `c < d` relates the pair of both, so `inOrder ≫ placed < date 1995 3 15` hid its first step `inOrder` in a pair and
   no longer went to the orders. The normal form turns it to `c ≫ lt ≫ date °` (`Plan/Compared.antt`); two real columns stay a pair.
 - **Look at the parts of a term one at a time, through a type of views** — a clause with `π₂ ⊓ (π₁ ≫ n)` in place "cannot solve `B ⊗ y = y`"; `later` looks at the right part,
@@ -1255,8 +1210,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Test the first characters of a text where the text lies** — `take 2 ≫ is-one-of [ "13", .. ]` as it stands copies the characters of
   each row and compares lists. One load of 8 bytes, a mask and a compare answer it, and only where these 8 agree is the rest of a longer
   pattern read. The test is the search of `like` with another question a row, so its blocks, threads and bits serve both.
-- **Write such a test as one word** (`starts-with n ss ok = take n ≫ is-one-of ss ok`) — in `c ≫ take n ≫ is-one-of ss` the column and
-  `take` are grouped first, so no kernel sees `take` beside the test: the answer is right and the run slow.
 - **Pass on what a query needs through one module** — Q21 had five `use` lines, one of them empty, for words of the relation algebra. `Core` now has `pub from .. use` for them, and `unfoldable pub from` for `Symbol`, since
   a proof that runs a query has to see the `long` in it. The types of a column stand in `Units`, so another schema takes `Core` as it is.
 - **Expect at least one import line in a query file** — a glob `from M use *` is refused unless `M` lies below the file, a child file does not see its parent's names, and `open words use` wants a list, brings no fixity and needs a path.
@@ -1274,6 +1227,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Write a constant where it is used, behind `is`** — `asia = the "ASIA" °`, used once, sent the reader away from the filter. `filter region.name ≫ the "ASIA" °` alone is refused: a constant can start anywhere, so nothing says where `°` leads.
   `is c = c °` starts at `one`: `region.name ≫ is (the "ASIA")`, `mode ≫ is (the "MAIL" ⊔ the "SHIP")`, and the term is the old one.
 - **Try a new type on a query that reads another query's result** — no query of TPC-H sorts a result again, so only `Combos.twice` showed that `Row`, once it was no `long`, had no order.
+
+## Planner and compiler: marks, conditions, claims, drafts
+
 - **Compare the generated texts of all crates before a proved build** — one proof hint that Q1's table of eight sums needed went to every piece, so the proofs of 29 crates had a
   new text though no program had changed. Written only where a piece is `Boxed`, it leaves them as they were proved.
 - **Read antt's warning on a variable spelled like a constructor as an error** — `Obj` has a constructor `L`, so `Rises {L}` passed antt with a warning and stopped the proved build. A left side
@@ -1340,7 +1296,6 @@ table, one thread, proved builds, unless a line says otherwise.
   81.6 ms, and Q11, which asked for 944,634,240 places, runs in 6.8 (today's program 1.6; drafts, scale 1, 8 threads).
 - **One value for the whole query needs its own `only`** — `⊤ ≫ Λ s₀ ≫ total` is read by the kernels as a list for each row, `⊤ ≫ only s₀ ≫ Λ s₀ ≫ total` as one table with one group. The group isn't empty,
   since the row that asks has a thing in it.
-- **Let the marks decide before a term is matched** — a match on `r ≫ u` waits for `r`, and a table that is a variable never answers, so `Claims.antt` refused Q11, Q15 and Q18 while the small tables passed.
 - **Look for a factor at any depth of a composition** — the stored key of `(only p ≫ (line.supplierId ≫ supplier.id °)) °` is two brackets down; a pattern for `(x ≫ b °) °` found it only where no condition stood.
 - **What a claim says of the things sorted, look for among the columns that are read** — Q5, Q20 and Q21 asked "each nation, part or supplier has a value to sort by" of the stored tables, which no
   schema says. The select reads the same columns, so a thing without a value has no line in the answer anyway: `Plan/Valued.antt` finds that by the parts, and no premise on the tables is left.
@@ -1430,8 +1385,6 @@ table, one thread, proved builds, unless a line says otherwise.
   the key is a text, so in Q22 all filters stayed unread below it. A test of a text reads no table; asking that brought Q22's draft from 64 to 13 ms.
 - **Ask behind the group's key only where that saves a look-up** — a condition on the key was always asked behind it, so Q12 looked the order up for lines whose ship mode, a stored
   column, wasn't wanted. It goes there only if the key or the test looks something up (`looks-up`, `Plan/Asked.antt`).
-- **An unproved draft runs the Rattle body of an `asm fn`** — the same plans take 4.7 and 3.5 ms (Q17), 100 and 75 ms (Q22) as draft and as proved program. Compare a draft with a draft, never
-  with a proved program: every gap between the two that was named before this line is too large.
 - **Don't list a condition's pairs to ask it of the rows that are left** — "its order is urgent" was shared, so Q12 made its pairs for all 6,001,215 lines, though the common conditions had left
   about 30,000; the list was then dropped, since it answers only if every row has a pair. A shared piece that can lack an image is asked of the batch's own rows (`drops` in
   `tools/compile.sh`, `lists` in `codecol/src/kept.rt`); the list behind it, here the urgent orders, is still made once.
@@ -1454,9 +1407,6 @@ table, one thread, proved builds, unless a line says otherwise.
   size stood apart from brand and container in each of three branches: six look-ups, now three. The union of the branches still leaves the one pass.
 - **Ask whether a claim counts images before it is proved** — two conditions joined by "or" were first said to lead a row to itself or to nothing. `run (join r s)` gives a row that passes both sides
   twice, so the claim is false, though no answer of Q19 showed it: no part has two brands. `only (a ⊔ b)` says what is meant, "it has an image, one or many", and `met` answers just that.
-- **Conditions that follow each other are one pass, a union among them too** — `Comp::table` listed the rows of each condition for the next one to read, and a union listed them once for each
-  branch. Now a grid carries the rows left, and what either branch leaves is outside of what both drop (`Join::met`). Drafts with their asm kernels, scale 1, 8 threads: Q19 12.7 to 3.7 ms, Q8 16.4 to 4.5,
-  Q7 23.9 to 12.0; Q12 6.4 to 6.7, and Q6, Q14, Q16 and Q20 as before.
 - **What all parts of an "or" ask behind one key is asked before it, once** — the old Q19 finds the parts of the three deals first, 1 in 412, and looks each line's part up once; the new plan did it in each of the
   three branches. The laws are `r ≫ p ⊔ r ≫ q = r ≫ (p ⊔ q)` (`comp_sup`) and `dom (R ⊔ S) = dom R ⊔ dom S` (`dom_sup`), with no premise: `bound-rule` in `Plan/Together.antt`. By itself it was slower, since each
   branch still went over all blocks for the few rows left. `Join::met` now marks the rows once, and asks the rows that are left as a list where they are fewer than the blocks (5,074 of 60 million lines).
