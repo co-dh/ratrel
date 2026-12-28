@@ -1236,6 +1236,9 @@ table, one thread, proved builds, unless a line says otherwise.
   from the one equation, and `by-comparing` is the same line for every query.
 - **What a plan asks has to compute, so an `abbrev` in it has no `unfolding` line of its own** — `goes-back` had one and stayed stuck inside `needs`, which refused 11 queries.
   Its proof is now a lemma beside it, `back-has`. The refusal names such a word after "waits for"; it doesn't name a claim that is false or a table that is not in the list `known`.
+  Those two are named by `antt nf Claims.antt unmet` (8 s for all 22): the number of the query and its first need that isn't met. A `[]` beside a refusal means a stuck word.
+- **Keep the two terms of a claim, not only the type that they make** — `claim (t ≃ u)` had become an equation of relations, of which nothing can be printed or compared. `t ≐ u` in `Plan/Facts.antt` holds the
+  terms, so `first-gap` compares their marks; and the instances that had to find the two sides again from the type are gone.
 - **Join the equations of a long literal before the tactic sees them** — a table with "DELIVER IN PERSON" is made letter by letter, 17 facts, and `grind_qf` ran out of steps with everything at hand.
   `compile.sh` states the whole table as one equation and gives the tactic that and the call's fact: the time no longer grows with what else is known.
 - **A goal exists only where there is something to prove** — `…-drop-value-ends` of a shared `Boxed` is asked if the piece holds a value (a `Lit`), not otherwise, and an answer to a goal that doesn't exist is an error too.
