@@ -1100,6 +1100,21 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **An order that only makes equal lists equal still says what is asked first** — `one-order` fell back to the code of
+  the term. So Q21 asked whether an order has a late line of a Saudi supplier, a set made through four tables, before
+  it asked the order's own status. `earlier` now asks the condition that goes through more tables last, and the code
+  decides only between equals. Q21 at scale 1, 8 threads, drafts, least of 8: 75 ms before, 38 with it; Q2 3.7 and
+  2.4, Q22 3.2 and 1.7, Q19 2.2 and 1.7.
+- **A cause read off two plans is a guess until that one change is timed** — Q8 had gone from 5.5 to 8.5 ms and its
+  conditions stood in a new order, so the order was named as the cause. The old order put back, it took 8.3 ms. The
+  told reports of both builds, side by side, show it: the grouping now stays in the pass over all lines and makes its
+  look-ups for each form that it tries.
+- **A condition of a chain is compared with what follows it, whichever stands first** — `drop-first` in `Under` looked
+  at the first condition only. Q5's `only (X ⊓ Y)` went while it stood first and stayed when the order put it last,
+  straight before `X ⊓ Y`. A new order that makes a plan longer shows a rule that depends on the place: mend the rule,
+  not the order.
+- **After a change of the plans' form, check every spec file, not only the tests that name plans** — `Few.antt` states
+  a plan as well, and only the build found it.
 - **Ask of each of the 22 where its program is proved, not of each crate whether it passes** — Q4's plan was proved
   and its draft gave the answer, but its code stood in `trial/`, which is built without proofs, so a build with every
   crate green said nothing about it. The reason in the file, "while it is slower", had been gone for some time. `c4`
@@ -1321,7 +1336,16 @@ table, one thread, proved builds, unless a line says otherwise.
   it made the plan slower (33 to 64 ms); the converse alone was the whole gain. So no law for a constant fold was written.
 - **What the group's key has looked up is read from the key** — Q7 asks that seller and buyer be of two nations, and groups by both names: each line walked to both nations for
   the condition and again for the key. A condition that reads only columns which the key has stands behind the key, `(𝟙 - only w) ≫ f = f ≫ (𝟙 - only u)` for a single `f`
-  (`Plan/Carried.antt`, for any key and column). It comes after the rules that take conditions to their tables. No time is measured yet.
+  (`Plan/Carried.antt`, for any key and column). It comes after the rules that take conditions to their tables.
+- **A rule that looks for a condition asks every factor, in any brackets** — the rule above matched only `(rows ≫ condition)` with the condition last, and Q7's rows were `only ship ≫ (only ship ≫ (… ≫
+  (𝟙 - only w)))`: it answered nothing, no test said so, and this file claimed Q7's look-ups were saved. `moved` now goes down both sides of `≫`; of the 22 plans only Q7's changed. A lesson that names a query
+  is checked in that query's plan.
+- **What the parts of a step begin with is worked out once: `⟨ h ≫ f │ h ≫ g ⟩ = h ≫ ⟨ f │ g ⟩` for an `h` that leads to one thing** — `year` is written with its day number, so each year added 719,468 in 105
+  places; the last phase (`Plan/Once.antt`) leaves 3, in Q7, Q8 and Q9, and Q21 looks one supplier up once for `⟨ x │ x ⟩`. The kernels run `h` once where it stands (`Comp (Ref W140) …` in the generated text).
+  It is the last phase because the rules before it look for a column where a query writes it. The gain is small: Q7 9.7 to 9.1 ms, Q8 8.15 to 7.99, Q9 none. The 5 ms expected of it came from a told report
+  without the asm kernels, whose steps cost several times their product time: read a step's share from a draft with the asm in it.
+- **A part that stands beside what it is made from is not shared by that law** — a year's `turn` is still worked out 4 times, in `⟨ 𝟙 │ turn ≫ f ⟩` and what follows: that asks for `⟨ 𝟙 │ turn ⟩` in front, which
+  carries one more column and so needs a cost.
 - **What two look-ups share is the way to the row, not the column read there** — `sizeBySector` asks a stock whether it is halted and groups by its sector: the key holds no `halted`, so a rule that looks for the condition's column in the key found nothing.
   The condition is asked behind the part of the key that leads to the stock, `only (c ≫ (only p ≫ b) °) ≫ (c ≫ b °) = (c ≫ b °) ≫ only p`. A part that looks nothing up doesn't count: with it Q16 moved a condition behind `offer.partId` and saved no look-up.
 - **A rule that moves one condition has to leave a term it can read again** — Q16 asks a part's size, brand and type and groups by the three. The rule stopped at the first condition that couldn't move ("no complaints", asked of the
