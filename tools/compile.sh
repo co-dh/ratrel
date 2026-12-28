@@ -234,6 +234,27 @@ last_term() { # TEXT: $term is the term that ends it, from the end back to where
     done
 }
 
+is_kernel() { # ENTRY OPENING: whether the entry's whole program is the kernel that OPENING begins
+    local before=${1%%"$2"*}
+    [[ $before != "$1" && $before != *@* ]] || return 1
+    before=${before//[^()]/}
+    while [[ $before == *'()'* ]]; do before=${before//'()'/}; done
+    [[ -z $before ]]
+}
+
+run_parts() { # ENTRY: $entry is it without the forms as they are written that its kernel never runs
+    entry=$1
+    if is_kernel "$1" '(With (With (With (With (Own (Filled '; then
+        last_term "${1%)}" && entry=${1%"$term)"}
+    elif is_kernel "$1" '(With (With (Own Boxed) '; then
+        # Of the fold it takes the pass alone.
+        local general by
+        last_term "${1%)}" && general=$term by=${1%" $term)"}
+        by=${by%)} && last_term "$by" && by=${by%)}
+        last_term "$by" && entry="${by%"$term"} $general"
+    fi
+}
+
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
 # Whether what a file stores of its blocks and its rows can decide an answer of this piece: an order's ranks, a greatest member or a
 # count of distinct images, asked through compositions and pairs alone. Then `trusting` differs from `run`, and a program with such a root says so in its contract.
@@ -726,10 +747,7 @@ for word in "${programs[@]}"; do
     # A `Forked` names its general form last, and both are one relation. Whoever runs that form asks the `Forked`, whose table costs
     # one pass.
     for n in "${!text[@]}"; do
-        [[ ${text[n]} =~ ^([^@]*)\(With\ \(With\ \(With\ \(Own\ \(Forked\ .*\)$ ]] || continue
-        before=${BASH_REMATCH[1]//[^()]/}
-        while [[ $before == *'()'* ]]; do before=${before//'()'/}; done
-        [[ -z $before ]] || continue
+        is_kernel "${text[n]}" '(With (With (With (Own (Forked ' || continue
         last_term "${text[n]%)}"
         general=$term
         [[ ! $general =~ ^\(@([0-9]+)\)$ || ${text[BASH_REMATCH[1]]} == Shared* ]] || continue
@@ -814,6 +832,7 @@ for word in "${programs[@]}"; do
         [[ -z ${paired[n]:-} || $entry != *'(Own Grouped)'* ]] || ((often *= 2, ask *= 2))
         # Where a piece is asked for its pairs, its first part is too, and the images of the others.
         [[ -z ${paired[n]:-} || ! $entry =~ @([0-9]+) ]] || paired[BASH_REMATCH[1]]=1
+        run_parts "$entry"
         while [[ $entry =~ @([0-9]+) ]]; do
             entry=${entry/"${BASH_REMATCH[0]}"/} it=${BASH_REMATCH[1]}
             uses[it]=$((${uses[it]:-0} + times)) sought[it]=$((${sought[it]:-0} + often)) asks[it]=$((${asks[it]:-0} + ask))
