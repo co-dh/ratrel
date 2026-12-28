@@ -38,7 +38,7 @@ ghost { use Rattle.rel.specs.Words as words };
 ghost { from Rattle.rel.specs.Words use apply, said };
 ghost { from RattleIntegers.Integer use pos, ℤ };
 ghost { from native.List use get_elem?, get_or, length };
-ghost { from std.Bool use cond, false, true, ◌&&◌ };
+ghost { from std.Bool use Bool, cond, false, true, ◌&&◌ };
 ghost { from std.List use List };
 ghost { from std.Option use Option, none, some };
 ghost { from std.Path use ◌≡◌ };
@@ -64,7 +64,8 @@ pub enum Side {
     },
     /// A column that is no numbers, such as a text. A grid carries it along, so that a table that has one is a grid all the same.
     Other(Arc<Col>),
-    /// What stands in `a` at the rows of `m`, and at all others the constant `b`. No step of a pass makes it: `laid` writes it.
+    /// What stands in `a` at the rows of `m`, and at all others the constant `b`. A pass has a step for it where both are one number
+    /// and `m` can be a set; any other `laid` writes.
     Else { m: Arc<Mask>, a: Box<Side>, b: Box<Side>, ghost fit: { specs.Stood m a × specs.Steady b } },
 }
 
@@ -493,8 +494,40 @@ impl Side {
             Side::Due(d) => d.span(),
             Side::Of { k, a, b } => k.answered(a.span()?, b.span()?),
             Side::At { y, .. } => y.span(),
-            Side::Rank(k) => Some((0, i64::try_from(k.len()).ok()?)),
+            Side::Rank(k) => {
+                // The rows of a set are counted already.
+                let n = if let Mask::Own(Kept::Picked(p)) = &**k { p.count } else { k.len() };
+                Some((0, i64::try_from(n).ok()?))
+            }
+            Side::Else { a, b, .. } => {
+                let (x, y) = (a.span()?, b.span()?);
+                Some((x.0.min(y.0), x.1.max(y.1)))
+            }
             _ => None,
+        }
+    }
+
+    /// The same values, where the rows that a number is counted among are a set, if one can be made. Its size bounds the numbers, and
+    /// a pass asks no other table to count them.
+    pub fn counted(&self, threads: u32) -> Result<Side, Failed>
+        requires { (ks : specs.Test) × specs.Stood ks self.now × (specs.tested ks < 2 ^ 62) }
+        ensures {
+            (x : _) → result ≡ Ok x
+              → ((ks : specs.Test) → specs.Stood ks self.now → specs.Stood ks x) × ((i : ℕ) → specs.stood-at x i ≡ specs.stood-at self.now i)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        match self {
+            Side::Pair(a, b) => Ok(pair(a.counted(threads)?, b.counted(threads)?)),
+            Side::At { f, y } => {
+                f.fits();
+                Ok(Side::At { f: f.clone(), y: Box::new(y.counted(threads)?) })
+            }
+            Side::Rank(k) => {
+                let Some(of) = k.settled(threads)? else { return Ok(self.share()) };
+                Ok(Side::Rank(Arc::new(Mask::Own(Kept::Picked(of.picks(threads)?)))))
+            }
+            x => Ok(x.share()),
         }
     }
 
@@ -507,7 +540,8 @@ impl Side {
             Side::Pair(a, b) => a.writes() && b.writes(),
             Side::Of { a, b, .. } => self.span().is_some() && a.writes() && b.writes(),
             Side::At { y, .. } => self.span().is_some() && y.writes(),
-            Side::Other(_) | Side::Else { .. } => false,
+            Side::Other(_) => false,
+            Side::Else { a, b, .. } => matches!((&**a, &**b), (Side::Same(_), Side::Same(_))) && self.span().is_some(),
             x => x.span().is_some(),
         }
     }
@@ -576,7 +610,7 @@ impl Side {
             Side::Of { a, b, .. } => a.stays(keep) && b.stays(keep),
             Side::At { f, .. } => f.xs.stays(keep) && keep.asks(f),
             Side::Other(c) => size(c) == keep.len(),
-            Side::Else { .. } => false,
+            Side::Else { m, .. } => m.len() == keep.len(),
         }
     }
 
@@ -590,6 +624,7 @@ impl Side {
                 !matches!((&**a, &**b), (Side::Rank(_), _) | (_, Side::Rank(_))) && a.steps(keep, found) && b.steps(keep, found)
             }
             Side::Rank(k) => !found && (k.is(keep) || k.marks()),
+            Side::Else { m, .. } => self.writes() && m.marks(),
             _ => true,
         }
     }
@@ -1189,6 +1224,7 @@ impl Found {
             let ends = Due::Leaf(k.share()).span();
             let set = matches!(ends, Some((lo, hi)) if near(lo, hi, n));
             let most = if set { marked(keys.len(), span(ends), n, threads) } else { hashed(keys.len(), n, threads) };
+            told::ran!("price of a set or hash of the keys, of a search for few", most, read(keys.len()));
             if few && read(keys.len()) <= most {
                 if let Some(p) = rare(&keys.whole(threads)?, &Nums::Stored(xs.share()), most, 0)? {
                     return Ok(Some(Kept::Picked(Arc::new(p))));
@@ -1358,6 +1394,58 @@ impl Mask {
         }
     }
 
+    /// The tests that a row of `keep` may still fail.
+    fn besides(self, keep: &Mask) -> Mask
+        requires { specs.tested keep.now ≡ specs.tested self }
+        ensures same { specs.tested result ≡ specs.tested self }
+        ensures rows { (i : ℕ) → specs.keeps keep.now i ≡ true → specs.keeps result i ≡ specs.keeps self i }
+    {
+        if keep.narrows(&self) {
+            return Mask::Own(Kept::All(keep.len()));
+        }
+        match self {
+            Mask::Own(k) => Mask::Own(besides(k, keep)),
+            Mask::Finding { p, f } => {
+                f.xs.stands();
+                f.fits();
+                let p = p.besides(keep);
+                if keep.asks(&f) { p } else { Mask::Finding { p: Box::new(p), f } }
+            }
+            Mask::Less { p, a, b, less } => {
+                let q = p.share().besides(keep);
+                if a.side().stays(&q) && b.side().stays(&q) {
+                    Mask::Less { p: Box::new(q), a, b, less }
+                } else {
+                    Mask::Less { p, a, b, less }
+                }
+            }
+        }
+    }
+
+    /// 1 at the rows that it keeps, and 0 at the other rows of `keep`: a number of each row, so that a pass drops none for it.
+    fn ones(&self, keep: &Mask) -> Side
+        requires { specs.tested keep.now ≡ specs.tested self.now }
+        ensures { specs.Flags keep.now self.now result }
+    {
+        match self {
+            Mask::Own(k) => ones(k, keep),
+            Mask::Finding { p, f } => {
+                f.xs.stands();
+                f.fits();
+                let one = Mask::Finding { p: Box::new(Mask::Own(Kept::All(keep.len()))), f: f.clone() };
+                unless(0, p.ones(keep), flag(one))
+            }
+            Mask::Less { p, a, b, less } => {
+                let (x, y) = (a.side(), b.side());
+                if x.stays(keep) && y.stays(keep) {
+                    unless(0, p.ones(keep), Side::Of { k: Rule::Lower(*less), a: Box::new(x), b: Box::new(y) })
+                } else {
+                    flag(self.share())
+                }
+            }
+        }
+    }
+
     /// Whether a step of a pass answers each lookup. No answer rests on it.
     fn steps(&self) -> bool {
         match self {
@@ -1401,7 +1489,7 @@ impl Mask {
     { self.tests(true, threads) }
 
     /// The same. Without `few` the keys of a lookup are a set also where they are few, which is what `firsts` reads.
-    fn tests(&self, few: bool, threads: u32) -> Result<Option<Kept>, Failed>
+    pub(crate) fn tests(&self, few: bool, threads: u32) -> Result<Option<Kept>, Failed>
         requires { specs.tested self.now < 2 ^ 62 }
         ensures {
             (k : _) → result ≡ Ok (Some k) → (specs.tested k ≡ specs.tested self.now) × ((i : ℕ) → specs.keeps k i ≡ specs.keeps self.now i)
@@ -1482,6 +1570,69 @@ impl Mask {
         requires whole { specs.Writes a × specs.Writes b }
         ensures { specs.Overlap self (specs.below (specs.tested self) less a b) result }
     { if self.compares(&a, &b, less) { self } else { Mask::Less { p: Box::new(self), a, b, less } } }
+}
+
+/// `Mask::besides` for the tests of the table's own columns.
+fn besides(k: Kept, keep: &Mask) -> Kept
+    requires { specs.tested keep.now ≡ specs.tested k }
+    ensures same { specs.tested result ≡ specs.tested k }
+    ensures rows { (i : ℕ) → specs.keeps keep.now i ≡ true → specs.keeps result i ≡ specs.keeps k i }
+{
+    match k {
+        Kept::Both { p, q, .. } => met(besides(*p, keep), besides(*q, keep)),
+        k => {
+            let m = Mask::Own(k);
+            if keep.narrows(&m) {
+                return Kept::All(keep.len());
+            }
+            let Mask::Own(k) = m else { return Kept::All(keep.len()) };
+            k
+        }
+    }
+}
+
+/// 1 at the rows of `m` and 0 at all others.
+fn flag(m: Mask) -> Side
+    ensures { result ≡ specs.stand-else m (specs.stand-same (pos 1)) (specs.stand-same (pos 0)) }
+{ Side::Else { m: Arc::new(m), a: Box::new(Side::Same(1)), b: Box::new(Side::Same(0)) } }
+
+/// The number in `b` where `a`, which is 1 or 0, is 1, and `c` elsewhere.
+fn unless(c: i64, a: Side, b: Side) -> Side
+    ensures stood { (ks : specs.Test) → specs.Stood ks a → specs.Stood ks b → specs.Stood ks result }
+    ensures value {
+        (i : ℕ) (t : Bool) (n : ℤ) → specs.stood-at a i ≡ int (cond t (pos 1) (pos 0)) → specs.stood-at b i ≡ int n
+          → specs.stood-at result i ≡ int (cond t n c)
+    }
+{
+    match (&a, &b) {
+        (Side::Same(1), _) => b,
+        (_, Side::Same(1)) if c == 0 => a,
+        _ => Side::Of { k: Rule::Unless(c), a: Box::new(a), b: Box::new(b) },
+    }
+}
+
+/// `Mask::ones` for the tests of the table's own columns. What a column is compared with has steps already.
+fn ones(k: &Kept, keep: &Mask) -> Side
+    requires { specs.tested keep.now ≡ specs.tested k.now }
+    ensures { specs.Flags keep.now k.now result }
+{
+    match k {
+        Kept::All(_) => Side::Same(1),
+        Kept::Within { a, lo, hi, .. } => {
+            a.fits();
+            let from = Side::Of { k: Rule::Lower(false), a: Box::new(Side::Due(a.share())), b: Box::new(Side::Same(*lo)) };
+            let to = Side::Of { k: Rule::Lower(false), a: Box::new(Side::Same(*hi)), b: Box::new(Side::Due(a.share())) };
+            if *lo == i64::MIN {
+                to
+            } else if *hi == i64::MAX {
+                from
+            } else {
+                unless(0, from, to)
+            }
+        }
+        Kept::Both { p, q, .. } => unless(0, ones(p, keep), ones(q, keep)),
+        k => flag(Mask::Own(share(k))),
+    }
 }
 
 /// What finds the rows whose numbers stand in `x` where there is one.
@@ -1831,6 +1982,12 @@ impl Grid {
         if self.keep.is(&keep) {
             return Some(self);
         }
+        // A number that every row has is chosen by another number, so that other results of the pass share its register.
+        if let (Side::Same(c), Some(_)) = (&b, self.xs.span()) {
+            if self.xs.stays(&keep) {
+                return Some(Grid { xs: unless(*c, self.keep.besides(&keep).ones(&keep), self.xs), keep });
+            }
+        }
         Some(Grid { xs: Side::Else { m: Arc::new(self.keep), a: Box::new(self.xs), b: Box::new(b) }, keep })
     }
 
@@ -1982,8 +2139,11 @@ impl Grid {
         }
         let Some(of) = h.keep.settled(threads)? else { return Ok(None) };
         let Some(f) = Found::of(xs, ks, of, threads)? else { gave_up!("looked: a key names several rows, or a table of them does not pay"); return Ok(None) };
+        f.fits();
+        // A row that finds a pair finds each half of it.
+        let keep = match f.second(self.keep.len(), threads)? { Some(q) => self.keep.with(q), None => self.keep };
         let f = Arc::new(f);
-        let keep = self.keep.has(&f);
+        let keep = keep.has(&f);
         Ok(Some(Grid { xs: over(*r, &f), keep }))
     }
 
