@@ -1245,3 +1245,6 @@ table, one thread, proved builds, unless a line says otherwise.
   with and answers nothing; on the pair, both sides are known when `lt` is asked.
 - **Give a module that all queries read its table as a header, `mod Links (db : Db) where`** — a query then writes `from Links db use inOrder, buyer` once, where Q3 repeats a definition with its type for each way.
 - **Move a word to `Core` with only the definition that it is made of** — `within` came with `compare`, while `<` on one row stayed in `Core2`: `Core` has a `<` that relates different rows, and two meanings of one sign in one file would need a rule of choice.
+- **Test a specification by leaving out one `filter` at a time** — each time the small table must give another answer. All queries passed at first, yet ten filters could go unnoticed: in Q19 no line had the right box and the wrong brand, in Q21 no order had come wholly in time, and in Q18 the filter was needless.
+- **Write `filter order.id`, never `𝟙`, for "every row"** — `𝟙` on `Customer` holds every number that a row could have, and `count` gives 0 for each: Q13 with `𝟙` has endless customers without an order.
+- **Let `the` read its constant by the type** — `the 100` and `the "EUROPE"` are one word, as a class gives the type of the sign (`Written`); one definition an equality, and `like` is left for patterns.
