@@ -1452,7 +1452,8 @@ table, one thread, proved builds, unless a line says otherwise.
   row holds: Q17 11.7 to 4.9 ms in unproved drafts, 3.5 ms proved. No cost is compared: the condition is asked of every row either way.
 - **One of several words is one question, however the query writes it** — `is (the "13" ⊔ the "31" ⊔ …)` was planned as seven tests, each letter by letter over a list, for all
   150,000 customers. `Plan/Words.antt` reads any union of constants as one look-up in a table of the words (`joined-is`, `Texts.antt`), which the kernel `Begins` already took. A text that
-  the query has cut (`first 2 phone`) isn't cut again.
+  the query has cut (`first 2 phone`) isn't cut again. Numbers, days and symbols by their number go the same way (`joined-among`): Q16's eight sizes were eight tests
+  for each row, 54.1 ms, and are one look-up, 21.1 (unproved drafts).
 - **A term's type doesn't say what it is** — the normal form took every `String ⟶ one` for a test of a text and left it unread. The groups that a sort wants have that type too when
   the key is a text, so in Q22 all filters stayed unread below it. A test of a text reads no table; asking that brought Q22's draft from 64 to 13 ms.
 - **Ask behind the group's key only where that saves a look-up** — a condition on the key was always asked behind it, so Q12 looked the order up for lines whose ship mode, a stored
