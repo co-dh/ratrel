@@ -1454,3 +1454,14 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A list asked for by an order is gone through for each row** — "the trades of my symbol, without the later ones" (`sym ≫ sym ° ∖ (at ≫ lt ≫ at °)`)
   has no list that is made twice, so `Passes` first said once for each. But each trade reaches all later ones. A converse behind an order now
   counts as `for-each`. None of the 22 plans changed by it: no TPC-H query compares the rows of a table with each other by an order.
+- **One bracketing is made in one place, before the cut, whatever the rules before it wrote** — Q11's total stood as `((u ≫ G) ≫ 𝟙) ≫ fold`: the cut
+  kept the groups as a table of sets and copied 31,680 offers to each of 29,818 parts. `u ≫ (G ≫ fold)` makes the total once. A repair in the rule
+  that wrote the brackets leaves the next rule to do it again. `regroup` now lists the factors, drops `𝟙`, groups what one kernel takes and writes
+  every plan in that form, so the kernels' matchers read one form. `BracketTest` turns every bracket of the 22 plans and gets the same term.
+- **`𝟙` at the front of a chain is not nothing** — `𝟙 ≫ k` has `k`'s images but lists no pairs, since nobody lists all of a type. `k ≫ 𝟙` is `k` for
+  both, as what a term lists are pairs (`codecol/specs/Unit.antt`). So `opened` keeps a front `𝟙` and drops the others.
+- **Bracket a typed chain by a tree that its untyped shadow gives** — groups found by matching typed terms need an equation of types at each step.
+  `regroup` computes a `Tree` from the erased factors, and `take-is` proves for any tree that the term stays the same, so a new group is a new
+  clause and no new proof.
+- **Time the query that a change is for before the commit** — every bracket test was green while Q11 still stopped: its total is
+  `⊤ ≫ (Λ G ≫ elems ≫ fold)`, with no condition before `Λ G`, and the rule took only gatherings that begin with one.
