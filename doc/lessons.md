@@ -1272,3 +1272,5 @@ table, one thread, proved builds, unless a line says otherwise.
   `order.Row` is refused; in a stored table both are `long`, and a proof needs no `unfolding` for them. What numbers the rows, such as Q1's hand-written plan, asks for the columns of a stored table, `LineColumns long`.
 - **Give the rows of a result a type of their own** — while they were `long`, `group orderId select key △ count` was read as a column of every number (`long ⟶ long ⊗ long`). `Row` is shut, so it is refused; `tpch/refused` checks that.
 - **Never replace a name in a file without its strings in mind** — `Customer` to `customer.Row` also changed the pattern `"*Customer*Complaints*"` of Q16, which still type-checked. The term compared with the old one by `refl`, or the small table, shows it.
+- **Write a constant where it is used, behind `is`** — `asia = the "ASIA" °`, used once, sent the reader away from the filter. `filter region.name ≫ the "ASIA" °` alone is refused: a constant can start anywhere, so nothing says where `°` leads.
+  `is c = c °` starts at `one`: `region.name ≫ is (the "ASIA")`, `mode ≫ is (the "MAIL" ⊔ the "SHIP")`, and the term is the old one.
