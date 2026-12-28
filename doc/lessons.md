@@ -1100,6 +1100,13 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **A path to a part of the key had two types, one per rule that walked it.** The sort's rule had `Way` (a term, its
+  proof that it has one value, its proof that it is whole, its marks) and the key's rule had `Part` (first, second,
+  all). For the key `(a △ b) △ c` both said "the first of the first". `Part` stays, since it is data and the term, the
+  mark and the function are read off it; that the term is the function (`part-is`) then gives "one value" and "whole"
+  for every part at once. A rule that carries a proof beside each step of a path is a sign that the path should be
+  data. `Part`'s term is bracketed from the left, as the normal form is, or a need between the two is refused from the
+  third column on.
 - **A map that climbs keeps a sorted list, once for every sort.** `asc (dom F) ≫ F = asc (ran F)` for an `F` that
   gives one value, and a greater one to a greater thing (`rel_laws/specs/Lang/Laws/Climbs.antt`). Three proofs each
   built the list again by hand: groups that lie in the order of their keys (Rising), a key that holds the thing's
