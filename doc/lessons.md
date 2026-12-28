@@ -1645,3 +1645,28 @@ table, one thread, proved builds, unless a line says otherwise.
   `tools/compile.sh` writes out, so a test and a run speak of the same pieces.
 - **Number the tables before a cut is compared, and put their values in last** — with a table as a variable, `eqb` on two pieces is stuck and no
   piece equals another. `mark k` is a value, so the cut runs through, and `steps-of-plan` puts the tables in where the text is printed.
+- **A mark of a part is taken from the term that is cut** — `ready` moves conditions side by side, so Q20's sum on the planner's term isn't a part of
+  what `pieces` cuts, while those of Q1 and Q18 are. The ways are therefore a function of the planner (`Plan/Ways.antt`) that is applied to
+  the term after `ready`: a list that was made before would name parts that aren't there.
+- **A question has no contract, a way has one** — `Rises`, `Pays` or `Repeats` only choose, and each way states the same sums. So a tree of
+  questions needs no law of its own, and a kernel that chose inside itself had its proof mixed with the prices.
+- **A question that can't be answered says no** — a sample that names no keys tells nothing of their order, and Q1 read it as "rises": 12.6 ms of
+  runs before the cells that it was sure of. Each question says what it knows, and the plan's order holds the attempts.
+- **A piece that keeps a form answers every question from it** — of the methods of a kept `Listing` only `met` ran the relation itself, so Q20
+  searched the parts' names twice. When a piece seems to run twice, look for the method that goes past its cell before inventing a word
+  for the plan.
+- **A test of a plan is cut with the ways that the compiler gets** — the list of passes was read with `known`, so it said `Chained` for every sum and
+  not by which tree. `passes-of` takes the plan's `ways` as `compile.sh` does, and needs no second list of folds beside it.
+- **What several ways read is made once, before the first question** — sample, runs and hashes of Q9's sum each made the chain with its look-ups anew
+  (18.1 ms; 13.3 with one chain; Q8 9.6 -> 6.0). A way takes the chain as an argument, so a further attempt costs its own pass and no more.
+- **A way that is handed a chain promises for any rows that the chain was made for** — `Chain-of … ks us` stands left of the arrow in `ensures`, with `ks` and `us`
+  bound there, so no way takes the grid as an argument only for its proof, and the proofs of cells and runs kept their bodies. The rows
+  written down are one more such chain, and the way behind `Written` needs no proof of its own.
+- **A kernel that leaves `Known` also leaves `Passed`** — `boxing` had moved to the planner's file, so `lean` no longer kept the tests of `dom r ≫ Λ …`,
+  the two `r` differed and Q7 lost the kernel: 10.8 -> 22.7 ms with the same rows. The generated text shows it: count each kernel's name.
+- **A price needs the rows that ask, not the rows of the table** — a table of the answers for 1.5 M orders was made for 2,603 lines of 6,001,215: Q8 took
+  20.2 ms on one thread, and 9.6 with the number that the tests leave. At 8 threads the wrong price chose the same: time one thread as well.
+- **A choice between two calls with one contract is made before the call** — `keyed` called `planned` or `grouped` in two arms, and each fact of
+  the result needed a split in three proofs. With the way chosen first there is one call, one step, and the old proofs hold under its name.
+- **What is proved of a listed table is said of the table** — `met_in` promises for any pairs that its column lists. The converse adds in one line
+  that these are its own, and a kept piece the same, so the six goals were moved and not doubled.
