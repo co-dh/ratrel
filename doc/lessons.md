@@ -1239,3 +1239,8 @@ table, one thread, proved builds, unless a line says otherwise.
   condition passes through it.
 - **Give a tactic only the facts that the goal needs** — "where the inner piece may stop, so may this one" follows from two clauses, but with the facts of Q1's eight sums beside
   them `grind_qf` broke off at its limit. `grind_qf only` proves it for every kept piece.
+- **Let `filter` take any relation, not only one to `one`** — "an offer at its part's least cost" is `filter cost ⊓ (offerPart ≫ least)` and "every customer that exists" `filter customer.id`: `dom`
+  needs no end point, and with the narrow type each of these wanted `≫ ⊤` or a word of its own. The price: `the 15 °` inside a `filter` has no known end, so such a set has its own typed definition.
+- **Compare two columns of one row on the pair of them** — `c ≫ lt ≫ d ° ⊓ 𝟙` means the same as `(c △ d) ≫ (π₂ ⊓ (π₁ ≫ lt))`, but the evaluator has no list of a constant's converse to begin
+  with and answers nothing; on the pair, both sides are known when `lt` is asked.
+- **Give a module that all queries read its table as a header, `mod Links (db : Db) where`** — a query then writes `from Links db use inOrder, buyer` once, where Q3 repeats a definition with its type for each way.
