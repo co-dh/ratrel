@@ -1333,4 +1333,6 @@ table, one thread, proved builds, unless a line says otherwise.
   named 26 things of Groups and Narrowed; its text used three. A copied import block hides that, since AnTT reports no unused name here.
 - **In a term, match `only p` at an end by a helper on the whole relation** — `r ≫ only p` in one clause beside other compositions makes
   AnTT ask for one index twice ("state the function at two different indices"); `tidy-last` takes `s : M ⟶ B` and matches there.
+- **A claim that is slow at 50 million steps may never end** — run that one file with a larger `--step-limit` once, then switch the new clauses off
+  one at a time: it names the clause, where the message names only a `refl` in the list of claims.
 - **`sortedBy` erases to a turned relation** — a rule that matches `(raw.conv A a) (r °)` passes it by in silence, so it runs after the sort rule.

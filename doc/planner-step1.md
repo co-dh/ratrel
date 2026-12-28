@@ -194,4 +194,10 @@ Passed's sections 1 to 3 and, moved out of Groups, `Asks`, `Ends`, `Keyed` and `
 - Still imported by the rule: Asked (`front`, 3 names) and Through (`asked-there`, a law). Those move to a file that stays, or the file stays.
 - Through (48) and Branches (97) are laws that Normal uses too. They stay as laws, not as rules, unless Normal goes.
 - Groups' map beside a group and its tables of their own (class 1) aren't pushing: that part stays under its own name.
-- Plans on marks with the rule on and Passed's and Groups' own rules off: 1, 6 and 9 print as today. The others differ and are not judged yet.
+- Plans on marks (not proved) with the rule after `own-groups` in place of Passed and Narrowed, `before-group` off, and `(only p)°`,
+  `only (only p)` read as `only p`: 1, 2, 6, 7, 9, 14, 16, 19 are as today. The others differ in at least one place: 3, 4, 5, 8, 10, 11, 12, 13, 15, 17, 18, 20, 21, 22.
+- The rule has to run after `own-groups`: that stage makes conditions that the rule then drops or sends on. Run before it, Q2 and Q19 differ too.
+- Q12's group is read as one table only when the rule runs once more at the very end.
+- Open, the fold's step: in Q11 and Q15 a group is read inside the step of a fold over a list, where nothing is known of the list's things yet.
+  The clause for it checks by itself, but with it Q20's proof stops at the step limit, also at 600,000,000 steps. The cause isn't known, so
+  the clause is left out. Until it stands, Passed can't be deleted.
