@@ -992,6 +992,11 @@ table, one thread, proved builds, unless a line says otherwise.
   the rows copied in the order of the groups. Now the pages come from `pod::zeroed`, the order stays unpacked, and the lookup only says which
   places of it make up the answer, so all threads write that: 17 ms, and 38 instead of 87 on one thread. Where 8 threads gain little, look
   in the profile for page faults before you change the algorithm.
+- **Rows that no kernel can group where they lie are written down once and grouped there** — TPC-H 10 at scale 10 adds up 1.15 of 60 M lines by 381,105 customers. The price of cells counted the look-ups of a
+  second pass, a thread's hash has 65,536 places, so the pass gave up and the rows of each customer were listed and added up on a second way, about 60 ms. `by_written` in `relcol/src/grouped.rt` writes key and
+  numbers of the rows left side by side, and deals these, wherever cells would pay for those rows alone. Groups depend on what stands at the rows left, not on where these lie (`written-groups`). And a thread's
+  hash sees its own share of the rows, so `strewn` compares twice that share with the room, not all rows left.
+  Drafts, 8 threads, load 9: Q10 62.7 to 36.0 ms at scale 10, 7.4 to 4.7 at scale 1.
 
 ## Kernels: scans, runs, hashes and joins by ranges
 
