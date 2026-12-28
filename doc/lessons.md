@@ -1085,6 +1085,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Write a constant where it is used, behind `is`** — `asia = the "ASIA" °`, used once, sent the reader away from the filter. `filter region.name ≫ the "ASIA" °` alone is refused: a constant can start anywhere, so nothing says where `°` leads.
   `is c = c °` starts at `one`: `region.name ≫ is (the "ASIA")`, `mode ≫ is (the "MAIL" ⊔ the "SHIP")`, and the term is the old one.
 - **Try a new type on a query that reads another query's result** — no query of TPC-H sorts a result again, so only `Combos.twice` showed that `Row`, once it was no `long`, had no order.
+- **Let one word take a second type by a class with the operations that differ** — `sum` and `avg` read `long` and `f64` through `Number` (product, sum of a list, quotient by a count). The type of the column chooses, and for `long` the
+  term stays the old one, so no plan changed. `cov`, `var` and `cor` are then sums, counts and averages of one group: one pass over the table with no rule of their own.
+- **Expect a line of the answer to go away with one missing value** — a pair has no image where one side has none, so `cor` of a symbol with one trade takes the whole line of the symbol with it, where q shows a null.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
