@@ -1452,3 +1452,6 @@ table, one thread, proved builds, unless a line says otherwise.
   the key by itself. Under now sends the keys of the rows left into the group, unless the group's own rows were asked all of it.
 - **What is known passes "all but those"** — `𝟙 - only q` lets a thing through or not, as a filter does. Under knew nothing behind it, so Q21's second
   group got no condition at all, not even the order's status.
+- **The sides of a pair know what each other asks** — a pair needs both. In `⟨ a part's stock │ the total ⟩` the part's group says that a German offer
+  exists, and the total didn't know it, so Q11 added up all stock again for each of 29,818 parts and ran out of memory. A group that is known to have a
+  thing is read from the one table of its groups, also the one group of all things.
