@@ -1312,3 +1312,5 @@ table, one thread, proved builds, unless a line says otherwise.
   a proof that runs a query has to see the `long` in it. The types of a column stand in `Units`; `Tpch` keeps the rows alone, so another schema takes `Core` as it is.
 - **Expect at least one import line in a query file** — a glob `from M use *` is refused unless `M` lies below the file, a child file does not see its parent's names, and `open words use` wants a list, brings no fixity and needs a path.
   Only a block `mod Q4 where` inside the file that has the words sees them all.
+- **Compare the generated texts of all crates before a proved build** — one proof hint that Q1's table of eight sums needed went to every piece, so the proofs of 29 crates had a
+  new text though no program had changed. Written only where a piece is `Boxed`, it leaves them as they were proved.
