@@ -1495,8 +1495,9 @@ table, one thread, proved builds, unless a line says otherwise.
   showed a fast plan and the clock a slow one.
 - **A sum of all rows whose images may lack one asks whether one does** — `all_stay` in `codecol/src/groups.rt` marks the rows that the look-up drops (`outside`), and no bit left means none.
   No pass takes a fill (`Side::Else`), so a count in the same pass isn't to be had without a new step. The second pass costs 5 of 24 ms at scale 1 and about 46 of 124 at scale 10.
-- **A draft is timed with the asm kernels in it, and after a first run** — bazel's draft has the compiler's own code for the 50 asm kernels, the proved program has the asm: Q6 is 3.05 ms bare and
-  0.48 with them, Q12 14.4 and 7.0. The two numbers after the directory are runs and threads: `1 8` is one cold run (Q6 1.5 ms, the least of eight 0.48), not scale 1.
+- **Time a draft with `bench/draft/time.sh query=p6 scale=1 old=TPCH_RUN`, never by hand** — it builds the draft, puts the proved programs' asm kernels in, runs both in turn in one hold of the lock and prints
+  the least and the first run. By hand two faults gave Q6 as 3.7 ms where it is 0.41: a draft as bazel builds it has the compiler's own code for the 50 asm kernels (3.05), and the program's bare
+  `1 8` was read as scale 1 and 8 threads, while it is 1 run and 8 threads: one cold run (1.3 to 1.8 for the old Q6, 0.44 for the least of eight).
 - **Ask a draft which kernel gave up before you open a debugger** — `--define=told=1` (`tools/told.bzl`) prints each piece with its rows and microseconds and, on the way of a sum by key, each
   kernel that gave up and why. On 36abde27 it names Q9's three reasons, one a run, since the first hides the others: `"cast"` on 6,001,215 rows; a look-up that may drop rows; 320,743 rows left
   for a hash with room for 65,536. In Q20 it shows the same grid made twice, 36 and 39 ms of 88.
