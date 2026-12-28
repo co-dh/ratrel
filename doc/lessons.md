@@ -1490,3 +1490,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A count of passes does not say that a plan compiles** — with the rules of `by-keys` in `shares` each query kept its line in `PlanTest`, but
   `compile.sh` refused Q3 ("nothing lists the sources of a relation whose converse is asked for") and Q7, Q10, Q18 and Q21 had other texts.
   Before a phase goes, build the sources of all queries with `-k` and read the exit status: the files of an older build stay in `bazel-bin`.
+- **An order that a normal form gives holds only until the next phase puts a condition in** — `normal` orders the conditions of the text, then
+  `known-under` hands those that an offer has passed to the group of its part, last known first: Q2 had `dom part ≫ dom supplier` in the filter and
+  `dom supplier ≫ dom part` in the group. Equal sets were two terms, so the rows left were made twice (4.7 ms; 3.4 ms with one order, scale 1, 8
+  threads). `one-order`, the last phase, lets two neighbours change places by the same `earlier`; the brackets stay. After `known-under` it was too
+  early: `heads` puts one more in for Q19. It changes the terms of Q2, Q3, Q7, Q8, Q10, Q19, Q20 and Q21, and no line of `Passes`.
+- **A rule that calls another needs no entry beside it** — `fold-rule` asks `one-fold` itself. Without `one-fold`'s own entry in `rules` no plan of the 22
+  and no example changed.
