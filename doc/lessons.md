@@ -1123,6 +1123,11 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **Ask that each part's sum has a value before you take the total from the parts** — sums of the symbols, then of the sector: ibm's 2^63 and kx's
+  -2^62 are 2^62 together, which a `long` holds, but ibm's sum has no value, so the sector would get kx's alone.
+  `Laws/TwoSteps.antt` runs the total in all whole numbers (`in-two-steps`) and lets a `long` in between only under that premise
+  (`sums-in-two-steps`). A row that belongs to two keys counts twice on one side: `T ≫ T ° ≤ 𝟙` is the other premise.
+
 - **A choice between two `Option`s was written nine times, once per type that a rule finds.** `or-that` twice,
   `or-gap`, `or-turned`, `or-fold`, `or-in`, `first-of`, `first-some` and `or-else` all give the first answer or else
   the second. std's `or` holds types of the lowest level only, so each file made its own. `or-else {ℓ}` in
