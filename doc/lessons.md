@@ -1068,7 +1068,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Tell a program's fact about empty tables for each of its tables** — `q4-empty` asked only for the orders, on which Q4's key rests, and `compile.sh` gives every table with its proof, so the lines stood where a proof was due.
 - **Check every file of a crate, not its root alone** — `antt check Lib.antt` passed while `DatesTest`, which no other file uses, was broken by a changed class; only the proved build said so.
 - **Keep a stored table apart from the test of its text when a rule cuts a way** — `((symbols ≫ take 9) ≫ is-one-of ws)` gives the right answer without the kernel for first letters: Q3 by name took 28.8 ms at scale 10, and 24.7 ms
-  as `symbols ≫ (take 9 ≫ is-one-of ws)`, beside 24.5 ms by number.
+  as `symbols ≫ (take 9 ≫ is-one-of ws)`, beside 24.5 ms by number. `Asked.front` therefore moves a way through nothing stored in one piece (`a-word`); it had cut Q3's, Q14's and Q17's.
+- **Give two rules that rewrite each other's output one normal form** — `only (c ≫ (only q) °)` was opened by one rule (a question goes to the side that stores the key) and made by another (a table's rows are asked
+  once), so in the other order Q2, Q8 and Q17 read more tables. `Settled.settle` opens the set first and does both in one walk; at the first or the last place among the rules it gives the same 22 plans.
 - **Let a rule split a relation only as far as its mark splits** — on marks a table is one number, on the real tables a variable whose `≫` can be matched too. `Asked.front` matched the term alone and rewrote one side further than the other.
 - **Bracket the reads of a column to the right: `T ≫ (π₁ ≫ (π₁ ≫ π₂))`** — written `((T ≫ π₁) ≫ π₁) ≫ π₂`, two columns of one table share the text `(T ≫ π₁) ≫ π₁`, which
   the compiler cuts out as a table that it looks up and keeps. Q3 took 100 ms so and 70 with the other brackets (scale 10, one thread), 54 and 25 on 8 threads.
