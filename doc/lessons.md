@@ -1174,10 +1174,15 @@ table, one thread, proved builds, unless a line says otherwise.
   n·(n + 1) over the 1,500,000 order comments: `like "*special*requests*"` listed every split of every text at each star. The law that this is one search was proved
   (`Texts.antt`), but no rule of the planner used it, and a rule that did at first never fired, because a String column is its own text and the pattern
   stands behind an `𝟙`. A test on the planned term (`searched-once`, `Splits.antt`) says that a rule fires; that all files check doesn't.
-- **The order of conditions is part of the plan: ask by cost, never by chance** — the normal form put conditions in the order of a code, so that two texts have
+- **The order of conditions is part of the plan: a group's fold is asked last** — the normal form put conditions in the order of a code, so that two texts have
   one order, and Q17 asked "less than a fifth of the average" before "the brand is 23": it folded the 6,001,215 lines of all 200,000 parts for 204 of them
-  (465 ms; 18 ms after). `cost` in `Plan/Normal.antt` counts what a condition reads for one thing: its columns, rows that point at it, or a group; the
-  code decides only between equals, so the place in the text still doesn't matter. No kernel changed: `any` folds only what it is asked.
+  (465 ms; 18 ms after). `rank` in `Plan/Normal.antt` puts a condition that needs whole groups after the others; the code decides between the rest, so the
+  place in the text still doesn't matter. No kernel changed: `any` folds only what it is asked.
+- **The planner orders only what the run can't** — the order also had "own columns before rows that point at the thing", for speed. A mask holds
+  both in either order (`with` and `has`, `relcol/src/grid.rt`) and the pass orders its tests by the rows it samples, so that part is gone: of the 22 plans only Q4's
+  text changed, by the place of two conditions. Where `among` gives up a set of keys, the rows are matched step by step and the written order still counts. What stays has another
+  reason: only what has a list can be gone through, a group's fold belongs to a later pass, and equal conditions must meet in one normal form. Ask of each part of a
+  static order which of these it serves; speed within a pass is none of them.
 - **A fold is no sign of a group** — the first `cost` counted every fold as dear, and Q17 was as slow as before: the length of a text is a fold too. What is
   dear is a list made of a table's rows (`Λ` over a table).
 - **Two questions to one thing are asked in one pass** — Q17's brand and container each led all 6,001,215 lines through the part's key. The law was there for groups
