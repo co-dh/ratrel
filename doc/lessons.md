@@ -1101,9 +1101,10 @@ table, one thread, proved builds, unless a line says otherwise.
 ## Planner and compiler: marks, conditions, claims, drafts
 
 - **An order that only makes equal lists equal still says what is asked first** — `one-order` fell back to the code of
-  the term, so a look-up through a key could stand before a column of the row itself. `earlier` now asks the condition
-  that goes through more tables last, and the code decides only between equals. Q21 at scale 1, 8 threads, drafts,
-  least of 8: 75 ms before, 38 with it; Q2 3.7 and 2.4, Q22 3.2 and 1.7, Q19 2.2 and 1.7.
+  the term. So Q21 asked whether an order has a late line of a Saudi supplier, a set made through four tables, before
+  it asked the order's own status. `earlier` now asks the condition that goes through more tables last, and the code
+  decides only between equals. Q21 at scale 1, 8 threads, drafts, least of 8: 75 ms before, 38 with it; Q2 3.7 and
+  2.4, Q22 3.2 and 1.7, Q19 2.2 and 1.7.
 - **A cause read off two plans is a guess until that one change is timed** — Q8 had gone from 5.5 to 8.5 ms and its
   conditions stood in a new order, so the order was named as the cause. The old order put back, it took 8.3 ms. The
   told reports of both builds, side by side, show it: the grouping now stays in the pass over all lines and makes its
