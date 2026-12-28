@@ -15,14 +15,16 @@ pub record Named : Type 0 where
   pub column : Tm
 
 -- How often a list is gone through. Rows of another table that share a group each go through its members, a `look-up`; where nothing of the row says
--- which group, each of them goes through the whole list, `for-each`.
+-- which group, each of them goes through the whole list, `for-each`. A `search` finds the one member that it needs by halving the group.
 pub data Times (A : Type 0) : Type 0 where
   once : Times A
+  search : A → Times A
   look-up : A → Times A
   for-each : A → Times A
 
 abbrev same-times : Times Tm → Times Tm → Bool
 same-times once once = true
+same-times (search t) (search u) = is t u
 same-times (look-up t) (look-up u) = is t u
 same-times (for-each t) (for-each u) = is t u
 same-times _ _ = false
@@ -93,6 +95,7 @@ mod _ (tables : List Named) (stored : List Tm) where
   rows (raw.diff a b) = cond (named-table tables (raw.diff a b)) (raw.diff a b ∷ []) (rows a)
   rows (raw.dom a) = rows a
   rows (raw.lam a) = rows a
+  rows (raw.asof a) = rows a
   rows t = cond (named-table tables t) (t ∷ []) []
 
   abbrev known : Pass → List Pass → Bool
@@ -122,15 +125,11 @@ mod _ (tables : List Named) (stored : List Tm) where
   own-group k (raw.dom a) = is a k
   own-group k t = holds t stored
 
-  -- The list that a group is made for: none where it is kept, and `u` where the rows of `u` themselves ask for it.
-  abbrev made-for : Tm → Tm → Tm → Tm
-  made-for k raw.id u = u
-  made-for k f u = cond (own-group k f) raw.id u
-
-  -- How often the group `k` is gone through, where `f` leads to it from the rows of `ts`.
-  abbrev times-of : Tm → Tm → List Tm → Times Tm
-  times-of k f [] = once
-  times-of k f (t ∷ ts) = cond (own-group k f) once (cond (has-table f) (look-up t) (for-each t))
+  -- The rows of a key up to one's own place: whoever goes along the table has just passed them, so what is made of them needs no list. This is
+  -- `cumAggBy`, and by columns instead of the place it is `by-order`.
+  abbrev up-to-here : Tm → Bool
+  up-to-here (raw.comp (raw.comp (raw.comp _ (raw.pair raw.id _)) raw.geq) raw.outr) = true
+  up-to-here _ = false
 
   -- Whether a way asks for all that stand before or after a value: every row then goes through the list behind it, whatever its key.
   abbrev by-order : Tm → Bool
@@ -145,15 +144,31 @@ mod _ (tables : List Named) (stored : List Tm) where
   by-order (raw.conv _ a) = by-order a
   by-order _ = false
 
+  -- The list that a group is made for: none where it is kept, and `u` where the rows of `u` themselves ask for it. What an order limits is of
+  -- each row, not of a key, so no table keeps it: the trades up to one trade.
+  abbrev made-for : Tm → Tm → Tm → Tm
+  made-for k raw.id u = u
+  made-for k f u = cond (own-group k f && not (by-order k)) raw.id u
+
+  -- How often the group `k` is gone through, where `f` leads to it from the rows of `ts`.
+  abbrev times-of : Tm → Tm → List Tm → Times Tm
+  times-of k f [] = once
+  times-of k f (t ∷ ts) = cond (by-order k) (for-each t) (cond (own-group k f) once (cond (has-table f) (look-up t) (for-each t)))
+
   abbrev times-by : Tm → Times Tm → List Tm → Times Tm
   times-by f r (t ∷ []) = cond (by-order f) (for-each t) r
   times-by f r _ = r
 
+  -- One search for each row of `ts`.
+  abbrev searches : List Tm → Times Tm
+  searches (t ∷ _) = search t
+  searches [] = once
+
   -- What stands behind a converse is listed, wherever that is in the plan: `u` is the list that it stands in, `f` the way from there to it, and `r`
   -- how often it is gone through. The keys of a list come with its pairs in one pass, as a group's do.
   abbrev turned : Asks → Tm → Times Tm → Tm → Tm → List Pass → List Pass
-  turned e u r f (raw.conv _ a) ps = listed (only-ends e) u (times-by f r (rows u)) a (rows a) (turned all a once raw.id a ps)
-  turned e u r f (raw.dom a) ps = turned (in-test e) u r f a ps
+  turned e u r f (raw.conv _ a) ps = listed (only-ends e) u (times-by (raw.comp f a) r (rows u)) a (rows a) (turned all a once raw.id a ps)
+  turned e u r f (raw.dom a) ps = cond (up-to-here a) ps (turned (in-test e) u r f a ps)
   turned e u r f (raw.comp a b) ps = turned all u r f a (turned (behind e) u r (raw.comp f a) b ps)
   turned e u r f (raw.pair a b) ps = turned e u r f a (turned e u r f b ps)
   turned e u r f (raw.join a b) ps = turned e u r f a (turned e u r f b ps)
@@ -161,11 +176,13 @@ mod _ (tables : List Named) (stored : List Tm) where
   turned e u r f (raw.diff a b) ps = turned all u r f a (turned all u r f b ps)
   turned e u r f (raw.foldr a b) ps = turned all u r f a (turned all u r f b ps)
   turned e u r f (raw.foldl a b) ps = turned all u r f a (turned all u r f b ps)
-  turned e u r f (raw.lam a) ps = turned all (made-for a f u) (times-of a f (rows u)) raw.id a ps
+  turned e u r f (raw.lam a) ps = cond (up-to-here a) ps (turned all (made-for a f u) (times-of a f (rows u)) raw.id a ps)
   turned e u r f (raw.est a) ps = turned all u r f a ps
   turned e u r f (raw.asc _ a) ps = turned all u r f a ps
   turned e u r f (raw.loop a) ps = turned all u r f a ps
   turned e u r f (raw.loopʳ a) ps = turned all u r f a ps
+  -- Which rows have one and which one it is are one search.
+  turned e u r f (raw.asof (raw.comp (raw.comp (raw.comp (raw.dom a) _) _) _)) ps = turned all u (searches (rows a)) f a ps
   turned e u r f (raw.asof a) ps = turned all u r f a ps
   turned e u r f (raw.nu a) ps = turned all u r f a ps
   turned e u r f (raw.div a b c) ps = turned all u r f a (turned all u r f b (turned all u r f c ps))
@@ -198,7 +215,7 @@ mod _ (tables : List Named) (stored : List Tm) where
   -- The tables whose conditions a list has: its own by its columns, another's where a set of its rows is asked, and no set of all of them.
   -- The first argument says whether it reads inside a condition.
   abbrev limits : Bool → Tm → List Tm
-  limits q (raw.dom c) = cond (has-list c) (limits true c) (rows c)
+  limits q (raw.dom c) = cond (up-to-here c) [] (cond (has-list c) (limits true c) (rows c))
   limits q (raw.conv _ a) = cond q (if-any (limits false a) (rows a)) []
   limits q (raw.comp a b) = limits q a ++ limits q b
   limits q (raw.pair a b) = limits q a ++ limits q b
@@ -217,6 +234,7 @@ mod _ (tables : List Named) (stored : List Tm) where
 
   abbrev named-times : Times Tm → Times Letters
   named-times once = once
+  named-times (search t) = search (name-of tables t)
   named-times (look-up t) = look-up (name-of tables t)
   named-times (for-each t) = for-each (name-of tables t)
 
