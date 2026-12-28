@@ -1364,6 +1364,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Hand out a premise only where somebody can meet it** — the planner asked "one value" of every word that it didn't know, also of the word that gives each end of a text, so `like "*gr*"` was cut into a test for `g` and one for `r`,
   each free to use another end: `gxr` passed. `Facts.single` now gives `none` there and the tests stay behind the word. `Splits.antt` compares rows, since a plan with a false premise still passes antt.
 - **Run the plan on the small tables, not only the query** — `listed (plan ..).to ≡ listed query` over 16 queries took 12 s and showed that ten plans did not agree with their query before this change, and six after it.
+- **A constant is known by its form, not by its text** — `discount within the 5 △ the 7` hands on its bounds as parts of a pair, `⟨ 5 │ 7 ⟩ ≫ π₁`, and the rule for a column beside a constant looked for a written
+  constant, so both bounds stayed in one step that no kernel reads. The planner now takes a part of a pair (`pair-first`) and asks the column's form whether it is one constant.
 - **A plan that antt admits is not yet a program: compile and run every query before calling it planned** — of 15 stored drafts of the TPC-H specs, 5 compiled. Seven of the ten refusals have a condition that
   begins at no table in front of a relation whose converse is asked for: `only (the group's sum ≫ …)` (Q11, Q15, Q18) or `𝟙 - …` (Q7, Q12, Q21, Q22). `listed` (`rel/specs/Settled.antt`) looks at the first factor alone.
 - **Reduce a projection of two constants before the kernels are chosen** — `within a △ b` reaches the compiler as `⟨ x │ ⟨ a │ b ⟩ ≫ π₁ ⟩ ≫ …`, so no kernel sees a bound: Q6 has the right answer
@@ -1374,6 +1376,11 @@ table, one thread, proved builds, unless a line says otherwise.
   29,818 parts times 31,680 offers. The normal form moves `only` to the front, so `only (r ≫ s) ≫ r ≫ fold s` hides that the fold is `r ≫ (only s ≫ fold s)`, one table that `r` looks up (`Plan/Groups.antt`).
 - **A condition may skip the empty groups when it fails on an empty list** — "more than 300 pieces" is false of no lines. `run (erase (settled g)) nil ≡ some []` decides it on the closed program, with no list of functions that behave so.
   Run it with `π₂` as the fold's step: `settled` asks the whole program for what is to be settled, and doesn't compute on a column of a table that is a variable, so `Claims.antt` refused Q18.
+- **"At most" is one comparison, never "less or equal" as two tests** — `(less ⊔ 𝟙) ≫ 7 °` reached the kernels as the union of two filters, so none of them saw a bound, decided a block by its least and
+  greatest number or compared compressed numbers. The planner now writes `dom (⟨ 7 │ 𝟙 ⟩ ≫ geq)` (`Plan/Bounds.antt`), which the kernels had taken all along: Q6 from 59.7 to 1.7 ms, Q14 from 44.8 to
+  3.9 (drafts, scale 1, 8 threads). Reading the generated code beside that of the fast program showed it at once; no profile was needed.
+- **Make conditions of what is turned, not of everything that ends at the one point** — `(p ≫ ⊤) °` read as conditions gives a plan that starts at the table; read from its end it starts at the constant.
+  The same rule for every relation to the one point also took a comparison inside a key apart, and the plan of Q3 lost its key.
 - **State a plan's theorem on tables that are variables, for every query, in a record with a field each** — `tpch/specs/Claims.antt`: on small tables all 22 plans gave the right rows, but
   Q2, Q5 and Q18 didn't compute to a term on variable ones. A direct key is `𝟙`, the path of a column ends in `𝟙`, so the key seemed to occur in the column and the reader looked into the table.
 - **A comparison that is empty on both sides says nothing** — `listed` gives `none` for a query without groups, so Q6, Q14, Q17 and Q19 agreed whatever the plan did; their total is compared.
