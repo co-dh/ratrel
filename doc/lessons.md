@@ -1366,3 +1366,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Run the plan on the small tables, not only the query** — `listed (plan ..).to ≡ listed query` over 16 queries took 12 s and showed that ten plans did not agree with their query before this change, and six after it.
 - **A constant is known by its form, not by its text** — `discount within the 5 △ the 7` hands on its bounds as parts of a pair, `⟨ 5 │ 7 ⟩ ≫ π₁`, and the rule for a column beside a constant looked for a written
   constant, so both bounds stayed in one step that no kernel reads. The planner now takes a part of a pair (`pair-first`) and asks the column's form whether it is one constant.
+- **A plan that antt admits is not yet a program: compile and run every query before calling it planned** — of 15 stored drafts of the TPC-H specs, 5 compiled. Seven of the ten refusals have a condition that
+  begins at no table in front of a relation whose converse is asked for: `only (the group's sum ≫ …)` (Q11, Q15, Q18) or `𝟙 - …` (Q7, Q12, Q21, Q22). `listed` (`rel/specs/Settled.antt`) looks at the first factor alone.
+- **Reduce a projection of two constants before the kernels are chosen** — `within a △ b` reaches the compiler as `⟨ x │ ⟨ a │ b ⟩ ≫ π₁ ⟩ ≫ …`, so no kernel sees a bound: Q6 has the right answer
+  after 195 ms where the program with bare bounds takes 1.6 (scale 1, 8 threads).
