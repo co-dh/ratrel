@@ -1252,3 +1252,5 @@ table, one thread, proved builds, unless a line says otherwise.
   from it, and one pass fills it. Q1 went from 11.7 to 4.03 ms, with no premise about sums.
 - **Match one thing at a time in a planner's function** — one `joint` that matched both ways at once took 9.5 s and 2.2 GB to check and left Q3's
   facts beyond `search`; the same function in two steps, first the last step of the way and then the way before it, takes 0.4 s.
+- **Say what a pass gives in one clause where the proofs share their facts** — "the keys are all of the relation's" as a clause of its own is a goal of its own, and
+  its proof would repeat the ten steps that read the key; as the second half of `value` it takes the facts that stand there.
