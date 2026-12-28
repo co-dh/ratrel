@@ -463,8 +463,8 @@ opened_codecol() { # N ENTRY
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* ]] || chains=$grids
         for it in run reads hull any core met; do opened_parts "$at-$it" "$2"; done
-        # Dropping the parts of a shared `Forked` asks none of the facts at hand, and with them the tactic breaks off at its limit.
-        if [[ -n ${kept[$1]:-} && $2 == *'(Own (Forked'* ]]; then
+        # Dropping the parts of a shared `Forked` or `Boxed` asks none of the facts at hand, and with them the tactic breaks off at its limit.
+        if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* ) ]]; then
             for it in "$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
         for it in chain pairs; do opened_parts "$at-$it" "$2" "$chains"; done

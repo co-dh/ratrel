@@ -1314,3 +1314,6 @@ table, one thread, proved builds, unless a line says otherwise.
   Only a block `mod Q4 where` inside the file that has the words sees them all.
 - **Compare the generated texts of all crates before a proved build** — one proof hint that Q1's table of eight sums needed went to every piece, so the proofs of 29 crates had a
   new text though no program had changed. Written only where a piece is `Boxed`, it leaves them as they were proved.
+- **Read antt's warning on a variable spelled like a constructor as an error** — `Obj` has a constructor `L`, so `Rises {L}` passed antt with a warning and stopped the proved build. A left side
+  that names the implicit argument writes `{L = J}`.
+- **Tell a program's fact about empty tables for each of its tables** — `q4-empty` asked only for the orders, on which Q4's key rests, and `compile.sh` gives every table with its proof, so the lines stood where a proof was due.
