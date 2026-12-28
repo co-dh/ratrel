@@ -1428,6 +1428,12 @@ table, one thread, proved builds, unless a line says otherwise.
 - **The left part of a composition is compiled for its pairs, though mostly its images are asked** — so `chosen` in `codecol/specs/Known.antt` gave `Columns` only on the right, and a table of 16 columns
   asked for one column on the left of a turned relation fetched all 16. `Columns` hands every other question on, so it stands on both sides. Drafts, scale 1, 8 threads: Q5 11.0 to 7.7 ms, Q12 7.2 to 5.5,
   Q8 4.8 to 4.4; the others within the noise.
+- **A kernel that declines says so in the report, also where the caller has another way** — `codecol::written` gave None for Q21's
+  grid of 4,141 of 73,089 rows as soon as a look-up was left in it, and said nothing. `kept::made` then calculated the whole relation
+  again: "W365 grid: 22 ms of its own" and right after it "W365 table: 22,526 us". `relcol::written::laid` makes such look-ups for the
+  rows that are left. Asked there too, Q21 goes from 31.7 to 22.1 ms at scale 1 and from 273 to 187 at scale 10 (8 threads, drafts
+  with asm on de83915b). Q10 and Q18 take the same path for 37,967 and 1,500,000 rows; their times stay. When a report has the same
+  piece twice, look for the None between the two.
 - **A step of a bare told draft is a reason, never a gain: time every query that you name before you claim it** — Q21 asked "late", "order finished" and "supplier in Saudi Arabia" one after the other, since
   `tools/compile.sh` kept a condition that only another condition repeats, and `codecol::written` gave a grid up where two columns are compared. Asked in one pass, the told draft's step fell from 62 to 3.4 ms and the
   told Q5 and Q7 fell by 2 to 4 ms too. With asm kernels (scale 1, 8 threads, least of 16 to 24 runs) Q21 goes from 86.9 to 73.3 ms, and Q5 (10.8) and Q7 (11.8) don't move.
