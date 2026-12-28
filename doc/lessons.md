@@ -1393,9 +1393,17 @@ table, one thread, proved builds, unless a line says otherwise.
   since the row that asks has a thing in it.
 - **Let the marks decide before a term is matched** — a match on `r ≫ u` waits for `r`, and a table that is a variable never answers, so `Claims.antt` refused Q11, Q15 and Q18 while the small tables passed.
 - **Look for a factor at any depth of a composition** — the stored key of `(only p ≫ (line.supplierId ≫ supplier.id °)) °` is two brackets down; a pattern for `(x ≫ b °) °` found it only where no condition stood.
+- **What a claim says of the things sorted, look for among the columns that are read** — Q5, Q20 and Q21 asked "each nation, part or supplier has a value to sort by" of the stored tables, which no
+  schema says. The select reads the same columns, so a thing without a value has no line in the answer anyway: `Plan/Valued.antt` finds that by the parts, and no premise on the tables is left.
+- **Prove a large claim with one `search` for each part** — for Q21 one `search` ran out of steps and said only "no proof was found", which reads like a false claim; `search` for each part proved all.
+- **The least of what the group's key already tells is that part of the key** — `sort min seller, max year` in a group by `seller & year` folded each group's rows twice to find one value.
+  `Plan/Least.antt` finds the column as a part of the key by its form and proves it once, for `least` and `greatest`. Until `single` knew that a cast gives one number the rule stayed silent, without an error: read the plan.
+- **Let a rule hand over the proof of what it built, and claim only what it matched** — a claim that compared the sort with its form compared the whole column again and ran out of 50 million steps; the form's rows alone are enough.
 - **Ask the compiler's own test of every plan in antt before a build** — `left-over` of the 22 plans on marks takes 4 s and names the queries that `compile.sh` would refuse. It showed that nine refusals
   had two causes: conditions were ordered by marks alone, so "no order" came before "the code is 13", and no law said that a cast has one value, so a sort by the year stayed a bare `less`.
 - **A list that is printed from its end is ordered from its end** — `one-more` writes the rest of the conditions first. Putting the conditions with a table at the head of the list made four more plans refused.
+- **Choose a plan's form from the marks, and look at the tables' own term only in the proof** — the sort of Q9 took its column from a search on tables that are variables, and each later look at the plan did
+  the search again: one claim passed 2,000 million steps. The marks are closed and say at once that the column is the whole key; the proof then asks the search once, by a match (`key-need`), not by an equation.
 - **Accepted by the compiler is not yet able to run** — Q11, Q15 and Q21 compile, and at scale 1 they ask for 0.9 to 3.6 billion places: Q15's 2,259,540,000 are its lines times all 10,000 suppliers. A new plan is run at
   scale 1 with a limit on memory before it is called planned; the small tables can't show a product.
 - **Make the test on a fold in the table of the groups, and begin at the keys that pass** — `only (order.id ≫ sum of the order's lines ≫ > 300)` looked
