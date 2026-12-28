@@ -1274,3 +1274,4 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Never replace a name in a file without its strings in mind** — `Customer` to `customer.Row` also changed the pattern `"*Customer*Complaints*"` of Q16, which still type-checked. The term compared with the old one by `refl`, or the small table, shows it.
 - **Write a constant where it is used, behind `is`** — `asia = the "ASIA" °`, used once, sent the reader away from the filter. `filter region.name ≫ the "ASIA" °` alone is refused: a constant can start anywhere, so nothing says where `°` leads.
   `is c = c °` starts at `one`: `region.name ≫ is (the "ASIA")`, `mode ≫ is (the "MAIL" ⊔ the "SHIP")`, and the term is the old one.
+- **Try a new type on a query that reads another query's result** — no query of TPC-H sorts a result again, so only `Combos.twice` showed that `Row`, once it was no `long`, had no order.
