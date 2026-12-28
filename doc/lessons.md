@@ -1463,3 +1463,8 @@ table, one thread, proved builds, unless a line says otherwise.
   counts as `for-each`. None of the 22 plans changed by it: no TPC-H query compares the rows of a table with each other by an order.
 - **What an order limits is of one row, not of a key** — with `dom sym` in front, `Passes` took "the trades up to mine" for a group of a table that is made once, as its left ends are all asked for, and said once. A group with
   an order in it is now counted for each row. A pass that an order asks for outside of a list still counts as once.
+- **A declared order names the columns, not the relation "before"** — `Stands sym (time △ id)` can be found by its mark in the list that already
+  carries the keys, so one value says all that a schema declares and no rule that asks for keys sees a change. As a relation it held the
+  spec's own `lt`, and a law then had to be stated again for each way to write that order.
+- **A law about words of Core takes the order as an argument with "it is the values' own"** — with `⦃o : Ord T⦄` it can't be used by a rule, which
+  knows the object of a column and nothing of an instance.
