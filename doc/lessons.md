@@ -1370,3 +1370,6 @@ table, one thread, proved builds, unless a line says otherwise.
   after 195 ms where the program with bare bounds takes 1.6 (scale 1, 8 threads).
 - **What a rule takes apart and does not use, it must look at** — the sort rule read `sorted (rows ≫ x)` as sorted rows and left `x` to a claim that no one had proved: with `x` = "more than 300 pieces" the plan
   was antt's to admit, listed every order, and only its claim was false. A plan is right once its claims are proved, as `Planned3` does with `refl`; a draft that doesn't prove them is checked by its answer alone.
+- **Read a group's fold from one table of all groups** — TPC-H 11 asks for each part the total of all stock, and the plan led every part to a list of its own: `gather: no room for the 944634240 elements`,
+  29,818 parts times 31,680 offers. The normal form moves `only` to the front, so `only (r ≫ s) ≫ r ≫ fold s` hides that the fold is `r ≫ (only s ≫ fold s)`, one table that `r` looks up (`Plan/Groups.antt`).
+- **A condition may skip the empty groups when it fails on an empty list** — "more than 300 pieces" is false of no lines. `run (erase (settled g)) nil ≡ some []` decides it on the closed program, with no list of functions that behave so.
