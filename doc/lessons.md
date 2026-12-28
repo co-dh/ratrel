@@ -1437,6 +1437,15 @@ table, one thread, proved builds, unless a line says otherwise.
   `Plan/Together.antt`). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it. For a key of two columns
   it costs more (Q20: 77 to 124 ms), so such a key stays.
 - **Compare the plans, not the binaries, to see whom a rule touches** — `antt nf` of the 22 plans with and without the rule takes a minute and named Q4, Q11, Q15 and Q22; building all drafts takes five.
+- **A total stands apart from what it is without rows** — Q6's sum was worked out by the slow general fold, because the total of no rows is 0 and one pass gives no value there.
+  `Plan/Nothing.antt` puts the total in a set, `T`, that is empty where there are no rows: one pass answers `T` and with it whether there are rows, beside the fold of nothing.
+  Q6 1.6 to 0.42 ms, Q14 4.4 to 1.2 (scale 1, 8 threads, unproved drafts on 3d56b3bc). It needs only that the fold gives one value: no list, no answer of the program.
+- **One pass over a table pays where the rows' own columns say which rows are left, and what is summed** — the pass asks both of every row. Q17's first condition looks into the
+  parts: 3.5 to 5.5 ms with one pass. Q14's sums, shared into one fold with "is it a promotion" inside the column, took 12.7 ms, two passes over the lines' own columns 1.2.
+- **What stands behind a step may be asked for each thing** — Q22's average inside a condition on the customer was one kept value; as a union it was worked out for each
+  customer, 79 to 504 ms. So the rule holds only where the query starts. The same for groups: Q13 lists its customers once for each side of the union, 153 to 233 ms.
+- **First see which premise a law needs, then ask who proves it** — "the groups can be listed" had no proof for a program, and "the program gave an answer" is not what its contract says.
+  Neither was needed: without a value the set would be the empty one, so only a thing without a row has no set.
 - **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/Inside.antt` keeps the conditions
   that both share as the rows and puts the rest into the fold, so the lines of Q8, Q12 and Q14 are read once; `Chained` already folds any number of columns. Look first at what the kernel folds, then lead the plan there.
 - **Share folds only once the conditions are settled** — asked together with the other rules, the law fired before conditions had moved to their place and found too few in common. It has its own phase (`shares`), after the rules.
@@ -1452,7 +1461,8 @@ table, one thread, proved builds, unless a line says otherwise.
   row holds: Q17 11.7 to 4.9 ms in unproved drafts, 3.5 ms proved. No cost is compared: the condition is asked of every row either way.
 - **One of several words is one question, however the query writes it** — `is (the "13" ⊔ the "31" ⊔ …)` was planned as seven tests, each letter by letter over a list, for all
   150,000 customers. `Plan/Words.antt` reads any union of constants as one look-up in a table of the words (`joined-is`, `Texts.antt`), which the kernel `Begins` already took. A text that
-  the query has cut (`first 2 phone`) isn't cut again.
+  the query has cut (`first 2 phone`) isn't cut again. Numbers, days and symbols by their number go the same way (`joined-among`): Q16's eight sizes were eight tests
+  for each row, 54.1 ms, and are one look-up, 21.1 (unproved drafts).
 - **A term's type doesn't say what it is** — the normal form took every `String ⟶ one` for a test of a text and left it unread. The groups that a sort wants have that type too when
   the key is a text, so in Q22 all filters stayed unread below it. A test of a text reads no table; asking that brought Q22's draft from 64 to 13 ms.
 - **Ask behind the group's key only where that saves a look-up** — a condition on the key was always asked behind it, so Q12 looked the order up for lines whose ship mode, a stored
