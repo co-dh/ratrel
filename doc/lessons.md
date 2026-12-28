@@ -1271,3 +1271,20 @@ table, one thread, proved builds, unless a line says otherwise.
   facts beyond `search`; the same function in two steps, first the last step of the way and then the way before it, takes 0.4 s.
 - **Say what a pass gives in one clause where the proofs share their facts** — "the keys are all of the relation's" as a clause of its own is a goal of its own, and
   its proof would repeat the ten steps that read the key; as the second half of `value` it takes the facts that stand there.
+- **Let `filter` take any relation, not only one to `one`** — "an offer at its part's least cost" is `filter cost ⊓ (offerPart ≫ least)` and "every customer that exists" `filter customer.id`: `dom`
+  needs no end point, and with the narrow type each of these wanted `≫ ⊤` or a word of its own. The price: `the 15 °` inside a `filter` has no known end, so such a set has its own typed definition.
+- **Compare two columns of one row on the pair of them** — `c ≫ lt ≫ d ° ⊓ 𝟙` means the same as `(c △ d) ≫ (π₂ ⊓ (π₁ ≫ lt))`, but the evaluator has no list of a constant's converse to begin
+  with and answers nothing; on the pair, both sides are known when `lt` is asked.
+- **Give a module that all queries read its table as a header, `mod Links (db : Db) where`** — a query then writes `from Links db use inOrder, buyer` once, where Q3 repeats a definition with its type for each way.
+- **Let `<` compare two columns of one row, and give the order of two rows its own word** — `commit < receipt` and `ship < date 1998 9 3` are then one definition (`compare lt`), and only `sort` uses `lt` between rows. With one sign for both, `filter commit < receipt` related each line to other lines.
+- **Test a specification by leaving out one `filter` at a time** — each time the small table must give another answer. All queries passed at first, yet ten filters could go unnoticed: in Q19 no line had the right box and the wrong brand, in Q21 no order had come wholly in time, and in Q18 the filter was needless.
+- **Write `filter order.id`, never `𝟙`, for "every row"** — `𝟙` on `Customer` holds every number that a row could have, and `count` gives 0 for each: Q13 with `𝟙` has endless customers without an order.
+- **Let `the` read its constant by the type** — `the 100` and `the "EUROPE"` are one word, as a class gives the type of the sign (`Written`); one definition an equality, and `like` is left for patterns.
+- **Give an ungrouped table the type `one ⟶ A`, not `A ⟶ A`** — `sum price lines` over a whole table needed `group ⊤` as long as `filter` gave a part of `𝟙`: the set of its rows is already "one group", so every aggregation `(K ⟶ A) → (K ⟶ C)` serves both, and `group` only changes `K`.
+- **Choose between two readings of a word by an instance on the type** — `sort` puts the keys of a grouped table in order and the rows of any other; `by-key` and `by-row` say so, and Q1 and Q3 keep their text.
+- **Say an order of lists by a constructor of `By`, not by a second `sort`** — `sort` looks at `By` alone, so `words` and its `order-of` give texts, pairs with texts and `neg` of them at once.
+- **Read a fold's step with its left end known** — `max revenue` maps `revenue` over a list, and the `within` inside it answered nothing, since `Known3.go` ran the step by `run`, which has no context for `<`.
+- **A column beside a constant is a condition on the column** — `c < d` relates the pair of both, so `inOrder ≫ placed < date 1995 3 15` hid its first step `inOrder` in a pair and
+  no longer went to the orders. The normal form turns it to `c ≫ lt ≫ date °` (`Plan/Compared.antt`); two real columns stay a pair.
+- **Look at the parts of a term one at a time, through a type of views** — a clause with `π₂ ⊓ (π₁ ≫ n)` in place "cannot solve `B ⊗ y = y`"; `later` looks at the right part,
+  `compared` at the whole, each for free ends.
