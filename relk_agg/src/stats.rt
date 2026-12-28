@@ -1,0 +1,145 @@
+//! What a column file says of its whole column, found once by the writer. A cost is worked out from it and nothing else: no answer
+//! and no access to memory may rest on these numbers, so no contract speaks of them.
+
+use crate::own::Fail;
+use relk::coc::Meta;
+use relk::enc::{self, is_nul};
+use relk::pod::{room, zeros, Elt, NoRoom};
+use relk::sink::Enc;
+
+/// How many numbers of `Spread::bounds` cut the rows into parts of one size.
+pub const PARTS: usize = 64;
+
+/// The counts of a column's rows, of a column of texts too, and of numbers their `spread`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Stats {
+    /// The rows with no value.
+    pub nulls: usize,
+    /// How many different values.
+    pub distinct: usize,
+    /// How many times a row differs from the one before it, and one: of a column whose equal rows stand together, its keys.
+    pub runs: usize,
+    /// The rows of the commonest value.
+    pub most: usize,
+    /// None of texts, and of a column with no value.
+    pub spread: Option<Spread>,
+}
+
+/// Where the numbers of a column lie, as the file stores them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Spread {
+    pub least: i64,
+    pub greatest: i64,
+    /// Of the `n` values in order, the one at `n * k / PARTS`.
+    pub bounds: [i64; PARTS],
+    /// The least base of a block and the greatest number that a residual of its width makes there, where each block has one: no
+    /// narrower than `least` and `greatest`, and seen of a block without its rows.
+    pub hull: Option<(i64, i64)>,
+}
+
+/// The bytes of the counts, and with the spread.
+const COUNTS: usize = 32;
+const WHOLE: usize = 64 + 8 * PARTS;
+
+impl Stats {
+    /// The part of the file.
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut v = Vec::new();
+        for n in [self.nulls, self.distinct, self.runs, self.most] {
+            v.extend_from_slice(&(n as u64).to_le_bytes());
+        }
+        if let Some(s) = &self.spread {
+            v.extend_from_slice(&s.least.to_le_bytes());
+            v.extend_from_slice(&s.greatest.to_le_bytes());
+            for x in s.bounds {
+                v.extend_from_slice(&x.to_le_bytes());
+            }
+            // the ends the wrong way round are none
+            let (lo, hi) = s.hull.unwrap_or((i64::MAX, i64::MIN));
+            v.extend_from_slice(&lo.to_le_bytes());
+            v.extend_from_slice(&hi.to_le_bytes());
+        }
+        v
+    }
+
+    /// The converse of `bytes`, None of a file whose writer knew nothing.
+    pub fn read(m: &[u8]) -> Result<Option<Stats>, Fail> {
+        if m.len() == 0 {
+            return Ok(None);
+        }
+        if m.len() != COUNTS && m.len() != WHOLE {
+            return Err(Fail::Stats { len: m.len() });
+        }
+        let count = |at: usize| -> usize requires { at + 8 ≤ length m.now } { u64::load(m, at) as usize };
+        let mut s = Stats { nulls: count(0), distinct: count(8), runs: count(16), most: count(24), spread: None };
+        if m.len() == WHOLE {
+            let mut bounds = [0; PARTS];
+            for k in 0..PARTS {
+                bounds[k] = i64::load(m, 48 + 8 * k);
+            }
+            let (lo, hi) = (i64::load(m, WHOLE - 16), i64::load(m, WHOLE - 8));
+            let hull = if lo <= hi { Some((lo, hi)) } else { None };
+            s.spread = Some(Spread { least: i64::load(m, 32), greatest: i64::load(m, 40), bounds, hull });
+        }
+        Ok(Some(s))
+    }
+
+    /// Of a column of numbers.
+    pub fn of(e: &Enc) -> Result<Stats, NoRoom> {
+        let c = e.coc();
+        let mut words = zeros::<i64>("stats", "the rows of a column", c.meta.n)?;
+        enc::decode(&c, words.as_mut_slice());
+        let nul = c.nuls()?.unwrap_or(Vec::new());
+        let mut rows = room("stats", "the rows of a column", words.len())?;
+        for i in 0..words.len() {
+            rows.push(if is_nul(&nul, i) { None } else { Some(words[i]) });
+        }
+        let (mut s, kept) = counted(rows.as_slice())?;
+        if let (Some(&least), Some(&greatest)) = (kept.first(), kept.last()) {
+            let n = kept.len();
+            let mut bounds = [greatest; PARTS];
+            for k in 0..PARTS {
+                // n * k / PARTS, which may not fit a word before it is divided
+                if let Some(&x) = kept.get((n / PARTS).wrapping_mul(k).wrapping_add((n % PARTS).wrapping_mul(k) / PARTS)) {
+                    bounds[k] = x;
+                }
+            }
+            s.spread = Some(Spread { least, greatest, bounds, hull: hull(&c.meta) });
+        }
+        Ok(s)
+    }
+}
+
+fn hull(m: &Meta) -> Option<(i64, i64)> {
+    let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+    for b in 0..m.mblk {
+        (lo, hi) = (lo.min(m.base[b]), hi.max(m.top(b)?));
+    }
+    Some((lo, hi))
+}
+
+/// The counts of `rows`, where None is a row with no value, and the values in order.
+pub fn counted<T: Ord + Copy + Drop>(rows: &[Option<T>]) -> Result<(Stats, Vec<T>), NoRoom> {
+    let mut s = Stats { nulls: 0, distinct: 0, runs: 0, most: 0, spread: None };
+    let mut kept = room("stats", "the values of a column", rows.len())?;
+    for i in 0..rows.len() {
+        if i == 0 || rows[i] != rows[i - 1] {
+            s.runs = s.runs.wrapping_add(1);
+        }
+        match rows[i] {
+            Some(x) => kept.push(x),
+            None => s.nulls = s.nulls.wrapping_add(1),
+        }
+    }
+    kept.sort_unstable();
+    let mut alike = 0usize;
+    for i in 0..kept.len() {
+        if i == 0 || kept[i] != kept[i - 1] {
+            s.distinct = s.distinct.wrapping_add(1);
+            alike = 0;
+        }
+        alike = alike.wrapping_add(1);
+        s.most = s.most.max(alike);
+    }
+    Ok((s, kept))
+}

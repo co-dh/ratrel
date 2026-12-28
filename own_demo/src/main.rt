@@ -3,6 +3,8 @@
 
 use relk::blocks::Blocks;
 use relk_agg::own::{self, Fail, Mapped, QT_I64};
+use relk_agg::stats::Stats;
+use relk_agg::table::{read_enc, stats_of, untold};
 use relk::sink::{Enc, Sink};
 use std::time::Instant;
 
@@ -212,7 +214,7 @@ fn refusals() {
     broken("short", g, &[], 8, 4, true);
     broken("magic", g, &[(0, b'x')], all, 4, true);
     broken("version", g, &[(8, 9)], all, 4, true);
-    broken("newer", g, &[(8, 12)], all, 4, true);
+    broken("newer", g, &[(8, 13)], all, 4, true);
     broken("kinds", g, &[(11, 1)], all, 4, true);
     broken("kinds-0", g, &[(10, 0), (11, 1)], all, 4, true);
     broken("kinds-255", g, &[(10, 255), (11, 255)], all, 4, true);
@@ -285,7 +287,7 @@ fn slots() {
     let e = encoded(&[5, 6], &[]).unwrap();
     for &(name, cut) in &[("slots", true), ("rows", false)] {
         let path = format!("{}/{}@4@0", DIR, name);
-        if let Err(f) = own::write_column(path.as_str(), QT_I64, &e, cut) {
+        if let Err(f) = own::write_column(path.as_str(), QT_I64, &e, cut, None) {
             fail(name, f);
             continue;
         }
@@ -319,6 +321,32 @@ fn types() {
         round(format!("{}-null", name).as_str(), t, v.as_slice(), nul.as_slice());
         round(format!("{}-empty", name).as_str(), t, &[], &[]);
     }
+}
+
+/// The file `path`, of a whole column, as `out`, with what the writer now says of its rows: for files of an older version.
+fn told(path: &str, out: &str) -> Result<(), String> {
+    let at = |p: &str, why: Fail| format!("{}: {}", p, why);
+    let read = |p: &str| match own::head_at(p).map_err(|why| at(p, why))? {
+        (Some(t), _) => Ok((t, read_enc(t, true, false, p).map_err(|why| format!("{}", why))?)),
+        (None, _) => Err(format!("{}: holds no column", p)),
+    };
+    let (t, e) = read(path)?;
+    let of = match path.strip_suffix(".e") {
+        Some(side) if t == 7 => {
+            let (lo, hi) = (read(format!("{}.lo", side).as_str())?.1, read(format!("{}.hi", side).as_str())?.1);
+            stats_of(&lo, &hi, &e).map_err(|why| format!("{}", untold(String::from(path), e.n, why)))?
+        }
+        _ => Stats::of(&e).map_err(|why| at(path, Fail::from(why)))?,
+    };
+    own::write_column(out, t, &e, false, Some(&of)).map_err(|why| at(out, why))?;
+    let (back, said) = own::open(out).and_then(|m| Ok((own::stored(own::mapped(&m, t, true, false)?)?, own::stats(&m)?))).map_err(|why| at(out, why))?;
+    let (a, b) = (back.coc(), e.coc());
+    let same = a.pack == b.pack && a.meta.base == b.meta.base && a.meta.off == b.meta.off && a.meta.width == b.meta.width && a.meta.step == b.meta.step;
+    if !same || said != Some(of) {
+        return Err(format!("{}: is read back as another column than {}", out, path));
+    }
+    println!("{}: {} rows, nulls {}, distinct {}, runs {}, most {}, {:?}", out, e.n, of.nulls, of.distinct, of.runs, of.most, of.spread.map(|s| (s.least, s.greatest, s.hull)));
+    Ok(())
 }
 
 fn copy(path: &str, t: u8, nul: bool, out: &str) -> Result<(), Fail> {
@@ -360,9 +388,16 @@ fn main() {
             }
             return;
         }
+        4 if arg(1) == "told" => {
+            if let Err(why) = told(arg(2), arg(3)) {
+                eprintln!("{}", why);
+                std::process::exit(1);
+            }
+            return;
+        }
         1 => {}
         _ => {
-            eprintln!("own_demo [read PATH TYPE NUL | copy PATH TYPE NUL OUT | csv CSV COLUMN PATH]");
+            eprintln!("own_demo [told PATH OUT | read PATH TYPE NUL | copy PATH TYPE NUL OUT | csv CSV COLUMN PATH]");
             std::process::exit(2);
         }
     }

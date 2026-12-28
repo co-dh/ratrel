@@ -5,8 +5,9 @@
 //! constructor kind (6 foR, 7 foR of a cut table, whose elements are slots, 5 a side of `1`, its count and no part); byte 11
 //! the part count; bytes 12..16 zero; bytes 16..24 the u64 element count; then 16 bytes a part (u64 offset, u64 length), each part after zeros up to an offset that
 //! is a multiple of 64 and leaves `OWN_ROOM` zero bytes before it; then `OWN_ROOM` zero bytes. The parts are the foR's
-//! metadata, its pack and the step of each block, 8 bytes. The metadata: base, maxv, off and bsum of 8 bytes a block, sumnul,
-//! sumn and lg, a width byte a block, the step of block 0.
+//! metadata, its pack, the step of each block, 8 bytes, and what is known of the whole column (stats.rt), empty where nothing is.
+//! A file of version 11 lacks the last. The metadata: base, maxv, off and bsum of 8 bytes a block, sumnul, sumn and lg, a width
+//! byte a block, the step of block 0.
 //!
 //! The file is mapped, and each part of a column is a view of it: no byte is read before a kernel needs it. The registry of
 //! mapped columns, `source` and the copy of an unchanged column have no counterpart.
@@ -14,9 +15,10 @@
 use mapped::MappedFile;
 use noroom::piece::{InWords, Piece};
 use relk::coc::{Coc, ViewErr, view, NUL_FLAG, WIDTH_MASK};
-use relk::pod::{Elt, zeros};
+use relk::pod::{Elt, NoRoom, zeros};
 use relk::sink::Enc;
 use relk::{DEFAULT_LG, MAX_LG, MIN_LG};
+use crate::stats::Stats;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -39,10 +41,10 @@ ghost { from Prim.Native.Nat use ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
 ghost { from Prim.Native.Nat use ◌/◌ };
 ghost { from std.List use List, map };
 
-pub const OWN_MAXPARTS: usize = 3;
+pub const OWN_MAXPARTS: usize = 4;
 pub const OWN_ROOM: u64 = 32;
 pub const OWN_HEAD: usize = 24;
-pub const OWN_VERSION: u8 = 11;
+pub const OWN_VERSION: u8 = 12;
 pub const OWN_OLDEST: u8 = 11;
 /// The constructor index of `u1`, whose values are 0 and 1.
 const QT_U1: u8 = 0;
@@ -51,13 +53,13 @@ pub const QT_I64: u8 = 4;
 /// The zeros before a part, at most `OWN_ROOM` and 63 for its alignment, and after the last.
 static ZEROS: [u8; 96] = [0; 96];
 
-/// The part count of `kind`, None when `kind` is no kind: the one test the writer and the reader make of it.
-pub fn nparts(kind: u8) -> Option<usize>
-    ensures few { (np : _) → result ≡ Some np → (np ≤ 3) × (¬ (kind ≡ 5) → np ≡ 3) }
+/// The part count of `kind` in a file of `version`, None when `kind` is no kind: the one test the writer and the reader make of it.
+pub fn nparts(version: u8, kind: u8) -> Option<usize>
+    ensures few { (np : _) → result ≡ Some np → (np ≤ 4) × (¬ (kind ≡ 5) → 3 ≤ np) }
 {
     match kind {
         5 => Some(0),
-        6 | 7 => Some(3),
+        6 | 7 => Some(if version < 12 { 3 } else { 4 }),
         _ => None,
     }
 }
@@ -83,7 +85,7 @@ pub enum Fail {
     Magic,
     /// Byte 8: a format version this reader does not read.
     Version { found: u8 },
-    /// Byte 10: no constructor kind with this part count (`5:0`, `6:3` or `7:3`), in a file.
+    /// Byte 10: no constructor kind with this part count (`5:0`, `6:4` or `7:4`; 3 parts in version 11), in a file.
     Kinds { kind: u8, np: usize },
     /// The same of what a writer was given.
     Given { kind: u8, np: usize },
@@ -114,6 +116,8 @@ pub enum Fail {
     Layout { n: u64, meta: usize, pack: usize },
     /// A part of the blocks' steps that is not 8 bytes a block.
     Steps { nblk: usize, len: usize },
+    /// A last part that is none of the lengths of what is known of a column.
+    Stats { len: usize },
     /// Not a regular file.
     Special,
     /// A machine that can't see the file's words as its bytes.
@@ -167,6 +171,12 @@ fn both<E: Also>(r: Result<(), E>, then: Result<(), Fail>) -> Result<(), E>
     }
 }
 
+impl From<NoRoom> for Fail {
+    fn from(e: NoRoom) -> Fail {
+        Fail::Room { what: e.what, n: e.n }
+    }
+}
+
 impl From<io::Error> for Fail {
     fn from(e: io::Error) -> Fail {
         Fail::Os(e)
@@ -191,14 +201,14 @@ impl fmt::Display for Fail {
             Fail::Magic => write!(f, "byte 0: the magic `qleancol`"),
             Fail::Version { found } => write!(
                 f,
-                "byte 8: format version {}, found {}; a file before version {} is rewritten by `set` from the data it was made from: version 11 put each part at a multiple of 64 and removed the one step of a column (kind 2), 10 added the column step, 9 removed the patch list, 8 made null residual 0, 7 removed the attribute byte and the domain name, and 5 removed the dense `bytes` (kind 0) and `alp` (kind 3) forms",
-                OWN_VERSION, *found, OWN_VERSION
+                "byte 8: format version {} to {}, found {}; a file before version {} is rewritten by `set` from the data it was made from: version 11 put each part at a multiple of 64 and removed the one step of a column (kind 2), 10 added the column step, 9 removed the patch list, 8 made null residual 0, 7 removed the attribute byte and the domain name, and 5 removed the dense `bytes` (kind 0) and `alp` (kind 3) forms",
+                OWN_OLDEST, OWN_VERSION, *found, OWN_OLDEST
             ),
             Fail::Kinds { kind, np } => {
-                write!(f, "byte 10: a constructor kind and part count 5:0, 6:3 or 7:3, found kind {} with {} parts; write the file anew from the data it was made from", *kind, *np)
+                write!(f, "byte 10: a constructor kind and part count 5:0, 6:4 or 7:4 (3 parts in version 11), found kind {} with {} parts; write the file anew from the data it was made from", *kind, *np)
             }
             Fail::Given { kind, np } => {
-                write!(f, "a column of kind and part count 5:0, 6:3 or 7:3, given kind {} with {} parts", *kind, *np)
+                write!(f, "a column of kind and part count 5:0, 6:4 or 7:4, given kind {} with {} parts", *kind, *np)
             }
             Fail::PartTable { end, size } => {
                 write!(f, "byte {}: a part table ending at byte {}, the file is {} bytes", OWN_HEAD, *end, *size)
@@ -241,6 +251,7 @@ impl fmt::Display for Fail {
                 *n, *meta, *pack
             ),
             Fail::Steps { nblk, len } => write!(f, "part 2: the steps of {} blocks, 8 bytes each, found {} bytes", *nblk, *len),
+            Fail::Stats { len } => write!(f, "part 3: what is known of the whole column in 0, 32 or 576 bytes, found {} bytes", *len),
             Fail::U1Step { found } => write!(f, "part 0: a u1 column of step 1, found step {}", *found),
             Fail::U1Block { block, base, width } => write!(
                 f, "part 0 block {}: a u1 block of values 0 and 1, found base {} and residual width {}",
@@ -287,7 +298,7 @@ pub fn write_head(code: u8, kind: u8, count: u64, len: &[usize], off: &mut [usiz
     }
 {
     let np = len.len();
-    if nparts(kind) != Some(np) {
+    if nparts(OWN_VERSION, kind) != Some(np) {
         return Err(Fail::Given { kind, np });
     }
     let mut head = Vec::new();
@@ -296,7 +307,7 @@ pub fn write_head(code: u8, kind: u8, count: u64, len: &[usize], off: &mut [usiz
     let mut at = OWN_HEAD + 16 * np;
     for k in 0..np {
         let l = len[k];
-        if l > usize::MAX / 4 {
+        if l > usize::MAX / 8 {
             return Err(Fail::Big { len: l });
         }
         let o = (at + OWN_ROOM as usize + 63) / 64 * 64;
@@ -315,7 +326,7 @@ pub fn segments<'a>(
     ensures made { (v : List _) → result ≡ Ok v → specs.ownJoined (map (λ s. s.now) v) ≡ specs.ownImage code kind count (map (λ p. p.now) parts.now) }
 {
     let np = parts.len();
-    if nparts(kind) != Some(np) {
+    if nparts(OWN_VERSION, kind) != Some(np) {
         return Err(Fail::Given { kind, np });
     }
     let mut len = Vec::new();
@@ -342,8 +353,8 @@ pub fn segments<'a>(
 pub struct OwnHead {
     pub n: u64,
     pub np: usize,
-    pub off: [usize; 3],
-    pub len: [usize; 3],
+    pub off: [usize; OWN_MAXPARTS],
+    pub len: [usize; OWN_MAXPARTS],
     pub code: u8,
     pub kind: u8,
 }
@@ -356,7 +367,7 @@ pub fn head(m: &[u8], size: usize) -> Result<OwnHead, Fail>
     requires first { length m.now ≤ size }
     ensures parts {
         (h : types.own-OwnHead) → result ≡ Ok h
-          → (h.np ≤ 3) × (¬ (h.kind ≡ 5) → h.np ≡ 3) × (length h.off ≡ 3) × (length h.len ≡ 3)
+          → (h.np ≤ 4) × (¬ (h.kind ≡ 5) → 3 ≤ h.np) × (length h.off ≡ 4) × (length h.len ≡ 4)
               × ((k : ℕ) → k < h.np → specs.Held size (get_or h.off k 0) (get_or h.len k 0))
     }
     ensures back {
@@ -379,14 +390,14 @@ pub fn head(m: &[u8], size: usize) -> Result<OwnHead, Fail>
     }
     let kind = m[10];
     let np = m[11] as usize;
-    if nparts(kind) != Some(np) {
+    if nparts(m[8], kind) != Some(np) {
         return Err(Fail::Kinds { kind, np });
     }
     let hdr = OWN_HEAD + 16 * np;
     if hdr > got {
         return Err(Fail::PartTable { end: hdr, size });
     }
-    let mut h = OwnHead { n: u64::load(m, 16), np, off: [0; 3], len: [0; 3], code: m[9], kind };
+    let mut h = OwnHead { n: u64::load(m, 16), np, off: [0; OWN_MAXPARTS], len: [0; OWN_MAXPARTS], code: m[9], kind };
     let mut end = hdr as u64;
     for k in 0..np {
         let at = OWN_HEAD + 16 * k;
@@ -676,10 +687,7 @@ pub fn metadata(c: &Coc, n: usize, width: usize) -> Result<Vec<u8>, Fail>
     if nblk > usize::MAX / 64 {
         return Err(Fail::Big { len: nblk });
     }
-    let mut m = match zeros::<u8>("own", "a column's metadata", 33 * nblk + 32) {
-        Ok(v) => v,
-        Err(e) => return Err(Fail::Room { what: e.what, n: e.n }),
-    };
+    let mut m = zeros::<u8>("own", "a column's metadata", 33 * nblk + 32)?;
     let step = if nblk == 0 { 1 } else { c.meta.step[0] };
     for b in 0..nblk {
         c.meta.base[b].store(&mut m, 8 * b);
@@ -800,9 +808,10 @@ pub fn write(target: &str, code: u8, kind: u8, count: u64, parts: &[&[u8]]) -> R
 }
 
 /// The file of the column `e` of the atom type `t`, as the segments that lie in it one after another; `meta`, `steps` and
-/// `head` hold what of them is made here. `cut` says that the elements are the slots of a cut table. `mapped` reads it back.
+/// `head` hold what of them is made here, `told` is the last part. `cut` says that the elements are the slots of a cut table.
+/// `mapped` reads it back.
 pub fn image<'a>(
-    t: u8, e: &'a Enc, cut: bool, meta: &'a mut Vec<u8>, steps: &'a mut Vec<u8>, head: &'a mut Vec<u8>,
+    t: u8, e: &'a Enc, cut: bool, told: &'a [u8], meta: &'a mut Vec<u8>, steps: &'a mut Vec<u8>, head: &'a mut Vec<u8>,
 ) -> Result<Vec<&'a [u8]>, Fail>
     ensures made { (v : List _) → result ≡ Ok v → (code : ℕ) × specs.OwnFile (specs.ownJoined (map (λ s. s.now) v)) code cut (relk.ofEnc e.now) }
 {
@@ -820,7 +829,7 @@ pub fn image<'a>(
     let c = e.coc();
     *meta = metadata(&c, e.n, width)?;
     *steps = step_bytes(c.meta.step)?;
-    let parts: [&'a [u8]; 3] = [meta.as_slice(), e.pack.as_slice(), steps.as_slice()];
+    let parts: [&'a [u8]; OWN_MAXPARTS] = [meta.as_slice(), e.pack.as_slice(), steps.as_slice(), told];
     segments(code, column_kind(cut), e.n as u64, &parts, head)
 }
 
@@ -828,15 +837,16 @@ pub fn image<'a>(
 #[partial]
 #[unconfined]
 pub fn own_write(path: &str, t: u8, e: &Enc) -> Result<(), Fail> {
-    write_column(path, t, e, false)
+    write_column(path, t, e, false, Some(&Stats::of(e)?))
 }
 
-/// `own_write`, of the slots of a cut table where `cut` says so.
+/// `own_write`, of the slots of a cut table where `cut` says so, with `told` of the rows, which `Stats::of` says of numbers.
 #[partial]
 #[unconfined]
-pub fn write_column(path: &str, t: u8, e: &Enc, cut: bool) -> Result<(), Fail> {
+pub fn write_column(path: &str, t: u8, e: &Enc, cut: bool, told: Option<&Stats>) -> Result<(), Fail> {
+    let told = told.map_or(Vec::new(), |s| s.bytes());
     let (mut meta, mut steps, mut head) = (Vec::new(), Vec::new(), Vec::new());
-    replace(path, image(t, e, cut, &mut meta, &mut steps, &mut head)?.as_slice())
+    replace(path, image(t, e, cut, told.as_slice(), &mut meta, &mut steps, &mut head)?.as_slice())
 }
 
 /// Own.lean's `ownWriteOne`: a side of `1` of `n` rows, which `head_at` reads.
@@ -893,6 +903,13 @@ pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool, cut: bool) -> Result<Mapp
     let steps = m.cut(h.off[2], h.len[2]);
     check_coc(h.n, meta.bytes, pk.bytes)?;
     fit(t, nul, kind, &h, meta, pk.piece(), steps)
+}
+
+/// What the column file `all` says of its whole column, None where it says nothing.
+pub fn stats(all: &Arc<MappedFile>) -> Result<Option<Stats>, Fail> {
+    let m = Part::whole(all)?;
+    let h = head(m.bytes, m.bytes.len())?;
+    if h.np < OWN_MAXPARTS { Ok(None) } else { Stats::read(m.cut(h.off[3], h.len[3]).bytes) }
 }
 
 /// The column file at `path` at the atom type `t`.

@@ -5,10 +5,11 @@
 
 use relk::blocks::Blocks;
 use relk::coc::Coc;
-use relk::enc;
+use relk::enc::{self, is_nul};
 use crate::own::{self, Fail, QT_I64};
 use relk::pod::{more, room, zeros, Elt, NoRoom};
 use relk::sink::{Enc, Sink, SinkErr};
+use crate::stats::{counted, Stats};
 use std::fmt;
 use std::io::ErrorKind;
 use std::sync::Arc;
@@ -212,6 +213,26 @@ pub fn texts(lo: &Coc, hi: &Coc, e: &Coc) -> Result<Text, NoText>
     Ok(Text { lo: l, hi: h, e: b })
 }
 
+/// What is known of a column of texts as a whole, a row null where its start is: the counts, and no spread.
+pub fn stats_of(lo: &Enc, hi: &Enc, e: &Enc) -> Result<Stats, NoText> {
+    let (starts, ends) = (cells_of::<u64>(&lo.coc())?, cells_of::<u64>(&hi.coc())?);
+    let bytes = cells_of::<u8>(&e.coc())?;
+    let nul = lo.coc().nuls().map_err(NoText::Room)?.unwrap_or(Vec::new());
+    let mut rows = room("table", "the texts of a column", starts.len()).map_err(NoText::Room)?;
+    for i in 0..starts.len().min(ends.len()) {
+        if is_nul(&nul, i) {
+            rows.push(None);
+            continue;
+        }
+        let (lo, hi) = (starts[i], ends[i]);
+        match bytes.get(lo as usize..hi as usize) {
+            Some(text) => rows.push(Some(text)),
+            None => return Err(NoText::NoSlice { row: i, lo: lo.cast_signed(), hi: hi.cast_signed() }),
+        }
+    }
+    Ok(counted(rows.as_slice()).map_err(NoText::Room)?.0)
+}
+
 fn same_bytes(a: &[u8], b: &[u8]) -> bool
     ensures { (result ≡ true) ↔ (a.now ≡ b.now) }
 {
@@ -243,6 +264,13 @@ pub fn first_diff(old: &Text, new: &[&[u8]]) -> Option<usize>
 #[partial]
 #[unconfined]
 pub fn read_enc(t: u8, nul: bool, cut: bool, path: &str) -> Result<Enc, TableErr> {
+    Ok(read_told(t, nul, cut, path)?.0)
+}
+
+/// `read_enc`, with what the file says of the whole column.
+#[partial]
+#[unconfined]
+pub fn read_told(t: u8, nul: bool, cut: bool, path: &str) -> Result<(Enc, Option<Stats>), TableErr> {
     let file = |why| TableErr::File { path: String::from(path), why };
     let m = own::open(path).map_err(file)?;
     // the side comes first, so that a column of another type is refused by its name and not by its code
@@ -251,13 +279,26 @@ pub fn read_enc(t: u8, nul: bool, cut: bool, path: &str) -> Result<Enc, TableErr
     if holds != Some(t) {
         return Err(TableErr::Other { path: String::from(path), holds, t });
     }
-    own::stored(own::mapped(&m, t, nul, cut).map_err(file)?).map_err(file)
+    let e = own::stored(own::mapped(&m, t, nul, cut).map_err(file)?).map_err(file)?;
+    Ok((e, own::stats(&m).map_err(file)?))
+}
+
+/// Why the text column at `path`, whose bytes are `m`, is refused.
+pub fn untold(path: String, m: usize, why: NoText) -> TableErr {
+    match why {
+        NoText::NoSlice { row, lo, hi } => TableErr::Cell { path, row, lo, hi, m },
+        NoText::Room(r) => TableErr::Made(SinkErr::Room(r)),
+    }
+}
+
+fn numbers(c: &Enc) -> Result<Stats, TableErr> {
+    Stats::of(c).map_err(SinkErr::Room).map_err(TableErr::Made)
 }
 
 #[partial]
 #[unconfined]
-fn put(path: String, t: u8, c: &Enc) -> Result<(), TableErr> {
-    match own::own_write(path.as_str(), t, c) {
+fn put(path: String, t: u8, c: &Enc, told: &Stats) -> Result<(), TableErr> {
+    match own::write_column(path.as_str(), t, c, false, Some(told)) {
         Ok(()) => Ok(()),
         Err(why) => Err(TableErr::File { path, why }),
     }
@@ -268,9 +309,10 @@ fn put(path: String, t: u8, c: &Enc) -> Result<(), TableErr> {
 #[unconfined]
 pub fn write_texts(dir: &str, p: &str, ts: &[&[u8]]) -> Result<(), TableErr> {
     let (lo, hi, e) = columns(&text_col(ts).map_err(SinkErr::Room).map_err(TableErr::Made)?).map_err(TableErr::Made)?;
-    put(format!("{}/{}.lo", dir, p), QT_I64, &lo)?;
-    put(format!("{}/{}.hi", dir, p), QT_I64, &hi)?;
-    put(format!("{}/{}.e", dir, p), QT_CHAR, &e)
+    let whole = stats_of(&lo, &hi, &e).map_err(|why| untold(format!("{}/{}", dir, p), e.n, why))?;
+    put(format!("{}/{}.lo", dir, p), QT_I64, &lo, &numbers(&lo)?)?;
+    put(format!("{}/{}.hi", dir, p), QT_I64, &hi, &numbers(&hi)?)?;
+    put(format!("{}/{}.e", dir, p), QT_CHAR, &e, &whole)
 }
 
 /// The converse of `write_texts`.
@@ -287,8 +329,7 @@ pub fn read_texts(dir: &str, p: &str) -> Result<Text, TableErr> {
     let e = read_enc(QT_CHAR, false, false, format!("{}.e", path).as_str())?;
     match texts(&lo.coc(), &hi.coc(), &e.coc()) {
         Ok(t) => Ok(t),
-        Err(NoText::NoSlice { row, lo, hi }) => Err(TableErr::Cell { path, row, lo, hi, m: e.n }),
-        Err(NoText::Room(r)) => Err(TableErr::Made(SinkErr::Room(r))),
+        Err(why) => Err(untold(path, e.n, why)),
     }
 }
 
@@ -301,7 +342,7 @@ pub fn write_dict(db: &str, d: &[&[u8]], rank: &Enc) -> Result<(), TableErr> {
         return Err(TableErr::Count { path, n: rank.n, first: format!("{}/sym.lo", db), want: d.len() });
     }
     write_texts(db, "sym", d)?;
-    put(path, QT_I64, rank)
+    put(path, QT_I64, rank, &numbers(rank)?)
 }
 
 /// The converse of `write_dict`: the texts and their `rank` as they lie, the writer having made them.

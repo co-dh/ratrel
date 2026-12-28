@@ -638,6 +638,16 @@ table, one thread, proved builds, unless a line says otherwise.
   scan without a hit take 4.8.
 - `Parts::part` is asked for whole blocks only, so say in `sums` that a part begins with a multiple of 64 or has no
   rows: `join` may then append words of bits, and neither the trait nor its other users change.
+- **What a cost needs to know of a whole column is counted once, by the writer** — a plan's price needs the number of keys, runs and rows of a day,
+  and a sample found them anew in each run. Version 12 of a column file has a fourth part of 576 bytes (32 for texts): nulls,
+  distinct, runs, most, least, greatest, 64 bounds, and the two ends that the blocks' metadata give. `Stored::stats` hands it out. The
+  writer sorts a copy of the column: 121 files of scale 10, 4.7 GB, in under 22 s with 4 processes.
+- **A cost may rest on a number that no proof has seen, an answer may not** — so no contract speaks of `Stats`, and a kernel must never
+  take a row's place, a size of memory or an answer from it. The bytes of a text column (`.e`) carry the counts of its texts.
+- **Turn old files over by a program that reads each back and compares** — `own_demo told PATH OUT` makes a file of version 12 from one of
+  version 11. Its counts for `l_orderkey` are 1,500,000 distinct and as many runs, which the table's own size confirms.
+- **`bench/decode`, `bench/engines` and their like pull in the frame programs, whose theorems take minutes** — build a bench's own `.dev`
+  to see whether it still holds, never `//bench/...:all`.
 - Ask the metadata whether a block has one value before a pass reads its keys: `fresh::News` skips a block whose word is that
   of the row before it, and the first pass by symbol went from about 12 to 2 ms (10^7 rows, 468 symbols, one thread).
 
