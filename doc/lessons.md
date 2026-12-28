@@ -1079,6 +1079,8 @@ table, one thread, proved builds, unless a line says otherwise.
   once), so in the other order Q2, Q8 and Q17 read more tables. `Settled.settle` opens the set first and does both in one walk; at the first or the last place among the rules it gives the same 22 plans.
 - **Reverse a list of rules to see whether its order decides anything, and name the plan that needs a boundary between two lists** — a total was taken apart before folds were shared, for a reason about an old kernel,
   and Q14 read `lines` twice; with `nothing-rule` among the folds it reads them once. The boundaries left stand in `Steps.antt`, each with the query that gets worse without it.
+- **Fewer reads in a plan can mean that a rule didn't fire: look at the term before you call it better** — with `bounds` before `rules` Q19 read `parts` 3 times and not 4, because the question asked before the
+  "or" was gone, and every line went into the "or". The smallest test of `either-rule` found it, the counts of the 22 queries did not.
 - **One pass for two sums of one key beats two only where the step looks a column up for the rows left** — Q14: 1.03 ms against 1.51 ms on `cells2`, 8 threads; before that kernel the look into `parts` for every row was the dearer way.
 - **Let a rule split a relation only as far as its mark splits** — on marks a table is one number, on the real tables a variable whose `≫` can be matched too. `Asked.front` matched the term alone and rewrote one side further than the other.
 - **Bracket the reads of a column to the right: `T ≫ (π₁ ≫ (π₁ ≫ π₂))`** — written `((T ≫ π₁) ≫ π₁) ≫ π₂`, two columns of one table share the text `(T ≫ π₁) ≫ π₁`, which
