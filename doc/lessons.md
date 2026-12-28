@@ -1303,3 +1303,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Let the written type of a definition choose between two readings of one step** — `lines select count` is a column with a 0 for every empty group (`K ⟶ long`, Q13's `orders`), and the answer's lines by rising key (`Rank ⟶ K ⊗ long`, Q4).
   The relation `K ⟶ long` can't be turned into the lines later, as a sum of 0 looks like no group. The class has the result's type as a parameter; the value's type, which only the column knows, is
   compared by a premise `Is c.Value C`, since AnTT refuses an instance whose `C` stands only in a computed place. The price: a `select` inside `△` or `listed` has no written type, so it gets a definition of its own.
+- **Test the first characters of a text where the text lies** — `take 2 ≫ is-one-of [ "13", .. ]` as it stands copies the characters of
+  each row and compares lists. One load of 8 bytes, a mask and a compare answer it, and only where these 8 agree is the rest of a longer
+  pattern read. The test is the search of `like` with another question a row, so its blocks, threads and bits serve both.
+- **Write such a test as one word** (`starts-with n ss ok = take n ≫ is-one-of ss ok`) — in `c ≫ take n ≫ is-one-of ss` the column and
+  `take` are grouped first, so no kernel sees `take` beside the test: the answer is right and the run slow.
