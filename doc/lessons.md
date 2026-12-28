@@ -1265,6 +1265,10 @@ table, one thread, proved builds, unless a line says otherwise.
   The relation `K ⟶ long` can't be turned into the lines later, as a sum of 0 looks like no group. The class has the result's type as a parameter; the value's type, which only the column knows, is
   compared by a premise `Is c.Value C`, since AnTT refuses an instance whose `C` stands only in a computed place. The price: a `select` inside `△` or `listed` has no written type, so it gets a definition of its own.
 - **Pass on what a query needs through one module** — Q21 had five `use` lines, one of them empty, for words of the relation algebra. `Core` now has `pub from .. use` for them, and `unfoldable pub from` for `Symbol`, since
-  a proof that runs a query has to see the `long` in it. The types of a column stand in `Units`; `Tpch` keeps the rows alone, so another schema takes `Core` as it is.
+  a proof that runs a query has to see the `long` in it. The types of a column stand in `Units`, so another schema takes `Core` as it is.
 - **Expect at least one import line in a query file** — a glob `from M use *` is refused unless `M` lies below the file, a child file does not see its parent's names, and `open words use` wants a list, brings no fixity and needs a path.
   Only a block `mod Q4 where` inside the file that has the words sees them all.
+- **Give a table's record its row type as a field** — `line.Row ⟶ long` needs no second name `Line` for the rows of `line`. With `db` a variable, `line.Row` and `order.Row` differ by themselves, so `line.price` on an
+  `order.Row` is refused; in a stored table both are `long`, and a proof needs no `unfolding` for them. What numbers the rows, such as Q1's hand-written plan, asks for the columns of a stored table, `LineColumns long`.
+- **Give the rows of a result a type of their own** — while they were `long`, `group orderId select key △ count` was read as a column of every number (`long ⟶ long ⊗ long`). `Row` is shut, so it is refused; `tpch/refused` checks that.
+- **Never replace a name in a file without its strings in mind** — `Customer` to `customer.Row` also changed the pattern `"*Customer*Complaints*"` of Q16, which still type-checked. The term compared with the old one by `refl`, or the small table, shows it.
