@@ -1537,3 +1537,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A rule that only moves brackets comes after the rules that read the brackets** — TPC-H 15 takes the greatest revenue of the suppliers that have a line, so `passed` may ask the table of revenues that one pass
   makes. `beside-map` ran in the same phase and turned `(list ≫ map) ≫ max` into `list ≫ (map ≫ max)`, where `passed` finds no list: each supplier's lines were listed and added up a second time, 3.6 of 5.7 ms.
   It now runs one phase later, and no other query's text changes. Drafts with their asm kernels, 8 threads, least of 32 runs in turn: Q15 5.71 to 2.15 ms at scale 1, 52.9 to 17.5 at scale 10.
+- **A column that says nothing new still takes its bits** — a sort adds the thing's own number to its key, and Q10's key ends with that number by itself: revenue, customer, customer. Over 64 bits together,
+  the kernel for the first ranks can't take it, and 37,967 rows were sorted whole, two times, for 20. Where a column of the key is the thing's number (`Shared κ 𝟙`, wherever it stands), `own-rule` lists by the key
+  alone and reads the thing from it. Scale 1, 8 threads, drafts with their asm kernels, least of 64 runs in turn, load 29: Q10 9.31 to 7.95 ms, Q3 2.22 to 2.05.
