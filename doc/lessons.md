@@ -1417,3 +1417,5 @@ table, one thread, proved builds, unless a line says otherwise.
   exact form that `Known.antt` accepts before a kernel is thought missing.
 - **"Another one in the group" is a question about the least and the greatest** — the old Q21 asks once an order whether its least and greatest supplier differ; the new
   plan joins the lines with themselves through the order, which is why it asks for 3.6 billion places. No rule says this yet.
+- **Bracket a fold to the map before it, not to the groups** — `(groups ≫ map quantity) ≫ sum` first made a list of each order's lines, 6 million numbers in 1.5 million lists; `groups ≫ (map quantity ≫ sum)`
+  is one pass (`Chained`). Q18 went from 66.0 to 16.3 ms (scale 1, 8 threads; 56.6 with no shared table). The kernels read one bracketing only, so a rule that builds a term ends with the bracketing that they read.
