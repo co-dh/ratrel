@@ -1734,3 +1734,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A number that both Rattle and AnTT read stands in AnTT, and its crate is written from there** — `units/specs` holds the units that a plan's
   price needs, `rel_numbers` writes `units::UNPACK` and the like, and `relcol/src/cost.rt` uses them. The other way round, a Rattle constant
   is known to AnTT only inside a build, so `PlanTest` could no longer be checked by antt alone.
+- **Time the second plan by hand before a mechanism that chooses between two** — Price put Q8 with its orders looked up for the lines left at 35.9 M cycles
+  against 58.3 M with all orders tested first. One thread at scale 1 took 8.6 ms for both. A price that is within 2 of the time can't rank plans that lie within 2.

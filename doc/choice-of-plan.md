@@ -7,7 +7,7 @@ Proposal, nothing is built. Costs are in cycles of one thread at scale 1. They a
 - F, filter first: the lines left ask their orders. Keys that rise, `turned` for two columns: 2 × 3.2 M = 6.5 M.
 - O, one pass over each table: all orders are tested first and make sets that the lines ask. This is today's plan: 8.4 M by date, 11.4 M by customer.
   The told report: `W14 chain: asked 1500000, left 457263` and `W6 chain: asked 1500000, left 299103`.
-- F costs less here. If the parts kept more than about 440,000 lines (7 %), O would. So the data decides, and no rule may.
+- By these prices F costs less here, and O would if the parts kept more than about 440,000 lines (7 %). The times below don't bear that out.
 - The pair first thought of, with or without the stage `one-pass`, is no choice: without it Q8 costs 71.7 M against 58.3 M, as the filters are asked twice.
   It is no cheaper for any of the 20 queries that could be compared (Q2 and Q22 lack a count). That stage stays a rule.
 
@@ -33,5 +33,11 @@ Proposal, nothing is built. Costs are in cycles of one thread at scale 1. They a
 - With an estimate the program leaves the first plan only if the other costs less than half. A wrong estimate costs time, never the answer.
 - The told report prints both prices, the counts and the plan taken.
 
-**To find out before building:** Q8's plan today is O, and I know of no rule that makes F: its law comes first. Then both are timed once, as F's cost is only derived.
-A query with two plans has more code and proof: at most two for a query, until one needs more. Prices are for one thread; which passes share threads isn't priced yet.
+**Measured on 2026-12-28: F doesn't pay for Q8, so nothing is built.** F is what the planner gives if `Settled.settle` leaves a condition behind
+the key of the orders where it stands, instead of sliding it to them (`slid`). So no new law is needed: that step would keep both terms.
+Drafts with asm, equal rows, least of 24 runs, asked in turn twice, O then F:
+
+- one thread, scale 1: 8.75 and 8.54 ms against 8.85 and 8.61. Eight threads, scale 1: 5.28 and 5.52 against 4.93 and 5.32.
+- eight threads, scale 10: 28.37 and 22.87 against 18.45 and 18.89.
+- Price said 58.3 M cycles against 35.9 M, and 42 M with the look-ups of the 43,693 lines left, which it counted as none. So its figures for the two
+  plans are off by different factors. Both lie within 2 of the time, and the rule "less than half" would have kept O.
