@@ -1386,3 +1386,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A comparison that is empty on both sides says nothing** — `listed` gives `none` for a query without groups, so Q6, Q14, Q17 and Q19 agreed whatever the plan did; their total is compared.
 - **A sort by a text needs a law, not a kernel** — "by the first letter that differs" is the order that lists have (`Plan/Lettered.antt`), so `asc` takes the text as its key; without it the plan
   counted the smaller ones for each row.
+- **What a condition says is a fact for the terms behind it** — a plan filtered the orders by the sum of their lines from one table, then asked for the same sum again of a second table, grouped by the order's row
+  and looked up for each line. `Plan/Passed.antt` rewrites a term under what the terms before it let through (behind `only`, a sort, a key, or in a list's step), so both places read one table: Q18 from 123.5 to
+  81.6 ms, and Q11, which asked for 944,634,240 places, runs in 6.8 (today's program 1.6; drafts, scale 1, 8 threads).
+- **One value for the whole query needs its own `only`** — `⊤ ≫ Λ s₀ ≫ total` is read by the kernels as a list for each row, `⊤ ≫ only s₀ ≫ Λ s₀ ≫ total` as one table with one group. The group isn't empty,
+  since the row that asks has a thing in it.
+- **Let the marks decide before a term is matched** — a match on `r ≫ u` waits for `r`, and a table that is a variable never answers, so `Claims.antt` refused Q11, Q15 and Q18 while the small tables passed.
+- **Look for a factor at any depth of a composition** — the stored key of `(only p ≫ (line.supplierId ≫ supplier.id °)) °` is two brackets down; a pattern for `(x ≫ b °) °` found it only where no condition stood.
