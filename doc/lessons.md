@@ -1212,3 +1212,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A draft binary has slow stand-ins for the assembly** — `unproved_binary` ran Q3 in 50 ms where the same program with the kernels of a proved build took 13. Put
   those in (`graft.sh` of the lab) before you call a change slower.
 - **Several sums over one group have to become one** — Q1's eight columns each group the 6 million lines again: 142 to 152 ms against 4.4 for the single tally of today's Q1.
+- **Number the rows of a group of values, not those of a stored key** — with its rows numbered by `asc (dom flags)` Q1 is one tally (4.5 ms, today's program 4.4 ms); Q3's
+  orders have a stored number, and numbered by first rows it takes 47 ms against 13. `Numbered.by-places` proves that the group's list is the same either way.
+- **Read a sort's key from the table that holds the sums** — read from `distinct` beside it, the keys are a second pass that isn't done by blocks: 182 ms against 4.5. That asks
+  that each group has its sums, which only fails where a sum leaves the `i64`.
