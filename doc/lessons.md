@@ -1395,3 +1395,7 @@ table, one thread, proved builds, unless a line says otherwise.
   the search again: one claim passed 2,000 million steps. The marks are closed and say at once that the column is the whole key; the proof then asks the search once, by a match (`key-need`), not by an equation.
 - **Accepted by the compiler is not yet able to run** — Q11, Q15 and Q21 compile, and at scale 1 they ask for 0.9 to 3.6 billion places: Q15's 2,259,540,000 are its lines times all 10,000 suppliers. A new plan is run at
   scale 1 with a limit on memory before it is called planned; the small tables can't show a product.
+- **A refused size names its cause: divide it by the rows** — Q13 stopped at 4,052,407,008 places, which looked like groups written out. It is the sum of
+  n·(n + 1) over the 1,500,000 order comments: `like "*special*requests*"` listed every split of every text at each star. The law that this is one search was proved
+  (`Texts.antt`), but no rule of the planner used it, and a rule that did at first never fired, because a String column is its own text and the pattern
+  stands behind an `𝟙`. A test on the planned term (`searched-once`, `Splits.antt`) says that a rule fires; that all files check doesn't.
