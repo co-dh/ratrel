@@ -234,9 +234,9 @@ telling() { # N VARIABLE ASKED PATTERN LEFT
 }
 
 piece_codecol() { # N ENTRY
-    local listed rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing=
+    local listed rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= asks= pairs= grid= made= met= chains= trusting= listing=
     run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
-    chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)"
+    chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)" met="$rows.met(g, by)"
     if [[ -n ${kept[$1]:-} ]]; then
         printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
             "$1" "$1" "$name" "$1" "${held//@/k}"
@@ -248,6 +248,7 @@ piece_codecol() { # N ENTRY
             run="look(&held.g$1, &held.k$1, &$rows, xs, by)" table="list(&held.g$1, &held.k$1, &$rows, by)"
             reads="reads(&held.g$1, &held.k$1, &$rows, by)" hull="hull(&held.g$1, &held.k$1, &$rows, h, by)" edge="edge(&held.g$1, &held.k$1, &$rows, by)"
             any="any(&held.g$1, &held.k$1, &$rows, xs, by)" asks="sought($pairs?, &$rows, g, by)"
+            met="met(&held.g$1, &held.k$1, &$rows, &$rows, g, by)"
             ;;
         Shared*)
             run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
@@ -263,7 +264,7 @@ piece_codecol() { # N ENTRY
         local asked="Some(relcol::col::size(xs))" kept="told::of(match g.keep.settled(by.threads) { Ok(Some(k)) => match k.picks(by.threads) { Ok(p) => Some(p.count), _ => None }, _ => None }, g.keep.len())"
         telling "$1" run "$asked" "Ok(at)" 'format!("{}", relcol::col::size(&at.1))'
         telling "$1" any "$asked" "Ok(Some(ends))" 'format!("{}", if ends.rows() == 0 { 0 } else { ends.run(ends.rows() - 1).1 })'
-        telling "$1" chain "Some(g.keep.len())" "Ok(Some(g))" "$kept"
+        for listed in chain met; do telling "$1" "$listed" "Some(g.keep.len())" "Ok(Some(g))" "$kept"; done
         for listed in table:"Ok(c)" lefts:"Ok(Some(c))" rights:"Ok(Some(c))"; do telling "$1" "${listed%%:*}" None "${listed#*:}" 'format!("{}", relcol::col::size(c))'; done
         for listed in grid pairs; do telling "$1" "$listed" None "Ok(Some(g))" "$kept"; done
         telling "$1" edge None "Ok(Some(e))" 'format!("{}", relcol::col::size(&e.0))'
@@ -282,8 +283,8 @@ piece_codecol() { # N ENTRY
         trusting=$'\n\n        fn trusting(&self, _xs: &Col, _by: &By) -> Result<Option<(Runs, Col)>, Failed>\n            total_if { ⊤ }\n            panics_only_if { ⊥ }\n        { Ok(None) }'
         listing=$'\n\n        fn listing(&self, _by: &By) -> Result<Option<Col>, Failed>\n            total_if { ⊤ }\n            panics_only_if { ⊥ }\n        { Ok(None) }'
     fi
-    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n\n        fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn met(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.met(g, by) }\n\n        fn chains(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn asks(&self, g: Grid, by: &By) -> Result<Option<Asked>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
-        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$trusting" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows" "$bound" "$chain" "$bound" "$rows" "$bound" "$chains" "$bound" "$pairs" "$bound" "$asks"
+    printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n\n        fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn met(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn chains(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn asks(&self, g: Grid, by: &By) -> Result<Option<Asked>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$trusting" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows" "$bound" "$chain" "$bound" "$met" "$bound" "$chains" "$bound" "$pairs" "$bound" "$asks"
     [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn starts(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.starts(by) }\n    }\n' \
         "$1" "$bound" "$table" "$listing" "$lefts" "$bound" "$edge" "$rights" "$bound" "$grid" "$bound" "$rows"
 }
@@ -410,7 +411,7 @@ opened_codecol() { # N ENTRY
         Listing*)
             run=look hull=hull edge=edge asks=sought
             for clause in same own one; do
-                for it in chain-chain pairs-pairs asks-pairs; do opened "$at-$it-requires-clause-$clause" grind_qf; done
+                for it in chain-chain met-met pairs-pairs asks-pairs; do opened "$at-$it-requires-clause-$clause" grind_qf; done
             done
             opened "$at-asks-sought-requires" "λ h is x. let said = known.pairs.ensures.value h (known.in_ok-pairs.is ∙ ap Ok is) x in first_of (assumption, grind_qf)"
             ;;

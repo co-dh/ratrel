@@ -1646,3 +1646,6 @@ table, one thread, proved builds, unless a line says otherwise.
   questions needs no law of its own, and a kernel that chose inside itself had its proof mixed with the prices.
 - **A question that can't be answered says no** — a sample that names no keys tells nothing of their order, and Q1 read it as "rises": 12.6 ms of
   runs before the cells that it was sure of. Each question says what it knows, and the plan's order holds the attempts.
+- **A piece that keeps a form answers every question from it** — of the methods of a kept `Listing` only `met` ran the relation itself, so Q20
+  searched the parts' names twice. When a piece seems to run twice, look for the method that goes past its cell before inventing a word
+  for the plan.
