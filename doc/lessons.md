@@ -322,6 +322,8 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
 - rel's joins number their rows with an `i64`, so a law that does without the join needs `fits (pos (n * suc m))`:
   write it as a premise with this reason, because rel has no answer for more rows.
 - `Bag A` is the ordered list of its members, so equal bags are equal; `lt_sorted_unique` gives equality of lists.
+- A law about groups takes no `flat C`, because whether a row is the first with its key is decided from the row's one image and not
+  by trying every key: `dec-first` asks `image`. So the ties cover a query that groups by a text (Q21 by `s_name`).
 
 ## Build and tools
 
