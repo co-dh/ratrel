@@ -1455,7 +1455,6 @@ table, one thread, proved builds, unless a line says otherwise.
   `compile.sh` states the whole table as one equation and gives the tactic that and the call's fact: the time no longer grows with what else is known.
 - **A goal exists only where there is something to prove** — `…-drop-value-ends` of a shared `Boxed` is asked if the piece holds a value (a `Lit`), not otherwise, and an answer to a goal that doesn't exist is an error too.
   The theorem step alone knows the names, so the condition is the reason for the goal, checked against the `needs` that a failed step leaves in its cache.
-||||||| 7df19796
 - **Group only what a condition on the group's key let pass** — the old Q17 first took the 6,088 lines of the 204 wanted parts and grouped these; the new plan tested the
   part of each line and still grouped all 6,001,215 lines, because the fold stood behind its own way to the group. `Plan/Narrowed.antt` groups what passed, by the key that the
   row holds: Q17 11.7 to 4.9 ms in unproved drafts, 3.5 ms proved. No cost is compared: the condition is asked of every row either way.
@@ -1472,6 +1471,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Don't list a condition's pairs to ask it of the rows that are left** — "its order is urgent" was shared, so Q12 made its pairs for all 6,001,215 lines, though the common conditions had left
   about 30,000; the list was then dropped, since it answers only if every row has a pair. A shared piece that can lack an image is asked of the batch's own rows (`drops` in
   `tools/compile.sh`, `lists` in `codecol/src/kept.rt`); the list behind it, here the urgent orders, is still made once.
+- **A group that a key leads to is the key, then the rows by the number that they hold** — the orders of a customer were `(orders ≫ customerId ≫ id °) °`: each of 1.5 million
+  orders was led to its customer, to be turned back from there. The converse of a composition is the same relation without that look-up, `id ≫ (orders ≫ customerId) °`
+  (`by-key`, `Plan/Groups.antt`): Q13 172.9 to 23.6 ms (unproved drafts). It asks no premise, not even that the key names one row.
+- **Time each half of a hand-written form apart** — Q13 written by hand had the opened converse and the union for customers without an order. The union was the reason looked for, and
+  it made the plan slower (33 to 64 ms); the converse alone was the whole gain. So no law for a constant fold was written.
 - **What the group's key has looked up is read from the key** — Q7 asks that seller and buyer be of two nations, and groups by both names: each line walked to both nations for
   the condition and again for the key. A condition that reads only columns which the key has stands behind the key, `(𝟙 - only w) ≫ f = f ≫ (𝟙 - only u)` for a single `f`
   (`Plan/Carried.antt`, for any key and column). It comes after the rules that take conditions to their tables. No time is measured yet.
