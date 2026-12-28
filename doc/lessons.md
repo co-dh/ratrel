@@ -1442,9 +1442,11 @@ table, one thread, proved builds, unless a line says otherwise.
   (`both-through`, `Plan/Asked.antt`); `Plan/Together.antt` uses it for any two neighbouring conditions behind the same key: Q17 18.4 to 10.9 ms, Q5 50 to 36, Q10 54 to 39.
   Look for the same way twice in a plan before a kernel is looked at.
 - **Ask "has it a row" by the thing's own key** — Q4's plan led every late line to its order's row, and only then looked which orders are asked for: 26 ms. The converse of
-  `line ≫ key °` is `key ≫ line °`, by `recip_comp` alone, and then the kernel compares the keys of the orders that are left: 2.9 ms (`pointed-rule`,
-  `Plan/Together.antt`). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it. For a key of two columns
-  it costs more (Q20: 77 to 124 ms), so such a key stays.
+  `line ≫ key °` is `key ≫ line °`, by `recip_comp` alone, and then the kernel compares the keys of the orders that are left: 2.9 ms (`by-key`, `Plan/Groups.antt`,
+  which runs when the plan is finished). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it.
+- **A rule that rewrites a condition can hide it from a rule that reads it** — an early rule, `pointed-rule`, turned Q11's "this part has an offer in Germany" into "its key is a key of
+  the offers left". `any-from` (`Plan/Passed.antt`) then no longer saw that the total has a row, and the plan listed the total's rows for each part: 29,818 × 31,680 = 944,634,240
+  places, more than 4 GB. `by-key` makes the same turn when the plan is finished, so the early rule is gone. After a rule is added, ask whether an older one still changes any text.
 - **Compare the plans, not the binaries, to see whom a rule touches** — `antt nf` of the 22 plans with and without the rule takes a minute and named Q4, Q11, Q15 and Q22; building all drafts takes five.
 - **A total stands apart from what it is without rows** — Q6's sum was worked out by the slow general fold, because the total of no rows is 0 and one pass gives no value there.
   `Plan/Nothing.antt` puts the total in a set, `T`, that is empty where there are no rows: one pass answers `T` and with it whether there are rows, beside the fold of nothing.
@@ -1502,6 +1504,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Conditions that follow each other are one pass, a union among them too** — `Comp::table` listed the rows of each condition for the next one to read, and a union listed them once for each
   branch. Now a grid carries the rows left, and what either branch leaves is outside of what both drop (`Join::met`). Drafts with their asm kernels, scale 1, 8 threads: Q19 12.7 to 3.7 ms, Q8 16.4 to 4.5,
   Q7 23.9 to 12.0; Q12 6.4 to 6.7, and Q6, Q14, Q16 and Q20 as before.
+- **Time a rule by hand again on top of the change before it** — asking the parts first for "one of the three kinds" (the bound that DuckDB draws out of an "or") took Q19 from 12.7 to 8.6 ms while its
+  branches were lists. On the one pass it makes the query slower: 4.3 to 6.1 ms at scale 1, 49 to 67 at scale 10 (8 threads). So the rule isn't written.
+- **Time a draft with `bench/draft/time.sh query=p6 scale=1 old=TPCH_RUN`, never by hand** — it builds the draft, puts the proved programs' asm kernels in, runs both in turn in one hold of the lock and prints
+  the least and the first run. By hand two faults gave Q6 as 3.7 ms where it is 0.41: a draft as bazel builds it has the compiler's own code for the 50 asm kernels (3.05), and the program's bare
+  `1 8` was read as scale 1 and 8 threads, while it is 1 run and 8 threads: one cold run (1.3 to 1.8 for the old Q6, 0.44 for the least of eight).
 - **Ask a draft which kernel gave up before you open a debugger** — `--define=told=1` (`tools/told.bzl`) prints each piece with its rows and microseconds and, on the way of a sum by key, each
   kernel that gave up and why. On 36abde27 it names Q9's three reasons, one a run, since the first hides the others: `"cast"` on 6,001,215 rows; a look-up that may drop rows; 320,743 rows left
   for a hash with room for 65,536. In Q20 it shows the same grid made twice, 36 and 39 ms of 88.
