@@ -138,6 +138,12 @@ Keep rel's paths, names, order and operators. Where AnTT forbids one, use one re
 - `est lt` is the least member and `est geq` the greatest: `est Q` tests the pair with the member first.
 - rel's word for every number object is an `abbrev` by cases, `sum {N = long} = …`, `sum {N = f64} = …`.
 - Families of rel (`W⟪mem⟫`): a relation that depends on `E` is a program `E ⊗ A ⟶ B` (`◌⨾◌ fib fam starₑ`).
+- State a premise about a table, such as a unique key, on the whole stored table and not on a program's frame: the columns that
+  the program does not take are blank in the frame, so a key of two columns of which it takes one is not unique there, the
+  premise is false, and the contract says nothing.
+- Give a row the types that the files hold: `ok-frame` is asked of the whole row, so a `String` column that is stored as
+  numbers makes the contract say nothing, also for a query that never reads the column.
+- Write an order as `lessAt t e`, not as `π₁ ° ≫ ltAt t e ≫ π₂`: `settled` knows only the first.
 - A typed program uses only verbs that `tools/compile.sh` imports. A long literal needs `max_macro_depth` and
   `max_macro_steps` (values in `.bazelrc`).
 - "no rule matches" at a constructor of a compiled program: two imported modules bring the name; import it from one.
