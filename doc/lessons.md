@@ -1314,7 +1314,10 @@ table, one thread, proved builds, unless a line says otherwise.
   it made the plan slower (33 to 64 ms); the converse alone was the whole gain. So no law for a constant fold was written.
 - **What the group's key has looked up is read from the key** — Q7 asks that seller and buyer be of two nations, and groups by both names: each line walked to both nations for
   the condition and again for the key. A condition that reads only columns which the key has stands behind the key, `(𝟙 - only w) ≫ f = f ≫ (𝟙 - only u)` for a single `f`
-  (`Plan/Carried.antt`, for any key and column). It comes after the rules that take conditions to their tables. No time is measured yet.
+  (`Plan/Carried.antt`, for any key and column). It comes after the rules that take conditions to their tables.
+- **A rule that looks for a condition asks every factor, in any brackets** — the rule above matched only `(rows ≫ condition)` with the condition last, and Q7's rows were `only ship ≫ (only ship ≫ (… ≫
+  (𝟙 - only w)))`: it answered nothing, no test said so, and this file claimed Q7's look-ups were saved. `moved` now goes down both sides of `≫`; of the 22 plans only Q7's changed. A lesson that names a query
+  is checked in that query's plan.
 - **What two look-ups share is the way to the row, not the column read there** — `sizeBySector` asks a stock whether it is halted and groups by its sector: the key holds no `halted`, so a rule that looks for the condition's column in the key found nothing.
   The condition is asked behind the part of the key that leads to the stock, `only (c ≫ (only p ≫ b) °) ≫ (c ≫ b °) = (c ≫ b °) ≫ only p`. A part that looks nothing up doesn't count: with it Q16 moved a condition behind `offer.partId` and saved no look-up.
 - **A rule that moves one condition has to leave a term it can read again** — Q16 asks a part's size, brand and type and groups by the three. The rule stopped at the first condition that couldn't move ("no complaints", asked of the
