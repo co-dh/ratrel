@@ -41,10 +41,11 @@ _source = rule(
     },
 )
 
-def rel_programs(name, natives = []):
+def rel_programs(name, natives = [], laws = False):
     """A crate of the programs that the package's specs/Lib.antt defines, which `rel_code` compiles.
 
     Each of `natives` is a program `A ⇀ B` of specs/Native.antt, compiled to a type of the module `native`.
+    With `laws` the specs may import rel's laws, and `rel_code` needs `laws = True` too.
     """
     _source(
         name = name + ".source",
@@ -55,7 +56,7 @@ def rel_programs(name, natives = []):
             "//rel:rel_files": "rel",
             "//rel_typed:rel_typed_files": "rel_typed",
             name + "_files": name,
-        },
+        } | ({"//rel_laws:rel_laws_files": "rel_laws"} if laws else {}),
         natives = natives,
     )
     rattle_library(
@@ -63,7 +64,7 @@ def rel_programs(name, natives = []):
         root = name + ".source",
         srcs = [name + ".source"],
         # Only compiled programs need the crate of their words.
-        deps = ["//pilot", "//rel", "//rel_typed", "@rattle//library/std"] + (["//compiled"] if natives else []),
+        deps = ["//pilot", "//rel", "//rel_typed", "@rattle//library/std"] + (["//compiled"] if natives else []) + (["//rel_laws"] if laws else []),
     )
 
 def rel_tied(name, programs):
@@ -198,7 +199,7 @@ def _crate(name, specs, programs, listed, machine, laws, part):
     _compiled(
         name = name + ".source",
         crate = name,
-        crates = _libraries(machine) | {specs + "_files": crate},
+        crates = _libraries(machine) | ({"//rel_laws:rel_laws_files": "rel_laws"} if laws else {}) | {specs + "_files": crate},
         laws = laws,
         libraries = "//tools:elaborated_" + machine,
         listed = listed,

@@ -5,6 +5,8 @@
 # runs on columns: it gives the program's table, or the images of a column of values where the program's pairs can't be listed.
 # PROGRAM/frame is a program with one parameter, a table, and each further /frame is one more. On `code` that is a type which
 # holds its tables as sets, and the function of its name makes a value of it. One of LISTED gives its table too.
+# On `codecol` a last /given is a proof about these tables, such as that no two rows have one key: the contract has it as a premise,
+# and no piece reads it.
 # A program's code stands in a module of its own, which imports only the libraries, so that no program's name is in its scope.
 # CACHE holds the libraries as antt has elaborated them. With an empty SPECS, it is written instead, and nothing is compiled.
 # On `codecol`, `settled` of a program with `less` runs in its place, and the contract states its pairs by their meaning, as `table` has
@@ -46,13 +48,14 @@ while clash; do tail+=_; done
 
 # Splits a word of the program list into the program's name and the names of its tables: frame, frame2, frame3 …
 parameters() { # PROGRAM/frame/frame…
-    name=${1%%/*} frames=()
+    name=${1%%/*} frames=() premise=
     local rest=${1#"$name"}
     while [[ $rest == /frame* ]]; do
         frames+=("frame$((${#frames[@]} + 1))")
         rest=${rest#/frame}
     done
-    [[ -z $rest ]] || { echo "$1: a program is NAME, NAME/frame, NAME/frame/frame …" >&2; exit 1; }
+    [[ $rest != /given || ${#frames[@]} == 0 || $machine != codecol ]] || premise=1 rest=
+    [[ -z $rest ]] || { echo "$1: a program is NAME, NAME/frame, NAME/frame/frame …, and on codecol NAME/frame/given too" >&2; exit 1; }
     ((${#frames[@]} == 0)) || frames[0]=frame
 }
 
@@ -85,7 +88,7 @@ from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, 
 columns='Added, AddedReal, Asof, Bar, Cases, Chained, Columns, Common, Count, Distinct, Either, Filled, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Map, Matches, Null, Peak, Place, Products, Reverse, Rolled, Tally, Totals'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
-    printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Listing, Named, On-table, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
+    printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
     codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
@@ -94,22 +97,27 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
     for word in "${programs[@]}"; do
         parameters "$word"
-        applied=specs.$name type= closing= binders= tables= values= standing=
+        applied=specs.$name type= binders= tables= values= standing=
         for i in "${!frames[@]}"; do
             it=${frames[i]}
             printf '\nabbrev pub ends-%s-%s : Entry %s\nends-%s-%s = ends %s (%s)\n' "$name" "$i" "$kernels" "$name" "$i" "$i" "$applied"
-            type+="On-table $i ($applied) (" closing+=")" binders+=" $it ok-$it" tables+=" (typed.tab (mark $i) ok-$it)" applied+=" blank" standing+=" (stand $i)"
+            type+="($it : Val) → (ok-$it : Fits $i ($applied)) → " binders+=" $it ok-$it" tables+=" (typed.tab (mark $i) ok-$it)" applied+=" blank" standing+=" (stand $i)"
             values+="${values:+, }$it"
         done
+        # The marks and what `stand` puts in their places are other tables, so the proof about each is a parameter of its own.
+        [[ -z $premise ]] || {
+            type+="(given : Asked (specs.$name$tables)) → (stood : Asked (specs.$name$standing)) → "
+            binders+=" given stood" tables+=" given" standing+=" stood"
+        }
         whole=false program="(specs.$name$tables)" entries="Seq (Entry $kernels)" left=
         # On columns `ready` of the program runs in its place: `ready-same` says that their images and pairs are the same.
         [[ $machine == code ]] || { left="left-over $program, " entries="(Option (Seq Side) × $entries)" program="(ready (settled (specs.$name$standing)) (settled $program))"; }
         [[ " ${tabled[*]} " != *" $name "* ]] || whole=true
         [[ $machine == code ]] || whole="(lists (typed.erase $program))"
-        printf '\nabbrev pub listed-%s : %s%s%s\nlisted-%s = %s(%s%spieces %s %s [%s] %s))\n' \
-            "$name" "$type" "$entries" "$closing" "$name" "${binders:+λ$binders. }" "$left" "$general" "$known" "$whole" "${values:+ $values }" "$program"
+        printf '\nabbrev pub listed-%s : %s%s\nlisted-%s = %s(%s%spieces %s %s [%s] %s))\n' \
+            "$name" "$type" "$entries" "$name" "${binders:+λ$binders. }" "$left" "$general" "$known" "$whole" "${values:+ $values }" "$program"
         [[ $machine == code ]] || for i in "${!frames[@]}"; do
-            printf '\nabbrev pub takes-%s-%s : %sTakes%s\ntakes-%s-%s = λ%s. need (typed.erase %s) every %s\n' "$name" "$i" "$type" "$closing" "$name" "$i" "$binders" "$program" "$i"
+            printf '\nabbrev pub takes-%s-%s : %sTakes\ntakes-%s-%s = λ%s. need (typed.erase %s) every %s\n' "$name" "$i" "$type" "$name" "$i" "$binders" "$program" "$i"
         done
     done
 } > "$work/listed/Lib.antt"
@@ -579,8 +587,10 @@ program_codecol() { # N ENTRY
     for i in "${frames[@]}"; do printf '#[allow(non_snake_case)]\npub use %s::takes_%s as %s_%s;\n' "$name$tail" "$i" "$name" "$i"; done
     # The pieces' word is by computation alone the term that `ready` makes of the program. A tactic would search in both.
     # `ready` compares numbers where it asks whether a fold is `length`.
-    local term=$typed same='subst (λ o. Gives o (members out))' side=1 standing= held=
-    for it in "${!frames[@]}"; do standing+=" (stand $it)"; done
+    local term=$typed same='subst (λ o. Gives o (members out))' side=1 standing= none= held=
+    for it in "${!frames[@]}"; do standing+=" (stand $it)" none+=" (stand-empty $it)"; done
+    # `stand` holds no row, and what a program asks of its tables is so of empty ones.
+    [[ -z $premise ]] || standing+=" (programs.$name-empty$none)"
     for it in "${frames[@]}"; do term=${term//"$it.now"/"known.args.$it.now"} held+="${held:+, }known.args.$it.now"; done
     [[ $2 == Tabled* ]] || same='subst (λ f. Answers f known.args.xs.now at.0 at.1)' side=0
     local stood="programs.$name$standing" runs=$term ends=
@@ -590,7 +600,7 @@ program_codecol() { # N ENTRY
         if [[ $2 == Tabled* ]]; then same="lists-meaning $term (members out) ($same" ends=")"; else same="(run (typed.erase $runs), finds-meaning $term, $same" ends=")"; fi
     fi
     printf '\npub %s-program-returns {𝓁} : needs.%s-program-returns-goal {𝓁}\n\nunfolding native.Decide.ℕ_discrete%s\n%s-program-returns known = λ %s is%s%s. %s (ready-same %s (%s) %s refl refl).%s (%sknown.%s.ensures.value %s is%s)%s\n' \
-        "$name$tail" "$name$tail" "$words_are" "$name$tail" "$given_out" "$trusted" "${frames[*]/#/ ok-}" "$same" "[${held:+ $held }]" "$stood" "$runs" "$side" "${copies:+rw ($copies) at }" "$asked" "$given_out" "$trusted" "$ends" >> "$proofs"
+        "$name$tail" "$name$tail" "$words_are" "$name$tail" "$given_out" "$trusted" "${frames[*]/#/ ok-}${premise:+ given}" "$same" "[${held:+ $held }]" "$stood" "$runs" "$side" "${copies:+rw ($copies) at }" "$asked" "$given_out" "$trusted" "$ends" >> "$proofs"
 }
 
 for word in "${programs[@]}"; do
@@ -615,6 +625,7 @@ for word in "${programs[@]}"; do
         ((i == 0)) || copies+=-$((i + 1))
         copies+=.ensures.value
     done
+    [[ -z $premise ]] || within+=" → (given : _)" typed+=" given"
     ((${#frames[@]} == 0)) || typed="($typed)"
     listed=$(printed "listed-$name")
     # One entry on each line, the whole program first.
