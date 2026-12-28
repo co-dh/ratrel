@@ -1398,3 +1398,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A list that is printed from its end is ordered from its end** — `one-more` writes the rest of the conditions first. Putting the conditions with a table at the head of the list made four more plans refused.
 - **Accepted by the compiler is not yet able to run** — Q11, Q15 and Q21 compile, and at scale 1 they ask for 0.9 to 3.6 billion places: Q15's 2,259,540,000 are its lines times all 10,000 suppliers. A new plan is run at
   scale 1 with a limit on memory before it is called planned; the small tables can't show a product.
+- **Make the test on a fold in the table of the groups, and begin at the keys that pass** — `only (order.id ≫ sum of the order's lines ≫ > 300)` looked
+  up the sum of each of 1.5 million orders to keep 57. As `only ((only (sum ≫ > 300) ≫ order.id °) °)` Q18 went from 82.8 to 66.7 ms (scale 1, 8
+  threads). It is still 58.1 ms with no table shared at all (`Plan/Groups.antt`, `Plan/Passed.antt` left out), so sharing a table isn't always a gain: time each query with and
+  without a new rule.
+- **A rule must know its own result** — the test in the table of its groups was read as a test with `only s` as the way to the table, and got a second `only s`;
+  the one-pass rule then took that for another reader of the keys and boxed every sum (141 ms).
