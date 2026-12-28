@@ -1252,3 +1252,4 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Choose between two readings of a word by an instance on the type** — `sort` puts the keys of a grouped table in order and the rows of any other; `by-key` and `by-row` say so, and Q1 and Q3 keep their text.
 - **Say an order of lists by a constructor of `By`, not by a second `sort`** — `sort` looks at `By` alone, so `words` and its `order-of` give texts, pairs with texts and `neg` of them at once.
 - **Read a fold's step with its left end known** — `max revenue` maps `revenue` over a list, and the `within` inside it answered nothing, since `Known3.go` ran the step by `run`, which has no context for `<`.
+- **Put the query in the reader's own language into the head of its specification** — the user knows q, and asked of Q4 "why define `orders`?" as soon as the q text, `select count i by urgency`, stood above the steps.
