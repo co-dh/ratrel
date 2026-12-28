@@ -1090,7 +1090,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Expect a line of the answer to go away with one missing value** — a pair has no image where one side has none, so `cor` of a symbol with one trade takes the whole line of the symbol with it, where q shows a null.
 - **Ask an aggregation for a class of lists, not for a word of its own** — `sums`, `mins` and `maxs` are `sum`, `min` and `max` over `up-to`, the rows of a key that are not later, and `aj` is the last of `up-to` in another
   table. The first form of `runningSize` gave 0 for each number that is no trade; `dom k` in front leaves these out.
-- **Declare the order in which a table stands beside its key, never read it off the data's place** — `Stands k before` says that for two rows of one key `before` and the place agree. A spec means the same without it; only the plan
+- **Declare the order in which a table stands beside its key, never read it off the data's place** — `Stands k c` says that for two rows of one key the order of `c` and the place agree. A spec means the same without it; only the plan
   that goes by the place asks for it. A small table proves it with `stands-by _ _ refl`; trades out of order are refused there.
 
 ## Planner and compiler: marks, conditions, claims, drafts
@@ -1487,7 +1487,7 @@ table, one thread, proved builds, unless a line says otherwise.
   has no list that is made twice, so `Passes` first said once for each. But each trade reaches all later ones. A converse behind an order now
   counts as `for-each`. None of the 22 plans changed by it: no TPC-H query compares the rows of a table with each other by an order.
 - **What an order limits is of one row, not of a key** — with `dom sym` in front, `Passes` took "the trades up to mine" for a group of a table that is made once, as its left ends are all asked for, and said once. A group with
-  an order in it is now counted for each row. A pass that an order asks for outside of a list still counts as once.
+  an order in it is now counted for each row, also where the order stands behind the converse, outside of any list.
 - **A declared order names the columns, not the relation "before"** — `Stands sym (time △ id)` can be found by its mark in the list that already
   carries the keys, so one value says all that a schema declares and no rule that asks for keys sees a change. As a relation it held the
   spec's own `lt`, and a law then had to be stated again for each way to write that order.
@@ -1504,3 +1504,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A count of passes does not say that a plan compiles** — with the rules of `by-keys` in `shares` each query kept its line in `PlanTest`, but
   `compile.sh` refused Q3 ("nothing lists the sources of a relation whose converse is asked for") and Q7, Q10, Q18 and Q21 had other texts.
   Before a phase goes, build the sources of all queries with `-k` and read the exit status: the files of an older build stay in `bazel-bin`.
+- **Compare a term with a law's left side in the planner's own form, not as it came in** — the rules before had put the fold of `sums` in brackets of its own, `Λ up-to ≫ elems ≫ (mapL size ≫ sum)`, so the rule for the
+  running sum didn't fire though it did on the spec itself. `Plan/InPlace` brings both sides into `normal`, and the proof goes through both.
+- **Prove a new rule's plan on any stored tables, beside its passes** — antt accepts a rule whose needs nobody can meet. `frame/specs/Claims` states for the two programs by time that `refl` answers all needs; what the tables declare is
+  a premise there, and PlanTest shows that without it both plans stay as they are written.
