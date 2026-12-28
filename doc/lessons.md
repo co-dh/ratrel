@@ -858,6 +858,11 @@ table, one thread, proved builds, unless a line says otherwise.
   end: its rows are taken once and asked by number.
 - **A union `(P ≫ X) ⊔ ((𝟙 - P) ≫ Y)` needs one kernel for every `P`** — `Either` knew only comparisons of two numbers, so a test by a
   set of parts was written down and asked twice. `Masked` asks only that the chain of `P` gives its own row back.
+- **Conditions in one mask follow shares that change on the way, the steps of a chain don't** — `turns.rt` measures again whenever the tests
+  have cost 40 times a sample, `ordered.rt` once before the pass. Made orders of real lines, Q12, one thread: where the year keeps 96 % and the
+  modes 1 %, and from the middle on the reverse, the first sample behind the middle turns the order, within 45 blocks and 25 us (6.0 ms, 5.9
+  mixed). Where `ship < commit` and `commit < receipt` change places, the chain sees 50 % and 50 %, and half of the table has the wrong one first:
+  0.4 to 0.5 ms of 10.6 for 950,000 lines, 0.5 ns a line, and nothing that can be measured with 8 threads.
 
 ## Kernels: scans, runs, hashes and joins by ranges
 
