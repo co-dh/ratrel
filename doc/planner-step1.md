@@ -169,3 +169,19 @@ Against the guess from the headers:
 5. It needs one cell for each kept offer that the pass over the lines adds to, in place of the second look for the same lines (law 2).
 6. It needs a kernel that isn't there: `among` gives up on a key of two columns, and an offer's key is (part, supplier). The old program
    tests the part first and makes the pair only for rows that pass.
+
+## 4. Step 2: one rule for class 2
+
+The rule (`Plan/Under`) reads `t` from `x` to `y` with what is known of both ends, and sends that on along the ways, from "one" to "many".
+
+- Asked, Through: covered; a test before a way with one value is asked of what the way leads to, and the other way round.
+- Passed: covered where a condition that has passed limits a group. Not covered: dropping a test that another one implies.
+- Narrowed: covered for a group's rows. Not covered: taking the group by the row's own key instead of the thing's.
+- Carried: covered for tests that hold. Not covered: `𝟙 - dom`, as only what has passed is known, not what has failed.
+- Branches: each arm of an "or" gets what is known outside. Not covered: the bound of all arms, which is their "or".
+- Together: not covered; two tests behind one key stay two tests.
+- Reads: covered where it moves a test. Not covered: its choice of the column that is read.
+- Groups: covered for the rows of a group by a stored key. Not covered: the map beside a group and own tables (class 1).
+- Normal: covered for `pushed`, `pull` and `enter`. Not covered: the static order of tests, and the normal form itself (class 3).
+
+These are from reading the files; only Q20 has been run. A file goes when the 22 queries pass without it.

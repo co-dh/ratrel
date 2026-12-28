@@ -1311,3 +1311,9 @@ table, one thread, proved builds, unless a line says otherwise.
   stuck, so the crate's last proof fails although the program runs.
 - **Count the look-ups beside the passes** — Q12 has one pass over its lines, as few as possible, and still asks the order of the same 30,988 lines four times, once for each branch of its two sums. A count of passes alone
   calls such a plan done. A told draft (`--define=told=1`) names each piece with the rows it was asked for, so the same piece with the same rows twice is work done twice.
+- **What is known of a thing goes to the rows of its group as one set of keys, and needs no single value** — `k ≫ w ≫ (d ≫ v)°` is
+  `k ≫ w ≫ (only (v ≫ (k ≫ w)°) ≫ d ≫ v)°` for any `k ≤ 𝟙`. In Q20 the offers' set reaches the lines this way (`Plan/Under`).
+- **A condition that itself looks through a group is not sent on** — Q20's "has a line of 1994" would be asked of each of those lines again.
+- **Test a mark for being a table before the match on the term, not inside the clause** — `(raw.diff a b) (r - s)` already takes the term
+  apart, and a table there is a variable: the plan prints well on marks, and its needs are stuck in the proof.
+- **`sortedBy` erases to a turned relation** — a rule that matches `(raw.conv A a) (r °)` passes it by in silence, so it runs after the sort rule.
