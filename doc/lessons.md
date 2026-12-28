@@ -1447,3 +1447,8 @@ table, one thread, proved builds, unless a line says otherwise.
   `none`, as for two objects that differ. Print what is known after each step of one real term; reading the rule showed nothing.
 - **What always leads on is no condition** — `⟨ π₁ │ π₂ ≫ negated ⟩` counted as one, and Q9's list then read other groups than its sort did, so the
   lines were read twice (PlanTest). A constant leaves something out only turned round (`selects`, `fixed`).
+- **A rule goes only when its replacement gives the same term or a better one, on every plan** — `few` was deleted for `Plan/Under.antt`, and Q21 then grouped all
+  1.5 M orders' late lines where it had grouped only those of the lines left: 23.7 -> 91.7 ms. `Few.antt` still passed, since its condition goes through
+  the key by itself. Under now sends the keys of the rows left into the group, unless the group's own rows were asked all of it.
+- **What is known passes "all but those"** — `𝟙 - only q` lets a thing through or not, as a filter does. Under knew nothing behind it, so Q21's second
+  group got no condition at all, not even the order's status.
