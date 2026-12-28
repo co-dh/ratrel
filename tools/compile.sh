@@ -781,13 +781,17 @@ for word in "${programs[@]}"; do
         [[ ! $term =~ ^\((Conv|Asc|Tab)\  && ( ! $term =~ ^\(@([0-9]+)\) || -z ${searched[BASH_REMATCH[1]]:-} ) ]] || searched[n]=1
     done
     # How often a run asks each piece, from the whole program down. One that keeps its pairs asks its own parts once.
-    beside=()
-    uses[root]=1 sought[root]=1
+    # `asks` counts as `sought` does, but not that a condition may run again.
+    beside=() asks=()
+    uses[root]=1 sought[root]=1 asks[root]=1
     for ((n = root; n >= 0; n--)); do
-        entry=${text[n]:-} times=${uses[n]:-0} often=${sought[n]:-0}
+        entry=${text[n]:-} times=${uses[n]:-0} often=${sought[n]:-0} ask=${asks[n]:-0}
         # A sort or converse, or what is made of one, is kept too where one use may ask it twice. To make another table for that costs
         # more than the images.
         [[ $entry != @(Listing|Shared)* || $entry == *'(Tab '* ]] || times=$often
+        # A condition that is a part of a condition is asked in the chain of that one, beside its other tests, unless something else asks it:
+        # a table of its own would hold what the other tests drop.
+        [[ $entry != Shared* || -z ${drops[n]:-} ]] || times=$ask
         # Rows beside their images ask the converse behind these which of them has one, and then for the images: it is kept.
         if [[ $entry == *'(Both (Dom '* || ( -n ${beside[n]:-} && $entry != Listing*'(Conv '* ) ]]; then
             [[ ! $entry =~ .*@([0-9]+) ]] || beside[BASH_REMATCH[1]]=1
@@ -799,17 +803,20 @@ for word in "${programs[@]}"; do
         if ((times > 1)) && [[ $entry != Named* && $entry != *'(Tab '* ]]; then
             kept[n]="Kept<K$n>"
             # A condition runs again for each batch of rows, and its parts with it.
-            [[ $entry == Shared* && -n ${drops[n]:-} ]] || times=1 often=1
+            ask=1
+            [[ $entry == Shared* && -n ${drops[n]:-} ]] && times=${uses[n]} || times=1 often=1
+        elif [[ $entry == Shared* && -n ${drops[n]:-} ]]; then
+            times=${uses[n]:-0}
         fi
         [[ -z ${kept[n]:-} && $entry != @(Tabled|Listing)* ]] || paired[n]=1
         # A fold asks its step again for every round, and the table of the groups asks for the pairs and then for their images.
-        [[ ! $entry =~ \((Foldl|Foldr|Loop|Loopr|Nu)\  ]] || ((times *= 2, often *= 2))
-        [[ -z ${paired[n]:-} || $entry != *'(Own Grouped)'* ]] || ((often *= 2))
+        [[ ! $entry =~ \((Foldl|Foldr|Loop|Loopr|Nu)\  ]] || ((times *= 2, often *= 2, ask *= 2))
+        [[ -z ${paired[n]:-} || $entry != *'(Own Grouped)'* ]] || ((often *= 2, ask *= 2))
         # Where a piece is asked for its pairs, its first part is too, and the images of the others.
         [[ -z ${paired[n]:-} || ! $entry =~ @([0-9]+) ]] || paired[BASH_REMATCH[1]]=1
         while [[ $entry =~ @([0-9]+) ]]; do
             entry=${entry/"${BASH_REMATCH[0]}"/} it=${BASH_REMATCH[1]}
-            uses[it]=$((${uses[it]:-0} + times)) sought[it]=$((${sought[it]:-0} + often))
+            uses[it]=$((${uses[it]:-0} + times)) sought[it]=$((${sought[it]:-0} + often)) asks[it]=$((${asks[it]:-0} + ask))
         done
     done
     # A piece that keeps its pairs answers for its images too where a search in the pairs gives them, so its pass runs once.

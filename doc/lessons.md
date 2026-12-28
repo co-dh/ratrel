@@ -1514,3 +1514,6 @@ table, one thread, proved builds, unless a line says otherwise.
   for a hash with room for 65,536. In Q20 it shows the same grid made twice, 36 and 39 ms of 88.
 - **A line for a trial belongs in a crate of two texts, not in the kernel** — a contract in Rattle forbids printing, and there is no `cfg` but `test`. `//told/quiet` turns the line into `()` and never
   reads its numbers, so they may cost a pass; `//told/loud` prints, and a proof of anything above it is refused.
+- **A step of a bare told draft is a reason, never a gain: time every query that you name before you claim it** — Q21 asked "late", "order finished" and "supplier in Saudi Arabia" one after the other, since
+  `tools/compile.sh` kept a condition that only another condition repeats, and `codecol::written` gave a grid up where two columns are compared. Asked in one pass, the told draft's step fell from 62 to 3.4 ms and the
+  told Q5 and Q7 fell by 2 to 4 ms too. With asm kernels (scale 1, 8 threads, least of 16 to 24 runs) Q21 goes from 86.9 to 73.3 ms, and Q5 (10.8) and Q7 (11.8) don't move.
