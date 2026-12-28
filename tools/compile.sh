@@ -486,8 +486,9 @@ opened_codecol() { # N ENTRY
             for it in "$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
         for it in chain pairs; do opened_parts "$at-$it" "$2" "$chains"; done
-        opened_parts "$at-asks" "$2" $([[ $2 != Listing* ]] || echo $((grids + 1)))
-        [[ $2 == Listing* || $chain != chain ]] || opened_parts "$at-chains" "$2"
+        # Only a table with a cell seeks in the pairs that the cell has.
+        opened_parts "$at-asks" "$2" $([[ $asks != sought ]] || echo $((grids + 1)))
+        [[ $asks == sought || $chain != chain ]] || opened_parts "$at-chains" "$2"
         [[ $2 != Named* ]] || return 0
         for it in table lefts edge rights grid starts; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] || continue
