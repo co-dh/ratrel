@@ -191,6 +191,17 @@ impl Finds for &Ranks {
     }
 }
 
+/// Whether a set has a key, as 1 or 0. No row is dropped for it.
+#[derive(Clone, Copy)]
+struct Has<'a>(&'a Ranks);
+
+impl Finds for Has<'_> {
+    ghost at = { λ s x _. some (specs.has-in s.field-0.now x) };
+
+    #[inline(always)]
+    fn find(&mut self, x: i64, y: i64) -> Option<i64> { Some(if self.0.row(x) < self.0.rows { 1 } else { 0 }) }
+}
+
 /// A column, and what is packed of it opened once.
 #[derive(Clone, Copy)]
 pub struct Opened<'a> {
@@ -257,6 +268,8 @@ pub enum Step {
     Direct(Arc<Direct>, usize),
     /// The row of a key in a set.
     Rank(Arc<Ranks>, usize),
+    /// Whether a set has a key, as 1 or 0.
+    Has(Arc<Ranks>, usize),
     /// What a table has for such a row and a second key.
     Offer(Arc<Offers>, usize, usize),
     /// The row of a key among `n` that start at a number.
@@ -278,6 +291,7 @@ impl Model for Step {
     ghost Within = { λ a lo hi. specs.tabled-by (λ x _. cond (specs.lies lo hi x) (some (pos 0)) none) a a };
     ghost Direct = { λ t a. specs.tabled-by (λ x _. t.to t.least x) a a };
     ghost Rank = { λ t a. specs.tabled-by (λ x _. specs.rank-in t x) a a };
+    ghost Has = { λ t a. specs.tabled-by (λ x _. some (specs.has-in t x)) a a };
     ghost Offer = { λ t a b. specs.tabled-by (specs.offer t) a b };
     ghost Place = { λ from n a. specs.tabled-by (λ x _. specs.nth-from from n x) a a };
     ghost Climb = { λ ks a. specs.climbed-to ks a };
@@ -300,6 +314,7 @@ pub enum Doing<'a> {
     Within { a: usize, lo: i64, hi: i64 },
     Direct(&'a Direct, usize),
     Rank(&'a Ranks, usize),
+    Has(&'a Ranks, usize),
     Offer(&'a Offers, usize, usize),
     Place { from: i64, n: usize, a: usize, ghost few: { n < 2 ^ 63 } },
     Climb(Box<Near<'a>>, usize),
@@ -317,6 +332,7 @@ impl<'a> Model for Doing<'a> {
     ghost Within = { λ a lo hi. specs.tabled-by (λ x _. cond (specs.lies lo hi x) (some (pos 0)) none) a a };
     ghost Direct = { λ t a. specs.tabled-by (λ x _. t.now.to t.now.least x) a a };
     ghost Rank = { λ t a. specs.tabled-by (λ x _. specs.rank-in t.now x) a a };
+    ghost Has = { λ t a. specs.tabled-by (λ x _. some (specs.has-in t.now x)) a a };
     ghost Offer = { λ t a b. specs.tabled-by (specs.offer t.now) a b };
     ghost Place = { λ from n a. specs.tabled-by (λ x _. specs.nth-from from n x) a a };
     ghost Climb = { λ near a. specs.climbed-to near.at.of.now a };
@@ -345,6 +361,7 @@ impl Step {
             Step::Within { a, .. } => *a < k,
             Step::Direct(_, a) => *a < k,
             Step::Rank(_, a) => *a < k,
+            Step::Has(_, a) => *a < k,
             Step::Offer(_, a, b) => *a < k && *b < k,
             Step::Place { a, .. } => *a < k,
             Step::Climb(_, a) => *a < k,
@@ -359,12 +376,12 @@ impl Step {
             Step::Of(_) | Step::Const(_) => None,
             Step::Calc { a, b, .. } | Step::Less { a, b, .. } | Step::Offer(_, a, b) | Step::Lower { a, at: b, .. } => Some((*a, *b)),
             Step::Within { a, .. } | Step::Place { a, .. } => Some((*a, *a)),
-            Step::Direct(_, a) | Step::Rank(_, a) | Step::Climb(_, a) | Step::Fetch(_, a, _) => Some((*a, *a)),
+            Step::Direct(_, a) | Step::Rank(_, a) | Step::Has(_, a) | Step::Climb(_, a) | Step::Fetch(_, a, _) => Some((*a, *a)),
         }
     }
 
     /// Whether it is one that many rows may have no number for.
-    pub(crate) fn drops(&self) -> bool { !matches!(self, Step::Of(_) | Step::Const(_) | Step::Calc { .. } | Step::Fetch(..) | Step::Lower { .. }) }
+    pub(crate) fn drops(&self) -> bool { !matches!(self, Step::Of(_) | Step::Const(_) | Step::Calc { .. } | Step::Has(..) | Step::Fetch(..) | Step::Lower { .. }) }
 
     /// The cycles that it takes for a block.
     pub(crate) fn price(&self) -> usize {
@@ -372,7 +389,7 @@ impl Step {
             Step::Of(_) => cost::unpacked(BLK, 1),
             Step::Const(_) | Step::Calc { .. } | Step::Less { .. } | Step::Within { .. } | Step::Place { .. } | Step::Lower { .. } => cost::compared(1, BLK, 1),
             Step::Direct(t, _) => cost::probed(t.bytes(), BLK),
-            Step::Rank(t, _) => cost::probed(t.p.n / 8, BLK),
+            Step::Rank(t, _) | Step::Has(t, _) => cost::probed(t.p.n / 8, BLK),
             Step::Offer(t, _, _) => cost::probed(t.bytes(), BLK),
             Step::Climb(..) => cost::climbed(BLK, 1),
             Step::Fetch(_, _, near) => if *near { cost::unpacked(BLK, 1) } else { cost::landed(BLK, 1) },
@@ -396,6 +413,7 @@ impl Step {
             Step::Climb(ks, a) => Step::Climb(ks.share(), called(place, *a)),
             Step::Fetch(xs, a, near) => Step::Fetch(xs.share(), called(place, *a), *near),
             Step::Lower { e, a, at } => Step::Lower { e: e.clone(), a: called(place, *a), at: called(place, *at) },
+            Step::Has(t, a) => Step::Has(t.clone(), called(place, *a)),
         }
     }
 
@@ -411,6 +429,7 @@ impl Step {
             Step::Within { a, lo, hi } => Doing::Within { a: *a, lo: *lo, hi: *hi },
             Step::Direct(t, a) => Doing::Direct(&**t, *a),
             Step::Rank(t, a) => Doing::Rank(&**t, *a),
+            Step::Has(t, a) => Doing::Has(&**t, *a),
             Step::Offer(t, a, b) => Doing::Offer(&**t, *a, *b),
             Step::Place { from, n, a, .. } => Doing::Place { from: *from, n: *n, a: *a },
             Step::Climb(ks, a) => Doing::Climb(Box::new(Near::of(ks)?), *a),
@@ -489,7 +508,7 @@ impl Doing<'_> {
             Doing::Of { .. } | Doing::Const(_) => None,
             Doing::Calc { a, b, .. } | Doing::Less { a, b, .. } | Doing::Offer(_, a, b) | Doing::Lower { a, at: b, .. } => Some((*a, *b)),
             Doing::Within { a, .. } | Doing::Place { a, .. } => Some((*a, *a)),
-            Doing::Direct(_, a) | Doing::Rank(_, a) | Doing::Climb(_, a) | Doing::Fetch(_, a) | Doing::Nearby(_, a) => Some((*a, *a)),
+            Doing::Direct(_, a) | Doing::Rank(_, a) | Doing::Has(_, a) | Doing::Climb(_, a) | Doing::Fetch(_, a) | Doing::Nearby(_, a) => Some((*a, *a)),
         }
     }
 
@@ -525,6 +544,7 @@ impl Doing<'_> {
             Doing::Place { from, n, .. } => Some(Placed { from: *from, n: *n }.find(x, y)),
             Doing::Fetch(f, _) => Some((*f).clone().find(x, y)),
             Doing::Lower { most, n, .. } => Some(Lowers { most: *most, n: *n }.find(x, y)),
+            Doing::Has(f, _) => Some(Has(*f).find(x, y)),
             _ => None,
         }
     }
@@ -614,6 +634,7 @@ impl Doing<'_> {
             Doing::Fetch(f, a) => f.ask(&regs[*a][..z], &regs[*a][..z], on, out),
             Doing::Nearby(held, a) => held.fetch(&regs[*a][..z], on, out),
             Doing::Lower { most, n, a, at } => Lowers { most: *most, n: *n }.ask(&regs[*a][..z], &regs[*at][..z], on, out),
+            Doing::Has(f, a) => Has(*f).ask(&regs[*a][..z], &regs[*a][..z], on, out),
         }
         true
     }

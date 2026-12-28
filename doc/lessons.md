@@ -852,6 +852,10 @@ table, one thread, proved builds, unless a line says otherwise.
   kept rows once before the way is chosen; a table that no set can be made of keeps the old bound.
 - **A lookup by two keys asks the second one first as a set, also where the row found is the answer** — `among` did, `looked` did not, so
   the pass for a sum by the row found looked up a pair for each row whose supplier no kept offer has.
+- **A test that one result has for itself is a number 0 or 1, no mask of the pass** — `Grid::filled` over a constant gives
+  `c ⊔ v` by a register, so the other results of the pass keep their rows and share the register of `v`. As a value under a mask
+  (`Side::Else`) `v` was a pass of its own. A set that holds the key 0 can't be asked by key there, as a column reads 0 behind its
+  end: its rows are taken once and asked by number.
 
 ## Kernels: scans, runs, hashes and joins by ranges
 
