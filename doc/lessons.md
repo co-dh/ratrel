@@ -1398,17 +1398,21 @@ table, one thread, proved builds, unless a line says otherwise.
   AnTT ask for one index twice ("state the function at two different indices"); `tidy-last` takes `s : M ⟶ B` and matches there.
 - **A claim that is slow at 50 million steps may never end** — run that one file with a larger `--step-limit` once, then switch the new clauses off
   one at a time: it names the clause, where the message names only the one `refl` for all claims.
-- **Count a plan's passes in its term before a run** — `PlanTest.scans` lists what stands behind each converse with the table that it begins
-  with. Q20's lines come out as 2 for the plan of 419b910e and 1 for the plan of `one-fold`. Equal lists count once, but once more where
-  a condition asks which of some given keys have a row: the first count had neither, and gave 1 for both plans, though the old draft reads the
-  lines twice. A run can loop more often (a kernel gives up) or less (it keeps a set), so a report's count is not set against the test's.
+- **Read a plan's passes in its term before a run, each with what limits it and how often it is made** — a number alone let two bad plans
+  through that the merge of d14b55b8 brought. Q11's passes over the offers fell from 3 to 2, and the sum of all 31,680 German offers was made again
+  for each of 29,818 parts ("no room for the 944634240 elements"; 1.97 ms before). Q21's lines fell from 5 to 4, and one of the four groups
+  the late lines of all 1.5 M orders: 91.7 ms, 23.7 before (scale 1, 8 threads, unproved drafts). `Passes.scans` now writes
+  `again (for-each "parts") (offers [ "suppliers" ])` and `lines [ "lines" ]` for them.
+- **Count what runs: an equal list in another place is made again** — Q20's plan has the set of forest parts at the offers and at the lines. A
+  count of equal lists as one said 1, the report has it twice, 9,033 and 8,225 us of 27,416. Only a table of groups is kept. That is why
+  `Passes` counts lists by the list that they stand in.
 - **Test a set of tests by turning each rule off, and compare terms, not counts** — of 25 rules in `Steps` (all but `totals`) 12 could go
   without a failure while `PlanTest` only counted passes. The terms of the 22 plans told them apart: 11 of the 12 change a plan (`best`
   Q2, Q15 and Q21, `tested` Q18, `few` Q21, ...), and only `before-group` changed none. Each of the others has its smallest plan in `PlanTest` now.
 - **An example's condition must be able to fail** — `only c ≫ q` with a column `c : long ⟶ one` of the table that `q` reads asks nothing,
   since each row has the one value; `known-under` drops it, rightly, and a test that was to show a filter shows none. Use `days > the 7`.
 - **A time at scale 1 says nothing against one at scale 10** — Q20's draft takes 23.2 ms at scale 1 with the part's condition first, 24.2
-  without (8 threads, asm kernels in). The old program's 28.4 ms are at scale 10, and there the draft is not measured yet.
+  without, and 20.5 on 28acc2a0 (8 threads, asm kernels in). The old program's 28.4 ms are at scale 10, and there the draft is not measured yet.
 - **`sortedBy` erases to a turned relation** — a rule that matches `(raw.conv A a) (r °)` passes it by in silence, so it runs after the sort rule.
 
 - **A recursive rule in AnTT looks one level into the term, and what it knows goes down as data.** A clause of `under` for `r ≫ ⦇ e │ f ⦈ʳ` that
