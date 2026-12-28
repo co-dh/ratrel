@@ -1322,3 +1322,9 @@ table, one thread, proved builds, unless a line says otherwise.
   those rows need them looked up. By hand Q3 gained 11 % at scale 1 (one thread) and 19 % at scale 10 (8 threads). No rule applies the law yet.
 - **After a rebase, look at the answer of one known query before timing** — `Stored.antt` read a new layout of the column files while the test's directory held the old one: Q3 gave 0 rows after 1 s,
   or ran past its limit, with and without the change under test, and a round of timings was lost.
+- **Put a row test in its place where the tests are joined, not where they are read** — `met` (`relcol/src/grid.rt`) promises only which rows stay, so it may keep the
+  tests by rows dropped for their price, and no other contract changes. A price above 102,000 and a day after 1995-03-15 took 17.0 ms one way round and 18.8 the other
+  (scale 10, one thread); now both take the first time. A block that the first test empties is not read for the second.
+- **Judge a condition by the metadata of 64 blocks, never of all** — the ends of a whole column are found by a pass over its blocks: 14 million instructions of Q6's 589. With 64
+  blocks spread over the column 21 of the 22 queries run as many instructions as before, and Q16 1.5 % fewer.
+- **Count instructions when the machine is loaded** — over all 22 queries the times said up to 14 % slower, but `perf stat -e instructions:u` was equal to four digits.
