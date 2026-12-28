@@ -16,6 +16,7 @@ use crate::ordered::ordered;
 use crate::picks::Picks;
 use crate::ranks::Ranks;
 use crate::rule::Rule;
+use relk::pod::NoRoom;
 use relk::BLK;
 use std::sync::Arc;
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
@@ -51,7 +52,7 @@ struct Asked {
     steps: Vec<Step>,
     seen: Vec<Seen>,
     looks: Vec<Look>,
-    /// How many rows ask: a table that they are looked up in is worth as many places.
+    /// About how many rows ask, by `asking`: a table that they are looked up in is worth as many places. No answer rests on it.
     rows: usize,
     threads: u32,
 }
@@ -351,7 +352,7 @@ impl Asked {
 
     /// Whether a set of the keys tells which of the `n` rows find one in `f` for less than a step does that finds the row of each. The
     /// tests of `f`'s table are then made once for each of its rows, and not where a row was found. No answer rests on it.
-    fn sets(&self, f: &Arc<Found>, own: &Kept, n: usize) -> bool {
+    fn sets(&self, f: &Arc<Found>, n: usize) -> bool {
         let (Key::One(a), Key::One(Due::Leaf(ks))) = (&f.xs, &f.ks) else { return false };
         // A lookup that a side has asked for tells it already.
         let mut i = 0;
@@ -365,16 +366,7 @@ impl Asked {
         if let (Stored::Pos { down: false, .. }, Kept::All(_)) = (ks, &f.of) {
             return true;
         }
-        // Rows that another lookup asks for are few, or none knows how many.
-        if n != self.rows {
-            return false;
-        }
-        // How many rows other tests leave is known only where none is made in the pass.
-        let left = match own {
-            Kept::All(_) => n,
-            Kept::Picked(p) => p.count,
-            _ => return false,
-        };
+        let left = self.rows;
         let wide = span(Due::Leaf(ks.share()).span());
         let here = match f.made() {
             Made::Direct(t) => over(probed(t.bytes(), left), self.threads),
@@ -603,7 +595,7 @@ impl Asked {
                 // Many rows of a table that is unknown may have the key, so all that such a lookup gives is a test of the key.
                 let unknown = matches!(f.made(), Made::Unknown);
                 let n = keep.len();
-                if unknown || self.sets(f, &own, n) {
+                if unknown || self.sets(f, n) {
                     if n >= 4611686018427387904 {
                         return Ok(None);
                     }
@@ -640,6 +632,30 @@ impl Asked {
     }
 }
 
+/// About how many rows are left by the tests that `keep` makes of its own table's columns, from blocks spread over it. Only these ask a
+/// look-up. No answer rests on it.
+fn asking(keep: &Mask) -> Result<usize, NoRoom> {
+    match keep {
+        Mask::Own(Kept::All(n)) => Ok(*n),
+        Mask::Own(Kept::Picked(p)) => Ok(p.count),
+        Mask::Own(k) => {
+            let n = k.len();
+            Ok(match Flow::of(share(k), vec![Step::Const(0)], vec![0], None) {
+                Some(f) => f.leaves(&[], 16)?.unwrap_or(n),
+                None => n,
+            })
+        }
+        Mask::Finding { p, f } => {
+            // Keys lie evenly enough for a price: as many of the rows find one as there are keys left in their range.
+            let n = asking(p)?;
+            let (Key::One(_), Key::One(k)) = (&f.xs, &f.ks) else { return Ok(n) };
+            let left = asking(&Mask::Own(share(&f.of)))?;
+            Ok(n.min((n as u128 * left as u128 / (span(k.span()) as u128).max(1)) as usize))
+        }
+        Mask::Less { p, .. } => asking(p),
+    }
+}
+
 /// The chain that asks what stands in each of `outs` at the rows that `keep` keeps. None where no step makes one of them, or
 /// nothing gives the row of a key that the mask looks up.
 pub fn flowed(keep: &Mask, outs: &[Side], threads: u32) -> Result<Option<Flow>, Failed>
@@ -655,7 +671,7 @@ pub fn flowed(keep: &Mask, outs: &[Side], threads: u32) -> Result<Option<Flow>, 
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), rows: keep.len(), threads };
+    let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), rows: asking(keep)?, threads };
     if crate::pairing::wide(keep) || !m.lesser(keep)? {
         return Ok(None);
     }

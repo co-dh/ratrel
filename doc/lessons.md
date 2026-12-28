@@ -1655,3 +1655,5 @@ table, one thread, proved builds, unless a line says otherwise.
   (18.1 ms; 13.3 with one chain; Q8 9.6 -> 6.0). A way takes the chain as an argument, so a further attempt costs its own pass and no more.
 - **A kernel that leaves `Known` also leaves `Passed`** — `boxing` had moved to the planner's file, so `lean` no longer kept the tests of `dom r ≫ Λ …`,
   the two `r` differed and Q7 lost the kernel: 10.8 -> 22.7 ms with the same rows. The generated text shows it: count each kernel's name.
+- **A price needs the rows that ask, not the rows of the table** — a table of the answers for 1.5 M orders was made for 2,603 lines of 6,001,215: Q8 took
+  20.2 ms on one thread, and 9.6 with the number that the tests leave. At 8 threads the wrong price chose the same: time one thread as well.
