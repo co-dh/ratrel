@@ -1253,3 +1253,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Say an order of lists by a constructor of `By`, not by a second `sort`** — `sort` looks at `By` alone, so `words` and its `order-of` give texts, pairs with texts and `neg` of them at once.
 - **Read a fold's step with its left end known** — `max revenue` maps `revenue` over a list, and the `within` inside it answered nothing, since `Known3.go` ran the step by `run`, which has no context for `<`.
 - **Put the query in the reader's own language into the head of its specification** — the user knows q, and asked of Q4 "why define `orders`?" as soon as the q text, `select count i by urgency`, stood above the steps.
+- **Let a step hand on the group, not only its keys** — `sort` gave `Rank ⟶ Symbol`, so `select` had to name the orders again (`count orders`). `Core.Group.sort` hands on the places and the table, and `count` reads it from there; the unfolded term is the old one.
+- **Give what waits for a table a type without the key in it** — AnTT looks up no instance whose type has a blank. `sum net` as a function `(K ⟶ Line) → (K ⟶ long)` leaves `K` blank until `select` meets it; the record `Aggregate Line long` has none.
+- **Keep the `𝟙` of `sort key` in the term** — then a law can see that the sort is by the group's own key and drop it, with nothing to mark in the query.
