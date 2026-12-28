@@ -735,6 +735,13 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Split a slowdown by forcing each half of the change in a throwaway draft, before mending a price** — because TPC-H's query 12
   got 7 % slower by a new order of its tests, and two guesses (the price of a comparison, the cost of the samples) were mended and
   taken back; the written order forced took the old time, which cleared the samples, and each swap alone showed its part.
+- **Keep an order that was learnt from the data where each thread keeps its scratch room, and let the answer hold for any order** —
+  because then no contract names it, and one loop serves every reader of a mask. `Seen::words` (relcol) asks the tests by the order in
+  `Lent` and gives each place a last turn behind it, so the proof needs no permutation. Two masks that share a room need an order each.
+- Sample a pass for its order by cost, not by count of blocks: one full test of a block for each 40 times its price that was spent. Samples
+  then stay under 3 %, come again as the table goes on, and tests that drop the same rows are judged on the rows that are left.
+- Count what a loop over tests does a block beside the kernels: walking the tree of tests to each test and past the last took 880
+  instructions, 9 % of a pass of three tests. The count of the tests stands in the tree now, and 3 % are left.
 - A price a place hides two things that vary, how wide a place is and how many there are. 5.4 M places of 2 bytes were charged as 8.4 M
   of 4: 34 M cycles for 7 M. One thread's rows outweighed that; on 8 threads their price shrinks, the table's doesn't, and a hash won.
 - One column without a chain gives up the grid of the whole join, and 10 M rows are then written as tables. Its pairs were listed and kept
@@ -1338,3 +1345,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A claim that is slow at 50 million steps may never end** — run that one file with a larger `--step-limit` once, then switch the new clauses off
   one at a time: it names the clause, where the message names only a `refl` in the list of claims.
 - **`sortedBy` erases to a turned relation** — a rule that matches `(raw.conv A a) (r °)` passes it by in silence, so it runs after the sort rule.
+- **Add up in a type that holds every total, and ask only the reading whether a `long` does** — with 8 bits 100 + 50 - 60 = 90 fits and
+  100 + 50 doesn't, so a fold with `long`'s + loses an answer that the spec has. The kernels' contracts state their sums in ℤ; as an object ℤ is
+  `nat ⊕ nat`, and no `atom` can be it, because each atom is one interval (`rel_laws/specs/Lang/Laws/RunningTotal.antt`).
+- **A kernel's room test asks more than that the total fits** — `grown` adds up the largest absolute values, so with 8 bits 100, 50, -60 needs
+  room for at least 210 and is refused, though the total 90 fits. The contracts allow it, as they speak only of an answer that is given. So
+  `as-long` can't be read off a refusal: "no value" is a fact on the total, and a refusal is not.
