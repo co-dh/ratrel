@@ -1097,6 +1097,9 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **A rule that only moves brackets is not a rule of the planner** — `beside-map` turned `(groups ≫ map) ≫ sum` into `groups ≫ (map ≫ sum)` so that
+  one pass does both. `regroup` does that before the cut for every chain. Without the rule eight plans had other brackets (Q2, Q11, Q15 to Q20),
+  and after `regroup` all 22 are the same terms. Compare plans after `regroup`, not before it.
 - **Look for a law by its statement, not by its name** — `Normal` proved `dom w ≫ v = v` over its ways by six helpers (`Starts`), and `Implied` had it as `within` on terms, with
   more cases. One call through `way-is` replaces the six; the 22 plans are the same text.
 - **A law takes relations, not the option type of its first caller** — `both-through` spoke of `Tests`, so every reader had to know that type and prove two empty cases.
