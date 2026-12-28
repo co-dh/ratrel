@@ -1292,6 +1292,9 @@ table, one thread, proved builds, unless a line says otherwise.
   the composition refused the grid of 5,843 offers that took 38 ms, and asked the same part for its pairs, another 38. `tools/compile.sh` now marks what reads a fold (`folds`) and gives the part before
   such a condition its cell (`back`), and `kept::made` lists a grid that it has through `written`, also where the grid compares two columns. With asm kernels, scale 1, 8 threads: Q20 61 to 31 ms;
   Q2, the only other text that changes, stays at 41 to 47. Kept before every condition, also those that never refuse, Q21 listed 1.8 M rows again that its next test drops.
+  The part that stands first counts whatever stands around it: in Q20's `(Dom offers) ≫ (Dom (… sum by offer …))` it stood in a `Dom`, and the
+  sum was a `Grouped`, which shows no fold in its text. So the grid of 8,508 offers was made and dropped, and the names of 200,000 parts were
+  read twice in a run: 8.7 and 10.8 ms told. Marked, they are read once, and the told run fell from 65.8 to 59.0 ms.
 - **A pass that no longer refuses can lose at the next step: time the two together** — a chain for "two columns of a row are equal" makes Q7's join one pass (told draft, 20 to 7 ms), and yet the query goes from
   12 to 16 ms: `relcol/src/grouped.rt` then goes over all 6,001,215 rows three times, to count, by runs and by a hash, for the 5,924 that are left. The chain waited for that: see the next.
 - **One sample settles how rows are grouped, before any pass** — `relcol/src/grouped.rt` tried cells, runs and a hash in turn, and each that gave up had cost a pass over all rows: Q10 for the 109,875 rows left

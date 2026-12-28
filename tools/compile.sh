@@ -807,7 +807,7 @@ for word in "${programs[@]}"; do
     for n in "${!text[@]}"; do
         entry=${text[n]}
         [[ $entry != @(Listing|Tabled)* ]] || continue
-        [[ ! $entry =~ \((Lam|Foldl|Foldr|Loop|Loopr|Nu)\  ]] || folds[n]=1
+        [[ ! $entry =~ \(((Lam|Foldl|Foldr|Loop|Loopr|Nu)\ |Own\ Grouped\)) ]] || folds[n]=1
         while [[ $entry =~ @([0-9]+) ]]; do
             entry=${entry/"${BASH_REMATCH[0]}"/}
             [[ -z ${folds[BASH_REMATCH[1]]:-} ]] || folds[n]=1
@@ -858,10 +858,14 @@ for word in "${programs[@]}"; do
         # Where a piece is asked for its pairs, its first part is too, and the images of the others.
         [[ -z ${paired[n]:-} || ! $entry =~ @([0-9]+) ]] || paired[BASH_REMATCH[1]]=1
         # Where a condition reads a fold, it can't go on from the rows that the part before it left, and asks that one for its pairs next.
-        if [[ -n ${paired[n]:-} && $entry =~ ^[^@]*\(Comp\ \(@([0-9]+)\)(.*)$ && -n ${drops[BASH_REMATCH[1]]:-} ]]; then
-            part=${BASH_REMATCH[1]} behind=${BASH_REMATCH[2]}
-            # The condition may be a piece of its own.
-            [[ ! $behind =~ ^\ \(@([0-9]+)\) || -z ${drops[BASH_REMATCH[1]]:-} || -z ${folds[BASH_REMATCH[1]]:-} ]] || back[part]=1
+        # That part stands first, whatever constructors stand around it.
+        if [[ -n ${paired[n]:-} && $entry =~ ^[^@]*\(Comp\ (\((Comp|Both|Dom)\ )*\(@([0-9]+)\)(.*)$ && -n ${drops[BASH_REMATCH[3]]:-} ]]; then
+            part=${BASH_REMATCH[3]} behind=${BASH_REMATCH[4]}
+            # The conditions may be pieces of their own.
+            while [[ $behind =~ ^\)*\ \(@([0-9]+)\)(.*)$ ]]; do
+                behind=${BASH_REMATCH[2]}
+                [[ -z ${drops[BASH_REMATCH[1]]:-} || -z ${folds[BASH_REMATCH[1]]:-} ]] || back[part]=1
+            done
             while [[ $behind == *'('@(Dom|Diff|Meet)' '*@* && $behind =~ @([0-9]+) ]]; do
                 behind=${behind/"${BASH_REMATCH[0]}"/}
                 [[ -z ${folds[BASH_REMATCH[1]]:-} ]] || back[part]=1
