@@ -95,7 +95,7 @@ file only if its rule fires for Q20 alone. Which rules fire for which query was 
 | Folds    | 286   | `⟨Z ≫ f│Z ≫ g⟩ = Z ≫ ⟨f│g⟩`, Z single, one list Z                                                                    | 1     | later: banana split                                                           |
 | Groups   | 390   | `dom (b ≫ R) ≫ Λ(b ≫ R) = b ≫ (dom R ≫ ΛR)`, b single; `(x ≫ b°)° = b ≫ x°`; one part (beside-map) is class 1        | 2     | later: `comp_Λ`                                                               |
 | Heads    | 120   | `t° = (dom F ≫ t)°` if t starts with F                                                                               | 7     | later: what a turned relation must list; a key set                            |
-| Inside   | 484   | `Λ(T ≫ P) ≫ elems ≫ sum g = ΛT ≫ elems ≫ sum (P ≫ g ⊔ (𝟙 - P) ≫ 0)`, P decidable, finite groups, 0 neutral           | 1     | later: a filter in the fold's step; its pair-led part is class 2              |
+| Inside   | 364   | `Λ(T ≫ P) ≫ elems ≫ sum g = ΛT ≫ elems ≫ sum (P ≫ g ⊔ (𝟙 - P) ≫ 0)`, P decidable, finite groups, 0 neutral           | 1     | later: a filter in the fold's step; its pair-led part is class 2              |
 | Keeps    | 89    | R ⊔ S is single if both are and they start apart                                                                     | 5     | stays: premise                                                                |
 | Laws     | 175   | `dom w ≫ R = dom w ≫ S` gives `dom w ≫ sumOf c R = dom w ≫ sumOf c S`; the same for sorts                            | 4     | stays: laws that others cite                                                  |
 | Least    | 348   | `Λt ≫ elems ≫ mapL c ≫ least = dom t ≫ c'`, c a part of the group's key                                              | 5     | stays: what the key tells isn't folded                                        |
@@ -103,7 +103,7 @@ file only if its rule fires for Q20 alone. Which rules fire for which query was 
 | Marks    | 25    | the marks of a bare table and of a table are equal                                                                   | 6     | stays: needed while terms are compared by marks                               |
 | Narrowed | 222   | `dom c ≫ r ≫ Λ(r°) ≫ g = dom c ≫ x ≫ Λ((dom c ≫ x)°) ≫ g`, x and b single, r = x ≫ b°, c reads x                     | 2     | later: same as Passed 7; `comp_Λ` with f = dom c                              |
 | Normal   | 966   | `C ≫ D = D ≫ C` for C, D ≤ 𝟙; the order is by a static `cost`; it also pushes conditions (class 2)                   | 3     | later: the run decides the order (step 3)                                     |
-| Nothing  | 244   | `Λr ≫ elems ≫ f = (dom r ≫ Λr ≫ elems ≫ f) ⊔ ((𝟙 - dom r) ≫ nil ≫ f)`, f single                                      | 1     | later: a cell's start value                                                   |
+| Nothing  | 231   | `Λr ≫ elems ≫ f = (dom r ≫ Λr ≫ elems ≫ f) ⊔ ((𝟙 - dom r) ≫ nil ≫ f)`, f single                                      | 1     | later: a cell's start value                                                   |
 | Numbered | 111   | a group's rows, listed by places: the list of k is [b, e] through a rising S                                         | 4     | stays: kernel form                                                            |
 | Numbers  | 118   | `asc c` is `asc (g° ≫ c)` read through g, g single and rising along c                                                | 4     | stays: sort by a stored key                                                   |
 | Objects  | 76    | equality of objects as a value                                                                                       | 6     | stays: plumbing                                                               |
@@ -211,6 +211,8 @@ Passed's sections 1 to 3 and, moved out of Groups, `Asks`, `Ends`, `Keyed` and `
   Written and proved as `has-row-rule`; with it Q20's plan reads the lines of 1994 once and has no stored-key step left to ask for.
 - `has-row-rule (erase m) t` is asked last in `own-groups`. In `shares` it takes `dom T` from Q11's filter before the sort key and the
   output, which fold over `T` too, have the condition: both then got an "or no rows" branch, and the plan 1.7 times the text.
+- Inside's own induction over lists is gone: `sum-inside` in RunningTotal is `fold-filter` with a total as the cell, where a step that skips a
+  row is one that adds 0. Nothing's `rows-or-none` is `fold-or-start` for the fold that makes its list again. Both rules are unchanged.
 - Q14 needs no new rule for one pass: with `shares` run before `totals` in `Steps`, today's rules give one list and a pair of sums (seen on marks).
 - Q14 as one pass is 6.5 ms and as two 2.4: `(P ≫ g) ⊔ ((𝟙 - P) ≫ 0)` has no chain, so the rows are written down and `P` is asked twice.
   `shares` goes before `totals` only with a kernel that asks `P` once, as a mask over the rows that the common conditions leave.

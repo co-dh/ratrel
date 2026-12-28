@@ -1201,6 +1201,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Take a condition away from the rows only after every reader of its groups has it** — `dom T` beside a fold over `T` is asked twice for one answer, and `Plan/OneFold.antt` puts it before the groups.
   Q11 asks `dom T` in its filter and folds over `T` in the filter, the sort key and the output. With the rule in `shares` the last two lost the condition and got a branch for "no rows"; as the last rule of
   `own-groups`, after `tested` has given each reader the condition, only Q20's plan changes. Compare all 22 plans, not only the one the rule is for.
+- **Prove a rule on lists through the law with one number as its cell** — "a sum over the rows that pass `P` adds 0 for the others" took `Plan/Inside.antt` 118 lines of induction over the list of values,
+  as that list has other lengths on the two sides. With the total as the cell both sides end in the same cell, so `sum-inside` (`RunningTotal.antt`) is `fold-filter` and 0 + u = u.
 - **A rule that rarely applies says so from the marks first** — the same rule matched the typed terms of every chain before it gave up, and Q21's proof, whose plan it doesn't change, ran out of `search` steps.
 - **Measure a rule's limit again after the compiler has changed** — a total was split only where the query starts, because Q22's average took 79 to 504 ms when split. A total is kept now, so the split
   costs nothing there: Q22 11.5 and 11.4 ms, Q19 5.6 and 5.7 (scale 1), 138 and 136, 53 and 53 (scale 10). The limit is gone, and `at-start` with it.
