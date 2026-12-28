@@ -844,6 +844,27 @@ table, one thread, proved builds, unless a line says otherwise.
   numbers of the rows left side by side, and deals these, wherever cells would pay for those rows alone. Groups depend on what stands at the rows left, not on where these lie (`written-groups`). And a thread's
   hash sees its own share of the rows, so `strewn` compares twice that share with the room, not all rows left.
   Drafts, 8 threads, load 9: Q10 62.7 to 36.0 ms at scale 10, 7.4 to 4.7 at scale 1.
+- **Whether a sum fits is asked of the total, not of what was added on the way** — `folds::sums` added in `i64` and refused 2^62, 2^62, -2^62
+  with "no i64 holds a number of the answer", though 2^62 is the answer. It adds in `i128`, reads each total as an `i64` at its end, and
+  names the total that none holds. A tally that keeps `i64` cells still asks for a bound before it adds, and gives the group up to this way.
+- **Bound the number of a kept row by how many are kept, not by how many there are** — a key (part, supplier) whose rows were looked up among
+  8,000 kept of 800,000 offers was numbered below 800,000, so the pass took a hash for what dense cells hold. `Side::counted` counts the
+  kept rows once before the way is chosen; a table that no set can be made of keeps the old bound.
+- **A lookup by two keys asks the second one first as a set, also where the row found is the answer** — `among` did, `looked` did not, so
+  the pass for a sum by the row found looked up a pair for each row whose supplier no kept offer has.
+  The quantity of 1994 by kept offer (6,001,215 lines, scale 1, draft with proved kernels, least of 12 runs): 1.71 ms on 8 threads and
+  3.88 on one, against 3.13 and 7.60 where a pass for the offers that have a line comes first. Three results take 3.93 ms on one thread.
+- **A test that one result has for itself is a number 0 or 1, no mask of the pass** — `Grid::filled` over a constant gives
+  `c ⊔ v` by a register, so the other results of the pass keep their rows and share the register of `v`. As a value under a mask
+  (`Side::Else`) `v` was a pass of its own. A set that holds the key 0 can't be asked by key there, as a column reads 0 behind its
+  end: its rows are taken once and asked by number.
+- **A union `(P ≫ X) ⊔ ((𝟙 - P) ≫ Y)` needs one kernel for every `P`** — `Either` knew only comparisons of two numbers, so a test by a
+  set of parts was written down and asked twice. `Masked` asks only that the chain of `P` gives its own row back.
+- **Conditions in one mask follow shares that change on the way, the steps of a chain don't** — `turns.rt` measures again whenever the tests
+  have cost 40 times a sample, `ordered.rt` once before the pass. Made orders of real lines, Q12, one thread: where the year keeps 96 % and the
+  modes 1 %, and from the middle on the reverse, the first sample behind the middle turns the order, within 45 blocks and 25 us (6.0 ms, 5.9
+  mixed). Where `ship < commit` and `commit < receipt` change places, the chain sees 50 % and 50 %, and half of the table has the wrong one first:
+  0.4 to 0.5 ms of 10.6 for 950,000 lines, 0.5 ns a line, and nothing that can be measured with 8 threads.
 
 ## Kernels: scans, runs, hashes and joins by ranges
 
@@ -1280,6 +1301,13 @@ table, one thread, proved builds, unless a line says otherwise.
   for a hash with room for 65,536. In Q20 it shows the same grid made twice, 36 and 39 ms of 88.
 - **A line for a trial belongs in a crate of two texts, not in the kernel** — a contract in Rattle forbids printing, and there is no `cfg` but `test`. `//told/quiet` turns the line into `()` and never
   reads its numbers, so they may cost a pass; `//told/loud` prints, and a proof of anything above it is refused.
+- **A clock that leaves out its own reports belongs to one thread** — `//told/loud` had one sum of pauses for all threads: A took its time,
+  B added the microseconds of its own line, A's next time lay below its first, and the draft stopped with "attempt to subtract with overflow".
+  Now each thread has its pauses, its line before and its depth; only the start is shared, and a line names its thread.
+- **A price is told where it is compared, and a report ends with the time that no kernel tells of** — a report said "gave up" and left the
+  prices to be worked out by hand. `cost::less!` prints both prices and gives the comparison, while the choices
+  for each block or row stay silent. The outermost piece adds up the time between a kernel's last line and its piece's. In Q20's one-pass plan that is 2.1 ms of 26.5,
+  of which `W46 run`, the lookup by two keys, has 0.5. Where a proof names the comparison by its label, a `ran!` line stands beside it.
 - **The left part of a composition is compiled for its pairs, though mostly its images are asked** — so `chosen` in `codecol/specs/Known.antt` gave `Columns` only on the right, and a table of 16 columns
   asked for one column on the left of a turned relation fetched all 16. `Columns` hands every other question on, so it stands on both sides. Drafts, scale 1, 8 threads: Q5 11.0 to 7.7 ms, Q12 7.2 to 5.5,
   Q8 4.8 to 4.4; the others within the noise.
@@ -1290,6 +1318,9 @@ table, one thread, proved builds, unless a line says otherwise.
   the composition refused the grid of 5,843 offers that took 38 ms, and asked the same part for its pairs, another 38. `tools/compile.sh` now marks what reads a fold (`folds`) and gives the part before
   such a condition its cell (`back`), and `kept::made` lists a grid that it has through `written`, also where the grid compares two columns. With asm kernels, scale 1, 8 threads: Q20 61 to 31 ms;
   Q2, the only other text that changes, stays at 41 to 47. Kept before every condition, also those that never refuse, Q21 listed 1.8 M rows again that its next test drops.
+  The part that stands first counts whatever stands around it: in Q20's `(Dom offers) ≫ (Dom (… sum by offer …))` it stood in a `Dom`, and the
+  sum was a `Grouped`, which shows no fold in its text. So the grid of 8,508 offers was made and dropped, and the names of 200,000 parts were
+  read twice in a run: 8.7 and 10.8 ms told. Marked, they are read once, and the told run fell from 65.8 to 59.0 ms.
 - **A pass that no longer refuses can lose at the next step: time the two together** — a chain for "two columns of a row are equal" makes Q7's join one pass (told draft, 20 to 7 ms), and yet the query goes from
   12 to 16 ms: `relcol/src/grouped.rt` then goes over all 6,001,215 rows three times, to count, by runs and by a hash, for the 5,924 that are left. The chain waited for that: see the next.
 - **One sample settles how rows are grouped, before any pass** — `relcol/src/grouped.rt` tried cells, runs and a hash in turn, and each that gave up had cost a pass over all rows: Q10 for the 109,875 rows left
