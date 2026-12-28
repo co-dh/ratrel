@@ -10,7 +10,7 @@ use rel::Table;
 use relcol::caches::Caches;
 use relcol::col::{copy, gather, size, Col};
 use relcol::failed::{full, missing, Failed};
-use relcol::grid::{Asked, Grid};
+use relcol::grid::{Asked, Grid, Mask};
 use relcol::image::Image;
 use relcol::hull::{of, same as alike, Hull};
 use relcol::nodes;
@@ -473,6 +473,27 @@ pub(crate) fn asked<W: Rows>(w: &W, xs: &Col, by: &By) -> Result<Runs, Failed>
     }
     let (ends, _ys) = batch(w, xs, by)?;
     Ok(ends)
+}
+
+/// The pairs of a grid, listed. None where a side is no column.
+fn written(h: Grid, by: &By) -> Result<Option<Col>, Failed>
+    ensures { (c : cols.Col) → result ≡ Ok (Some c) → cols.Tables (some (cols.lines h.keep h.xs)) c }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some(own) = h.keep.settled(by.threads)? else { return Ok(None) };
+    Grid { xs: h.xs, keep: Mask::Own(own) }.columns(by.threads)
+}
+
+/// The table of `r`, from its grid where that was made.
+fn standing<R: Listed>(r: &R, begun: Option<Grid>, by: &By) -> Result<Col, Failed>
+    requires { (h : _) → begun ≡ Some h → raw.table (R-Rows.word r.now) ≡ some (cols.lines h.keep h.xs) }
+    ensures { (c : cols.Col) → result ≡ Ok c → cols.Tables (raw.table (R-Rows.word r.now)) c }
+    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) }
+{
+    if let Some(h) = begun {
+        if let Some(c) = written(h, by)? { return Ok(c); }
+    }
+    r.table(by)
 }
 
 /// Which rows a table has a pair for.
@@ -1057,9 +1078,21 @@ impl<R: Listed> Listed for Dom<R> {
 
 impl<R: Listed, S: Rows> Listed for Comp<R, S> {
     fn table(&self, by: &By) -> Result<Col, Failed>
-        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → S-Rows.run-total_if call s xs by) }
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.table-total_if call s by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → S-Rows.run-total_if call s xs by) × ((call : _) (s : _) → 2 < call.lock_limit → R-Rows.core-total_if call s) × ((call : _) (s : _) → 2 < call.lock_limit → S-Rows.core-total_if call s) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → S-Rows.chain-total_if call s g by) }
     {
-        let c = self.0.table(by)?;
+        // Conditions one after the other are asked in one pass, and none lists its rows for the next one to read. Where this one can't be
+        // asked so, what the ones before it leave is listed for it.
+        let begun = if self.0.core() && self.1.core() { self.0.grid(by)? } else { None };
+        if let Some(h) = &begun {
+            if let (Some(l), Some(r)) = (h.share().outl(), h.share().outr()) {
+                if let Some(k) = self.1.chain(r, by)? {
+                    if let Some(c) = written(l.beside(k), by)? {
+                        return Ok(c);
+                    }
+                }
+            }
+        }
+        let c = standing(&self.0, begun, by)?;
         if let Col::Pair(a, b) = c {
             let (ends, ys) = batch(&self.1, &b, by)?;
             return onward(&a, &ends, ys, by.threads);

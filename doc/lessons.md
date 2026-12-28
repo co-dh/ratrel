@@ -1488,3 +1488,8 @@ table, one thread, proved builds, unless a line says otherwise.
   No pass takes a fill (`Side::Else`), so a count in the same pass isn't to be had without a new step. The second pass costs 5 of 24 ms at scale 1 and about 46 of 124 at scale 10.
 - **A rule that merges two must take what it made** — `Plan/Together.antt` put two conditions behind one key together only where each was a single `only a`. A range is two already, so in Q19 the
   size stood apart from brand and container in each of three branches: six look-ups, now three. The union of the branches still leaves the one pass.
+- **Ask whether a claim counts images before it is proved** — two conditions joined by "or" were first said to lead a row to itself or to nothing. `run (join r s)` gives a row that passes both sides
+  twice, so the claim is false, though no answer of Q19 showed it: no part has two brands. `only (a ⊔ b)` says what is meant, "it has an image, one or many", and `met` answers just that.
+- **Conditions that follow each other are one pass, a union among them too** — `Comp::table` listed the rows of each condition for the next one to read, and a union listed them once for each
+  branch. Now a grid carries the rows left, and what either branch leaves is outside of what both drop (`Join::met`). Drafts with their asm kernels, scale 1, 8 threads: Q19 12.7 to 3.7 ms, Q8 16.4 to 4.5,
+  Q7 23.9 to 12.0; Q12 6.4 to 6.7, and Q6, Q14, Q16 and Q20 as before.
