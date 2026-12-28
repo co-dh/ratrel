@@ -1527,3 +1527,11 @@ table, one thread, proved builds, unless a line says otherwise.
   running sum didn't fire though it did on the spec itself. `Plan/InPlace` brings both sides into `normal`, and the proof goes through both.
 - **Prove a new rule's plan on any stored tables, beside its passes** — antt accepts a rule whose needs nobody can meet. `frame/specs/Claims` states for the two programs by time that `refl` answers all needs; what the tables declare is
   a premise there, and PlanTest shows that without it both plans stay as they are written.
+- **An order that a normal form gives holds only until the next phase puts a condition in** — `normal` orders the conditions of the text, then
+  `known-under` hands those that an offer has passed to the group of its part, last known first: Q2 had `dom part ≫ dom supplier` in the filter and
+  `dom supplier ≫ dom part` in the group. Equal sets were two terms, so the rows left were made twice (4.7 ms; 3.4 ms with one order, scale 1, 8
+  threads). `one-order`, the last phase, lets two neighbours change places by the same `earlier`; the brackets stay. After `known-under` it was too
+  early: `heads` puts one more in for Q19. It changes the terms of Q2, Q3, Q7, Q8, Q10, Q19, Q20 and Q21, and no line of `Passes`
+  but the place of Q8's two passes over orders.
+- **A rule that calls another needs no entry beside it** — `fold-rule` asks `one-fold` itself. Without `one-fold`'s own entry in `rules` no plan of the 22
+  and no example changed.
