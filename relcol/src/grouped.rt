@@ -3,12 +3,13 @@
 
 use crate::celled::celled;
 use crate::cells::{unflip, Sums};
-use crate::col::{copy, Col};
+use crate::col::{copy, size, Col};
 use crate::cost;
 use crate::dealt::dealt;
 use crate::failed::Failed;
 use crate::flow::{Flow, SAMPLE};
-use crate::grid::{Mask, Side};
+use crate::grid::{pair, Mask, Side};
+use crate::kept::Kept;
 use crate::kin::{by_runs, Plan};
 use crate::maker::flowed;
 use crate::nums::{Due, Nums, Stored};
@@ -17,6 +18,7 @@ use crate::scatter;
 use crate::strewn::{own, strewn};
 use crate::tally::told;
 use crate::walk::rises;
+use crate::written::laid;
 use told::{gave_up, ran};
 use relk::pod::NoRoom;
 use relk::BLK;
@@ -91,8 +93,9 @@ impl Side {
 
 /// What the columns come to by `ways`, turned, over the rows that `of` leaves for each key, of which there may be `n`: in a cell for each,
 /// all of them on each thread or a range of them, or by a hash of those that come where a sort would cost less than the cells. For each cell
-/// of their order the number of its key, where it isn't the cell. Where `falls` is set the keys don't rise, and no hash pays either.
-fn summed(of: &Flow, keys: &[(i64, usize)], ways: &[Keep], n: usize, falls: &mut bool, threads: u32) -> Result<Option<(Sums, Option<Vec<usize>>)>, NoRoom>
+/// of their order the number of its key, where it isn't the cell. Where `falls` is set the keys don't rise, and no hash pays either. Where
+/// `alone` is set, cells would pay if the rows left stood in columns of their own.
+fn summed(of: &Flow, keys: &[(i64, usize)], ways: &[Keep], n: usize, falls: &mut bool, alone: &mut bool, threads: u32) -> Result<Option<(Sums, Option<Vec<usize>>)>, NoRoom>
     requires { (specs.tested of.now.keep < 4611686018427387904) × specs.Wide keys.now × (length keys.now ≤ length of.now.outs) }
     ensures {
         (r : _) → result ≡ Ok (Some r) → specs.Read-in ways.now of.now.keep of.now.steps of.now.outs keys.now (specs.numbers-of r.1 r.0) r.0
@@ -132,14 +135,18 @@ fn summed(of: &Flow, keys: &[(i64, usize)], ways: &[Keep], n: usize, falls: &mut
         gave_up!("grouped: a cell for each number costs more than runs", m, n);
         return Ok(None);
     }
-    let Some((c, ix)) = strewn(of, keys, ways, some, threads)? else { gave_up!("grouped: a hash on each thread", m, n); return Ok(None) };
+    let Some((c, ix)) = strewn(of, keys, ways, some, threads)? else {
+        gave_up!("grouped: a hash on each thread", m, n);
+        *alone = cost::deals(0, some, n, threads) || cost::shares(0, some, n, threads).is_some();
+        return Ok(None);
+    };
     ran!("grouped: a hash on each thread, or parts of the keys", m, of.left(&[], 0).ok().flatten().map(|at| at.0));
     Ok(Some((c, Some(ix))))
 }
 
 /// `grouped` with a cell for each number that a key may take, and all keys. None where the metadata does not tell where these lie, more
-/// come than a thread's hash holds, a sum may pass an `i64`, or a side is not made in a chain.
-fn by_cells(keep: &Mask, key: &Side, vs: &[Side], ways: &[Keep], falls: &mut bool, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
+/// come than a thread's hash holds, a sum may pass an `i64`, or a side is not made in a chain. `falls` and `alone` are set as by `summed`.
+fn by_cells(keep: &Mask, key: &Side, vs: &[Side], ways: &[Keep], falls: &mut bool, alone: &mut bool, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
     requires few { specs.tested keep.now < 4611686018427387904 }
     requires stood { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
     requires told { (i : ℕ) → specs.way-at ways.now i ≡ Last → ⊥ }
@@ -164,7 +171,7 @@ fn by_cells(keep: &Mask, key: &Side, vs: &[Side], ways: &[Keep], falls: &mut boo
         i += 1;
     }
     let Some(of) = flowed(keep, &outs, threads)? else { gave_up!("grouped: the columns are not made in one chain", keep.len()); return Ok(None) };
-    let Some((mut c, ix)) = summed(&of, &keys, ways, n, falls, threads)? else { return Ok(None) };
+    let Some((mut c, ix)) = summed(&of, &keys, ways, n, falls, alone, threads)? else { return Ok(None) };
     unflip(&mut c);
     let ix: &[usize] = match &ix { Some(ix) => ix, None => &c.order };
     let cs = scatter::grouped(&c, ix, n, &keys, threads)?;
@@ -175,6 +182,51 @@ fn by_cells(keep: &Mask, key: &Side, vs: &[Side], ways: &[Keep], falls: &mut boo
         zs.push(z.share());
     }
     Ok(Some((k, zs)))
+}
+
+/// The columns and the key as one side, the key last.
+fn along(vs: &[Side], key: &Side) -> Side
+    ensures { result ≡ specs.along vs.now key.now }
+{
+    let mut x = key.share();
+    let mut i = vs.len();
+    while i > 0 {
+        i -= 1;
+        x = pair(vs[i].share(), x);
+    }
+    x
+}
+
+/// `n` columns and the key of the rows of `c`, which is made as `along` puts them.
+fn parted(c: &Col, n: usize) -> Option<(Side, Vec<Side>)>
+    requires { specs.Fine c.now }
+    ensures {
+        (at : _) → result ≡ Some at → (length at.1 ≡ n) × specs.All-stood (specs.every (specs.size c.now)) at.1
+          × specs.Stood (specs.every (specs.size c.now)) at.0
+          × ((i : ℕ) → i < specs.size c.now → specs.stood-at (specs.along at.1 at.0) i ≡ specs.at c.now i)
+    }
+{
+    let mut us = Vec::new();
+    let mut rest = c;
+    while us.len() < n {
+        let Col::Pair(a, b) = rest else { return None };
+        us.push(Side::of(a));
+        rest = b;
+    }
+    Some((Side::of(rest), us))
+}
+
+/// `by_cells` of the rows left, written down before: the key and the columns stand beside one another there, and nothing is looked up again.
+fn by_written(keep: &Mask, key: &Side, vs: &[Side], ways: &[Keep], threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
+    requires few { specs.tested keep.now < 4611686018427387904 }
+    requires stood { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
+    requires told { (i : ℕ) → specs.way-at ways.now i ≡ Last → ⊥ }
+    ensures { (at : _) → result ≡ Ok (Some at) → specs.Grouped-in ways.now keep.now key.now vs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some(c) = laid(&along(vs, key), keep, threads)? else { gave_up!("grouped: the rows left can't be written down", keep.len()); return Ok(None) };
+    let Some((key, vs)) = parted(&c, vs.len()) else { return Ok(None) };
+    by_cells(&Mask::Own(Kept::All(size(&c))), &key, &vs, ways, &mut true, &mut false, threads)
 }
 
 /// Whether each number is added up.
@@ -222,10 +274,13 @@ pub fn grouped(keep: &Mask, key: &Side, vs: &[Side], plan: Plan, threads: u32) -
     // is made only where they can't tell.
     let cells = untested(plan);
     let runs = !cells || all_add(plan.ways) && !key.seems_fallen();
-    let mut falls = !runs;
+    let (mut falls, mut alone) = (!runs, false);
     if cells && !key.seems_risen() {
-        if let Some(at) = by_cells(keep, key, vs, plan.ways, &mut falls, threads)? {
+        if let Some(at) = by_cells(keep, key, vs, plan.ways, &mut falls, &mut alone, threads)? {
             return Ok(Some(at));
+        }
+        if alone {
+            return by_written(keep, key, vs, plan.ways, threads);
         }
     }
     // Runs read each row for a least or a greatest number, which the metadata of whole blocks tells the program as it is written.
@@ -241,7 +296,7 @@ pub fn grouped(keep: &Mask, key: &Side, vs: &[Side], plan: Plan, threads: u32) -
     let at = by_runs(keep, key, vs, plan, threads)?;
     ran!("grouped: runs of equal keys, or false where they can't tell", keep.len(), at.is_some());
     if at.is_none() && cells {
-        return by_cells(keep, key, vs, plan.ways, &mut true, threads);
+        return by_cells(keep, key, vs, plan.ways, &mut true, &mut false, threads);
     }
     Ok(at)
 }
