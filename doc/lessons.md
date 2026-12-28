@@ -1253,6 +1253,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Say an order of lists by a constructor of `By`, not by a second `sort`** — `sort` looks at `By` alone, so `words` and its `order-of` give texts, pairs with texts and `neg` of them at once.
 - **Read a fold's step with its left end known** — `max revenue` maps `revenue` over a list, and the `within` inside it answered nothing, since `Known3.go` ran the step by `run`, which has no context for `<`.
 - **Put the query in the reader's own language into the head of its specification** — the user knows q, and asked of Q4 "why define `orders`?" as soon as the q text, `select count i by urgency`, stood above the steps.
-- **Let a step hand on the group, not only its keys** — `sort` gave `Rank ⟶ Symbol`, so `select` had to name the orders again (`count orders`). `Core.Group.sort` hands on the places and the table, and `count` reads it from there; the unfolded term is the old one.
+- **Let a step hand on the group, not only its keys** — `sort` gave `Rank ⟶ Symbol`, so `select` had to name the orders again (`count orders`). `Core.sort` hands on the places and the table, and `count` reads it from there; the unfolded term is the old one.
 - **Give what waits for a table a type without the key in it** — AnTT looks up no instance whose type has a blank. `sum net` as a function `(K ⟶ Line) → (K ⟶ long)` leaves `K` blank until `select` meets it; the record `Aggregate Line long` has none.
 - **Keep the `𝟙` of `sort key` in the term** — then a law can see that the sort is by the group's own key and drop it, with nothing to mark in the query.
+- **Read a named table by the step that reads any other** — `sum net lines` beside `select sum net` were two words `sum` and two imports; `lines select sum net` needs neither. The type of the column says which is read:
+  `price` in each row, `sum price` in the group, and the group of an ungrouped table is `one`. `price △ count` on rows has no instance, so it is refused with both types named.
+- **Let one `△` make a pair of columns, or a pair that waits, by the types of its two sides** — a `△` that always waited could not stand in `offerPart ≫ (brand △ type)`. Its sides must then have known types:
+  `π₁ △ neg π₂` in Q9 became two typed definitions, and `within a △ b` one operator of three operands.
+- **Remember that `t select count` answers for every key, with 0 where the group is empty** — Q8, Q12 and Q13 need that 0. So the relation `K ⟶ long` alone does not say which keys the table has.
