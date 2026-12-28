@@ -696,6 +696,13 @@ table, one thread, proved builds, unless a line says otherwise.
   bytes for each of 6,001,215 lines, 48 MB, twice, and two of 3.8 M rows that grew to 42 MB: 38,466 new pages a run and
   144 M cycles in the operating system. After it the lists have 2.9 M rows, 23 MB: 4,203 pages and 17 M. A list that is as long as
   the rows that enter a step is what a test asked too late costs, more than the test.
+- **A text that is read at a place costs a read for each end and each byte** — the bytes lie in a packed column of their own, so
+  `gather` lands on each. One thread takes 1,090 to 1,840 cycles for a comment of an order, 48 bytes, and 500 to 1,310 for the
+  name of a part, 33 bytes, where one row in 8 to 200 is asked; an empty text takes 55 to 58 (at 5.2 GHz). So a test of a
+  text's first 2 bytes is 4 reads, and a whole comment is 50: ask the number first.
+- **A kernel that is cut into ranges still runs alone where `hands` says so** — at 8 threads Q9 works alone for 60 % of its time,
+  and its largest kernel there, `offers::Gives::fill`, takes ranges already. 800,000 rows at 12 bytes are 2.3 starts of a
+  thread, and a second thread needs 4. Read `hands` and `worth` before you write a cut.
 - **Not all of a price is divided by the threads** — at 8 threads one thread works alone for 57 % of Q21's time, 58 % of
   Q8's, 70 % of Q22's and 90 % of Q2's (`perf record --latency`, `perf report --sort latency,parallelism`). A pass over
   blocks is divided; the ends of runs, a walk beside another table, the bits of a kept list and rows gathered by their
