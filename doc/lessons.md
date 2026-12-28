@@ -1479,3 +1479,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **What the group's key has looked up is read from the key** — Q7 asks that seller and buyer be of two nations, and groups by both names: each line walked to both nations for
   the condition and again for the key. A condition that reads only columns which the key has stands behind the key, `(𝟙 - only w) ≫ f = f ≫ (𝟙 - only u)` for a single `f`
   (`Plan/Carried.antt`, for any key and column). It comes after the rules that take conditions to their tables. No time is measured yet.
+- **Several obstacles stand one behind the other: take all of them away in a trial before one is judged** — Q9's sum by nation and year was made by lists for three reasons: a pass had no cast
+  of a day to a number, a look-up that may drop a row stopped the sum, and with 8 threads the hash was refused for its 320,743 rows though they have at most 57,440 keys. The first one gone,
+  or the first two, no time was gained; all three gone it fell from 135 to 22 ms (unproved drafts, scale 1).
+- **Trace with the threads that you time with** — with one thread the same pass took the sums that it gave up with 8, since the ways of a sum are priced by the threads. A trace at one thread
+  showed a fast plan and the clock a slow one.
+- **A sum of all rows whose images may lack one asks whether one does** — `all_stay` in `codecol/src/groups.rt` marks the rows that the look-up drops (`outside`), and no bit left means none.
+  No pass takes a fill (`Side::Else`), so a count in the same pass isn't to be had without a new step. The second pass costs 5 of 24 ms at scale 1 and about 46 of 124 at scale 10.
