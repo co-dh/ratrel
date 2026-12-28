@@ -983,8 +983,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Which columns are keys comes from the schema, not from the query's shape** — a column that the query leads back from needn't be unique, and the plan would then
   ask for a premise that is false.
 - **Number the rows of a group of values, not those of a stored key** — with its rows numbered by `asc (dom flags)` Q1 is one tally (4.5 ms, today's program 4.4 ms); Q3's
-  orders have a stored number, and numbered by first rows it takes 47 ms against 13. `Numbered.by-places` proves that the group's list is the same either way.
-- **Read a sort's key from the table that holds the sums** — read from `distinct` beside it, the keys are a second pass that isn't done by blocks: 182 ms against 4.5. That asks
+  orders have a stored number, and numbered by first rows it takes 47 ms against 13.- **Read a sort's key from the table that holds the sums** — read from `distinct` beside it, the keys are a second pass that isn't done by blocks: 182 ms against 4.5. That asks
   that each group has its sums, which only fails where a sum leaves the `i64`.
 - **A step that a planner must see is a constructor, not a shape** — `is-sort` knew a sort by its unfolded term and found the column with `down 8`, so any other
   wording of `sort` in `Core.antt` would have left it unplanned without a word. `sortedBy w c o u` keeps the rows, the column and the order beside the places `u`.
@@ -1218,14 +1217,18 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A limit that looks like a choice by counts may hide a gap in the compiler** — Q13 split by groups takes 13.6 to 61 ms because the table of 99,995 groups is built nine times. Q17's total in one pass takes 3.5 to
   7.0 ms because `run` asks the 6,001,215 lines in 7.6 ms where the list has `any` ask the same lines in 1.6. No count turns either of them round. Read a told draft of both forms before you build a choice.
 - **Go through a query with `until-done`, not `everywhere`** — where nothing changes it gives back the term itself, while `everywhere` leaves a proof of every node. With `everywhere` in `plan` the claims
-  of Q9 and Q18 went over the step limit of `search`, though neither plan had changed.
+  of Q9 and Q18 went over the step limit, though neither plan had changed.
 - **First see which premise a law needs, then ask who proves it** — "the groups can be listed" had no proof for a program, and "the program gave an answer" is not what its contract says.
   Neither was needed: without a value the set would be the empty one, so only a thing without a row has no set.
 - **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/OneFold.antt` keeps the conditions
   that both share as the rows and puts the rest into the fold, so the lines of Q8, Q12 and Q14 are read once; `Chained` already folds any number of columns. Look first at what the kernel folds, then lead the plan there.
 - **Share folds only once the conditions are settled** — asked together with the other rules, the law fired before conditions had moved to their place and found too few in common. It has its own phase (`shares`), after the rules.
 - **A union has one value where its sides start apart** — `dom` of one side within `E`, of the other within `𝟙 - E` (`Plan/Keeps.antt`, used by `single` in `Facts.antt`). Without the fact each rule behind such a value stayed silent.
-- **A proof that counts its claims breaks with the next plan** — `Claims.antt` writes a tuple for Q8 and Q21, where one `search` runs out of steps. A change of the plan shows there as a type mismatch, not as a false claim.
+- **Compare all claims of a plan by one `refl`, never by a tuple of them** — `Claims.antt` wrote `(refl, (refl, …))` for each query, so a rule that asked one claim more
+  broke 18 of 22 proofs though every plan was right. `lefts` and `rights` (`Plan/Facts.antt`) put the two sides of every claim side by side, `settled-by` gives each claim back
+  from the one equation, and `by-comparing` is the same line for every query.
+- **What a plan asks has to compute, so an `abbrev` in it has no `unfolding` line of its own** — `goes-back` had one and stayed stuck inside `needs`, which refused 11 queries.
+  Its proof is now a lemma beside it, `back-has`. The refusal names such a word after "waits for"; it doesn't name a claim that is false or a table that is not in the list `known`.
 - **Join the equations of a long literal before the tactic sees them** — a table with "DELIVER IN PERSON" is made letter by letter, 17 facts, and `grind_qf` ran out of steps with everything at hand.
   `compile.sh` states the whole table as one equation and gives the tactic that and the call's fact: the time no longer grows with what else is known.
 - **A goal exists only where there is something to prove** — `…-drop-value-ends` of a shared `Boxed` is asked if the piece holds a value (a `Lit`), not otherwise, and an answer to a goal that doesn't exist is an error too.
@@ -1269,7 +1272,6 @@ table, one thread, proved builds, unless a line says otherwise.
   Q19 at scale 10, 8 threads, drafts with their asm kernels, least of 16 runs: 45.8 ms before, 41.3 to 44.1 with the kernel alone, 26.6 with both. The hand trial had judged the law by a kernel that couldn't use it.
 - **After a merge look whether each rule of your side still stands** — the merge 3383c0d3 took the other side's older text of `Together.antt`, so "conditions behind one key are put together however many they are" was
   lost, and Q19 had six look-ups again instead of three. No test failed, because the plan was still right, only slower.
-- **`search` may run out of steps because the plan got longer to compute** — a phase over every query broke the claims of Q9, Q15 and Q18, whose plans it doesn't change. It is skipped where no "or" stands.
 - **Time a draft with `bench/draft/time.sh query=p6 scale=1 old=TPCH_RUN`, never by hand** — it builds the draft, puts the proved programs' asm kernels in, runs both in turn in one hold of the lock and prints
   the least and the first run. By hand two faults gave Q6 as 3.7 ms where it is 0.41: a draft as bazel builds it has the compiler's own code for the 50 asm kernels (3.05), and the program's bare
   `1 8` was read as scale 1 and 8 threads, while it is 1 run and 8 threads: one cold run (1.3 to 1.8 for the old Q6, 0.44 for the least of eight).
@@ -1364,7 +1366,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **In a term, match `only p` at an end by a helper on the whole relation** — `r ≫ only p` in one clause beside other compositions makes
   AnTT ask for one index twice ("state the function at two different indices"); `tidy-last` takes `s : M ⟶ B` and matches there.
 - **A claim that is slow at 50 million steps may never end** — run that one file with a larger `--step-limit` once, then switch the new clauses off
-  one at a time: it names the clause, where the message names only a `refl` in the list of claims.
+  one at a time: it names the clause, where the message names only the one `refl` for all claims.
 - **Count a plan's passes in its term before a run** — `PlanTest.scans` lists what stands behind each converse with the table that it begins
   with. Q20's lines come out as 2 for the plan of 419b910e and 1 for the plan of `one-fold`. Equal lists count once, but once more where
   a condition asks which of some given keys have a row: the first count had neither, and gave 1 for both plans, though the old draft reads the
@@ -1387,6 +1389,13 @@ table, one thread, proved builds, unless a line says otherwise.
 - **What a thing is known by must not be thrown away because it can't be sent on.** A supplier with lines of the quarter is a condition that looks
   through rows, so it isn't asked of other rows; but at the one group of all things it is what says that the group isn't empty, and without it Q15
   and Q11 lost the table form. "Known" and "worth asking elsewhere" are two questions.
+- **A rule that is true can still undo another** — `(only q) ° = only q` made every customer's text be compared, where the set of the wanted words had been
+  found once. All claims were proved; only the count of passes showed it. A comparison of plans that treats two forms as one hides just that.
+- **A pattern on a term needs its mark beside it** — `below` matched `only p ≫ t` on the term alone and got stuck on a stored column, a variable. On
+  marks it computed, so seven of the 22 claims were refused with no word of the cause.
+- **"Looks through a group's rows" asks for a table** — `many` took every converse for one, so also `(the 15) °`, and Q2's `size = 15` never reached the
+  offers. Its opposite: `⊤` leaves nothing out, so `selects` must refuse it, or `only (⊤ ≫ ⊤ °)` comes into Q11's total.
+- **A test states its tables as the schema does** — `Few` had a column that was a table of its own, a shape no query has, and failed for that as well.
 - **Two key sets on the "many" side can make a second pass out of one list** — Q20's test "was shipped at all" and its sum were one group of lines, and
   only the sum's group was given the parts and suppliers, so the lines were read twice. A row of the narrower group is a row of the wider one, so the
   test follows from the narrower group's own: `Implied.below`. It showed in PlanTest's count at once, and in no comparison of the key sets.
