@@ -1412,3 +1412,8 @@ table, one thread, proved builds, unless a line says otherwise.
   without a new rule.
 - **A rule must know its own result** — the test in the table of its groups was read as a test with `only s` as the way to the table, and got a second `only s`;
   the one-pass rule then took that for another reader of the keys and boxed every sum (141 ms).
+- **The best of a list by its definition is a comparison of all pairs** — `max` is "a member with none above it", `∋ - (∋ ≫ less °)`, so Q15 asked for
+  10,000 x 10,000 pairs of revenues. `Plan/Best.antt` writes it `Λ ∋ ≫ est geq`, which the kernel `Peak` reads in one pass; `min` with `lt` likewise. The kernel was there: look at the
+  exact form that `Known.antt` accepts before a kernel is thought missing.
+- **"Another one in the group" is a question about the least and the greatest** — the old Q21 asks once an order whether its least and greatest supplier differ; the new
+  plan joins the lines with themselves through the order, which is why it asks for 3.6 billion places. No rule says this yet.
