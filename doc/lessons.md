@@ -1336,3 +1336,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A claim that is slow at 50 million steps may never end** — run that one file with a larger `--step-limit` once, then switch the new clauses off
   one at a time: it names the clause, where the message names only a `refl` in the list of claims.
 - **`sortedBy` erases to a turned relation** — a rule that matches `(raw.conv A a) (r °)` passes it by in silence, so it runs after the sort rule.
+
+- **A recursive rule in AnTT looks one level into the term, and what it knows goes down as data.** A clause of `under` for `r ≫ ⦇ e │ f ⦈ʳ` that
+  called `under` on `f` checked in seconds by itself, but Q20's proof stopped at 600,000,000 steps, whatever the clause did with the result. The
+  same call from a clause for `⦇ e │ f ⦈ʳ` alone costs nothing that shows. So `r` tells what it knows of the list's things as a condition on the
+  list (`all c`), and the clause for the fold reads that. For the same reason `after` has no clause for `s ≫ elems` beside the one for `r ≫ s`: a
+  helper that isn't recursive looks at the last step.

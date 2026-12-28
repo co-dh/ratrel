@@ -198,6 +198,6 @@ Passed's sections 1 to 3 and, moved out of Groups, `Asks`, `Ends`, `Keyed` and `
   `only (only p)` read as `only p`: 1, 2, 6, 7, 9, 14, 16, 19 are as today. The others differ in at least one place: 3, 4, 5, 8, 10, 11, 12, 13, 15, 17, 18, 20, 21, 22.
 - The rule has to run after `own-groups`: that stage makes conditions that the rule then drops or sends on. Run before it, Q2 and Q19 differ too.
 - Q12's group is read as one table only when the rule runs once more at the very end.
-- Open, the fold's step: in Q11 and Q15 a group is read inside the step of a fold over a list, where nothing is known of the list's things yet.
-  The clause for it checks by itself, but with it Q20's proof stops at the step limit, also at 600,000,000 steps. The cause isn't known, so
-  the clause is left out. Until it stands, Passed can't be deleted.
+- The fold's step (Q11, Q15 read a group inside the step of a fold over a list): what every thing of a list has is itself a condition on the
+  list, `⦇ 𝟙 │ ⟨ π₁ ≫ c │ π₂ ⟩ ≫ π₂ ⦈ʳ`. `after` adds it where a set becomes a list, and the fold asks its step with it. Q20's proof needs fewer
+  than 15,000,000 steps with it, as without it.
