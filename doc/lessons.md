@@ -1077,7 +1077,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Ask of several sort columns first only the first one** — `Plan/FirstN.antt`: the later columns decide only among rows that tie with one of the first n, so only
   those rows need them looked up. `Plan/Ties.antt` applies the law where a later column is looked up in another
   table: planned Q3 went from 6.38 to 5.19 ms (scale 1, one thread), 3.37 to 2.37 (8 threads) and 27.7 to 17.2 (scale 10, 8 threads).
-- **Take the premise of a rewrite from the terms, not from the schema** — the law needs that each row with the first column has the others. `Plan/Covers.antt` reads that off the first column: an order with
+- **Take the premise of a rewrite from the terms, not from the schema** — the law needs that each row with the first column has the others. `shows` in `Plan/Implied.antt` reads that off the first column: an order with
   a revenue was reached through its stored key, so its date is there. Where that can't be read, the rule doesn't fire.
 - **After a rebase, look at the answer of one known query before timing** — `Stored.antt` read a new layout of the column files while the test's directory held the old one: Q3 gave 0 rows after 1 s,
   or ran past its limit, with and without the change under test, and a round of timings was lost.
@@ -1129,7 +1129,7 @@ table, one thread, proved builds, unless a line says otherwise.
   since the row that asks has a thing in it.
 - **Look for a factor at any depth of a composition** — the stored key of `(only p ≫ (line.supplierId ≫ supplier.id °)) °` is two brackets down; a pattern for `(x ≫ b °) °` found it only where no condition stood.
 - **What a claim says of the things sorted, look for among the columns that are read** — Q5, Q20 and Q21 asked "each nation, part or supplier has a value to sort by" of the stored tables, which no
-  schema says. The select reads the same columns, so a thing without a value has no line in the answer anyway: `Plan/Valued.antt` finds that by the parts, and no premise on the tables is left.
+  schema says. The select reads the same columns, so a thing without a value has no line in the answer anyway: `within` in `Plan/Implied.antt` finds that by the parts, and no premise on the tables is left.
 - **Prove a large claim with one `search` for each part** — for Q21 one `search` ran out of steps and said only "no proof was found", which reads like a false claim; `search` for each part proved all.
 - **The least of what the group's key already tells is that part of the key** — `sort min seller, max year` in a group by `seller & year` folded each group's rows twice to find one value.
   `Plan/Least.antt` finds the column as a part of the key by its form and proves it once, for `least` and `greatest`. Until `single` knew that a cast gives one number the rule stayed silent, without an error: read the plan.
@@ -1329,6 +1329,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A condition that itself looks through a group is not sent on** — Q20's "has a line of 1994" would be asked of each of those lines again.
 - **Test a mark for being a table before the match on the term, not inside the clause** — `(raw.diff a b) (r - s)` already takes the term
   apart, and a table there is a variable: the plan prints well on marks, and its needs are stuck in the proof.
+- **"Every row with `a` has `b`" is one question, `dom a ≤ dom b`, with one search** — the sort asked it as `Within`, the first places as `Covers`,
+  the one rule as `Implies`, and each search missed what another found: only `Covers` took a pair apart, only `Implies` knew that a thing is in
+  its own group. `shows` takes both terms apart; the planner's other files ask it.
+- **Ask whether a factor is a table before a clause names its form** — `(only p ≫ s)` as one clause beside `(r ≫ s)` is stuck where `r` is a
+  table that is a variable: the plans on marks were right, and most of the claims could not be read. A helper on `r`, after `stored`, matches there.
 - **Move the laws out of a file that is to be deleted before the new file imports it** — `Implied` was copied with Passed's import block, which
   named 26 things of Groups and Narrowed; its text used three. A copied import block hides that, since AnTT reports no unused name here.
 - **In a term, match `only p` at an end by a helper on the whole relation** — `r ≫ only p` in one clause beside other compositions makes
