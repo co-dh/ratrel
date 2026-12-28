@@ -1292,3 +1292,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Before a rule splits off the things without rows, ask whether the plan has any left** — Q20 keeps only offers that shipped something, so filling them made two passes over 909,455 lines for 5,843 offers:
   30.5 ms and not 21.8. `key-rule` stays away where the plan holds the condition `dom s`.
 - **Look for a condition below a sort too** — `occurs` didn't go into `asc`, so that check found nothing in Q20 and changed no text, without any error.
+- **A test on a group's total belongs into the pass that adds it up, also for whoever only reads the total** — Q18 keeps 57 of 1,500,000 orders by `sum > 300`, and its answer read the total by the order's number
+  from a second, untested fold, which wrote all 1,500,000 sums. `dom (t ≫ p) ≫ t = t ≫ dom p` for a single `t` makes both readers the same tested fold, and `Tested` drops an order where its lines end. Drafts,
+  scale 1, 8 threads, least of 32 runs: 9.49 to 0.83 ms; the old program 0.85.
+- **A rule that adds a test asks whether the test can fail** — a sort by `neg total` also says `t ≫ p` of the answer's rows, and the first form of the rule put that into Q3 and Q21, where it drops nothing.
+  `can-fail` wants a converse, a test, a meet or a difference in `p`.
+- **`Regroup` may look only at patterns, never compare parts** — `ready-same` holds by `refl` between marks and tables that are variables. A condition that calls `chaining` compares a table with itself there and stays
+  stuck, so the crate's last proof fails although the program runs.
