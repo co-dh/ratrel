@@ -1088,6 +1088,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Let one word take a second type by a class with the operations that differ** — `sum` and `avg` read `long` and `f64` through `Number` (product, sum of a list, quotient by a count). The type of the column chooses, and for `long` the
   term stays the old one, so no plan changed. `cov`, `var` and `cor` are then sums, counts and averages of one group: one pass over the table with no rule of their own.
 - **Expect a line of the answer to go away with one missing value** — a pair has no image where one side has none, so `cor` of a symbol with one trade takes the whole line of the symbol with it, where q shows a null.
+- **Ask an aggregation for a class of lists, not for a word of its own** — `sums`, `mins` and `maxs` are `sum`, `min` and `max` over `up-to`, the rows of a key that are not later, and `aj` is the last of `up-to` in another
+  table. The first form of `runningSize` gave 0 for each number that is no trade; `dom k` in front leaves these out.
+- **Declare the order in which a table stands beside its key, never read it off the data's place** — `Stands k before` says that for two rows of one key `before` and the place agree. A spec means the same without it; only the plan
+  that goes by the place asks for it. A small table proves it with `stands-by _ _ refl`; trades out of order are refused there.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
@@ -1457,3 +1461,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A list asked for by an order is gone through for each row** — "the trades of my symbol, without the later ones" (`sym ≫ sym ° ∖ (at ≫ lt ≫ at °)`)
   has no list that is made twice, so `Passes` first said once for each. But each trade reaches all later ones. A converse behind an order now
   counts as `for-each`. None of the 22 plans changed by it: no TPC-H query compares the rows of a table with each other by an order.
+- **What an order limits is of one row, not of a key** — with `dom sym` in front, `Passes` took "the trades up to mine" for a group of a table that is made once, as its left ends are all asked for, and said once. A group with
+  an order in it is now counted for each row. A pass that an order asks for outside of a list still counts as once.
