@@ -1364,3 +1364,14 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Hand out a premise only where somebody can meet it** — the planner asked "one value" of every word that it didn't know, also of the word that gives each end of a text, so `like "*gr*"` was cut into a test for `g` and one for `r`,
   each free to use another end: `gxr` passed. `Facts.single` now gives `none` there and the tests stay behind the word. `Splits.antt` compares rows, since a plan with a false premise still passes antt.
 - **Run the plan on the small tables, not only the query** — `listed (plan ..).to ≡ listed query` over 16 queries took 12 s and showed that ten plans did not agree with their query before this change, and six after it.
+- **A plan that antt admits is not yet a program: compile and run every query before calling it planned** — of 15 stored drafts of the TPC-H specs, 5 compiled. Seven of the ten refusals have a condition that
+  begins at no table in front of a relation whose converse is asked for: `only (the group's sum ≫ …)` (Q11, Q15, Q18) or `𝟙 - …` (Q7, Q12, Q21, Q22). `listed` (`rel/specs/Settled.antt`) looks at the first factor alone.
+- **Reduce a projection of two constants before the kernels are chosen** — `within a △ b` reaches the compiler as `⟨ x │ ⟨ a │ b ⟩ ≫ π₁ ⟩ ≫ …`, so no kernel sees a bound: Q6 has the right answer
+  after 195 ms where the program with bare bounds takes 1.6 (scale 1, 8 threads).
+- **What a rule takes apart and does not use, it must look at** — the sort rule read `sorted (rows ≫ x)` as sorted rows and left `x` to a claim that no one had proved: with `x` = "more than 300 pieces" the plan
+  was antt's to admit, listed every order, and only its claim was false. A plan is right once its claims are proved, as `Planned3` does with `refl`; a draft that doesn't prove them is checked by its answer alone.
+- **State a plan's theorem on tables that are variables, for every query, in a record with a field each** — `tpch/specs/Claims.antt`: on small tables all 22 plans gave the right rows, but
+  Q2, Q5 and Q18 didn't compute to a term on variable ones. A direct key is `𝟙`, the path of a column ends in `𝟙`, so the key seemed to occur in the column and the reader looked into the table.
+- **A comparison that is empty on both sides says nothing** — `listed` gives `none` for a query without groups, so Q6, Q14, Q17 and Q19 agreed whatever the plan did; their total is compared.
+- **A sort by a text needs a law, not a kernel** — "by the first letter that differs" is the order that lists have (`Plan/Lettered.antt`), so `asc` takes the text as its key; without it the plan
+  counted the smaller ones for each row.
