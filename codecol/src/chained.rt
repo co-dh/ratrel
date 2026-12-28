@@ -11,7 +11,7 @@ use relcol::failed::{spare, Failed};
 use relcol::grid::{Grid, Mask, Side};
 use relcol::grouped::{all_add, grouped};
 use relcol::image::Image;
-use relcol::kin::Plan;
+use relcol::kin::{Check, Plan};
 use relcol::nodes::look;
 use relcol::nums::{Nums, Stored};
 use relcol::runs::{steps, Runs};
@@ -27,19 +27,23 @@ ghost { use Rattle.codecol.specs.Sums as sums };
 ghost { from native.List use length };
 ghost { from RattleIntegers.Integer use ℤ };
 ghost { from std.Bool use false, true };
-ghost { from std.List use List };
+ghost { from std.List use [], List };
+ghost { from Rattle.relcol.types use kin-Check as kin_Check };
 ghost { from std.Option use some };
 
-/// `sum` over the images of each key under `of`. `general` is that program as it is written.
+/// `sum` over the images of each key under `of`, and of these the numbers, one and `more` others, that pass `tests`: a group that fails is
+/// dropped where its rows end. `general` is that program as it is written.
 #[derive(Drop)]
 #[keyed_by(Rows, Listed, Folds)]
 pub struct Chained<R: Listed, F: Folds, G: Rows> {
     pub of: R,
     pub sum: F,
     pub general: G,
+    pub more: usize,
+    pub tests: Vec<Check>,
     // What its table lists is all that it gives for a key, so a key that the pass doesn't find has no answer.
     pub ghost tabled: { cols.Meant (R-Rows.word of) },
-    pub ghost same: { (t : Tm) × cols.Gathers t (R-Rows.word of) × (G-Rows.word general ≡ raw.comp t (F-Folds.term sum)) },
+    pub ghost same: { (t : Tm) × cols.Gathers t (R-Rows.word of) × sums.Sifts more tests (G-Rows.word general) (raw.comp t (F-Folds.term sum)) },
 }
 
 /// Every key of the pass `by` beside the set of what the fold makes of its images, which holds one or none. Its keys are all of the
@@ -116,16 +120,17 @@ fn together(ways: &[Keep], keep: &Mask, vs: &[Side], files: &[Image], threads: u
     if n > 1 { Ok(None) } else { Ok(Some((n, zs))) }
 }
 
-/// What the fold makes of the rows of each key, the keys in their own order and not in that of their first rows: the sources of a relation
+/// What the fold makes of the rows of each key whose numbers pass `tests`, the keys in their own order and not in that of their first rows: the sources of a relation
 /// are a set.
-fn keyed(folds: &Weights, keep: Mask, key: &Side, vs: &[Side], ways: &[Keep], files: &[Image], threads: u32) -> Result<Option<Col>, Failed>
+fn keyed(folds: &Weights, keep: Mask, key: &Side, vs: &[Side], plan: Plan, files: &[Image], threads: u32) -> Result<Option<Col>, Failed>
     requires { cols.Stood keep key.now × cols.All-stood keep vs.now × (cols.tested keep < 4611686018427387904) }
-    requires named { (vs.now ≡ sums.weights folds.now) × (ways.now ≡ sums.ways folds.now) }
+    requires named { (vs.now ≡ sums.weights folds.now) × (plan.ways.now ≡ sums.ways folds.now) }
     ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
-    ensures value { (c : cols.Col) → result ≡ Ok (Some c) → cols.Trusted files.now → sums.By-source keep key.now folds.now c }
+    ensures value { plan.tests.now ≡ [] → (c : cols.Col) → result ≡ Ok (Some c) → cols.Trusted files.now → sums.By-source keep key.now folds.now c }
+    ensures over { (c : cols.Col) → result ≡ Ok (Some c) → cols.Trusted files.now → sums.Sifted-by plan.tests.now keep key.now folds.now c }
     total_if { 2 < this-call.lock_limit }
 {
-    let Some((ks, zs)) = grouped(&keep.sharpened(key, vs, files), key, vs, Plan { ways, tests: &[] }, threads)? else {
+    let Some((ks, zs)) = grouped(&keep.sharpened(key, vs, files), key, vs, plan, threads)? else {
         gave_up!("keyed: no kernel adds up by this key");
         return Ok(None);
     };
@@ -144,16 +149,27 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
         requires tabled { cols.Meant (R-Rows.word of) }
         requires same { (t : Tm) × cols.Gathers t (R-Rows.word of) × (G-Rows.word general ≡ raw.comp t (F-Folds.term sum)) }
         ensures { result.general ≡ general }
-    { Chained { of, sum, general } }
+        ensures plain { result.tests ≡ [] }
+    { Chained { of, sum, general, more: 0, tests: Vec::new() } }
+
+    /// From the program as it is written, whose last step is a test of the numbers.
+    pub fn tested(of: R, sum: F, general: G, more: usize, tests: Vec<Check>) -> Self
+        requires tabled { cols.Meant (R-Rows.word of) }
+        requires same {
+            (t : Tm) × cols.Gathers t (R-Rows.word of) × (cs : List kin_Check) × (tests ≡ cs) × (0 < length cs)
+              × (u : Tm) × (G-Rows.word general ≡ raw.comp (raw.comp t (F-Folds.term sum)) u) × cols.Passes more cs u
+        }
+        ensures { result.general ≡ general }
+    { Chained { of, sum, general, more, tests } }
 
     /// The one key and what the fold makes of its images. None where there may be more keys, or a pass can't tell.
     fn pass(&self, files: &[Image], by: &By) -> Result<Option<Col>, Failed>
         ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
-        // The keys are all of the relation's, also where a fold has no value.
+        // Without tests the keys are all of the relation's, also where a fold has no value.
         ensures value {
             (c : cols.Col) → result ≡ Ok (Some c) → cols.Trusted files.now
               → cols.Tables (raw.table (G-Rows.word self.now.general)) c
-                × ((k z : cols.Col) → c ≡ cols.pair k z → cols.Tables (raw.table (raw.dom (R-Rows.word self.now.of))) (cols.pair k k))
+                × (self.now.tests ≡ [] → (k z : cols.Col) → c ≡ cols.pair k z → cols.Tables (raw.table (raw.dom (R-Rows.word self.now.of))) (cols.pair k k))
         }
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
     {
@@ -183,11 +199,11 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
     fn folded(&self, g: Grid, files: &[Image], by: &By) -> Result<Option<Col>, Failed>
         requires { raw.table (R-Rows.word self.now.of) ≡ some (cols.lines g.keep g.xs) }
         ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
-        // The keys are all of the relation's, also where a fold has no value.
+        // Without tests the keys are all of the relation's, also where a fold has no value.
         ensures value {
             (c : cols.Col) → result ≡ Ok (Some c) → cols.Trusted files.now
               → cols.Tables (raw.table (G-Rows.word self.now.general)) c
-                × ((k z : cols.Col) → c ≡ cols.pair k z → cols.Tables (raw.table (raw.dom (R-Rows.word self.now.of))) (cols.pair k k))
+                × (self.now.tests ≡ [] → (k z : cols.Col) → c ≡ cols.pair k z → cols.Tables (raw.table (raw.dom (R-Rows.word self.now.of))) (cols.pair k k))
         }
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
     {
@@ -205,6 +221,11 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
             gave_up!("folded: what is added up is no column on these rows", g.keep.len());
             return Ok(None);
         };
+        // The tests read a row of numbers.
+        let tested = self.tests.len() > 0;
+        if tested && !sums.flat(self.more) {
+            return Ok(None);
+        }
         let mut vs = Vec::new();
         let mut ways = Vec::new();
         sums.columns(&mut vs);
@@ -215,7 +236,11 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
             return Ok(None);
         }
         if !matches!(*l, Side::One | Side::Same(_)) {
-            return keyed(&sums, g.keep, &l, &vs, &ways, files, by.threads);
+            return keyed(&sums, g.keep, &l, &vs, Plan { ways: &ways, tests: &self.tests }, files, by.threads);
+        }
+        // One key is all the rows, which no test at the end of a run spares.
+        if tested {
+            return Ok(None);
         }
         let Some((n, zs)) = together(&ways, &g.keep, &vs, files, by.threads)? else {
             gave_up!("folded: no kernel adds up one group", g.keep.len());
@@ -256,7 +281,13 @@ impl<R: Listed, F: Folds, G: Rows> Rows for Chained<R, F, G> {
 
     fn reads(&self, by: &By) -> Result<Reads, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Rows.reads-total_if call s by) }
-    { self.general.reads(by) }
+    {
+        // The pass knows which keys stay, and the general way asks for the table without the tests first.
+        if self.tests.len() > 0 {
+            return Ok(Reads { late: false, lies: false, pairs: usize::MAX, rows: usize::MAX });
+        }
+        self.general.reads(by)
+    }
 
     fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → G-Rows.hull-total_if call s h by) }
@@ -284,7 +315,7 @@ impl<R: Listed, F: Folds, G: Listed> Listed for Chained<R, F, G> {
 
     fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.lefts-total_if call s by) }
-    { self.general.lefts(by) }
+    { if self.tests.len() > 0 { Ok(None) } else { self.general.lefts(by) } }
 
     fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Listed.edge-total_if call s by) }
@@ -319,6 +350,10 @@ impl<R: Listed, F: Folds, G: Rows, H: Rows> Boxed<R, F, G, H> {
         ensures { (c : cols.Col) → result ≡ Ok (Some c) → cols.Tables (raw.table (H-Rows.word self.now.general)) c }
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
     {
+        // A pass with tests drops keys, and here every key has a set, also an empty one.
+        if self.by.tests.len() > 0 {
+            return Ok(None);
+        }
         // Without the files, as in `run` of `Chained`.
         if let Some(Col::Pair(k, c)) = self.by.pass(&[], by)? {
             let ends = steps(size(&c));

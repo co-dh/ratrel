@@ -82,6 +82,7 @@ The choice is in `tools/BUILD.bazel`.
 | `bench/engines/table.sh`         | the engines against rel, query by query                         |
 | `bench/nested/run.sh`            | a nested list with its ends and its items compressed            |
 | `doc/lessons.md`                 | what was met while porting; read it before writing a proof here |
+| `doc/lessons-old-programs.md`    | why the old TPC-H and frame programs are fast                   |
 | `doc/differences.md`             | where the port differs from rel                                 |
 | `doc/ratrel-architecture.zh.pdf` | the design, in Chinese                                          |
 
