@@ -1527,3 +1527,7 @@ table, one thread, proved builds, unless a line says otherwise.
   Q2, the only other text that changes, stays at 41 to 47. Kept before every condition, also those that never refuse, Q21 listed 1.8 M rows again that its next test drops.
 - **A pass that no longer refuses can lose at the next step: time the two together** — a chain for "two columns of a row are equal" makes Q7's join one pass (told draft, 20 to 7 ms), and yet the query goes from
   12 to 16 ms: `relcol/src/grouped.rt` then goes over all 6,001,215 rows three times, to count, by runs and by a hash, for the 5,924 that are left. The chain waits for that.
+- **A choice by counts belongs to the look-up, not to the one kernel that had it first** — Q10 looks 114,705 order numbers, which rise, up among 1.5 M orders that rise too. A pass climbs both columns there
+  (`climb.rt`), but a look-up outside a pass filled a table of 1.5 M numbers on one thread, 3.6 ms, and one for 11,723 keys unpacked every order. `look::in_turn` now climbs wherever `cost::in_turn` says that
+  it costs less than the table. Scale 1, 8 threads, drafts with their asm kernels, least of 48 runs in turn: Q10 13.2 to 9.7 ms, Q5 11.7 to 8.5, Q7 13.5 to 12.1; Q3, Q4, Q9, Q12 and Q18 don't move.
+- **"Out of memory" at the same place twice is a limit, not a busy machine** — `cap` gives a process 12 GB of addresses, and relcol's theorem needs more now, though it holds 8 GB at most. `CAP_MEM_MB=18432` before it.
