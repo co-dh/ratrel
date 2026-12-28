@@ -1442,9 +1442,11 @@ table, one thread, proved builds, unless a line says otherwise.
   (`both-through`, `Plan/Asked.antt`); `Plan/Together.antt` uses it for any two neighbouring conditions behind the same key: Q17 18.4 to 10.9 ms, Q5 50 to 36, Q10 54 to 39.
   Look for the same way twice in a plan before a kernel is looked at.
 - **Ask "has it a row" by the thing's own key** — Q4's plan led every late line to its order's row, and only then looked which orders are asked for: 26 ms. The converse of
-  `line ≫ key °` is `key ≫ line °`, by `recip_comp` alone, and then the kernel compares the keys of the orders that are left: 2.9 ms (`pointed-rule`,
-  `Plan/Together.antt`). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it. For a key of two columns
-  it costs more (Q20: 77 to 124 ms), so such a key stays.
+  `line ≫ key °` is `key ≫ line °`, by `recip_comp` alone, and then the kernel compares the keys of the orders that are left: 2.9 ms (`by-key`, `Plan/Groups.antt`,
+  which runs when the plan is finished). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it.
+- **A rule that rewrites a condition can hide it from a rule that reads it** — an early rule, `pointed-rule`, turned Q11's "this part has an offer in Germany" into "its key is a key of
+  the offers left". `any-from` (`Plan/Passed.antt`) then no longer saw that the total has a row, and the plan listed the total's rows for each part: 29,818 × 31,680 = 944,634,240
+  places, more than 4 GB. `by-key` makes the same turn when the plan is finished, so the early rule is gone. After a rule is added, ask whether an older one still changes any text.
 - **Compare the plans, not the binaries, to see whom a rule touches** — `antt nf` of the 22 plans with and without the rule takes a minute and named Q4, Q11, Q15 and Q22; building all drafts takes five.
 - **A total stands apart from what it is without rows** — Q6's sum was worked out by the slow general fold, because the total of no rows is 0 and one pass gives no value there.
   `Plan/Nothing.antt` puts the total in a set, `T`, that is empty where there are no rows: one pass answers `T` and with it whether there are rows, beside the fold of nothing.
