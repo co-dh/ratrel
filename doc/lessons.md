@@ -1437,3 +1437,7 @@ table, one thread, proved builds, unless a line says otherwise.
   `Plan/Together.antt`). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it. For a key of two columns
   it costs more (Q20: 77 to 124 ms), so such a key stays.
 - **Compare the plans, not the binaries, to see whom a rule touches** — `antt nf` of the 22 plans with and without the rule takes a minute and named Q4, Q11, Q15 and Q22; building all drafts takes five.
+- **Join the equations of a long literal before the tactic sees them** — a table with "DELIVER IN PERSON" is made letter by letter, 17 facts, and `grind_qf` ran out of steps with everything at hand.
+  `compile.sh` states the whole table as one equation and gives the tactic that and the call's fact: the time no longer grows with what else is known.
+- **A goal exists only where there is something to prove** — `…-drop-value-ends` of a shared `Boxed` is asked if the piece holds a value (a `Lit`), not otherwise, and an answer to a goal that doesn't exist is an error too.
+  The theorem step alone knows the names, so the condition is the reason for the goal, checked against the `needs` that a failed step leaves in its cache.

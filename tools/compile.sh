@@ -416,7 +416,7 @@ opened_trusting() { # N ENTRY ROWS LISTED RUN
 # The call's fact is the goal by computation alone. Where the piece makes an object or a constant, that call's equation is left to a
 # tactic.
 opened_codecol() { # N ENTRY
-    local clause at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge chain=chain asks=asks grids=1 chains=1
+    local clause term whole= close=grind_qf at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge chain=chain asks=asks grids=1 chains=1
     # The cell's word is this piece's, of the tables that the run holds.
     if [[ -n ${kept[$1]:-} ]]; then
         table=list
@@ -463,8 +463,9 @@ opened_codecol() { # N ENTRY
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* ]] || chains=$grids
         for it in run reads hull any core met; do opened_parts "$at-$it" "$2"; done
-        # Dropping the parts of a shared `Forked` or `Boxed` asks none of the facts at hand, and with them the tactic breaks off at its limit.
-        if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* ) ]]; then
+        # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
+        # and with those of a shared `Forked` or `Boxed` the tactic breaks off at its limit.
+        if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* && $2 =~ \((Lit|Own\ \(Begins)\  ) ]]; then
             for it in "$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
         for it in chain pairs; do opened_parts "$at-$it" "$2" "$chains"; done
@@ -479,28 +480,34 @@ opened_codecol() { # N ENTRY
         return 0
     fi
     opened_trusting "$1" "$2" "$at" "$listed" "$run"
-    opened "$at-run-returns" "λ at is. let said = known.$run.ensures.value at is in first_of (assumption, grind_qf)"
+    # A table of texts as the program has it. The code makes it letter by letter, each by an equation: joined once, they are one that
+    # the tactic uses with the call's fact alone, where all facts at hand took too many steps for a text of 17 letters.
+    if [[ $2 == *'(Tab '*'(cons (pair (cons '* ]]; then
+        lettered=1 term="(cons (pair (cons ${2#*'(cons (pair (cons '}"
+        whole="let whole : known.rows!of.result ≡ ${term%)} = grind_qf in " close='grind_qf only (said, whole)'
+    fi
+    opened "$at-run-returns" "λ at is. ${whole}let said = known.$run.ensures.value at is in first_of (assumption, $close)"
     # Literal texts, in a table or in a `like`, are known by an equation, which no tactic uses under a quantifier: the claim is taken
     # at the row asked.
     if [[ ${text[*]} == *@('(pair (cons '|'Op.like [')* ]]; then
-        opened "$at-hull-returns" "λ g is x told. let (y, at, held) = known.$hull.ensures.value g is x told in (y, first_of (assumption, grind_qf), held)"
-        opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in (said.0, said.1, λ i below. let each = said.2 i below in first_of (assumption, grind_qf))"
+        opened "$at-hull-returns" "λ g is x told. ${whole}let (y, at, held) = known.$hull.ensures.value g is x told in (y, first_of (assumption, ${close/said/at}), held)"
+        opened "$at-any-returns" "λ ends is. ${whole}let said = known.any.ensures.value ends is in (said.0, said.1, λ i below. let each = said.2 i below in first_of (assumption, ${close/said/each}))"
     else
         opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
         opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
     fi
-    opened "$at-core-returns" "λ is. let said = known.core.ensures.value is in first_of (assumption, grind_qf)"
-    opened "$at-chain-returns" "λ h is. let said = known.$chain.ensures.value h is in first_of (assumption, grind_qf)"
-    opened "$at-met-returns" "λ k is. let said = known.met.ensures.value k is in first_of (assumption, grind_qf)"
-    opened "$at-pairs-returns" "λ h is x. let said = known.pairs.ensures.value h is x in first_of (assumption, grind_qf)"
-    opened "$at-asks-returns" "λ q is. let said = known.$asks.ensures.value q is in first_of (assumption, grind_qf)"
+    opened "$at-core-returns" "λ is. ${whole}let said = known.core.ensures.value is in first_of (assumption, $close)"
+    opened "$at-chain-returns" "λ h is. ${whole}let said = known.$chain.ensures.value h is in first_of (assumption, $close)"
+    opened "$at-met-returns" "λ k is. ${whole}let said = known.met.ensures.value k is in first_of (assumption, $close)"
+    opened "$at-pairs-returns" "λ h is x. ${whole}let said = known.pairs.ensures.value h is x in first_of (assumption, $close)"
+    opened "$at-asks-returns" "λ q is. ${whole}let said = known.$asks.ensures.value q is in first_of (assumption, $close)"
     [[ $2 != Named* ]] || return 0
-    opened "$listed-grid-returns" "λ h is. let said = known.grid.ensures.value h is in first_of (assumption, grind_qf)"
-    opened "$listed-starts-returns" "λ h is. let said = known.starts.ensures.value h is in first_of (assumption, grind_qf)"
-    opened "$listed-table-returns" "λ c is. let said = known.$table.ensures.value c is in first_of (assumption, grind_qf)"
-    [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. let said = known.lefts.ensures.value x is in first_of (assumption, grind_qf)"
-    [[ -n ${kept[$1]:-} ]] || opened "$listed-rights-returns" "λ x is. let said = known.rights.ensures.value x is in first_of (assumption, grind_qf)"
-    opened "$listed-edge-returns" "λ at is. let said = known.$edge.ensures.value at is in first_of (assumption, grind_qf)"
+    opened "$listed-grid-returns" "λ h is. ${whole}let said = known.grid.ensures.value h is in first_of (assumption, $close)"
+    opened "$listed-starts-returns" "λ h is. ${whole}let said = known.starts.ensures.value h is in first_of (assumption, $close)"
+    opened "$listed-table-returns" "λ c is. ${whole}let said = known.$table.ensures.value c is in first_of (assumption, $close)"
+    [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lefts.ensures.value x is in first_of (assumption, $close)"
+    [[ -n ${kept[$1]:-} ]] || opened "$listed-rights-returns" "λ x is. ${whole}let said = known.rights.ensures.value x is in first_of (assumption, $close)"
+    opened "$listed-edge-returns" "λ at is. ${whole}let said = known.$edge.ensures.value at is in first_of (assumption, $close)"
 }
 
 # A piece that is named once stands where it is named, since each piece is a type with a proof for each method. One that keeps its
@@ -810,3 +817,6 @@ for word in "${programs[@]}"; do
     done
     "program_$machine" "$root" "$entry" >> "$rt"
 done
+
+# Only a crate with a table of texts writes out letters.
+[[ -z ${lettered:-} ]] || sed -i 's/^from Rattle.rel.specs.Values use members$/from Rattle.rel.specs.Values use cons, int, members, nil, one, pair\nfrom RattleGenerated.Prelude use pos\nfrom std.Path use ◌≡◌/' "$proofs"
