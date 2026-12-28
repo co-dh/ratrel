@@ -1100,6 +1100,10 @@ table, one thread, proved builds, unless a line says otherwise.
 
 ## Planner and compiler: marks, conditions, claims, drafts
 
+- **Ask of each of the 22 where its program is proved, not of each crate whether it passes** — Q4's plan was proved
+  and its draft gave the answer, but its code stood in `trial/`, which is built without proofs, so a build with every
+  crate green said nothing about it. The reason in the file, "while it is slower", had been gone for some time. `c4`
+  passed at the first build.
 - **A rule that only moves brackets is not a rule of the planner** — `beside-map` turned `(groups ≫ map) ≫ sum` into `groups ≫ (map ≫ sum)` so that
   one pass does both. `regroup` does that before the cut for every chain. Without the rule eight plans had other brackets (Q2, Q11, Q15 to Q20),
   and after `regroup` all 22 are the same terms. Compare plans after `regroup`, not before it.
