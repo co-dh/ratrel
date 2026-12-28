@@ -1517,3 +1517,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **The left part of a composition is compiled for its pairs, though mostly its images are asked** — so `chosen` in `codecol/specs/Known.antt` gave `Columns` only on the right, and a table of 16 columns
   asked for one column on the left of a turned relation fetched all 16. `Columns` hands every other question on, so it stands on both sides. Drafts, scale 1, 8 threads: Q5 11.0 to 7.7 ms, Q12 7.2 to 5.5,
   Q8 4.8 to 4.4; the others within the noise.
+- **A step of a bare told draft is a reason, never a gain: time every query that you name before you claim it** — Q21 asked "late", "order finished" and "supplier in Saudi Arabia" one after the other, since
+  `tools/compile.sh` kept a condition that only another condition repeats, and `codecol::written` gave a grid up where two columns are compared. Asked in one pass, the told draft's step fell from 62 to 3.4 ms and the
+  told Q5 and Q7 fell by 2 to 4 ms too. With asm kernels (scale 1, 8 threads, least of 16 to 24 runs) Q21 goes from 86.9 to 73.3 ms, and Q5 (10.8) and Q7 (11.8) don't move.
