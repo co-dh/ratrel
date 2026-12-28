@@ -47,3 +47,15 @@ Drafts with asm, equal rows, least of 24 runs, asked in turn twice, O then F:
 - one thread, scale 1: 8.64 and 8.99 ms against 7.78 and 7.72. Eight threads, scale 1: 4.91 and 4.62 against 4.24 and 5.01.
 - eight threads, scale 10: 25.31 and 27.95 against 16.63 and 18.09.
 - So the kernel, not the plan, made the two equal. Whether to choose when the program runs waits for the prices that Price is getting and the table of the rules.
+
+**Where the two are equal: at about 150,000 lines of the wanted parts (2.5 %).** Copies of Q8 that ask one container or one maker instead of one type,
+one thread, scale 1, least of 20 runs, equal rows from both plans. Prices are derived, times measured; the line counts of the copies are derived too:
+
+| parts asked by  | lines left | O, price | F, price | O, time | F, time |
+|-----------------|------------|----------|----------|---------|---------|
+| type (Q8)       | 43,693     | 6.8 ms   | 5.1 ms   | 8.6 ms  | 7.7 ms  |
+| container       | 150,000    | 8.0 ms   | 7.9 ms   | 10.5 ms | 10.3 ms |
+| maker           | 1,200,000  | 9.2 ms   | 25.1 ms  | 14.1 ms | 18.9 ms |
+
+- Price finds the crossing, but not how much F loses beyond it: 2.7 times by price, 1.34 by the clock. Why the look-ups of many lines cost less than
+  priced is open.

@@ -1756,6 +1756,8 @@ table, one thread, proved builds, unless a line says otherwise.
   of the wanted parts, 6.12 M. The same holds for a set: the second one is asked for the rows that the first leaves, 14.0 M for both of Q8 and not 29.9
   (measured 18.9), and what goes into a set are the rows left, not all rows. 20 of the 21 plans that have a price are within 2 of the time (0.51 to 1.92, one
   thread, scale 1; the price derived, the times measured once). Q16 is priced 2.25 times its 10.8 ms: 84 of its 131 M cycles are the look-ups in parts.
+- **Run a draft query once and look at its rows before timing it, and check that the copy of a build succeeded** — copies of Q8 on `part.size` answered no row,
+  since the draft's tables name only the columns that Q8 reads, and took 1.0 to 2.7 ms. The mended builds were then copied over read-only files, which failed unseen.
 - **A chain pays for each block that it comes to** — 730 cycles before it reads a column, and 120 for each column at a row or two: `units.enter`, from chains of
   1, 2, 4 and 8 columns with one row left in each block of the lines at scale 1.
 - **A hand-in quotes the told line of the new pass, not the plan** — the plan of Q16 listed the count of suppliers as one pass, and the hand-in said so. The told report
