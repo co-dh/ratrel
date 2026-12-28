@@ -1732,8 +1732,13 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A price says when it rests on an estimate** — `about n` instead of `cycles n` where a count is derived, and `against` then answers `close` for a gap below 2. It takes
   out the parts that both plans have first, or an estimate that both share would blur each pair.
 - **A total function has no pairs to keep** — Q16's count `Λ R ≫ elems ≫ count` stands in two pieces and is made for each. `Kept.antt` can't
-  share it: it answers 0 for each key that `R` lacks, so no list has all its pairs. Nor does `Chained` know it, which needs `dom R` in front.
-  Look at what the term gives for a key without a row before you search the cut for a gap.
+  share it: it answers 0 for each key that `R` lacks, so no list has all its pairs. `Total` makes it in one pass: the pass has the keys of `R`,
+  and every other value gets the fold of no image. Look at what the term gives for a key without a row before you search the cut for a gap.
+- **A total over a literal key gets no pass by key** — all rows are the images of the one value, and `Total` in front of them took Q17 from 28 to 57 ms.
+- **A shape whose path misses says nothing** — a wrong path in `Known.antt` gives `Lit NoType nil` and no error there; the build refuses it later, far from the
+  cause. After a new shape, look for `NoType` in the text that `:NAME.source` writes.
+- **A sum of ones can count a set** — `weighed` says that the ones of any n rows come to n (`Tallies`), so a pass by key over the distinct images needs no kernel
+  of its own: `relcol::distinct` counts them, and `Chained` takes the count as the sum. The kernel for one shape of one frame program went.
 - **A number that both Rattle and AnTT read stands in AnTT, and its crate is written from there** — `units/specs` holds the units that a plan's
   price needs, `rel_numbers` writes `units::UNPACK` and the like, and `relcol/src/cost.rt` uses them. The other way round, a Rattle constant
   is known to AnTT only inside a build, so `PlanTest` could no longer be checked by antt alone.
@@ -1742,3 +1747,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A chain of steps stops where no row of the block is left** — `flow::worked` left the rows in place where 8 or fewer came in, and so ran every step for them,
   also when all were gone. With Q8's orders looked up for the lines left, 7.5 rows a block pass the parts, and 2,757 of the 5,857 blocks have none in the end:
   8.98 ms with all steps, 7.60 with the stop (one thread, scale 1). Q8 as planned today, Q12, Q14, Q17 and Q19 took as long as before.
+- **`answered` is only for a kernel that knows a term by its tests** — the fold of Q16's count was one of its terms, so `lean` left it as written, its rows got
+  another name than those of the sort list, and offers was read twice: 16.8 ms instead of 10.8 (one thread, scale 1). Price had it right, 24 M cycles more.
+  After a new shape, compare the passes in `PlanTest` before the times, and time on one thread too: 8 threads at scale 10 hid it.
+- **A before and after are two builds of one base** — Q16, Q17 and Q19 were timed against another branch's draft, and the gain of Q17 and Q19 wasn't there.

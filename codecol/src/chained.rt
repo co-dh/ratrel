@@ -2,9 +2,11 @@
 //! that are calculated and the fold are one loop, and nothing between them is stored.
 
 use crate::groups::{Folds, Weights};
-use crate::{no_trusting, no_any, no_chain, no_core, no_grid, no_listing, no_met, no_pairs, no_rights, no_starts, By, Hull, Listed, Reads, Rows};
+use crate::{batch, written, Lit, no_trusting, no_any, no_chain, no_core, no_grid, no_listing, no_met, no_pairs, no_rights, no_starts, By, Hull, Listed, Reads, Rows};
 use rel::Obj;
-use relcol::calc::repeated;
+use relcol::both;
+use relcol::calc::{kept, repeated};
+use relcol::cost::fans;
 use relcol::chain::{summed, times};
 use relcol::col::{is_level, size, take, Col};
 use relcol::failed::{spare, Failed};
@@ -12,10 +14,11 @@ use relcol::grid::{Grid, Mask, Side};
 use relcol::grouped::{all_add, grouped, planned, usual, How};
 use relcol::image::Image;
 use relcol::kin::{Check, Plan};
-use relcol::nodes::look;
+use relcol::nodes::{dom, look};
 use relcol::nums::{Nums, Stored};
-use relcol::runs::{steps, Runs};
+use relcol::runs::{nested, steps, Runs};
 use relcol::sets::distinct;
+use relcol::sought::mixed;
 use segments::Keep;
 use told::{gave_up, ran};
 
@@ -217,8 +220,7 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
         };
         // The images are a set, so an image that stood at two rows would count once.
         if !r.climbs() {
-            gave_up!("folded: the values may repeat, and a set has each once", keep.len());
-            return Ok(None);
+            return self.images(Grid { xs: Side::Pair(l, r), keep }, files, by);
         }
         let g = Grid { xs: *r, keep };
         let Some(sums) = self.sum.weighed(g.share(), by)? else {
@@ -264,6 +266,38 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
             return Ok(None);
         }
         Ok(Some(Col::Pair(Box::new(key), Box::new(c))))
+    }
+}
+
+impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
+    /// The same where a value may stand at many rows of a key, for a fold that only counts: how many distinct ones each key has.
+    fn images(&self, g: Grid, files: &[Image], by: &By) -> Result<Option<Col>, Failed>
+        requires { raw.table (R-Rows.word self.now.of) ≡ some (cols.lines g.keep g.xs) }
+        ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
+        ensures value {
+            (c : cols.Col) → result ≡ Ok (Some c) → cols.Trusted files.now
+              → cols.Tables (raw.table (G-Rows.word self.now.general)) c
+                × (self.now.tests ≡ [] → (k z : cols.Col) → c ≡ cols.pair k z → cols.Tables (raw.table (raw.dom (R-Rows.word self.now.of))) (cols.pair k k))
+        }
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
+    {
+        if self.tests.len() > 0 {
+            gave_up!("images: a test needs the sums, and the values may repeat", g.keep.len());
+            return Ok(None);
+        }
+        let Side::Pair(l, r) = g.xs else { return Ok(None) };
+        let ys = Grid { xs: r.share(), keep: g.keep.share() };
+        let Some(Weights::One(Keep::Sum, Side::Same(1))) = self.sum.weighed(ys, by)? else {
+            gave_up!("images: the values may repeat, and a set has each once", g.keep.len());
+            return Ok(None);
+        };
+        let Some(Col::Pair(k, y)) = written(Grid { xs: Side::Pair(l, r), keep: g.keep }, by)? else { return Ok(None) };
+        let Some((ks, ns)) = relcol::distinct::distinct(&k, &y, files, by.threads)? else {
+            gave_up!("images: a key and its value take more than a word", size(&k));
+            return Ok(None);
+        };
+        ran!("images: rows, and keys with the count of their distinct values", size(&k), ns.len());
+        Ok(Some(Col::Pair(Box::new(ks), Box::new(Col::Long(Nums::Stored(kept(&ns, by.threads)?))))))
     }
 }
 
@@ -422,4 +456,66 @@ impl<R: Listed, F: Folds, G: Rows, H: Listed> Listed for Boxed<R, F, G, H> {
     no_starts! {}
 
     no_listing! {}
+}
+
+/// The fold of the images of every value, also of one that has none, as `Λ of ≫ fold` says it: the pass `by` has the values with images, and
+/// what the fold makes of no image stands for the others. `Boxed` has a table, whose keys are those of `of`; this has none, and answers
+/// for the values that are asked. `general` is that program as it is written.
+#[derive(Drop)]
+#[keyed_by(Rows, Listed, Folds)]
+pub struct Total<R: Listed, F: Folds, G: Rows, H: Rows> {
+    pub by: Chained<R, F, G>,
+    pub general: H,
+    pub ghost same: { H-Rows.word general ≡ raw.comp (raw.comp (raw.lam (R-Rows.word by.of)) raw.id) (F-Folds.term by.sum) },
+}
+
+impl<R: Listed, F: Folds, G: Rows, H: Rows> Total<R, F, G, H> {
+    /// From the program as it is written.
+    pub fn of(by: Chained<R, F, G>, general: H) -> Self
+        requires { H-Rows.word general ≡ raw.comp (raw.comp (raw.lam (R-Rows.word by.of)) raw.id) (F-Folds.term by.sum) }
+        ensures { result.general ≡ general }
+    { Total { by, general } }
+}
+
+impl<R: Listed, F: Folds, G: Rows, H: Rows> Rows for Total<R, F, G, H> {
+    type Kind = ();
+    ghost word = { λ p. H-Rows.word p.general };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Listed.grid-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → H-Rows.run-total_if call s xs by) × ((call : _) (s : _) (xs : _) (by : _) → 2 < call.lock_limit → F-Rows.run-total_if call s xs by) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Rows.reads-total_if call s by) }
+    {
+        // A pass with tests drops keys that have images, and one over all rows for few keys costs more than their own images.
+        let way = self.by.of.reads(&by.trying())?;
+        if self.by.tests.len() > 0 || way.late || way.rows < usize::MAX && !fans(size(xs), way.rows) {
+            return self.general.run(xs, by);
+        }
+        // Without the files, as in `run` of `Chained`.
+        let Some(Some(Col::Pair(k, c))) = spare(self.by.pass(&[], by))? else {
+            return self.general.run(xs, by);
+        };
+        let Some((ends, ys)) = spare(look(&Col::Pair(k, c), xs, &by.read, by.threads))? else {
+            return self.general.run(xs, by);
+        };
+        let (rest, hs) = dom(&mixed(true, false, true, &steps(size(xs)), &ends)?, xs, by.threads)?;
+        ran!("total: values, and those without an image", size(xs), size(&hs));
+        let (ones, nils) = batch(&Lit(rel::Value::Nil), &hs, by)?;
+        let (each, zs) = batch(&self.by.sum, &nils, by)?;
+        both::join(&ends, &ys, &nested(&rest, &nested(&ones, &each)?)?, &zs, by.threads)
+    }
+
+    fn reads(&self, by: &By) -> Result<Reads, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → H-Rows.reads-total_if call s by) }
+    { self.general.reads(by) }
+
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → H-Rows.hull-total_if call s h by) }
+    { self.general.hull(h, by) }
+
+    no_any! {}
+    no_core! {}
+    no_chain! {}
+    no_pairs! {}
+    no_met! {}
+
+    no_trusting! {}
 }
