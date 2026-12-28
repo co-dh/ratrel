@@ -1453,8 +1453,12 @@ table, one thread, proved builds, unless a line says otherwise.
   Q6 1.6 to 0.42 ms, Q14 4.4 to 1.2 (scale 1, 8 threads, unproved drafts on 3d56b3bc). It needs only that the fold gives one value: no list, no answer of the program.
 - **One pass over a table pays where the rows' own columns say which rows are left, and what is summed** — the pass asks both of every row. Q17's first condition looks into the
   parts: 3.5 to 5.5 ms with one pass. Q14's sums, shared into one fold with "is it a promotion" inside the column, took 12.7 ms, two passes over the lines' own columns 1.2.
-- **What stands behind a step may be asked for each thing** — Q22's average inside a condition on the customer was one kept value; as a union it was worked out for each
-  customer, 79 to 504 ms. So the rule holds only where the query starts. The same for groups: Q13 lists its customers once for each side of the union, 153 to 233 ms.
+- **Measure a rule's limit again after the compiler has changed** — a total was split only where the query starts, because Q22's average took 79 to 504 ms when split. A total is kept now, so the split
+  costs nothing there: Q22 11.5 and 11.4 ms, Q19 5.6 and 5.7 (scale 1), 138 and 136, 53 and 53 (scale 10). The limit is gone, and `at-start` with it.
+- **A limit that looks like a choice by counts may hide a gap in the compiler** — Q13 split by groups takes 13.6 to 61 ms because the table of 99,995 groups is built nine times. Q17's total in one pass takes 3.5 to
+  7.0 ms because `run` asks the 6,001,215 lines in 7.6 ms where the list has `any` ask the same lines in 1.6. No count turns either of them round. Read a told draft of both forms before you build a choice.
+- **Go through a query with `until-done`, not `everywhere`** — where nothing changes it gives back the term itself, while `everywhere` leaves a proof of every node. With `everywhere` in `plan` the claims
+  of Q9 and Q18 went over the step limit of `search`, though neither plan had changed.
 - **First see which premise a law needs, then ask who proves it** — "the groups can be listed" had no proof for a program, and "the program gave an answer" is not what its contract says.
   Neither was needed: without a value the set would be the empty one, so only a thing without a row has no set.
 - **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/Inside.antt` keeps the conditions
