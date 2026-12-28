@@ -1314,6 +1314,10 @@ table, one thread, proved builds, unless a line says otherwise.
   (`Plan/Carried.antt`, for any key and column). It comes after the rules that take conditions to their tables. No time is measured yet.
 - **What two look-ups share is the way to the row, not the column read there** — `sizeBySector` asks a stock whether it is halted and groups by its sector: the key holds no `halted`, so a rule that looks for the condition's column in the key found nothing.
   The condition is asked behind the part of the key that leads to the stock, `only (c ≫ (only p ≫ b) °) ≫ (c ≫ b °) = (c ≫ b °) ≫ only p`. A part that looks nothing up doesn't count: with it Q16 moved a condition behind `offer.partId` and saved no look-up.
+- **A rule that moves one condition has to leave a term it can read again** — Q16 asks a part's size, brand and type and groups by the three. The rule stopped at the first condition that couldn't move ("no complaints", asked of the
+  supplier) and knew no "not" on the way to the row. With both, only "not that type" moved: the result `(r ≫ (f ≫ asks)) ≫ s` hid the way `f` from the next round. `longer` (`Plan/Carried.antt`) keeps `r ≫ ((f ≫ asks) ≫ s)`,
+  and all three move. The told report has 200,000 parts asked for three sets before, and now the 799,680 offers without complaints asked at their part (127,249 left after the size). Drafts with their asm kernels, scale 1, 8 threads,
+  least of 24 runs, twice in turn: Q16 11.37 and 11.27 to 8.94 and 9.25 ms. No other of the 22 plans changes.
 - **Several obstacles stand one behind the other: take all of them away in a trial before one is judged** — Q9's sum by nation and year was made by lists for three reasons: a pass had no cast
   of a day to a number, a look-up that may drop a row stopped the sum, and with 8 threads the hash was refused for its 320,743 rows though they have at most 57,440 keys. The first one gone,
   or the first two, no time was gained; all three gone it fell from 135 to 22 ms (unproved drafts, scale 1).
