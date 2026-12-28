@@ -1129,7 +1129,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A sort by a text needs a law, not a kernel** — "by the first letter that differs" is the order that lists have (`Plan/Lettered.antt`), so `asc` takes the text as its key; without it the plan
   counted the smaller ones for each row.
 - **What a condition says is a fact for the terms behind it** — a plan filtered the orders by the sum of their lines from one table, then asked for the same sum again of a second table, grouped by the order's row
-  and looked up for each line. `Plan/Passed.antt` rewrites a term under what the terms before it let through (behind `only`, a sort, a key, or in a list's step), so both places read one table: Q18 from 123.5 to
+  and looked up for each line. `Plan/Under.antt` rewrites a term under what the terms before it let through (behind `only`, a sort, a key, or in a list's step), so both places read one table: Q18 from 123.5 to
   81.6 ms, and Q11, which asked for 944,634,240 places, runs in 6.8 (today's program 1.6; drafts, scale 1, 8 threads).
 - **One value for the whole query needs its own `only`** — `⊤ ≫ Λ s₀ ≫ total` is read by the kernels as a list for each row, `⊤ ≫ only s₀ ≫ Λ s₀ ≫ total` as one table with one group. The group isn't empty,
   since the row that asks has a thing in it.
@@ -1149,7 +1149,7 @@ table, one thread, proved builds, unless a line says otherwise.
   scale 1 with a limit on memory before it is called planned; the small tables can't show a product.
 - **Make the test on a fold in the table of the groups, and begin at the keys that pass** — `only (order.id ≫ sum of the order's lines ≫ > 300)` looked
   up the sum of each of 1.5 million orders to keep 57. As `only ((only (sum ≫ > 300) ≫ order.id °) °)` Q18 went from 82.8 to 66.7 ms (scale 1, 8
-  threads). It is still 58.1 ms with no table shared at all (`Plan/Groups.antt`, `Plan/Passed.antt` left out), so sharing a table isn't always a gain: time each query with and
+  threads). It is still 58.1 ms with no table shared at all (the rules for it left out), so sharing a table isn't always a gain: time each query with and
   without a new rule.
 - **A rule must know its own result** — the test in the table of its groups was read as a test with `only s` as the way to the table, and got a second `only s`;
   the one-pass rule then took that for another reader of the keys and boxed every sum (141 ms).
@@ -1160,9 +1160,9 @@ table, one thread, proved builds, unless a line says otherwise.
   with themselves through the order: 3.6 billion places. `Plan/Others.antt` says it for any column with an order: another value is in the group unless the least and the greatest are both
   the row's own; "no other" is the complement. Q21 runs within 4 GB.
 - **Group only what the rows left ask for, also where the group is of only some rows** — the least and greatest supplier were taken of all 1.5 million orders. That the key is among the keys
-  of the rows left is a condition on the key, so it is one more use of the law for narrowed groups (`part-fold`, `Plan/Narrowed.antt`; `few`, `Plan/Passed.antt`), not a new law.
+  of the rows left is a condition on the key, so it is one more use of the law for narrowed groups (now in `Plan/Under.antt`), not a new law.
 - **A row is in its own group: don't ask whether the group is empty** — the rule for "another" asks that there is a row at all, and it was looked up for all lines, twice. A condition that the
-  conditions before it answer is dropped (`unasked`, `Plan/Passed.antt`). Q21's draft takes 183 ms, 363 with the law alone, and 9.4 is today's proved program (scale 1, 8 threads).
+  conditions before it answer is dropped (`tidy`, `Plan/Under.antt`). Q21's draft takes 183 ms, 363 with the law alone, and 9.4 is today's proved program (scale 1, 8 threads).
 - **Two rules that undo each other hide what stands inside** — one dropped the condition `only s` before `Λ s`, another put it back, so every round changed the outer term and no rule reached
   the sort: the plan had one part in two forms and read it twice. The head of a group is left alone.
 - **A rule matches the mark before the term** — a table is a variable in the proof, so a pattern on the term stops there though it passes on marks. The error came far away, as a list of claims
@@ -1191,7 +1191,7 @@ table, one thread, proved builds, unless a line says otherwise.
   `line ≫ key °` is `key ≫ line °`, by `recip_comp` alone, and then the kernel compares the keys of the orders that are left: 2.9 ms (`by-key`, `Plan/Groups.antt`,
   which runs when the plan is finished). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it.
 - **A rule that rewrites a condition can hide it from a rule that reads it** — an early rule, `pointed-rule`, turned Q11's "this part has an offer in Germany" into "its key is a key of
-  the offers left". `any-from` (`Plan/Passed.antt`) then no longer saw that the total has a row, and the plan listed the total's rows for each part: 29,818 × 31,680 = 944,634,240
+  the offers left". `any-from` (`Plan/Implied.antt`) then no longer saw that the total has a row, and the plan listed the total's rows for each part: 29,818 × 31,680 = 944,634,240
   places, more than 4 GB. `by-key` makes the same turn when the plan is finished, so the early rule is gone. After a rule is added, ask whether an older one still changes any text.
 - **Compare the plans, not the binaries, to see whom a rule touches** — `antt nf` of the 22 plans with and without the rule takes a minute and named Q4, Q11, Q15 and Q22; building all drafts takes five.
 - **A total stands apart from what it is without rows** — Q6's sum was worked out by the slow general fold, because the total of no rows is 0 and one pass gives no value there.
@@ -1204,7 +1204,7 @@ table, one thread, proved builds, unless a line says otherwise.
   added up is no column on these rows", then "W31 any: asked 75983" twice, as each arm of the union asks whether it is a promotion. One pass is no more work once `P` is a mask over the rows left.
 - **Take a condition away from the rows only after every reader of its groups has it** — `dom T` beside a fold over `T` is asked twice for one answer, and `Plan/OneFold.antt` puts it before the groups.
   Q11 asks `dom T` in its filter and folds over `T` in the filter, the sort key and the output. With the rule in `shares` the last two lost the condition and got a branch for "no rows"; as the last rule of
-  `own-groups`, after `tested` has given each reader the condition, only Q20's plan changes. Compare all 22 plans, not only the one the rule is for.
+  `own-groups`, after each reader has the condition, only Q20's plan changes. Compare all 22 plans, not only the one the rule is for.
 - **Prove a rule on lists through the law with one number as its cell** — "a sum over the rows that pass `P` adds 0 for the others" took the planner 118 lines of induction over the list of values,
   as that list has other lengths on the two sides. With the total as the cell both sides end in the same cell, so `sum-inside` (`RunningTotal.antt`) is `fold-filter` and 0 + u = u.
 - **A rule that finds its term and changes nothing answers with that term, not with "no"** — on "no" the walk goes on into the parts, and there it stands before a table that is a variable. In `Plan/OneFold.antt` the
@@ -1234,7 +1234,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A goal exists only where there is something to prove** — `…-drop-value-ends` of a shared `Boxed` is asked if the piece holds a value (a `Lit`), not otherwise, and an answer to a goal that doesn't exist is an error too.
   The theorem step alone knows the names, so the condition is the reason for the goal, checked against the `needs` that a failed step leaves in its cache.
 - **Group only what a condition on the group's key let pass** — the old Q17 first took the 6,088 lines of the 204 wanted parts and grouped these; the new plan tested the
-  part of each line and still grouped all 6,001,215 lines, because the fold stood behind its own way to the group. `Plan/Narrowed.antt` groups what passed, by the key that the
+  part of each line and still grouped all 6,001,215 lines, because the fold stood behind its own way to the group. `Plan/Under.antt` groups what passed, by the key that the
   row holds: Q17 11.7 to 4.9 ms in unproved drafts, 3.5 ms proved. No cost is compared: the condition is asked of every row either way.
 - **One of several words is one question, however the query writes it** — `is (the "13" ⊔ the "31" ⊔ …)` was planned as seven tests, each letter by letter over a list, for all
   150,000 customers. `Plan/Words.antt` reads any union of constants as one look-up in a table of the words (`joined-is`, `Texts.antt`), which the kernel `Begins` already took. A text that
@@ -1372,7 +1372,7 @@ table, one thread, proved builds, unless a line says otherwise.
   a condition asks which of some given keys have a row: the first count had neither, and gave 1 for both plans, though the old draft reads the
   lines twice. A run can loop more often (a kernel gives up) or less (it keeps a set), so a report's count is not set against the test's.
 - **Test a set of tests by turning each rule off** — of 25 rules in `Steps` (all but `totals`), 12 can go one at a time without a failure in `PlanTest`: `one-fold`
-  in `rules`, `tested`, `few`, `best`, `ties-rule`, `take-rule`, `before-group`, `group-rule`, `key-rule`, `either-rule`, `own-rule` and
+  in `rules`, `tested` and `few` (both deleted since), `best`, `ties-rule`, `take-rule`, `before-group` (deleted too), `group-rule`, `key-rule`, `either-rule`, `own-rule` and
   `carried-rule`. Each is either not needed or changes what a count of passes doesn't show; which of the two is not known yet.
 - **A time at scale 1 says nothing against one at scale 10** — Q20's draft takes 23.2 ms at scale 1 with the part's condition first, 24.2
   without (8 threads, asm kernels in). The old program's 28.4 ms are at scale 10, and there the draft is not measured yet.
@@ -1409,3 +1409,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A kernel's room test asks more than that the total fits** — `grown` adds up the largest absolute values, so with 8 bits 100, 50, -60 needs
   room for at least 210 and is refused, though the total 90 fits. The contracts allow it, as they speak only of an answer that is given. So
   `as-long` can't be read off a refusal: "no value" is a fact on the total, and a refusal is not.
+- **Try the one rule without its helper rule before writing a further law** — `tested` stood for 1,064 lines (`Passed`, `Narrowed`), and one query
+  needed it: Q18, whose answer reads the total that its filter has tested. `with-test` in `Plan/Under.antt` says it of any fold: a value that is read
+  has the tests that its thing has passed. All 22 plans came out as before, letter for letter.
+- **A law that never applies gives no error** — `meet` had no case for a set `P A`, so nothing that is known of a key reached its group. It answered
+  `none`, as for two objects that differ. Print what is known after each step of one real term; reading the rule showed nothing.
+- **What always leads on is no condition** — `⟨ π₁ │ π₂ ≫ negated ⟩` counted as one, and Q9's list then read other groups than its sort did, so the
+  lines were read twice (PlanTest). A constant leaves something out only turned round (`selects`, `fixed`).
