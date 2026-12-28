@@ -797,6 +797,8 @@ table, one thread, proved builds, unless a line says otherwise.
   are packed or unpacked. Set both sides to the same number of threads.
 - After a rebase, build the old side again from the new base in the same clone, because the gain of others counts as yours
   otherwise. With the disk cache it takes seconds.
+- Check a new writer of column files byte for byte against the old one on real data (`diff -r` of two folders). TPC-H's files are
+  made at scale 10 by a streaming writer, because `engine_run load` holds the whole table, and at scale 1 the two give the same.
 - Write each join of a benchmark both ways round, because a rule may know a term in one order only: ticks joined to orders took
   3 ms and orders joined to ticks 42, as a row's number then stood behind a lookup.
 - Settle a difference of a few percent with `perf stat -e instructions:u` on one thread, because the count repeats to seven digits
