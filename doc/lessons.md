@@ -1209,3 +1209,6 @@ table, one thread, proved builds, unless a line says otherwise.
   the rules silently don't fire below. Only a test that the sort is gone shows it.
 - **Which columns are keys comes from the schema, not from the query's shape** — a column that the query leads back from needn't be unique, and the plan would then
   ask for a premise that is false.
+- **A draft binary has slow stand-ins for the assembly** — `unproved_binary` ran Q3 in 50 ms where the same program with the kernels of a proved build took 13. Put
+  those in (`graft.sh` of the lab) before you call a change slower.
+- **Several sums over one group have to become one** — Q1's eight columns each group the 6 million lines again: 142 to 152 ms against 4.4 for the single tally of today's Q1.
