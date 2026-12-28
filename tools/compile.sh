@@ -88,7 +88,7 @@ from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, 
 columns='Added, AddedReal, Asof, Bar, Cases, Chained, Columns, Common, Count, Distinct, Either, Filled, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Map, Matches, Null, Peak, Place, Products, Reverse, Rolled, Tally, Totals'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
-    printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\n' "$imports" "$constructors"
+    printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
     codecol) printf 'from Rattle.%s.specs.Known use known, lists\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, %s\n' "$machine" "$machine" "$columns" ;;
@@ -588,8 +588,8 @@ program_codecol() { # N ENTRY
     # The pieces' word is by computation alone the term that `ready` makes of the program. A tactic would search in both.
     # `ready` compares numbers where it asks whether a fold is `length`.
     local term=$typed same='subst (λ o. Gives o (members out))' side=1 standing= none= held=
-    for it in "${!frames[@]}"; do standing+=" (stand $it)" none+=" (stand-empty $it)"; done
-    # `stand` holds no row, and what a program asks of its tables is so of empty ones.
+    for it in "${!frames[@]}"; do standing+=" (stand $it)" none+=" (stand $it) refl"; done
+    # `stand` means the table without rows, and what a program asks of its tables is so of empty ones: PROGRAM-empty says it.
     [[ -z $premise ]] || standing+=" (programs.$name-empty$none)"
     for it in "${frames[@]}"; do term=${term//"$it.now"/"known.args.$it.now"} held+="${held:+, }known.args.$it.now"; done
     [[ $2 == Tabled* ]] || same='subst (λ f. Answers f known.args.xs.now at.0 at.1)' side=0
