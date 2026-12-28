@@ -1370,3 +1370,8 @@ table, one thread, proved builds, unless a line says otherwise.
   after 195 ms where the program with bare bounds takes 1.6 (scale 1, 8 threads).
 - **What a rule takes apart and does not use, it must look at** — the sort rule read `sorted (rows ≫ x)` as sorted rows and left `x` to a claim that no one had proved: with `x` = "more than 300 pieces" the plan
   was antt's to admit, listed every order, and only its claim was false. A plan is right once its claims are proved, as `Planned3` does with `refl`; a draft that doesn't prove them is checked by its answer alone.
+- **State a plan's theorem on tables that are variables, for every query, in a record with a field each** — `tpch/specs/Claims.antt`: on small tables all 22 plans gave the right rows, but
+  Q2, Q5 and Q18 didn't compute to a term on variable ones. A direct key is `𝟙`, the path of a column ends in `𝟙`, so the key seemed to occur in the column and the reader looked into the table.
+- **A comparison that is empty on both sides says nothing** — `listed` gives `none` for a query without groups, so Q6, Q14, Q17 and Q19 agreed whatever the plan did; their total is compared.
+- **A sort by a text needs a law, not a kernel** — "by the first letter that differs" is the order that lists have (`Plan/Lettered.antt`), so `asc` takes the text as its key; without it the plan
+  counted the smaller ones for each row.
