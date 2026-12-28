@@ -844,6 +844,14 @@ table, one thread, proved builds, unless a line says otherwise.
   numbers of the rows left side by side, and deals these, wherever cells would pay for those rows alone. Groups depend on what stands at the rows left, not on where these lie (`written-groups`). And a thread's
   hash sees its own share of the rows, so `strewn` compares twice that share with the room, not all rows left.
   Drafts, 8 threads, load 9: Q10 62.7 to 36.0 ms at scale 10, 7.4 to 4.7 at scale 1.
+- **Whether a sum fits is asked of the total, not of what was added on the way** — `folds::sums` added in `i64` and refused 2^62, 2^62, -2^62
+  with "no i64 holds a number of the answer", though 2^62 is the answer. It adds in `i128`, reads each total as an `i64` at its end, and
+  names the total that none holds. A tally that keeps `i64` cells still asks for a bound before it adds, and gives the group up to this way.
+- **Bound the number of a kept row by how many are kept, not by how many there are** — a key (part, supplier) whose rows were looked up among
+  8,000 kept of 800,000 offers was numbered below 800,000, so the pass took a hash for what dense cells hold. `Side::counted` counts the
+  kept rows once before the way is chosen; a table that no set can be made of keeps the old bound.
+- **A lookup by two keys asks the second one first as a set, also where the row found is the answer** — `among` did, `looked` did not, so
+  the pass for a sum by the row found looked up a pair for each row whose supplier no kept offer has.
 
 ## Kernels: scans, runs, hashes and joins by ranges
 
