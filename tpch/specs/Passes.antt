@@ -1,0 +1,237 @@
+-- How a plan goes through the tables, read from its term: which lists it makes, of which table, what limits each, and whether one is gone through
+-- again for each row of another. Which kernel makes a list, and what one gives up and begins again, no term says: that is in a draft's told report.
+
+from Prim.Native.String use String as Letters
+from Rattle.q3spec_programs.specs.Plan.Objects use has-table, is
+from Rattle.q3spec_programs.specs.Plan.Steps use plan
+from Rattle.rel.specs.Typed use Obj, erase, ◌⟶◌
+use Rattle.rel.specs.Untyped as raw
+from Rattle.rel.specs.Untyped use Tm
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+pub record Named : Type 0 where
+  pub name : Letters
+  pub column : Tm
+
+-- How often a list is gone through. Rows of another table that share a group each go through its members, a `look-up`; where nothing of the row says
+-- which group, each of them goes through the whole list, `for-each`.
+pub data Times (A : Type 0) : Type 0 where
+  once : Times A
+  look-up : A → Times A
+  for-each : A → Times A
+
+abbrev same-times : Times Tm → Times Tm → Bool
+same-times once once = true
+same-times (look-up t) (look-up u) = is t u
+same-times (for-each t) (for-each u) = is t u
+same-times _ _ = false
+
+-- One pass: the pairs that it lists, the table whose rows it takes one after another, whether it only asks which given keys have one, the list
+-- that it is made for, and how often it is gone through.
+pub record Pass : Type 0 where
+  pub table : Tm
+  pub pairs : Tm
+  pub ends : Bool
+  pub inside : Tm
+  pub times : Times Tm
+
+abbrev holds : Tm → List Tm → Bool
+holds t [] = false
+holds t (u ∷ us) = is u t || holds t us
+
+-- Whether a part gives rows: a table's own, or those of an order, which the sort has listed.
+abbrev gives-rows : Tm → Bool
+gives-rows (raw.asc _ a) = has-table a
+gives-rows (raw.comp a b) = gives-rows a || gives-rows b
+gives-rows (raw.dom a) = gives-rows a
+gives-rows t = has-table t
+
+-- What a place asks of its term: all pairs, its keys, or, with something in front that gives them, which of these keys have an image.
+pub data Asks : Type 0 where
+  all : Asks
+  keys : Asks
+  given-keys : Asks
+
+abbrev in-test : Asks → Asks
+in-test given-keys = given-keys
+in-test _ = keys
+
+abbrev behind : Asks → Asks
+behind all = all
+behind _ = given-keys
+
+abbrev only-ends : Asks → Bool
+only-ends given-keys = true
+only-ends _ = false
+
+-- What a plan did with one table: the tables whose conditions limit the pass, none where it takes all rows, and how often.
+pub record Scan : Type 0 where
+  pub table : Letters
+  pub limits : List Letters
+  pub times : Times Letters
+
+-- A pass as a test writes it: `passes "lines" [ "orders" ]` is one over the lines that a set of orders limits.
+abbrev pub passes : Letters → List Letters → Scan
+passes t ls = record { table = t; limits = ls; times = once }
+
+abbrev pub again : Times Letters → Scan → Scan
+again n s = record { table = s.table; limits = s.limits; times = n }
+
+-- `tables` has each table by what its columns begin with, `stored` the keys.
+mod _ (tables : List Named) (stored : List Tm) where
+  abbrev named-table : List Named → Tm → Bool
+  named-table [] t = false
+  named-table (n ∷ ns) t = is n.column t || named-table ns t
+
+  -- The table whose rows a list takes one after another, twice where it is two lists in one.
+  abbrev rows : Tm → List Tm
+  rows (raw.comp a b) = cond (gives-rows a) (rows a) (rows b)
+  rows (raw.pair a b) = cond (gives-rows a) (rows a) (rows b)
+  rows (raw.join a b) = rows b ++ rows a
+  rows (raw.meet a b) = rows a
+  rows (raw.diff a b) = cond (named-table tables (raw.diff a b)) (raw.diff a b ∷ []) (rows a)
+  rows (raw.dom a) = rows a
+  rows (raw.lam a) = rows a
+  rows t = cond (named-table tables t) (t ∷ []) []
+
+  abbrev known : Pass → List Pass → Bool
+  known p [] = false
+  known p (q ∷ qs) = (is q.table p.table && (is q.pairs p.pairs && (is q.inside p.inside && (same-times q.times p.times && cond q.ends p.ends (not p.ends))))) || known p qs
+
+  abbrev one-column : Tm → Bool
+  one-column (raw.pair _ _) = false
+  one-column _ = true
+
+  -- A key of one column gives the row of a number as it is stored, so to look one up is no pass.
+  abbrev add : Pass → List Pass → List Pass
+  add p ps = cond ((one-column p.pairs && holds p.pairs stored) || known p ps) ps (p ∷ ps)
+
+  abbrev listed : Bool → Tm → Times Tm → Tm → List Tm → List Pass → List Pass
+  listed e u r w [] ps = ps
+  listed e u r w (t ∷ ts) ps = add (record { table = t; pairs = w; ends = e; inside = u; times = r }) (listed e u r w ts ps)
+
+  -- Whether no two rows ask for the same group `k` by the way `f`: it ends in a stored key, or it is asked of the table of all groups, made once.
+  abbrev own-group : Tm → Tm → Bool
+  own-group k raw.id = true
+  own-group k (raw.asc _ _) = true
+  own-group k (raw.comp f (raw.dom a)) = is a k || own-group k f
+  own-group k (raw.comp f raw.id) = own-group k f
+  own-group k (raw.comp f g) = own-group k g
+  own-group k (raw.pair a b) = own-group k a || own-group k b
+  own-group k (raw.dom a) = is a k
+  own-group k t = holds t stored
+
+  -- The list that a group is made for: none where it is kept, and `u` where the rows of `u` themselves ask for it.
+  abbrev made-for : Tm → Tm → Tm → Tm
+  made-for k raw.id u = u
+  made-for k f u = cond (own-group k f) raw.id u
+
+  -- How often the group `k` is gone through, where `f` leads to it from the rows of `ts`.
+  abbrev times-of : Tm → Tm → List Tm → Times Tm
+  times-of k f [] = once
+  times-of k f (t ∷ ts) = cond (own-group k f) once (cond (has-table f) (look-up t) (for-each t))
+
+  -- Whether a way asks for all that stand before or after a value: every row then goes through the list behind it, whatever its key.
+  abbrev by-order : Tm → Bool
+  by-order raw.lt = true
+  by-order raw.geq = true
+  by-order (raw.less _) = true
+  by-order (raw.comp a b) = by-order a || by-order b
+  by-order (raw.pair a b) = by-order a || by-order b
+  by-order (raw.join a b) = by-order a || by-order b
+  by-order (raw.meet a b) = by-order a || by-order b
+  by-order (raw.diff a b) = by-order a || by-order b
+  by-order (raw.conv _ a) = by-order a
+  by-order _ = false
+
+  abbrev times-by : Tm → Times Tm → List Tm → Times Tm
+  times-by f r (t ∷ []) = cond (by-order f) (for-each t) r
+  times-by f r _ = r
+
+  -- What stands behind a converse is listed, wherever that is in the plan: `u` is the list that it stands in, `f` the way from there to it, and `r`
+  -- how often it is gone through. The keys of a list come with its pairs in one pass, as a group's do.
+  abbrev turned : Asks → Tm → Times Tm → Tm → Tm → List Pass → List Pass
+  turned e u r f (raw.conv _ a) ps = listed (only-ends e) u (times-by f r (rows u)) a (rows a) (turned all a once raw.id a ps)
+  turned e u r f (raw.dom a) ps = turned (in-test e) u r f a ps
+  turned e u r f (raw.comp a b) ps = turned all u r f a (turned (behind e) u r (raw.comp f a) b ps)
+  turned e u r f (raw.pair a b) ps = turned e u r f a (turned e u r f b ps)
+  turned e u r f (raw.join a b) ps = turned e u r f a (turned e u r f b ps)
+  turned e u r f (raw.meet a b) ps = turned all u r f a (turned all u r f b ps)
+  turned e u r f (raw.diff a b) ps = turned all u r f a (turned all u r f b ps)
+  turned e u r f (raw.foldr a b) ps = turned all u r f a (turned all u r f b ps)
+  turned e u r f (raw.foldl a b) ps = turned all u r f a (turned all u r f b ps)
+  turned e u r f (raw.lam a) ps = turned all (made-for a f u) (times-of a f (rows u)) raw.id a ps
+  turned e u r f (raw.est a) ps = turned all u r f a ps
+  turned e u r f (raw.asc _ a) ps = turned all u r f a ps
+  turned e u r f (raw.loop a) ps = turned all u r f a ps
+  turned e u r f (raw.loopʳ a) ps = turned all u r f a ps
+  turned e u r f (raw.asof a) ps = turned all u r f a ps
+  turned e u r f (raw.nu a) ps = turned all u r f a ps
+  turned e u r f (raw.div a b c) ps = turned all u r f a (turned all u r f b (turned all u r f c ps))
+  turned e _ _ _ _ ps = ps
+
+  -- A table of groups, which stands inside no list, is kept: whoever else asks for its list reads the table.
+  abbrev kept : Pass → List Pass → Bool
+  kept p [] = false
+  kept p (q ∷ qs) = (is q.pairs p.pairs && (is q.inside raw.id && (same-times q.times p.times && not (is p.inside raw.id)))) || kept p qs
+
+  abbrev made : List Pass → List Pass → List Pass
+  made [] qs = []
+  made (p ∷ ps) qs = cond (kept p qs) (made ps qs) (p ∷ made ps qs)
+
+  abbrev has-list : Tm → Bool
+  has-list (raw.conv _ a) = has-table a
+  has-list (raw.comp a b) = has-list a || has-list b
+  has-list (raw.pair a b) = has-list a || has-list b
+  has-list (raw.join a b) = has-list a || has-list b
+  has-list (raw.meet a b) = has-list a || has-list b
+  has-list (raw.diff a b) = has-list a || has-list b
+  has-list (raw.dom a) = has-list a
+  has-list (raw.lam a) = has-list a
+  has-list _ = false
+
+  abbrev if-any : List Tm → List Tm → List Tm
+  if-any [] ts = []
+  if-any _ ts = ts
+
+  -- The tables whose conditions a list has: its own by its columns, another's where a set of its rows is asked, and no set of all of them.
+  -- The first argument says whether it reads inside a condition.
+  abbrev limits : Bool → Tm → List Tm
+  limits q (raw.dom c) = cond (has-list c) (limits true c) (rows c)
+  limits q (raw.conv _ a) = cond q (if-any (limits false a) (rows a)) []
+  limits q (raw.comp a b) = limits q a ++ limits q b
+  limits q (raw.pair a b) = limits q a ++ limits q b
+  limits q (raw.join a b) = limits q a ++ limits q b
+  limits q (raw.meet a b) = limits q a ++ limits q b
+  limits q (raw.diff a b) = limits q a ++ cond (has-list b) (limits true b) (rows b)
+  limits _ _ = []
+
+  abbrev names : List Named → List Tm → List Letters
+  names [] ts = []
+  names (n ∷ ns) ts = cond (holds n.column ts) (n.name ∷ names ns ts) (names ns ts)
+
+  abbrev name-of : List Named → Tm → Letters
+  name-of [] t = "?"
+  name-of (n ∷ ns) t = cond (is t n.column) n.name (name-of ns t)
+
+  abbrev named-times : Times Tm → Times Letters
+  named-times once = once
+  named-times (look-up t) = look-up (name-of tables t)
+  named-times (for-each t) = for-each (name-of tables t)
+
+  abbrev shown : Named → List Pass → List Scan → List Scan
+  shown n [] ss = ss
+  shown n (p ∷ ps) ss = cond (is p.table n.column) (record { table = n.name; limits = names tables (limits false p.pairs); times = named-times p.times } ∷ shown n ps ss) (shown n ps ss)
+
+  abbrev by-table : List Named → List Pass → List Scan
+  by-table [] ps = []
+  by-table (n ∷ ns) ps = shown n ps (by-table ns ps)
+
+  -- The passes of a plan, table by table. An equal list in the same place is one pass and in another place it is made again, except for a kept
+  -- table; it is one more if a condition asks which of some given keys have an image. A table that is only read at given rows has no pass.
+  abbrev pub scans-of : Tm → List Scan
+  scans-of t = let ps = listed false raw.id once t (rows t) (turned all t once raw.id t []) in by-table tables (made ps ps)
+
+  abbrev pub scans : {A B : Obj} → (A ⟶ B) → List Scan
+  scans q = scans-of (erase (plan stored q q).to)

@@ -1,6 +1,6 @@
 # Planner, step 1: passes per table, and the laws of today's rules
 
-The two lists that step 1 of the planner's design (`doc/planner-design.md`) asks for. No rule, spec or program is changed.
+The two lists that step 1 of the planner's design asks for. No rule, spec or program is changed.
 
 ## 1. Passes per table
 
