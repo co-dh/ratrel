@@ -1437,3 +1437,8 @@ table, one thread, proved builds, unless a line says otherwise.
   `Plan/Together.antt`). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it. For a key of two columns
   it costs more (Q20: 77 to 124 ms), so such a key stays.
 - **Compare the plans, not the binaries, to see whom a rule touches** — `antt nf` of the 22 plans with and without the rule takes a minute and named Q4, Q11, Q15 and Q22; building all drafts takes five.
+- **Group only what a condition on the group's key let pass** — the old Q17 first took the 6,088 lines of the 204 wanted parts and grouped these; the new plan tested the
+  part of each line and still grouped all 6,001,215 lines, because the fold stood behind its own way to the group. `Plan/Narrowed.antt` groups what passed, by the key that the
+  row holds: Q17 11.7 to 4.9 ms in unproved drafts, 3.5 ms proved. No cost is compared: the condition is asked of every row either way.
+- **An unproved draft runs the Rattle body of an `asm fn`** — the same plans take 4.7 and 3.5 ms (Q17), 100 and 75 ms (Q22) as draft and as proved program. Compare a draft with a draft, never
+  with a proved program: every gap between the two that was named before this line is too large.
