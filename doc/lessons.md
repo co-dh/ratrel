@@ -1193,14 +1193,18 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A limit that looks like a choice by counts may hide a gap in the compiler** — Q13 split by groups takes 13.6 to 61 ms because the table of 99,995 groups is built nine times. Q17's total in one pass takes 3.5 to
   7.0 ms because `run` asks the 6,001,215 lines in 7.6 ms where the list has `any` ask the same lines in 1.6. No count turns either of them round. Read a told draft of both forms before you build a choice.
 - **Go through a query with `until-done`, not `everywhere`** — where nothing changes it gives back the term itself, while `everywhere` leaves a proof of every node. With `everywhere` in `plan` the claims
-  of Q9 and Q18 went over the step limit of `search`, though neither plan had changed.
+  of Q9 and Q18 went over the step limit, though neither plan had changed.
 - **First see which premise a law needs, then ask who proves it** — "the groups can be listed" had no proof for a program, and "the program gave an answer" is not what its contract says.
   Neither was needed: without a value the set would be the empty one, so only a thing without a row has no set.
 - **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/Inside.antt` keeps the conditions
   that both share as the rows and puts the rest into the fold, so the lines of Q8, Q12 and Q14 are read once; `Chained` already folds any number of columns. Look first at what the kernel folds, then lead the plan there.
 - **Share folds only once the conditions are settled** — asked together with the other rules, the law fired before conditions had moved to their place and found too few in common. It has its own phase (`shares`), after the rules.
 - **A union has one value where its sides start apart** — `dom` of one side within `E`, of the other within `𝟙 - E` (`Plan/Keeps.antt`, used by `single` in `Facts.antt`). Without the fact each rule behind such a value stayed silent.
-- **A proof that counts its claims breaks with the next plan** — `Claims.antt` writes a tuple for Q8 and Q21, where one `search` runs out of steps. A change of the plan shows there as a type mismatch, not as a false claim.
+- **Compare all claims of a plan by one `refl`, never by a tuple of them** — `Claims.antt` wrote `(refl, (refl, …))` for each query, so a rule that asked one claim more
+  broke 18 of 22 proofs though every plan was right. `lefts` and `rights` (`Plan/Facts.antt`) put the two sides of every claim side by side, `settled-by` gives each claim back
+  from the one equation, and `by-comparing` is the same line for every query.
+- **What a plan asks has to compute, so an `abbrev` in it has no `unfolding` line of its own** — `goes-back` had one and stayed stuck inside `needs`, which refused 11 queries.
+  Its proof is now a lemma beside it, `back-has`. The refusal names such a word after "waits for"; it doesn't name a claim that is false or a table that is not in the list `known`.
 - **Join the equations of a long literal before the tactic sees them** — a table with "DELIVER IN PERSON" is made letter by letter, 17 facts, and `grind_qf` ran out of steps with everything at hand.
   `compile.sh` states the whole table as one equation and gives the tactic that and the call's fact: the time no longer grows with what else is known.
 - **A goal exists only where there is something to prove** — `…-drop-value-ends` of a shared `Boxed` is asked if the piece holds a value (a `Lit`), not otherwise, and an answer to a goal that doesn't exist is an error too.
@@ -1244,7 +1248,6 @@ table, one thread, proved builds, unless a line says otherwise.
   Q19 at scale 10, 8 threads, drafts with their asm kernels, least of 16 runs: 45.8 ms before, 41.3 to 44.1 with the kernel alone, 26.6 with both. The hand trial had judged the law by a kernel that couldn't use it.
 - **After a merge look whether each rule of your side still stands** — the merge 3383c0d3 took the other side's older text of `Together.antt`, so "conditions behind one key are put together however many they are" was
   lost, and Q19 had six look-ups again instead of three. No test failed, because the plan was still right, only slower.
-- **`search` may run out of steps because the plan got longer to compute** — a phase over every query broke the claims of Q9, Q15 and Q18, whose plans it doesn't change. It is skipped where no "or" stands.
 - **Time a draft with `bench/draft/time.sh query=p6 scale=1 old=TPCH_RUN`, never by hand** — it builds the draft, puts the proved programs' asm kernels in, runs both in turn in one hold of the lock and prints
   the least and the first run. By hand two faults gave Q6 as 3.7 ms where it is 0.41: a draft as bazel builds it has the compiler's own code for the 50 asm kernels (3.05), and the program's bare
   `1 8` was read as scale 1 and 8 threads, while it is 1 run and 8 threads: one cold run (1.3 to 1.8 for the old Q6, 0.44 for the least of eight).
@@ -1339,7 +1342,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **In a term, match `only p` at an end by a helper on the whole relation** — `r ≫ only p` in one clause beside other compositions makes
   AnTT ask for one index twice ("state the function at two different indices"); `tidy-last` takes `s : M ⟶ B` and matches there.
 - **A claim that is slow at 50 million steps may never end** — run that one file with a larger `--step-limit` once, then switch the new clauses off
-  one at a time: it names the clause, where the message names only a `refl` in the list of claims.
+  one at a time: it names the clause, where the message names only the one `refl` for all claims.
 - **`sortedBy` erases to a turned relation** — a rule that matches `(raw.conv A a) (r °)` passes it by in silence, so it runs after the sort rule.
 
 - **A recursive rule in AnTT looks one level into the term, and what it knows goes down as data.** A clause of `under` for `r ≫ ⦇ e │ f ⦈ʳ` that
