@@ -1250,3 +1250,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **An order read from the summed groups isn't the order of the groups** — a group whose sum leaves 64 bits has no row there, and all places behind it move up. So
   a table of the groups holds each one's value in a set, empty where there is none (`dom R ≫ Λ X`): it has every group, the order is read
   from it, and one pass fills it. Q1 went from 11.7 to 4.03 ms, with no premise about sums.
+- **Match one thing at a time in a planner's function** — one `joint` that matched both ways at once took 9.5 s and 2.2 GB to check and left Q3's
+  facts beyond `search`; the same function in two steps, first the last step of the way and then the way before it, takes 0.4 s.
