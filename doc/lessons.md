@@ -1557,3 +1557,7 @@ table, one thread, proved builds, unless a line says otherwise.
   first part is the same test where every word has n letters, and the equation holds for every text. Drafts, scale 1: Q14 1.20 to 1.00 ms, Q20 23.1 to 21.6, Q16 8.9 to 8.6.
 - **What one kernel answers stands together, the column before it apart** — Q22's `first 2 phone` had the column inside the cut and an identity before its words, so `Begins` didn't see its form and 136,308 texts were
   copied. The word of the spec and the rule now write c ≫ (cut ≫ words), by `𝟙 ≫ s = s` and the brackets of `≫`; the kernel learned no new shape. Drafts, scale 1, 8 threads: 10.2 to 3.3 ms.
+- **A step that no longer refuses asks its next one for all rows, not for those left** — once "equal columns" had a chain, Q21's condition on the least and greatest supplier went on from the pass over 6,001,215 lines, and
+  its part was listed for all of them: Q21 from 36 to 77 ms. `share_chain` lists nothing for rows whose tests aren't counted yet, where the list is no shorter than the rows; they are written, and `shared` decides by
+  their count, 75,871. Drafts, scale 1, 8 threads: 77 to 36 ms, as before that merge.
+- **A condition moved to the rows before it by `r ≫ (dom p ≫ s) = (r ≫ dom p) ≫ s` isn't always a gain** — tried in `Regroup.antt` for every program: Q21 stayed at 34 ms, Q15 went from 2.1 to 3.6, so it was dropped.
