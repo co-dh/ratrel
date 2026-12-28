@@ -1437,6 +1437,11 @@ table, one thread, proved builds, unless a line says otherwise.
   `Plan/Together.antt`). No cost choice was needed in the planner: the kernel weighs the counts itself once both sides stand before it. For a key of two columns
   it costs more (Q20: 77 to 124 ms), so such a key stays.
 - **Compare the plans, not the binaries, to see whom a rule touches** — `antt nf` of the 22 plans with and without the rule takes a minute and named Q4, Q11, Q15 and Q22; building all drafts takes five.
+- **Two folds over nearly the same rows are one pass, the difference inside** — a sum over the rows that pass `P` is a sum over all of them of `P ≫ g ⊔ (𝟙 - P) ≫ 0`. `Plan/Inside.antt` keeps the conditions
+  that both share as the rows and puts the rest into the fold, so the lines of Q8, Q12 and Q14 are read once; `Chained` already folds any number of columns. Look first at what the kernel folds, then lead the plan there.
+- **Share folds only once the conditions are settled** — asked together with the other rules, the law fired before conditions had moved to their place and found too few in common. It has its own phase (`shares`), after the rules.
+- **A union has one value where its sides start apart** — `dom` of one side within `E`, of the other within `𝟙 - E` (`Plan/Keeps.antt`, used by `single` in `Facts.antt`). Without the fact each rule behind such a value stayed silent.
+- **A proof that counts its claims breaks with the next plan** — `Claims.antt` writes a tuple for Q8 and Q21, where one `search` runs out of steps. A change of the plan shows there as a type mismatch, not as a false claim.
 - **Join the equations of a long literal before the tactic sees them** — a table with "DELIVER IN PERSON" is made letter by letter, 17 facts, and `grind_qf` ran out of steps with everything at hand.
   `compile.sh` states the whole table as one equation and gives the tactic that and the call's fact: the time no longer grows with what else is known.
 - **A goal exists only where there is something to prove** — `…-drop-value-ends` of a shared `Boxed` is asked if the piece holds a value (a `Lit`), not otherwise, and an answer to a goal that doesn't exist is an error too.
