@@ -3,10 +3,12 @@
 
 use crate::bits::{made, Marker};
 use crate::bitset::looked;
+use crate::cost;
 use crate::image::Image;
 use crate::left::{among, among_few};
 use crate::nums::{lesser, Due, Stored};
 use crate::picks::{meet, none, Picks};
+use crate::turns::{Turns, TESTS};
 use core::marker::Model;
 use core::sync::{KeyedOnce, Suits};
 use relk::pod::NoRoom;
@@ -18,8 +20,9 @@ use std::sync::Arc;
 ghost { from Prim.Native.Nat use min, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌*ℤ◌, ◌≤ℤ◌ };
 ghost { from native.Bool use leb, ltb };
-ghost { from native.List use get_or, length };
+ghost { from native.List use get_elem?, get_or, length };
 ghost { from std.Bool use Bool, false, true, ◌&&◌ };
+ghost { from std.Option use some };
 ghost { from std.Path use ◌≡◌ };
 
 /// What the readers of one thread's blocks write in: the rows of a block, the lanes of its residuals, and in 4 bytes each its rows
@@ -30,11 +33,13 @@ pub struct Lent {
     pub lanes: [u8; 8192],
     pub wide: [u32; 1024],
     pub thin: [u32; 1024],
+    /// The order of the tests, learnt from the blocks before.
+    pub turns: Turns,
 }
 
 impl Lent {
     pub fn new() -> Lent {
-        Lent { rows: [0; BLK], lanes: [0; 8192], wide: [0; BLK], thin: [0; BLK] }
+        Lent { rows: [0; BLK], lanes: [0; 8192], wide: [0; BLK], thin: [0; BLK], turns: Turns::new() }
     }
 }
 
@@ -133,7 +138,10 @@ pub enum Seen<'a> {
     Both {
         p: Box<Seen<'a>>,
         q: Box<Seen<'a>>,
+        /// How many tests it is made of, where they are no more than have turns.
+        n: usize,
         ghost same: { specs.tested q ≡ specs.tested p },
+        ghost counted: { n ≤ 8 → n ≡ length (specs.parts p) + length (specs.parts q) },
     },
     /// The rows where the lesser of `x` and its block's `most` lies from `lo` to `hi`: `most` decides many a block that `x` is not read for.
     Lowered {
@@ -153,7 +161,7 @@ impl<'a> Model for Seen<'a> {
     ghost Picked = { λ p. specs.marked (specs.side-of p.now) };
     ghost Within = { λ a c lo hi. specs.ranged (specs.evaluated a.now) lo hi };
     ghost Member = { λ a c least set. specs.member (specs.evaluated a.now) least (specs.side-of set.now) };
-    ghost Both = { λ p q. specs.twice p q };
+    ghost Both = { λ p q n. specs.twice p q };
     ghost Lowered = { λ x c most lo hi. specs.ranged (specs.lowered (specs.evaluated x) most.now) lo hi };
 }
 
@@ -347,7 +355,11 @@ impl Kept {
                 Seen::Within { a, c: a.coc(), lo: *lo, hi: *hi }
             }
             Kept::Member { a, least, set, .. } => Seen::Member { a, c: a.coc(), least: *least, set: &**set },
-            Kept::Both { p, q, .. } => Seen::Both { p: Box::new(p.seen()), q: Box::new(q.seen()) },
+            Kept::Both { p, q, .. } => {
+                let (p, q) = (p.seen(), q.seen());
+                let n = p.count().saturating_add(q.count());
+                Seen::Both { p: Box::new(p), q: Box::new(q), n }
+            }
         }
     }
 }
@@ -401,7 +413,7 @@ impl<'a> Seen<'a> {
                 let past = *least <= low && set.n as u64 <= low.wrapping_sub(*least).cast_unsigned();
                 if high < *least || past { Some(false) } else { None }
             }
-            Seen::Both { p, q } => {
+            Seen::Both { p, q, .. } => {
                 let first = p.told(b, nb);
                 if let Some(false) = first {
                     return first;
@@ -444,8 +456,9 @@ impl<'a> Seen<'a> {
         }
     }
 
-    /// A bit in `out` for each row of block `b` that is kept, and none behind its rows.
-    pub fn words(&self, b: usize, nb: usize, out: &mut [u64], t: &mut Lent)
+    /// The bits of `words` for a test that isn't made of others.
+    fn one(&self, b: usize, nb: usize, out: &mut [u64], t: &mut Lent)
+        requires single { specs.single self.now ≡ true }
         requires rows { (0 < nb) × (nb ≡ min (specs.tested self.now - 1024 * b) 1024) }
         requires room { length out.old ≡ 16 }
         ensures same { length out.new ≡ 16 }
@@ -464,21 +477,127 @@ impl<'a> Seen<'a> {
             }
             Seen::Within { a, c, lo, hi } => within(a, c, *lo, *hi, b, nb, out, t),
             Seen::Member { a, c, least, set } => member(a, c, *least, &set.words, b, nb, out, t),
-            Seen::Both { p, q } => {
-                p.words(b, nb, out, t);
-                // A block that the first test empties, or whose metadata tells that the second one keeps it whole, is not read for that.
-                if !none(out) && !matches!(q.told(b, nb), Some(true)) && !q.thins(b, nb, out, t) {
-                    let mut us = [0u64; 16];
-                    q.words(b, nb, &mut us, t);
-                    meet(out, &us);
-                }
-            }
+            Seen::Both { .. } => (),
             Seen::Lowered { x, c, most, lo, hi } => {
                 // Under a cap that the test lets through, a row passes by its lower end alone.
                 let m = most[b];
                 x.fits();
                 if *lo <= m {
                     within(x, c, *lo, if m <= *hi { i64::MAX } else { *hi }, b, nb, out, t);
+                }
+            }
+        }
+    }
+
+    /// How many tests it is made of, or more than have turns.
+    fn count(&self) -> usize
+        ensures { result ≤ 8 → result ≡ length (specs.parts self.now) }
+    {
+        if let Seen::Both { n, .. } = self { *n } else { 1 }
+    }
+
+    /// Test `i` of those that it is made of, or how many places `i` lies behind the last.
+    fn nth(&self, i: usize) -> Result<&Seen<'a>, usize>
+        ensures found {
+            (s : _) → result ≡ Ok s
+              → (get_elem? (specs.parts self.now) i ≡ some s.now) × (specs.single s.now ≡ true) × (specs.tested s.now ≡ specs.tested self.now)
+        }
+        ensures past { (r : ℕ) → result ≡ Err r → i ≡ length (specs.parts self.now) + r }
+    {
+        match self {
+            Seen::Both { p, q, .. } => match p.nth(i) {
+                Ok(s) => Ok(s),
+                Err(r) => q.nth(r),
+            },
+            _ => if i == 0 { Ok(self) } else { Err(i - 1) },
+        }
+    }
+
+    /// What a test that isn't made of others costs a block.
+    fn price(&self) -> usize {
+        match self {
+            Seen::Within { c: None, .. } => cost::looks(false).saturating_add(cost::read(0)),
+            Seen::Within { .. } | Seen::Lowered { .. } => cost::looks(false),
+            Seen::Member { .. } => cost::looks(true),
+            _ => 1,
+        }
+    }
+
+    /// Takes the rows from `out` that one test doesn't keep. A block that has none left, or that the metadata tells to be kept whole, is
+    /// not read for that.
+    fn asks(&self, b: usize, nb: usize, out: &mut [u64], t: &mut Lent)
+        requires single { specs.single self.now ≡ true }
+        requires rows { (0 < nb) × (nb ≡ min (specs.tested self.now - 1024 * b) 1024) }
+        requires room { length out.old ≡ 16 }
+        requires behind { (j : ℕ) → nb ≤ j → specs.bit out.old j ≡ false }
+        ensures same { length out.new ≡ 16 }
+        ensures bits { (j : ℕ) → j < 1024 → specs.bit out.new j ≡ (specs.bit out.old j && specs.keeps self.now (1024 * b + j)) }
+    {
+        if !none(out) && !matches!(self.told(b, nb), Some(true)) && !self.thins(b, nb, out, t) {
+            let mut us = [0u64; 16];
+            self.one(b, nb, &mut us, t);
+            meet(out, &us);
+            t.turns.spend(self.price());
+        }
+    }
+
+    /// Takes the rows from `out` that aren't kept, by the tests as they are written.
+    fn each(&self, b: usize, nb: usize, out: &mut [u64], t: &mut Lent)
+        requires rows { (0 < nb) × (nb ≡ min (specs.tested self.now - 1024 * b) 1024) }
+        requires room { length out.old ≡ 16 }
+        requires behind { (j : ℕ) → nb ≤ j → specs.bit out.old j ≡ false }
+        ensures same { length out.new ≡ 16 }
+        ensures bits { (j : ℕ) → j < 1024 → specs.bit out.new j ≡ (specs.bit out.old j && specs.keeps self.now (1024 * b + j)) }
+    {
+        match self {
+            Seen::Both { p, q, .. } => {
+                p.each(b, nb, out, t);
+                q.each(b, nb, out, t);
+            }
+            _ => self.asks(b, nb, out, t),
+        }
+    }
+
+    /// Asks every test of all rows of a block, for the order of the next ones.
+    fn sampled(&self, b: usize, nb: usize, t: &mut Lent)
+        requires { (0 < nb) × (nb ≡ min (specs.tested self.now - 1024 * b) 1024) }
+    {
+        let mut i = 0;
+        while i < TESTS {
+            let Ok(s) = self.nth(i) else { break };
+            let mut us = [0u64; 16];
+            s.one(b, nb, &mut us, t);
+            t.turns.saw(i, s.price(), &us);
+            i += 1;
+        }
+        t.turns.learn(i);
+    }
+
+    /// A bit in `out` for each row of block `b` that is kept, and none behind its rows. The rows are the same in any order of the tests.
+    pub fn words(&self, b: usize, nb: usize, out: &mut [u64], t: &mut Lent)
+        requires rows { (0 < nb) × (nb ≡ min (specs.tested self.now - 1024 * b) 1024) }
+        requires room { length out.old ≡ 16 }
+        ensures same { length out.new ≡ 16 }
+        ensures bits { (j : ℕ) → j < 1024 → specs.bit out.new j ≡ (ltb j nb && specs.keeps self.now (1024 * b + j)) }
+    {
+        out.fill(0);
+        mask_fill(out, nb);
+        let n = self.count();
+        if n < 2 || TESTS < n {
+            return self.each(b, nb, out, t);
+        }
+        if t.turns.due() {
+            self.sampled(b, nb, t);
+        }
+        // Behind the learnt order each test has its turn once more, so none is left out whatever was learnt.
+        let (mut done, mut k) = ([false; TESTS], 0);
+        while k < TESTS + n {
+            let i = if k < TESTS { t.turns.at[k] } else { k - TESTS };
+            k += 1;
+            if i < n && !done[i] {
+                done[i] = true;
+                if let Ok(s) = self.nth(i) {
+                    s.asks(b, nb, out, t);
                 }
             }
         }
