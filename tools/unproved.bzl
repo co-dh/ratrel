@@ -6,6 +6,7 @@ def unproved_binary(name, deps):
     """The package's program, with a contract checked by nobody.
 
     It is compiled whole at O3, since these are timed against release builds and nothing is inlined across crates otherwise.
+    Built with `--define=told=1` it reports what each of its steps did: told.bzl.
     """
     rattle_binary(
         name = name,

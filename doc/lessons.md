@@ -1502,3 +1502,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Conditions that follow each other are one pass, a union among them too** — `Comp::table` listed the rows of each condition for the next one to read, and a union listed them once for each
   branch. Now a grid carries the rows left, and what either branch leaves is outside of what both drop (`Join::met`). Drafts with their asm kernels, scale 1, 8 threads: Q19 12.7 to 3.7 ms, Q8 16.4 to 4.5,
   Q7 23.9 to 12.0; Q12 6.4 to 6.7, and Q6, Q14, Q16 and Q20 as before.
+- **Ask a draft which kernel gave up before you open a debugger** — `--define=told=1` (`tools/told.bzl`) prints each piece with its rows and microseconds and, on the way of a sum by key, each
+  kernel that gave up and why. On 36abde27 it names Q9's three reasons, one a run, since the first hides the others: `"cast"` on 6,001,215 rows; a look-up that may drop rows; 320,743 rows left
+  for a hash with room for 65,536. In Q20 it shows the same grid made twice, 36 and 39 ms of 88.
+- **A line for a trial belongs in a crate of two texts, not in the kernel** — a contract in Rattle forbids printing, and there is no `cfg` but `test`. `//told/quiet` turns the line into `()` and never
+  reads its numbers, so they may cost a pass; `//told/loud` prints, and a proof of anything above it is refused.

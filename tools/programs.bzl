@@ -2,6 +2,7 @@
 
 load("@rattle//bazel:logic.bzl", "LogicInfo")
 load("@rattle//bazel:rules.bzl", "rattle_library")
+load(":told.bzl", "TOLD_FLAG", "TOLD_ONLY")
 
 def _source_impl(ctx):
     output = ctx.actions.declare_file("src/lib.rt")
@@ -81,7 +82,7 @@ def rel_tied(name, programs):
     )
 
 # Runs tools/compile.sh, for the programs of `_compiled` or for what `_elaborated` keeps of the libraries.
-def _compile(ctx, cache, names, inputs, outputs, mnemonic, message):
+def _compile(ctx, cache, names, inputs, outputs, mnemonic, message, told = False):
     logic = ctx.attr._logic[LogicInfo]
     layout = ["%s=%s" % (name, root.dirname) for name, root in logic.roots.items()]
     files = []
@@ -96,6 +97,7 @@ def _compile(ctx, cache, names, inputs, outputs, mnemonic, message):
         inputs = depset(files + inputs, transitive = [logic.sources]),
         tools = [ctx.executable._antt],
         outputs = outputs,
+        env = {"TOLD": "1"} if told else {},
         mnemonic = mnemonic,
         progress_message = message,
     )
@@ -108,7 +110,7 @@ def _elaborated_impl(ctx):
 def _compiled_impl(ctx):
     outputs = [ctx.actions.declare_file(it) for it in ["src/lib.rt", "specs/Lib.antt", "proofs/Lib.antt"]]
     names = [it.path for it in outputs] + [ctx.attr.specs, ctx.attr.crate, ctx.attr.machine, ",".join(ctx.attr.programs), ",".join(ctx.attr.listed), "laws" if ctx.attr.laws else "", ",".join(ctx.attr.unfolds)]
-    _compile(ctx, ctx.file.libraries, names, [ctx.file.libraries], outputs, "RelCompile", "Compiling the programs of %{label}")
+    _compile(ctx, ctx.file.libraries, names, [ctx.file.libraries], outputs, "RelCompile", "Compiling the programs of %{label}", ctx.attr.told)
     return [
         DefaultInfo(files = depset(outputs[:1])),
         OutputGroupInfo(specs = depset(outputs[1:2]), proofs = depset(outputs[2:])),
@@ -142,6 +144,7 @@ _compiled = rule(
         "programs": attr.string_list(mandatory = True),
         "listed": attr.string_list(doc = "The programs that give their table too."),
         "specs": attr.string(mandatory = True, doc = "The crate whose specs define the programs."),
+        "told": attr.bool(doc = "Whether each piece reports what it was asked: tools/told.bzl."),
         "unfolds": attr.string_list(doc = "Names of the specs that the programs need opened to be computed."),
     },
 )
@@ -210,6 +213,7 @@ def _crate(name, specs, programs, listed, machine, laws, unfolds, part):
         part = part,
         programs = programs,
         specs = crate,
+        told = TOLD_FLAG,
         unfolds = unfolds,
     )
     for group in ["specs", "proofs"]:
@@ -222,5 +226,5 @@ def _crate(name, specs, programs, listed, machine, laws, unfolds, part):
         proofs = [name + ".proofs"],
         # Each list of pairs that a process keeps is a static, which starts as an empty cell.
         const_eval = machine == "code",
-        deps = _deps(specs, machine, laws),
+        deps = _deps(specs, machine, laws) + TOLD_ONLY,
     )
