@@ -1653,6 +1653,9 @@ table, one thread, proved builds, unless a line says otherwise.
   nothing of Q15, whose sum stands under one more bracket. An empty row is a question: read the cut text once before you state it.
 - **What several ways read is made once, before the first question** — sample, runs and hashes of Q9's sum each made the chain with its look-ups anew
   (18.1 ms; 13.3 with one chain; Q8 9.6 -> 6.0). A way takes the chain as an argument, so a further attempt costs its own pass and no more.
+- **A way that is handed a chain promises for any rows that the chain was made for** — `Chain-of … ks us` stands left of the arrow in `ensures`, with `ks` and `us`
+  bound there, so no way takes the grid as an argument only for its proof, and the proofs of cells and runs kept their bodies. The rows
+  written down are one more such chain, and the way behind `Written` needs no proof of its own.
 - **A kernel that leaves `Known` also leaves `Passed`** — `boxing` had moved to the planner's file, so `lean` no longer kept the tests of `dom r ≫ Λ …`,
   the two `r` differed and Q7 lost the kernel: 10.8 -> 22.7 ms with the same rows. The generated text shows it: count each kernel's name.
 - **A price needs the rows that ask, not the rows of the table** — a table of the answers for 1.5 M orders was made for 2,603 lines of 6,001,215: Q8 took
