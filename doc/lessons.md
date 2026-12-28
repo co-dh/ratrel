@@ -1331,3 +1331,6 @@ table, one thread, proved builds, unless a line says otherwise.
   that names the implicit argument writes `{L = J}`.
 - **Tell a program's fact about empty tables for each of its tables** — `q4-empty` asked only for the orders, on which Q4's key rests, and `compile.sh` gives every table with its proof, so the lines stood where a proof was due.
 - **Check every file of a crate, not its root alone** — `antt check Lib.antt` passed while `DatesTest`, which no other file uses, was broken by a changed class; only the proved build said so.
+- **Keep a stored table apart from the test of its text when a rule cuts a way** — `((symbols ≫ take 9) ≫ is-one-of ws)` gives the right answer without the kernel for first letters: Q3 by name took 28.8 ms at scale 10, and 24.7 ms
+  as `symbols ≫ (take 9 ≫ is-one-of ws)`, beside 24.5 ms by number.
+- **Let a rule split a relation only as far as its mark splits** — on marks a table is one number, on the real tables a variable whose `≫` can be matched too. `Asked.front` matched the term alone and rewrote one side further than the other.
