@@ -1466,7 +1466,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A function on plans treats a table and its number alike** — a plan stands once with its tables (`raw.tab v`) and once with numbers for
   them (`raw.asof … (raw.tab nil)`), and the crate's proof compares the two by `refl`. `sticks` asked for `raw.tab` only, so `T ≫ π₁` was one
   group with the table and two with the number, and Q18's proof failed after a build. `Marks (…) = refl` with variables for the tables, asked
-  of antt alone, shows the same in two seconds: 18 of 19 plans failed so. Ask it before a build. `stored` answers for both.
+  of antt alone, shows the same in two seconds: 18 of 19 plans failed so. `tpch/brackets/specs/Marks.antt` asks it of all 22 plans, so check
+  that crate before the proof of a query. `stored` answers for both.
 - **antt mounts every crate, bazel only the dependencies** — a test in `tpch/specs` that reads `codecol` was green in antt and unknown to the
   build. It has a crate of its own (`rel_tied` with `deps`), so that a change of a kernel doesn't check all plans again.
 - **Time the query that a change is for before the commit** — every bracket test was green while Q11 still stopped: its total is
