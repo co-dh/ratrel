@@ -1415,8 +1415,17 @@ table, one thread, proved builds, unless a line says otherwise.
 - **The best of a list by its definition is a comparison of all pairs** — `max` is "a member with none above it", `∋ - (∋ ≫ less °)`, so Q15 asked for
   10,000 x 10,000 pairs of revenues. `Plan/Best.antt` writes it `Λ ∋ ≫ est geq`, which the kernel `Peak` reads in one pass; `min` with `lt` likewise. The kernel was there: look at the
   exact form that `Known.antt` accepts before a kernel is thought missing.
-- **"Another one in the group" is a question about the least and the greatest** — the old Q21 asks once an order whether its least and greatest supplier differ; the new
-  plan joins the lines with themselves through the order, which is why it asks for 3.6 billion places. No rule says this yet.
+- **"Another one in the group" is a question about the least and the greatest** — "a late line whose order has a line of another supplier" joined the lines
+  with themselves through the order: 3.6 billion places. `Plan/Others.antt` says it for any column with an order: another value is in the group unless the least and the greatest are both
+  the row's own; "no other" is the complement. Q21 runs within 4 GB.
+- **Group only what the rows left ask for, also where the group is of only some rows** — the least and greatest supplier were taken of all 1.5 million orders. That the key is among the keys
+  of the rows left is a condition on the key, so it is one more use of the law for narrowed groups (`part-fold`, `Plan/Narrowed.antt`; `few`, `Plan/Passed.antt`), not a new law.
+- **A row is in its own group: don't ask whether the group is empty** — the rule for "another" asks that there is a row at all, and it was looked up for all lines, twice. A condition that the
+  conditions before it answer is dropped (`unasked`, `Plan/Passed.antt`). Q21's draft takes 183 ms, 363 with the law alone, and 9.4 is today's proved program (scale 1, 8 threads).
+- **Two rules that undo each other hide what stands inside** — one dropped the condition `only s` before `Λ s`, another put it back, so every round changed the outer term and no rule reached
+  the sort: the plan had one part in two forms and read it twice. The head of a group is left alone.
+- **A rule matches the mark before the term** — a table is a variable in the proof, so a pattern on the term stops there though it passes on marks. The error came far away, as a list of claims
+  that "is not a `×` type" and as a `search` out of steps.
 - **Bracket a fold to the map before it, not to the groups** — `(groups ≫ map quantity) ≫ sum` first made a list of each order's lines, 6 million numbers in 1.5 million lists; `groups ≫ (map quantity ≫ sum)`
   is one pass (`Chained`). Q18 went from 66.0 to 16.3 ms (scale 1, 8 threads; 56.6 with no shared table). The kernels read one bracketing only, so a rule that builds a term ends with the bracketing that they read.
 - **A refused size names its cause: divide it by the rows** — Q13 stopped at 4,052,407,008 places, which looked like groups written out. It is the sum of
