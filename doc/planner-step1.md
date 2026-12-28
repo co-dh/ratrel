@@ -72,7 +72,7 @@ What the counts don't show:
 - Q21 can do with one pass, since an order's lines stand together. The old program takes two, because the first reads few columns and
   leaves 1 order in 11. Which is cheaper is not measured.
 
-## 2. The 44 files of tpch/specs/Plan
+## 2. The 40 files of tpch/specs/Plan
 
 Classes: 1 one pass for several results; 2 a condition moved along a key or to a group; 3 order of conditions; 4 sort and first n;
 5 reading a term's facts; 6 traversal and plumbing; 7 other. `dom p` is the test "p has a value".
@@ -88,9 +88,7 @@ file only if its rule fires for Q20 alone. Which rules fire for which query was 
 | Branches | 97    | `V ≫ (C ⊔ D) = (C' ⊔ D') ≫ V` if V ≫ C = C' ≫ V and V ≫ D = D' ≫ V; the same for `𝟙 - C`                             | 2     | later: follows from the key law and distribution                              |
 | Carried  | 186   | `(𝟙 - dom w) ≫ f = f ≫ (𝟙 - dom u)`, f single, f ≫ u reads what w reads                                              | 2     | later: the key law for a "not"                                                |
 | Compared | 64    | `⟨R│v⟩ ≫ (π₂ ⊓ π₁ ≫ S) = R ≫ S ≫ v° ≫ v`, v constant                                                                 | 7     | stays: a comparison becomes a test of one column                              |
-| Covers   | 180   | `dom a ≤ dom b`, found by parts                                                                                      | 5     | stays: premise of the key sets                                                |
-| Cuts     | 28    | `splitAt° ≫ splitAt ≤ 𝟙`                                                                                             | 5     | stays: one case for Facts; could move there                                   |
-| Facts    | 368   | `t° ≫ t ≤ 𝟙` and `t ≫ t° ≤ 𝟙`, found by parts                                                                        | 5     | stays: premise of every law here                                              |
+| Facts    | 383   | `t° ≫ t ≤ 𝟙` and `t ≫ t° ≤ 𝟙`, found by parts                                                                        | 5     | stays: premise of every law here                                              |
 | FirstN   | 258   | the first n by ⟨a│b⟩ read b only on rows that tie in a with the first n by a                                         | 4     | stays: law                                                                    |
 | Folds    | 286   | `⟨Z ≫ f│Z ≫ g⟩ = Z ≫ ⟨f│g⟩`, Z single, one list Z                                                                    | 1     | later: banana split                                                           |
 | Groups   | 390   | `dom (b ≫ R) ≫ Λ(b ≫ R) = b ≫ (dom R ≫ ΛR)`, b single; `(x ≫ b°)° = b ≫ x°`; one part (beside-map) is class 1        | 2     | later: `comp_Λ`                                                               |
@@ -123,8 +121,6 @@ file only if its rule fires for Q20 alone. Which rules fire for which query was 
 | Through  | 48    | `dom (F ≫ q) ≫ F = F ≫ dom q`, F single; `dom (a ≫ b° ≫ q) = dom (a ≫ (dom q ≫ b)°)`                                 | 2     | later: the key law itself                                                     |
 | Ties     | 133   | the rule that applies FirstN                                                                                         | 4     | stays: one file with FirstN                                                   |
 | Together | 190   | `dom (c ≫ (p ≫ g)°) ≫ dom (c ≫ (q ≫ g)°) = dom (c ≫ ((p ≫ q) ≫ g)°)`, c ≫ g° single, p, q ≤ 𝟙                        | 2     | later: same as Asked's second law; not class 1                                |
-| Valued   | 31    | `dom s ≤ dom c` for a column s                                                                                       | 5     | stays: one case of Covers                                                     |
-| Within   | 77    | `dom s ≤ dom c` for each sort column s                                                                               | 5     | stays: one case of Covers                                                     |
 | Words    | 268   | a text test is one word of the kernel; `dom (c ≫ t ≫ p) = dom (c ≫ (dom (t ≫ p))°)`, t stored                        | 7     | stays: kernel form; the second law is class 2                                 |
 
 | class | size                 |
@@ -133,7 +129,7 @@ file only if its rule fires for Q20 alone. Which rules fire for which query was 
 | 2     | 9 files, 2500 lines  |
 | 3     | 1 files, 966 lines   |
 | 4     | 13 files, 2191 lines |
-| 5     | 7 files, 1121 lines  |
+| 5     | 3 files, 820 lines   |
 | 6     | 4 files, 662 lines   |
 | 7     | 6 files, 904 lines   |
 
@@ -152,10 +148,10 @@ Against the guess from the headers:
 | Asked (first law), Through, Passed (8), Carried, Normal (pushing), Words (second law) | `f ≫ dom q = dom (f ≫ q) ≫ f`, f single; `dom (R ≫ dom S) = dom (R ≫ S)` |
 | Narrowed, Passed (7), Groups (by stored key)                                          | `f ≫ ΛR = dom f ≫ Λ(f ≫ R)`, f single                                    |
 | Folds, Inside, Tallies, Nothing                                                       | one fold a key with several results, a filter in its step, a start value |
-| Covers, Within, Valued; parts of Passed, Heads, Narrowed, Normal                      | `dom a ≤ dom b`, found in one place                                      |
+| Implied (Covers, Within, Valued are in it); parts of Passed, Heads, Narrowed, Normal  | `dom a ≤ dom b`, found in one place                                      |
 | Heads, Keeps: both define `Stays`; Inside, Reads, Least, Branches: a test and a pair  | `d ≫ ⟨r│s⟩ = ⟨d ≫ r│s⟩`, d ≤ 𝟙                                           |
 | FirstN, Ties                                                                          | the law and the rule that applies it                                     |
-| Facts, Cuts                                                                           | `t° ≫ t ≤ 𝟙`                                                             |
+| Facts (Cuts is in it)                                                                | `t° ≫ t ≤ 𝟙`                                                             |
 
 ## 3. The general laws, and Q20
 
@@ -186,10 +182,10 @@ The rule (`Plan/Under`) reads `t` from `x` to `y` with what is known of both end
 
 These are from reading the files; only Q20 has been run. A file goes when the 22 queries pass without it.
 
-**What the rule stands on, and the line count.** `Plan/Implied` (419 lines: what one condition says of another) holds what stays of
+**What the rule stands on, and the line count.** `Plan/Implied` (517 lines, Covers, Within and Valued included: what one condition says of another) holds what stays of
 Passed's sections 1 to 3 and, moved out of Groups, `Asks`, `Ends`, `Keyed` and `by-stored-key`. It imports neither Groups nor Narrowed.
 
-- Plan/ has 10,430 lines with old and new side by side; it had 9,508 before the rule. The step counts only when it is below 9,508.
+- Plan/ has 10,239 lines with old and new side by side; it had 9,508 before the rule. The step counts only when it is below 9,508.
 - Passed (841) and Narrowed (223) are what the rule replaces as a whole: without them 9,366. Each other file has parts that move no test.
 - Still imported by the rule: Asked (`front`, 3 names) and Through (`asked-there`, a law). Those move to a file that stays, or the file stays.
 - Through (48) and Branches (97) are laws that Normal uses too. They stay as laws, not as rules, unless Normal goes.
