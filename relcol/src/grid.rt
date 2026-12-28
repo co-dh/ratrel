@@ -926,18 +926,20 @@ fn evenly(all: u64, kept: u64) -> usize {
     if all == 0 { 0 } else if all < 1 << 53 { (dropped * 1024 / all) as usize } else { (dropped / (all / 1024)) as usize }
 }
 
+/// How many of 1024 rows of `a` find no key in a set.
+fn missed(a: &Due, least: i64, set: &Picks) -> usize {
+    let out = beyond(a, least, least.saturating_add((set.n as u64).cast_signed().max(0)));
+    // Of the rows inside the set's numbers those stay that find one of its keys.
+    out.saturating_add(1024usize.saturating_sub(out).saturating_mul(evenly(set.n as u64, set.count as u64)) / 1024)
+}
+
 /// How many rows of 1024 a test drops, and what it costs a block.
 fn rank(k: &Kept) -> (usize, usize) {
     match k {
         Kept::All(_) => (0, 1),
         Kept::Picked(p) => (evenly(p.n as u64, p.count as u64), 1),
         Kept::Within { a, lo, hi, .. } => (beyond(a, *lo, *hi), cost::looks(false)),
-        Kept::Member { a, least, set, .. } => {
-            let out = beyond(a, *least, least.saturating_add((set.n as u64).cast_signed().max(0)));
-            // Of the rows inside the set's numbers those stay that find one of its keys.
-            let holes = evenly(set.n as u64, set.count as u64);
-            (out.saturating_add(1024usize.saturating_sub(out).saturating_mul(holes) / 1024), cost::looks(true))
-        }
+        Kept::Member { a, least, set, .. } => (missed(a, *least, set), cost::looks(true)),
         Kept::Both { q, .. } => rank(q),
     }
 }
@@ -1167,8 +1169,8 @@ impl Found {
     }
 
     /// Which of `n` rows find one, as a test of a column's numbers: the keys are made a set. None where they are none of a stored column,
-    /// or lie too far apart for a set.
-    pub fn members(&self, n: usize, threads: u32) -> Result<Option<Kept>, Failed>
+    /// or lie too far apart for a set. Without `few` it is a set also where few keys are.
+    pub fn members(&self, n: usize, few: bool, threads: u32) -> Result<Option<Kept>, Failed>
         requires { specs.Stood (specs.every n) self.now.xs × (n < 2 ^ 62) }
         ensures {
             (k : _) → result ≡ Ok (Some k) → (specs.tested k ≡ n) × ((i : ℕ) → i < n → specs.keeps k i ≡ specs.finds self.now i)
@@ -1187,7 +1189,7 @@ impl Found {
             let ends = Due::Leaf(k.share()).span();
             let set = matches!(ends, Some((lo, hi)) if near(lo, hi, n));
             let most = if set { marked(keys.len(), span(ends), n, threads) } else { hashed(keys.len(), n, threads) };
-            if read(keys.len()) <= most {
+            if few && read(keys.len()) <= most {
                 if let Some(p) = rare(&keys.whole(threads)?, &Nums::Stored(xs.share()), most, 0)? {
                     return Ok(Some(Kept::Picked(Arc::new(p))));
                 }
@@ -1195,6 +1197,28 @@ impl Found {
         }
         let Some(r) = ranked(&keys, n, threads)? else { return Ok(None) };
         Ok(Some(Kept::member(a.share(), r.least, r.p)))
+    }
+
+    /// Of a lookup by two keys a test of `n` rows by the second one alone, which no row fails that finds one: a pass tests the first key by
+    /// the table's set, and looks up the pair for what is left. None where the lookups that the test spares cost less than the test.
+    fn second(&self, n: usize, threads: u32) -> Result<Option<Kept>, Failed>
+        requires { specs.Stood (specs.every n) self.now.xs × (n < 2 ^ 62) }
+        ensures {
+            (k : _) → result ≡ Ok (Some k) → (specs.tested k ≡ n) × ((i : ℕ) → i < n → specs.finds self.now i ≡ true → specs.keeps k i ≡ true)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let (Made::Offers { set, t }, Key::Two(a, b), Key::Two(_, l)) = (&self.table, &self.xs, &self.ks) else { return Ok(None) };
+        self.fits();
+        let left = 1024usize.saturating_sub(missed(a, set.least, &set.p));
+        let wide = span(b.span());
+        // At most as many numbers of the second key are asked for as the table has rows.
+        let spared = (n / 1024).saturating_mul(left).saturating_mul(evenly(wide as u64, t.len() as u64)) / 1024;
+        if !cost::sifts_pairs(spared, t.bytes(), (t.len(), wide), n, self.of.len(), threads) {
+            return Ok(None);
+        }
+        let f = Found { xs: Key::One(b.share()), ks: Key::One(l.share()), of: share(&self.of), table: Made::Unknown, abreast: false, within: None };
+        f.members(n, true, threads)
     }
 }
 
@@ -1374,6 +1398,15 @@ impl Mask {
             (k : _) → result ≡ Ok (Some k) → (specs.tested k ≡ specs.tested self.now) × ((i : ℕ) → specs.keeps k i ≡ specs.keeps self.now i)
         }
         total_if { 2 < this-call.lock_limit }
+    { self.tests(true, threads) }
+
+    /// The same. Without `few` the keys of a lookup are a set also where they are few, which is what `firsts` reads.
+    fn tests(&self, few: bool, threads: u32) -> Result<Option<Kept>, Failed>
+        requires { specs.tested self.now < 2 ^ 62 }
+        ensures {
+            (k : _) → result ≡ Ok (Some k) → (specs.tested k ≡ specs.tested self.now) × ((i : ℕ) → specs.keeps k i ≡ specs.keeps self.now i)
+        }
+        total_if { 2 < this-call.lock_limit }
     {
         let (p, f) = match self {
             Mask::Own(k) => return Ok(Some(share(k))),
@@ -1383,8 +1416,8 @@ impl Mask {
         f.fits();
         // Every lookup is asked before the first set is made.
         let (Key::One(_), Key::One(_)) = (&f.xs, &f.ks) else { return Ok(None) };
-        let Some(p) = p.settled(threads)? else { return Ok(None) };
-        let Some(q) = f.members(self.len(), threads)? else { return Ok(None) };
+        let Some(p) = p.tests(few, threads)? else { return Ok(None) };
+        let Some(q) = f.members(self.len(), few, threads)? else { return Ok(None) };
         Ok(Some(met(p, q)))
     }
 
@@ -2021,8 +2054,8 @@ impl Grid {
         Ok(Some(Grid { xs: over(r, &f), keep }))
     }
 
-    /// The rows of `self` for whose key the table `h` has a pair, or many. With `both` a key may be of two columns: no pass tests that, but
-    /// a join of the two tables, both of them whole, may drop the test.
+    /// The rows of `self` for whose key the table `h` has a pair, or many. A key of two columns needs a table that gives the row of a pair,
+    /// or `both` and two whole tables: no pass tests that, but a join of the two may drop the test.
     pub fn among(self, h: &Grid, both: bool, threads: u32) -> Result<Option<Grid>, Failed>
         ensures {
             (k : _) → result ≡ Ok (Some k)
@@ -2047,13 +2080,28 @@ impl Grid {
         }
         // Its table is a set, made by the pass that asks it. Without one each row would look through all keys. More rows than keys pay for a
         // table that names the row of each.
+        let whole = both && self.keep.all() && h.keep.all();
         let may = match (&xs, &ks) {
-            (Key::One(_), Key::One(_)) => !ks.far(self.keep.len()) || both && self.keep.all() && h.keep.all(),
-            (Key::Two(..), Key::Two(..)) => both && self.keep.all() && h.keep.all(),
+            (Key::One(_), Key::One(_)) => whole || !ks.far(self.keep.len()),
+            (Key::Two(..), Key::Two(..)) if !whole => {
+                // A row that finds a pair finds each half of it, so the halves are asked first, where that is cheaper.
+                if !h.keep.leads(&ks) {
+                    gave_up!("among: a table by two keys is of all rows, or of those that one set of first keys keeps", self.keep.len(), h.keep.len());
+                    return Ok(None);
+                }
+                let Some(of) = h.keep.tests(false, threads)? else { return Ok(None) };
+                let Some(f) = Found::of(xs, ks, of, threads)? else {
+                    gave_up!("among: the first key of a pair falls, or two rows have the same pair", self.keep.len(), h.keep.len());
+                    return Ok(None);
+                };
+                let keep = match f.second(self.keep.len(), threads)? { Some(q) => self.keep.with(q), None => self.keep };
+                return Ok(Some(Grid { xs: self.xs, keep: keep.has(&Arc::new(f)) }));
+            }
+            (Key::Two(..), Key::Two(..)) => true,
             _ => false,
         };
         if !may {
-            gave_up!("among: a set of the keys costs more than it saves, or the key has two columns", self.keep.len(), h.keep.len());
+            gave_up!("among: a set of the keys costs more than it saves, or the keys differ in form", self.keep.len(), h.keep.len());
             return Ok(None);
         }
         let Some(of) = h.keep.marked(threads)? else { return Ok(None) };
