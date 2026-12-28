@@ -1385,3 +1385,5 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Ask the compiler's own test of every plan in antt before a build** — `left-over` of the 22 plans on marks takes 4 s and names the queries that `compile.sh` would refuse. It showed that nine refusals
   had two causes: conditions were ordered by marks alone, so "no order" came before "the code is 13", and no law said that a cast has one value, so a sort by the year stayed a bare `less`.
 - **A list that is printed from its end is ordered from its end** — `one-more` writes the rest of the conditions first. Putting the conditions with a table at the head of the list made four more plans refused.
+- **Accepted by the compiler is not yet able to run** — Q11, Q15 and Q21 compile, and at scale 1 they ask for 0.9 to 3.6 billion places: Q15's 2,259,540,000 are its lines times all 10,000 suppliers. A new plan is run at
+  scale 1 with a limit on memory before it is called planned; the small tables can't show a product.
