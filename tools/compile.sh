@@ -270,8 +270,14 @@ capping_codecol() { # N ENTRY
     [[ $rest == *^*([?&]) || ( $rest == *~*([?&]) && -z ${kept[$1]:-} ) ]]
 }
 
+# The body of a method of piece N, which reports the rows that it is asked and those left. Only for tools/told.bzl.
+telling() { # N VARIABLE ASKED PATTERN LEFT
+    local -n body=$2
+    [[ $body == *([ ])'Ok(None)' ]] || body=" told::piece!(\"W$1 $2\", $3, $4 => $5, {$body })"
+}
+
 piece_codecol() { # N ENTRY
-    local rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing=
+    local listed rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing=
     ! capping_codecol "$1" "$2" || capped[$1]=1
     run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)"
@@ -297,12 +303,23 @@ piece_codecol() { # N ENTRY
         esac
         grid="grid(&held.g$1, &held.k$1, &$rows, &$made, by)"
     fi
+    if [[ -n ${TOLD:-} ]]; then
+        local asked="Some(relcol::col::size(xs))" kept="told::of(match g.keep.settled(by.threads) { Ok(Some(k)) => match k.picks(by.threads) { Ok(p) => Some(p.count), _ => None }, _ => None }, g.keep.len())"
+        telling "$1" run "$asked" "Ok(at)" 'format!("{}", relcol::col::size(&at.1))'
+        telling "$1" any "$asked" "Ok(Some(ends))" 'format!("{}", if ends.rows() == 0 { 0 } else { ends.run(ends.rows() - 1).1 })'
+        telling "$1" chain "Some(g.keep.len())" "Ok(Some(g))" "$kept"
+        for listed in table:"Ok(c)" lefts:"Ok(Some(c))" rights:"Ok(Some(c))"; do telling "$1" "${listed%%:*}" None "${listed#*:}" 'format!("{}", relcol::col::size(c))'; done
+        for listed in grid pairs; do telling "$1" "$listed" None "Ok(Some(g))" "$kept"; done
+        telling "$1" edge None "Ok(Some(e))" 'format!("{}", relcol::col::size(&e.0))'
+    fi
     if [[ -n ${capped[$1]:-} ]]; then
         trusting="$rows.trusting(xs, by)" listing="$rows.listing(by)"
         if [[ -n ${kept[$1]:-} ]]; then
             listing='Ok(None)'
             [[ $run != @(look|share)\(* ]] || trusting="Ok(Some(trusted_$run?))"
         fi
+        [[ -z ${TOLD:-} ]] || telling "$1" trusting "$asked" "Ok(Some(at))" 'format!("{}", relcol::col::size(&at.1))'
+        [[ -z ${TOLD:-} ]] || telling "$1" listing None "Ok(Some(c))" 'format!("{}", relcol::col::size(c))'
         printf -v trusting '\n\n        fn trusting(&self, xs: &Col, by: &By) -> Result<Option<(Runs, Col)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }' "$bound" "$trusting"
         printf -v listing '\n\n        fn listing(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }' "$bound" "$listing"
     else
