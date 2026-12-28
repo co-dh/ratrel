@@ -1532,3 +1532,6 @@ table, one thread, proved builds, unless a line says otherwise.
   asked the program as written, which listed the rows of each key: TPC-H 11 asks 200,000 parts, 29,818 have a group, and it paid 0.45 ms for the table and then 3.4 ms for the lists. But only a `pair` on the way
   can hide an answer that a look-up would give (its second side may have none), so `Meant`, asked when the kernel is chosen, makes a missing key an empty answer. No text changes. Drafts with their asm kernels,
   8 threads, least of 32 runs in turn: Q11 4.73 to 1.97 ms at scale 1, 33.9 to 13.2 at scale 10; Q13, Q15 and Q22 don't move.
+- **A column that says nothing new still takes its bits** — a sort adds the thing's own number to its key, and Q10's key ends with that number by itself: revenue, customer, customer. Over 64 bits together,
+  the kernel for the first ranks can't take it, and 37,967 rows were sorted whole, two times, for 20. Where a column of the key is the thing's number (`Shared κ 𝟙`, wherever it stands), `own-rule` lists by the key
+  alone and reads the thing from it. Scale 1, 8 threads, drafts with their asm kernels, least of 64 runs in turn, load 29: Q10 9.31 to 7.95 ms, Q3 2.22 to 2.05.
