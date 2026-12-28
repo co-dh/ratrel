@@ -1286,7 +1286,12 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A step that no longer refuses asks its next one for all rows, not for those left** — once "equal columns" had a chain, Q21's condition on the least and greatest supplier went on from the pass over 6,001,215 lines, and
   its part was listed for all of them: Q21 from 36 to 77 ms. `share_chain` lists nothing for rows whose tests aren't counted yet, where the list is no shorter than the rows; they are written, and `shared` decides by
   their count, 75,871. Drafts, scale 1, 8 threads: 77 to 36 ms, as before that merge.
-- **A condition moved to the rows before it by `r ≫ (dom p ≫ s) = (r ≫ dom p) ≫ s` isn't always a gain** — tried in `Regroup.antt` for every program: Q21 stayed at 34 ms, Q15 went from 2.1 to 3.6, so it was dropped.
+- **Conditions join conditions, not whatever stands before them** — `dom p ≫ (dom q ≫ s) = (dom p ≫ dom q) ≫ s` in `Regroup.antt`: Q21 listed 3.8 M late lines to look 73,089 orders up,
+  now one pass asks both. With any `r` for `dom p`, Q15's fold of revenues got a source of its own and was made twice (2.1 to 3.6 ms).
+- **Ask what the pass does with a condition after the brackets are right** — `Conv::met` had a grid of the 73,089 orders, but their numbers came by a look-up, no key for a set, so the pass listed
+  all the same. `lacks` and `repays` say when they are written first. Drafts, scale 1, 8 threads: Q21 30.1 to 23.7 ms, Q19 2.9 to 1.7 by the same two.
+- **A law that holds may still not pay: take the price of its parts from a trial's rates** — least and greatest have a unit, the ends of a `long`, so a condition can go into them as 0 lets it into a sum.
+  But the column "late or the unit", made twice, takes about 10 ns a row: for Q21's 356,794 lines as much as the second grouping (3.8 ms) that it saves. Derived from a trial over 9 M rows; no rule was written.
 - **Fill what has no rows after the pass, never inside it** — a customer without an order has the count 0, and the fold over a list of all customers looked each one's orders up. By the power transpose,
   `Λ(b ≫ s') = b ≫ Λ s'`, the groups are one pass by the stored key, and `Filled` puts the fold's value for the empty list where a key has none: Q13 13.96 to 6.63 ms at scale 1, 155 to 60 at scale 10.
 - **Before a rule splits off the things without rows, ask whether the plan has any left** — Q20 keeps only offers that shipped something, so filling them made two passes over 909,455 lines for 5,843 offers:
