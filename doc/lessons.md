@@ -1708,6 +1708,9 @@ table, one thread, proved builds, unless a line says otherwise.
   has the numbers of the columns, so a mask doesn't pay again for one that the asking pass has read: 13.6 ms against 15.0.
 - **A price is held against a run with the asm in it** — without it one thread took 49.4 ms for Q12 and 116 for Q1, with it 15.0 and 4.5, so the
   first prices were judged by the compiler's own loops. `time.sh threads=1 draft=FILE` puts it in. The same goes for the shares in a told report.
+- **A cost formula stands once, in `relcol/specs/Cost.antt`, with the machine's largest number taken at every step** — `m ⊕ n = min (m + n) largest`, `⊛` alike. Cut off
+  only at the end, the formula isn't the code's: after a sum that was cut off, a division by 5 gives less than the same division without the cut. With `⊕` and `⊛` the
+  contracts of `over`, `climbed`, `unpacked` and `turned` need no lemma and no proof by hand, and a formula with 9 for 8 is refused.
 - **A guard's failure must say what grew, and antt's error can't** — two types that need a plan print as "more than 200000 steps". So `nowN` is a value beside the
   claim `priceN`, and `antt nf PlanTest.antt now12` prints `grew "Q12" 38398783 70914712` with the pass. One claim for all 22 plans met antt's step
   limit of 50 M; one for each query takes the file 3 s.
