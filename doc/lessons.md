@@ -1736,3 +1736,6 @@ table, one thread, proved builds, unless a line says otherwise.
   is known to AnTT only inside a build, so `PlanTest` could no longer be checked by antt alone.
 - **Time the second plan by hand before a mechanism that chooses between two** — Price put Q8 with its orders looked up for the lines left at 35.9 M cycles
   against 58.3 M with all orders tested first. One thread at scale 1 took 8.6 ms for both. A price that is within 2 of the time can't rank plans that lie within 2.
+- **A chain of steps stops where no row of the block is left** — `flow::worked` left the rows in place where 8 or fewer came in, and so ran every step for them,
+  also when all were gone. With Q8's orders looked up for the lines left, 7.5 rows a block pass the parts, and 2,757 of the 5,857 blocks have none in the end:
+  8.98 ms with all steps, 7.60 with the stop (one thread, scale 1). Q8 as planned today, Q12, Q14, Q17 and Q19 took as long as before.

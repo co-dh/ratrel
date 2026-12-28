@@ -33,7 +33,7 @@ Proposal, nothing is built. Costs are in cycles of one thread at scale 1. They a
 - With an estimate the program leaves the first plan only if the other costs less than half. A wrong estimate costs time, never the answer.
 - The told report prints both prices, the counts and the plan taken.
 
-**Measured on 2026-12-28: F doesn't pay for Q8, so nothing is built.** F is what the planner gives if `Settled.settle` leaves a condition behind
+**Measured on 2026-12-28: F took as long as O, so nothing was built.** F is what the planner gives if `Settled.settle` leaves a condition behind
 the key of the orders where it stands, instead of sliding it to them (`slid`). So no new law is needed: that step would keep both terms.
 Drafts with asm, equal rows, least of 24 runs, asked in turn twice, O then F:
 
@@ -41,3 +41,9 @@ Drafts with asm, equal rows, least of 24 runs, asked in turn twice, O then F:
 - eight threads, scale 10: 28.37 and 22.87 against 18.45 and 18.89.
 - Price said 58.3 M cycles against 35.9 M, and 42 M with the look-ups of the 43,693 lines left, which it counted as none. So its figures for the two
   plans are off by different factors. Both lie within 2 of the time, and the rule "less than half" would have kept O.
+
+**Measured again the same day, after `flow::worked` got its stop for a block without a row left: F is faster.** O and F, least of 16 runs, asked in turn twice:
+
+- one thread, scale 1: 8.64 and 8.99 ms against 7.78 and 7.72. Eight threads, scale 1: 4.91 and 4.62 against 4.24 and 5.01.
+- eight threads, scale 10: 25.31 and 27.95 against 16.63 and 18.09.
+- So the kernel, not the plan, made the two equal. Whether to choose when the program runs waits for the prices that Price is getting and the table of the rules.
