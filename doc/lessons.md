@@ -1898,3 +1898,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A condition goes into a group by more than one rule, so taking one out measures nothing** — a trial let the look-up in a group choose its rows by the keys it is asked, and Under
   no longer sent them (`sent known K`). Q21 went from 416 and 400 to 446 and 493 ms on one thread, Q17 from 102 and 95 to 108 and 124. The told report shows why: `sets O rm K` in the
   same branch still put the keys in, as `dom W142`, a second list of the lines left (107 ms told). Read the plan's text for the condition before you time such a trial.
+- **The complement of comparisons is one more comparison, so "but not those" needs no pass of its own** — Q7 drops the pairs of equal nations. That a row passes `a = b` is a
+  number, 1 or 0 (`Rule::Lower`, `Rule::Unless`), so "it doesn't" is `that number < 1`, a test like any other. `Grid::unless` adds it to the tests of the pass that comes behind,
+  where `outside` ran a pass that looked up both nations of each row and the fold looked them up again: 57 to 74 ms before, 34 to 38 after (scale 10, 8 threads, in memory), and
+  185, 160, 184, 176 to 107, 109, 108, 108 on one thread. Rows are marked first only where the second side asks something else, as a look-up that may fail.
