@@ -1958,8 +1958,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Bring a condition to its shape where it is made, not where it is read** — a bound left as a way to a constant was one test for a date and no test after a look-up: Q5 with "region.id within
   the 2 △ the 3" went to the region twice for each line. Now `Normal` takes
   each bound as a way of two steps, first to the number and then to one, so it is joined with others wherever it stands. As one step `only (x ≫ 6 °)` it left `dom (dom x)`, and Q18 made its sums again.
-- **Search the whole told report before a loop is said not to run** — Q19's list of passes has ten over the parts. I had read that none runs, and the report has three: at scale 10 `W53 table: left 781`,
-  `W82 table: left 1578`, `W111 table: left 2395`, one for each branch of the "or", each through 2,000,000 sizes, brands and containers, 6.3 of the 28.0 ms on one thread. The other passes are asked
-  by key, for 5,074 or 1,121 lines. The query needs the parts once.
+- **Read a told report by the time that a piece gives as its own, never by the clock beside it, and read all of it** — Q19 asks the parts once for each branch of its "or". I first said that no loop
+  goes over them, then that they take 6.3 of 28.0 ms, which was the time of the clock and counts the telling. By their own time they take 2.0 ms: `W53 table: left 781, 636 us`, `W82 table: left 1578,
+  680 us`, `W111 table: left 2395, 637 us` (scale 10, one thread, second run). The lines take 23.3 of the 28.0. The query needs the parts once.
 - **"But not those" has a price: one test more, where only comparisons are dropped** — `Passes` counted none, so Q7 stood at 57.9 instead of 60.2 million cycles. What another table's rows drop is a mask.
 - **A piece's number is no part of what a test expects** — `size < 6` for `6 > size` numbered Q3's 24 pieces anew, and its 24 lines all changed though no work did. The list says tables by name and pieces in order.
