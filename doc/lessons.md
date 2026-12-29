@@ -1892,3 +1892,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A guess that multiplies two shares pays only where being wrong is cheap** — the first price of this climb used the guess of `asking`, 1,672 rows for Q7, where 117,014 ask, as two
   look-ups ask the same of a nation: 190 to 212 ms on one thread. So a block for each key has to cost less than the table for the most rows that may ask, which
   only the tests of their own columns limit: 189 again.
+- **"But not those" reads its rows twice, so they are chosen before both sides** — Q7 keeps the pairs of nations that differ. The test for the equal ones and the pass
+  behind it each asked all lines for the date and both nations: 83 and 87 ms of 208 on one thread. `outside::once` marks them first: 204, 213, 204, 208 to 174, 182, 171, 179 ms
+  (scale 10, in memory). Marking every shared piece was wrong: Q12 went from 143 to 155, since the second reader in its text is the way of a fold that isn't taken.
