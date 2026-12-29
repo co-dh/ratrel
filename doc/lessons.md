@@ -1993,4 +1993,4 @@ table, one thread, proved builds, unless a line says otherwise.
   `Side::stays` asked the mask whether it holds a lookup that `Mask::has` leaves out because every row finds one, so a difference of two masks was marked over all rows by a pass of its own (Q7).
   `look::tabled` wrote a start for each of 2 M counted keys to answer a few askers (Q2, Q18); the starts of a line are counts of the picked rows, 64 at a time, and no key is read.
   Scale 10, in memory, unproved with asm, one thread, least of 15, before the change and with both mended: Q7 109.7 to 86.6 ms, Q2 18.0 to 15.3, Q18 16.9 to 14.7,
-  Q10 93.6 to 71.9, Q5 106.0 to 96.8; Q9 and Q21 the same. An empty difference of two told reports doesn't show an equal path: `outside::once` tells nothing of its choice.
+  Q10 93.6 to 71.9, Q5 106.0 to 96.8; Q9 and Q21 the same. An empty difference of two told reports doesn't show an equal path: `outside::once` told nothing of the pass that it makes. It does now.
