@@ -1880,8 +1880,15 @@ table, one thread, proved builds, unless a line says otherwise.
   builds and runs `//relcol_tests:relcol_test` beside `//relcol`, `//codecol` and `//tpch/brackets:tpch_brackets`.
 - **Equal prices don't say that a rule is needless** — with `ties-rule` left out, no price record of the 22 changes, as Price doesn't see which rows a later sort column
   is looked up for. Two texts change, Q3 and Q21. Q3, scale 10, in memory: 14.2 to 86.1 ms on 8 threads, 51.8 to 166.5 on one; at scale 1 4.83 to 5.34 on one. Told, one
-  run: the orders and customers of all 114,003 groups are looked up without the rule, those of 10 with it. Q21 doesn't move. The rule stays.
+  run: the orders and customers of all 114,003 groups are looked up without the rule, those of 10 with it. Q21 doesn't move. The rule
+  stays, also since 10 keys in no order are looked up without a table (`climbing`): 18.1 ms without it, 13.6 with it.
 - **Marking an "or" of conditions as one condition made Q19 slower** — `either-rule` put `only` round the "or" of the parts, which a set by key answers as it stands. Without it, main's draft
   against the new one, in memory, least of 3: 3.14 to 2.70 ms on one thread at scale 1; at scale 10 13.5 to 9.7 on 8 threads and 32.3 to 28.7 on one. The rule is gone.
 - **Ask the mark whether a factor is a condition before it is matched** — `divide` went into a key's own column, a table and so a variable in the proof: Q21's plan printed well on marks
   and `p21-means` was stuck. `unmet` gave `[]`; the normal form of `(planned query21 t keys).needs` named `divide`. `conditions` on the mark comes first now.
+- **A choice may ask more than the kernel needs: read the kernel's contract before you write another one** — `climbing` in maker.rt took a climb only for keys that rise, and
+  made a table of all 15,000,000 orders for the 10 that Q3 without `ties-rule` asks for. `Near::climb` is right for keys in any order; those that don't rise only read a block each.
+  With that price Q3 without the rule went from 83 to 18.1 ms on 8 threads and from 168 to 59.9 on one (scale 10, in memory); no kernel was added.
+- **A guess that multiplies two shares pays only where being wrong is cheap** — the first price of this climb used the guess of `asking`, 1,672 rows for Q7, where 117,014 ask, as two
+  look-ups ask the same of a nation: 190 to 212 ms on one thread. So a block for each key has to cost less than the table for the most rows that may ask, which
+  only the tests of their own columns limit: 189 again.

@@ -5,7 +5,7 @@ use crate::arrived::arrived;
 use crate::band::Lead;
 use crate::calc::word;
 use crate::climb::Near;
-use crate::cost::{climbed, landed, less, looked, marked, over, probed, span, tabled};
+use crate::cost::{climbed, landed, less, looked, marked, over, probed, span, tabled, turned};
 use crate::direct::Direct;
 use crate::failed::Failed;
 use crate::flow::{Flow, Step, Table};
@@ -52,8 +52,8 @@ struct Asked {
     steps: Vec<Step>,
     seen: Vec<Seen>,
     looks: Vec<Look>,
-    /// About how many rows ask, by `asking`: a table that they are looked up in is worth as many places. No answer rests on it.
-    rows: usize,
+    /// What `asking` says: a table that these rows are looked up in is worth as many places. No answer rests on it.
+    rows: (usize, usize),
     threads: u32,
 }
 
@@ -77,9 +77,22 @@ pub fn rises(d: &Due) -> bool {
     true
 }
 
-/// Whether the numbers of `d` are sought in turn among the keys `ks`: both must rise as far as the metadata tells, because a step
-/// that can't climb the keys ends the pass.
-fn climbs(d: &Due, ks: &Stored) -> bool { rises(d) && Near::of(ks).is_some() }
+/// What it takes to seek `n` numbers of `d` in the block of `ks` that may have each. None where the keys don't rise as far as the metadata
+/// tells, because a step that can't climb them ends the pass, or where a table of all keys costs less. `turn`: the numbers are read in turn.
+/// Those that don't rise ask for a block each, so this has to pay for the `most` that may ask: of TPC-H's query 7 the guess `n` is 1,672,
+/// where 117,014 rows ask, because two of its look-ups ask the same of a nation.
+fn climbing(d: &Due, ks: &Stored, turn: bool, (n, most): (usize, usize), threads: u32) -> Option<usize> {
+    let here = if turn && rises(d) {
+        climbed(n, threads)
+    } else {
+        let (each, all) = (turned(most, usize::MAX, threads), tabled(ks.len(), span(Due::Leaf(ks.share()).span()), 4, most, threads));
+        if !less!("price of a block read for each number, of a table of all keys", each, all) {
+            return None;
+        }
+        turned(n, usize::MAX, threads)
+    };
+    if Near::of(ks).is_some() { Some(here) } else { None }
+}
 
 /// The set as what gives a key its row among the keys. None where it has too many numbers for a row to be an `i64`.
 fn set_of(least: i64, p: &Arc<Picks>) -> Result<Option<Arc<Ranks>>, Failed>
@@ -176,8 +189,8 @@ impl Asked {
         let s = match at {
             None => Step::Of(d.share()),
             Some(r) => {
-                // The rows that a climb finds rise, so a block stays unpacked for the next ones.
-                let near = if r < self.steps.len() { if let Step::Climb(_, _) = &self.steps[r] { true } else { false } } else { false };
+                // The rows that a climb finds for numbers in turn rise, so a block stays unpacked for the next ones.
+                let near = if let Some(Step::Climb(_, a)) = self.steps.get(r) { if let Some(Step::Of(d)) = self.steps.get(*a) { rises(d) } else { false } } else { false };
                 Step::Fetch(d.share(), r, near)
             }
         };
@@ -276,7 +289,7 @@ impl Asked {
             Made::Rising => {
                 let (Key::One(a), Key::One(Due::Leaf(ks))) = (&f.xs, &f.ks) else { return Ok(None) };
                 let k = self.due(a, at);
-                if matches!(ks, Stored::Pos { down: false, .. }) || at.is_none() && climbs(a, ks) {
+                if matches!(ks, Stored::Pos { down: false, .. }) || climbing(a, ks, at.is_none(), self.rows, self.threads).is_some() {
                     // The key is sought among all rows of the table, so its own tests are asked at the row.
                     let r = if let Stored::Pos { from, down: false, n } = ks {
                         if *n >= 9223372036854775808 {
@@ -292,7 +305,7 @@ impl Asked {
                     r
                 } else {
                     // Only the rows that those tests keep are in it.
-                    let Some(t) = rows(ks, f.of.picks(self.threads)?, self.rows, self.threads)? else { return Ok(None) };
+                    let Some(t) = rows(ks, f.of.picks(self.threads)?, self.rows.0, self.threads)? else { return Ok(None) };
                     self.step(Step::Direct(Arc::new(t), k))
                 }
             }
@@ -337,12 +350,12 @@ impl Asked {
         if w.row.is_some() {
             return None;
         }
-        let (n, threads) = (self.rows, self.threads);
+        let (n, threads) = (self.rows.0, self.threads);
         let here = match w.f.made() {
             Made::Direct(t) => looked(t.bytes(), n, threads),
             Made::Rising => match ks {
                 Stored::Pos { down: false, .. } => landed(n, threads),
-                _ => if w.at.is_none() && climbs(a, ks) { climbed(n, threads) } else { usize::MAX },
+                _ => climbing(a, ks, w.at.is_none(), self.rows, threads).unwrap_or(usize::MAX),
             },
             _ => return None,
         };
@@ -356,11 +369,11 @@ impl Asked {
         ensures { (t : _) → result ≡ Ok (Some t) → specs.Keyed-table f.now y.now (t.to t.least) }
         total_if { 2 < this-call.lock_limit }
     {
-        let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), rows: f.of.len(), threads: self.threads };
+        let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), rows: (f.of.len(), f.of.len()), threads: self.threads };
         let k = m.due(&Due::Leaf(ks), None);
         let Some(v) = m.side(y, None)? else { return Ok(None) };
         let Asked { steps, .. } = m;
-        direct(steps, &f.of, k, v, self.rows, self.threads)
+        direct(steps, &f.of, k, v, self.rows.0, self.threads)
     }
 
     /// Whether a set of the keys tells which of the `n` rows find one in `f` for less than a step does that finds the row of each. The
@@ -379,15 +392,14 @@ impl Asked {
         if let (Stored::Pos { down: false, .. }, Kept::All(_)) = (ks, &f.of) {
             return true;
         }
-        let left = self.rows;
+        let left = self.rows.0;
         let wide = span(Due::Leaf(ks.share()).span());
         let here = match f.made() {
             Made::Direct(t) => over(probed(t.bytes(), left), self.threads),
             Made::Rising => match (ks, &f.of) {
                 (Stored::Pos { down: false, .. }, _) => landed(left, self.threads),
-                _ if climbs(a, ks) => climbed(left, self.threads),
                 // The number of a row takes 4 bytes at most in most tables.
-                _ => tabled(f.of.len(), wide, 4, left, self.threads),
+                _ => climbing(a, ks, true, self.rows, self.threads).unwrap_or(tabled(f.of.len(), wide, 4, left, self.threads)),
             },
             _ => return false,
         };
@@ -685,17 +697,20 @@ impl Asked {
     }
 }
 
-/// About how many rows are left by the tests that `keep` makes of its own table's columns, from blocks spread over it. Only these ask a
+/// About how many rows `keep` leaves, and about how many the tests of its own table's columns, from blocks spread over it. Only these ask a
 /// look-up. No answer rests on it.
-fn asking(keep: &Mask) -> Result<usize, NoRoom> {
+fn asking(keep: &Mask) -> Result<(usize, usize), NoRoom> {
     match keep {
-        Mask::Own(k) => left_of(k),
+        Mask::Own(k) => {
+            let n = left_of(k)?;
+            Ok((n, n))
+        }
         Mask::Finding { p, f } => {
             // Keys lie evenly enough for a price: as many of the rows find one as there are keys left in their range.
-            let n = asking(p)?;
-            let (Key::One(_), Key::One(k)) = (&f.xs, &f.ks) else { return Ok(n) };
+            let (n, most) = asking(p)?;
+            let (Key::One(_), Key::One(k)) = (&f.xs, &f.ks) else { return Ok((n, most)) };
             let left = left_of(&f.of)?;
-            Ok(usize::try_from(n as u128 * left as u128 / (span(k.span()) as u128).max(1)).unwrap_or(n).min(n))
+            Ok((usize::try_from(n as u128 * left as u128 / (span(k.span()) as u128).max(1)).unwrap_or(n).min(n), most))
         }
         Mask::Less { p, .. } => asking(p),
     }

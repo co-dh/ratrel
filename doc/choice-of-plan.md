@@ -130,4 +130,5 @@ from, the conditions that stand before that column alone, and whether the number
 - Its price is a sort of the things left, and for each column one look-up for each thing that its own conditions leave. For the conditions of `ties-rule` a new count is needed, `tied`: how many
   things share a value of the first column with the first places. Q3 at scale 10: 10 with the rule, 114,003 without.
 - The look-ups alone would not have shown the loss: 1.7 ms by the told report, of 72. The rest is a table of all 15,000,000 orders, which the kernel makes where the keys
-  that ask don't rise. So the record says whether they do, and the price is then `tabled` of all rows, as in `Asked.small` (relcol/src/maker.rt).
+  that ask don't rise. So the record says whether they do. If not, the price is the lesser of `tabled` of all
+  rows and `turned` with a block for each number, as in `climbing` (relcol/src/maker.rt).
