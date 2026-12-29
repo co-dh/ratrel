@@ -1843,12 +1843,27 @@ table, one thread, proved builds, unless a line says otherwise.
   `(dom a ≫ dom b) ≫ T` and leaves it as `dom a ≫ (dom b ≫ T)`, so the first walk doesn't find that a group is known to have rows. To put the brackets right
   before the walk mends Q11's range and "not", but Q2 then asks the condition on its parts twice in a row, and has two passes more over offers. A second walk
   changes Q2, Q18 and Q21, and the last two no longer hold their price. To compare the texts without their brackets in `told` and `kept-way` changed no plan.
+- **A choice, a default and a step on an answer have their words in std, and a last clause covers all the cases that say the same** — `choose`, `pick` and `one-of` in
+  Normal.antt were `cond` at three types, nine functions only passed `none` on, which is `opt.map`, and `leads-on`'s ways were listed one by one where the proof
+  asks only that one isn't `here`. `has-either` was a second walk through a term beside `any-in`, which had missed the parts of a fold, and Together had its own
+  copy of `over`. 137 lines went out of `Plan/`; the plans of the 22 are the same to the letter, by `antt nf --whole` before and after.
+- **`ulimit -v` counts the addresses that a program reserves, not the memory that it uses** — WordingTest.antt stopped at 14 GB of them and got 22, and was said to need
+  22 GB of memory. On one thread without that limit it takes 1.9 GB at its peak and 58 s: `antt check -j 1 --process-memory 8GiB FILE`, where the second
+  option bounds what is really used.
+- **An answer with the facts it needs is `Judged`, whatever it says** — `Starts`, `Follows`, `Implied` and `Within` were each a record of `needs` and `holds`, with
+  `opt.map` over both fields at each use, because `Judged` took only a proposition of the lowest level and a law between arrows is one level up.
+  `Judged`, `sure` and `from-one` now take any level, and the four are gone: ask first whether the general record only lacks a level.
+- **Price a rule at two ends before you make a choice at run time of it, and look at the passes before you believe a factor** — with one rule left out at a time, only
+  `settled` is dearer at one end and cheaper at the other, by more than 2 (`doc/choice-of-plan.md`). Factors as large came from the price: Q18 "loses" 5 by
+  `own-table` where nearly all orders are left, as the sort is counted in one plan and not in the other, and a `Grouped` is priced as a sort where its kernel takes cells.
 - **`When` never comes back from the way that it chose** — when the choice moved from `grouped` into a tree, two paths were lost: a full thread hash
   (524,288 cells, 1,049,586 keys) no longer went on to parts of the keys, and a least number by a rising key went to cells. A way that may give up
   stands in `Otherwise (When q a General) b`. Nobody ran `//relcol_tests`, which showed both: a hand-in that touches `relcol` or `Plan/Ways.antt`
   builds and runs `//relcol_tests:relcol_test` beside `//relcol`, `//codecol` and `//tpch/brackets:tpch_brackets`.
-- **Equal prices don't say that a rule is needless** — with `ties-rule` left out, no price record of the 22 changes, as Price doesn't see which rows a later sort column
-  is looked up for. Two texts change, Q3 and Q21. Q3, scale 10, in memory: 14.2 to 86.1 ms on 8 threads, 51.8 to 166.5 on one; at scale 1 4.83 to 5.34 on one. Told, one
-  run: the orders and customers of all 114,003 groups are looked up without the rule, those of 10 with it. Q21 doesn't move. The rule stays.
+- **Equal prices don't say that a rule is needless** — with `ties-rule` left out, no price record of the 22 changes. Two texts change, Q3 and Q21. Q3, scale 10, in memory: 14.2 to
+  86.1 ms on 8 threads, 51.8 to 166.5 on one; at scale 1 4.83 to 5.34 on one. Q21 doesn't move. The rule stays.
+- **A look-up of few keys may read the whole table, so count what is built, not only what is asked** — without `ties-rule` Q3 asks the date and the customer of all 114,003 orders with a sum, not of 10. The
+  look-ups took 1.7 ms and the wider sort 4.8 of the 52 that are told up to the sort. After it the report has a table of the 15,000,000 orders by number: 35 ms, 13 ms and 36 ms between
+  its lines. A step can climb only keys that rise in both columns; for others `Asked.small` (relcol/src/maker.rt) knows no price but a table of all, however few ask.
 - **Marking an "or" of conditions as one condition made Q19 slower** — `either-rule` put `only` round the "or" of the parts, which a set by key answers as it stands. Without it, main's draft
   against the new one, in memory, least of 3: 3.14 to 2.70 ms on one thread at scale 1; at scale 10 13.5 to 9.7 on 8 threads and 32.3 to 28.7 on one. The rule is gone.

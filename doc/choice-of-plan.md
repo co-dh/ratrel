@@ -51,16 +51,74 @@ Drafts with asm, equal rows, least of 24 runs, asked in turn twice, O then F:
 **Where the two are equal: at about 150,000 lines of the wanted parts (2.5 %).** Copies of Q8 that ask one container or one maker instead of one type,
 one thread, scale 1, least of 20 runs, equal rows from both plans. Prices are derived, times measured; the line counts of the copies are derived too:
 
-| parts asked by  | lines left | O, price | F, price | O, time | F, time |
-|-----------------|------------|----------|----------|---------|---------|
-| type (Q8)       | 43,693     | 6.8 ms   | 5.1 ms   | 8.6 ms  | 7.7 ms  |
-| container       | 150,000    | 8.0 ms   | 7.9 ms   | 10.5 ms | 10.3 ms |
-| maker           | 1,200,000  | 9.2 ms   | 25.1 ms  | 14.1 ms | 18.9 ms |
+| parts asked by | lines left | O, price | F, price | O, time | F, time |
+|----------------|------------|----------|----------|---------|---------|
+| type (Q8)      | 43,693     | 6.8 ms   | 5.1 ms   | 8.6 ms  | 7.7 ms  |
+| container      | 150,000    | 8.0 ms   | 7.9 ms   | 10.5 ms | 10.3 ms |
+| maker          | 1,200,000  | 9.2 ms   | 25.1 ms  | 14.1 ms | 18.9 ms |
 
 - Price finds the crossing, but not how much F loses beyond it: 2.7 times by price, 1.34 by the clock. Why the look-ups of many lines cost less than
   priced is open.
 
-**The table of the rules.** "None" for a rule means that the price and the passes of the 22 don't show it, not that the rule does nothing. The price doesn't count:
+**The table of the rules.** Each rule was left out alone, by antt, with no build: the price of the plan with the rule, without it, and the factor. Below 1 the
+rule makes the plan dearer. Prices are derived, in million cycles of one thread at scale 1.
+
+- "Data" has the counts of TPC-H. At "few" each set of conditions leaves a thousandth of its table's rows, at "all" nine tenths; the numbers that the
+  key of a sum may take stay as they are. Where a count for the plan without the rule was missing in the data, the column says so.
+- Shown are the queries with the largest factors, up or down. Planner of a794e740.
+
+| rule and law                                                                  | query | data              | few                | all                  |
+|-------------------------------------------------------------------------------|-------|-------------------|--------------------|----------------------|
+| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q4    | 14.2 → 52.1, 0.3  | 5.5 → 51.8, 0.1    | 41.3 → 57.3, 0.7     |
+| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q5    | no count          | 18.0 → 49.0, 0.4   | 618.2 → 557.5, 1.1   |
+| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q7    | 318.1 → 58.6, 5.4 | 24.2 → 58.6, 0.4   | 889.7 → 924.1, 1.0   |
+| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q3    | 416.8 → 42.6, 9.8 | 18.7 → 41.2, 0.5   | 570.2 → 155.9, 3.7   |
+| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q19   | no count          | 19.4 → 30.5, 0.6   | 133.6 → 30.5, 4.4    |
+| `known-under`: `dom (f ≫ q) ≫ f = f ≫ dom q`, and its kin                     | Q17   | 1224.3 → 35.4, 35 | 1224.3 → 35.4, 35  | 1316.0 → 1114.8, 1.2 |
+| `known-under`: `dom (f ≫ q) ≫ f = f ≫ dom q`, and its kin                     | Q20   | no count          | 18.0 → 44.4, 0.4   | 1113.6 → 1137.0, 1.0 |
+| `fold`: `⟨ Z ≫ f │ Z ≫ g ⟩ = Z ≫ ⟨ f │ g ⟩`, and a filter goes into the step  | Q1    | 1194.4 → 46.3, 26 | 11.4 → 19.1, 0.6   | 1091.3 → 44.3, 25    |
+| `by-key`: `(x ≫ b °) ° = b ≫ x °`                                             | Q18   | 219.5 → 15.8, 14  | 225.9 → 22.7, 10.0 | not judged           |
+| `by-key`: `(x ≫ b °) ° = b ≫ x °`                                             | Q15   | 75.3 → 15.2, 5.0  | 18.5 → 12.0, 1.5   | 1270.6 → 58.4, 22    |
+| `by-key`: `(x ≫ b °) ° = b ≫ x °`                                             | Q22   | no count          | 11.4 → 1.0, 11     | 39.7 → 33.1, 1.2     |
+| `head`: a relation turned round has its rows listed first                     | Q13   | 336.5 → 55.8, 6.0 | 39.3 → 39.3, 1.0   | 309.7 → 54.7, 5.7    |
+| `own-table`: `only (r ≫ s) ≫ r ≫ fold s = r ≫ (only s ≫ fold s)`              | Q20   | 79.2 → 34.7, 2.3  | 88.8 → 44.4, 2.0   | 1181.4 → 1137.0, 1.0 |
+| `has-row`: that a group has a row is asked of its fold                        | Q20   | 79.5 → 34.7, 2.3  | 89.6 → 44.4, 2.0   | 1182.2 → 1137.0, 1.0 |
+| `together`: two conditions behind one key are one                             | Q19   | 47.8 → 30.5, 1.6  | 47.8 → 30.5, 1.6   | 47.8 → 30.5, 1.6     |
+| `one-pass`: the groups and their folds are one table                          | Q12   | 63.8 → 46.2, 1.4  | 63.2 → 45.7, 1.4   | 117.7 → 100.1, 1.2   |
+| `row`: the columns that a sort's key carries are read there                   | Q16   | 63.6 → 48.5, 1.3  | 8.3 → 7.1, 1.2     | 293.5 → 233.8, 1.3   |
+| `bounds`: what an "or" asks of a key is asked in front of it too              | Q19   | 25.8 → 30.5, 0.8  | 25.8 → 30.5, 0.8   | 25.8 → 30.5, 0.8     |
+
+**`settled` is the only rule that both ends turn round, and by more than 2.** Few orders left: today's Q4 still goes over all 6 million lines for the set of the
+late ones, 51.8 against 5.5, where the lines of these orders are looked up. All left: without the rule Q3 looks up an order for each line, 570 against 156.
+These are the plans O and F of Q8 above, so a choice at run time would be built on this rule.
+
+- Q4 is dearer with the rule at the counts of the data too: 52.1 against 14.2. The second price takes one line for each of the 57,218 orders, where there
+  are about four, so it is too low: `landed` for the other 171,654 lines has to be added.
+- The rest of the rules need no choice: `known-under` in Q20 is dearer by 2.5 where one condition on the day already leaves a thousandth of the lines, and
+  `bounds` in Q19 by 1.2 everywhere.
+- Not measured: Q4 with its lines looked up. For Q8 the price said 2.7 and the clock 1.34, so one draft of Q4 comes before any mechanism.
+
+**Not judged, because the two plans differ in something that the price doesn't count or counts wrongly:**
+
+- `others` in Q21 (price without the rule: 74 against 176): the plan without it compares the lines of an order in pairs, and pairs aren't counted.
+- `nothing` in Q6, Q14 and Q22: the plan without it has no sum that the price knows, so its sum is missing in the price.
+- `own-table`, `take` and `known-under` in Q18 where nearly all orders are left: the sort is priced as 273 in the plan with the rule and not at all in the other.
+- `fold` in Q17 and Q22, `known-under` in Q21: Price counts each `Grouped` as a sort. The kernel takes cells where the keys lie close (`by_cells` in
+  `relcol/src/grouped.rt`): Q22 has 25 keys, and its sum costs 7.7 as a sort and below 1 by cells. This is a fault of Price, not of the rules.
+- `settled` in Q2, Q9 and Q16, `key` in Q13, `known-under` in Q2, Q11 and Q15, and all of Q2: a count is missing that the ends can't give, as how often a pass is made
+  again.
+
+**No factor:** `many`, `ties`, `best`, `in-place`, `either` and `own` change no price and no pass of the 22 (found with the planner of 0f411f5b), `carried`, `one-order` and
+`at-once` change passes only. That says nothing about their use. The price doesn't count:
 
 - the pairs of a comparison member by member: without `best` Q15 compares 10,000 × 10,000 values, at the same price;
 - the look-ups of the later columns of a sort, which `ties-rule` asks only of the rows that tie.
+
+**What would show the second of these.** `Passes` has a record for a pass and one for a fold, and none for a sort: `Regroup` is priced for what a fold adds up, the columns that an
+order looks up for are named nowhere. The missing record is `Sorting`: the table of its things, the conditions before it, and for each column of the key the tables that it is read
+from, the conditions that stand before that column alone, and whether the numbers that ask rise.
+
+- Its price is a sort of the things left, and for each column one look-up for each thing that its own conditions leave. For the conditions of `ties-rule` a new count is needed, `tied`: how many
+  things share a value of the first column with the first places. Q3 at scale 10: 10 with the rule, 114,003 without.
+- The look-ups alone would not have shown the loss: 1.7 ms by the told report, of 72. The rest is a table of all 15,000,000 orders, which the kernel makes where the keys
+  that ask don't rise. So the record says whether they do, and the price is then `tabled` of all rows, as in `Asked.small` (relcol/src/maker.rt).
