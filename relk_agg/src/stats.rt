@@ -1,11 +1,14 @@
-//! What a column file says of its whole column, found once by the writer. A cost is worked out from it and nothing else: no answer
-//! and no access to memory may rest on these numbers, so no contract speaks of them.
+//! What a column file says of its whole column, found once by the writer. A cost is worked out from the numbers, and no answer and no
+//! access to memory may rest on them, so no contract speaks of them. `Spread::rises` alone is proved, and a program may rest on it.
 
 use crate::own::Fail;
 use relk::coc::Meta;
 use relk::enc::{self, is_nul};
 use relk::pod::{room, zeros, Elt, NoRoom};
 use relk::sink::Enc;
+
+ghost { use Rattle.relk.specs as relk };
+ghost { from Prim.Native.Nat use ℕ };
 
 /// How many numbers of `Spread::bounds` cut the rows into parts of one size.
 pub const PARTS: usize = 64;
@@ -35,17 +38,22 @@ pub struct Spread {
     /// The least base of a block and the greatest number that a residual of its width makes there, where each block has one: no
     /// narrower than `least` and `greatest`, and seen of a block without its rows.
     pub hull: Option<(i64, i64)>,
+    /// No row is null, and each is greater than the one before it. False too where the file doesn't say.
+    pub rises: bool,
 }
 
-/// The bytes of the counts, and with the spread.
+/// The bytes of the counts, with the spread as version 12 has it, and with `rises`.
 const COUNTS: usize = 32;
-const WHOLE: usize = 64 + 8 * PARTS;
+const SPREAD: usize = 64 + 8 * PARTS;
+const WHOLE: usize = SPREAD + 8;
 
 impl Stats {
     /// The part of the file.
-    pub fn bytes(&self) -> Vec<u8> {
+    pub fn bytes(&self) -> Vec<u8>
+        ensures { specs.risesTold result ≡ true → specs.SaysRises self.now }
+    {
         let mut v = Vec::new();
-        for n in [self.nulls, self.distinct, self.runs, self.most] {
+        for &n in &[self.nulls, self.distinct, self.runs, self.most] {
             v.extend_from_slice(&(n as u64).to_le_bytes());
         }
         if let Some(s) = &self.spread {
@@ -58,44 +66,52 @@ impl Stats {
             let (lo, hi) = s.hull.unwrap_or((i64::MAX, i64::MIN));
             v.extend_from_slice(&lo.to_le_bytes());
             v.extend_from_slice(&hi.to_le_bytes());
+            v.extend_from_slice(&(s.rises as u64).to_le_bytes());
         }
         v
     }
 
     /// The converse of `bytes`, None of a file whose writer knew nothing, or only that there are no nulls.
-    pub fn read(m: &[u8]) -> Result<Option<Stats>, Fail> {
+    pub fn read(m: &[u8]) -> Result<Option<Stats>, Fail>
+        ensures { (s : types.stats-Stats) → result ≡ Ok (Some s) → specs.SaysRises s → specs.risesTold m.now ≡ true }
+    {
         if m.len() == 0 || m.len() == 8 {
             return Ok(None);
         }
-        if m.len() != COUNTS && m.len() != WHOLE {
+        if m.len() != COUNTS && m.len() != SPREAD && m.len() != WHOLE {
             return Err(Fail::Stats { len: m.len() });
         }
         let count = |at: usize| -> usize requires { at + 8 ≤ length m.now } { u64::load(m, at) as usize };
         let mut s = Stats { nulls: count(0), distinct: count(8), runs: count(16), most: count(24), spread: None };
-        if m.len() == WHOLE {
+        if m.len() != COUNTS {
             let mut bounds = [0; PARTS];
             for k in 0..PARTS {
                 bounds[k] = i64::load(m, 48 + 8 * k);
             }
-            let (lo, hi) = (i64::load(m, WHOLE - 16), i64::load(m, WHOLE - 8));
+            let (lo, hi) = (i64::load(m, SPREAD - 16), i64::load(m, SPREAD - 8));
             let hull = if lo <= hi { Some((lo, hi)) } else { None };
-            s.spread = Some(Spread { least: i64::load(m, 32), greatest: i64::load(m, 40), bounds, hull });
+            let rises = m.len() == WHOLE && u64::load(m, SPREAD) == 1;
+            s.spread = Some(Spread { least: i64::load(m, 32), greatest: i64::load(m, 40), bounds, hull, rises });
         }
         Ok(Some(s))
     }
 
     /// Of a column of numbers.
-    pub fn of(e: &Enc) -> Result<Stats, NoRoom> {
+    pub fn of(e: &Enc) -> Result<Stats, NoRoom>
+        ensures rises { (s : types.stats-Stats) → result ≡ Ok s → specs.SaysRises s → specs.Rises (relk.ofEnc e.now) }
+    {
         let c = e.coc();
         let mut words = zeros::<i64>("stats", "the rows of a column", c.meta.n)?;
         enc::decode(&c, words.as_mut_slice());
         let nul = c.nuls()?.unwrap_or(Vec::new());
         let mut rows = room("stats", "the rows of a column", words.len())?;
+        let mut rises = true;
         for i in 0..words.len() {
+            rises = rises && (i == 0 || words[i - 1] < words[i]);
             rows.push(if is_nul(&nul, i) { None } else { Some(words[i]) });
         }
         let (mut s, kept) = counted(rows.as_slice())?;
-        if let (Some(&least), Some(&greatest)) = (kept.first(), kept.last()) {
+        s.spread = if let (Some(&least), Some(&greatest)) = (kept.first(), kept.last()) {
             let n = kept.len();
             let mut bounds = [greatest; PARTS];
             for k in 0..PARTS {
@@ -104,8 +120,10 @@ impl Stats {
                     bounds[k] = x;
                 }
             }
-            s.spread = Some(Spread { least, greatest, bounds, hull: hull(&c.meta) });
-        }
+            Some(Spread { least, greatest, bounds, hull: hull(&c.meta), rises: rises && s.nulls == 0 })
+        } else {
+            None
+        };
         Ok(s)
     }
 }

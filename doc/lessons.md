@@ -645,7 +645,7 @@ table, one thread, proved builds, unless a line says otherwise.
   and a sample found them anew in each run. Version 12 of a column file has a fourth part of 576 bytes (32 for texts): nulls,
   distinct, runs, most, least, greatest, 64 bounds, and the two ends that the blocks' metadata give. `Stored::stats` hands it out. The
   writer sorts a copy of the column: 121 files of scale 10, 4.7 GB, in under 22 s with 4 processes.
-- **A cost may rest on a number that no proof has seen, an answer may not** — so no contract speaks of `Stats`, and a kernel must never
+- **A cost may rest on a number that no proof has seen, an answer may not** — so no contract speaks of the numbers in `Stats`, and a kernel must never
   take a row's place, a size of memory or an answer from it. The bytes of a text column (`.e`) carry the counts of its texts.
 - **Turn old files over by a program that reads each back and compares** — `own_demo told PATH OUT` makes a file of version 12 from one of
   version 11. Its counts for `l_orderkey` are 1,500,000 distinct and as many runs, which the table's own size confirms.
@@ -657,11 +657,13 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A proved program that maps a column file needs two lines** — `requires trust { relk_agg.written }` on `main` (with `ghost { use
   Rattle.relk_agg.specs as relk_agg };`), and `trusts_files = True`, which `proved_binary` of tools/proved.bzl gives. Without them the
   verdict refuses it and names both. A test that a wrong width, offset or step is refused can't stay: such a file breaks the trust.
-- **A stored "rises" of a column saves no check worth having** — the checks that a column rises (`grade::strict`, `grade::rising`) take at most 0.9 % of a query
+- **A stored "rises" of a column saves the reading of a key, not a check** — the checks that a column rises (`grade::strict`, `grade::rising`) take at most 0.9 % of a query
   (Q22: 0.30 of 32.0 ms, then 0.3 %), measured on the first run of each of the 22 at scale 10 in memory. What exists is `Climb` in
   relcol/src/facts.rt: a loader that declares `up` or `strictly up` of a column gets it checked when the table is written, and
   `Known::sorted` then answers without a row. The load of TPC-H declares none. What such a fact can save is the reading itself: a key column
-  that rises strictly and has as many rows as numbers between its ends is x₀ + i, and is not read.
+  that rises strictly and has as many rows as numbers between its ends is x₀ + i, and is not read: Q7 at scale 10, in memory, 8 threads,
+  34.6 to 27.7 ms. So version 13 of a column file says it in 8 bytes more of the fourth part, 584. `Stats::of` finds it in the pass that
+  it makes anyway and proves it (`Rises`), and it is the one word of `Stats` that an answer may rest on.
 - **Ask the number that the file has before storing another** — that no block is flagged follows from a null count of 0 (`written`), so a column
   without nulls opens with one word read, not a byte of each block. `image` refuses to write a count of 0 beside a flagged block, and a
   writer that knows nothing else of a column (a cut table's slots) stores the 0 alone. Files without a count are still walked. Measured by
