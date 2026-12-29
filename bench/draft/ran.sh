@@ -6,8 +6,9 @@
 # anew each time and is not to be committed. A query that isn't its plan is printed with the plan's number, the run's, and the pieces of both.
 # project= is the project file of //tpch/brackets, whose mounts are used. draft= was built with --define=told=1; without it, $BUILD builds it.
 set -euo pipefail
-BUILD=${BUILD:-bazel} DATA=${DATA:-/data2/tmp/rel-compiler}
+BUILD=${BUILD:-bazel}
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/data.sh"
 die() { echo "ran.sh: $*" >&2; exit 2; }
 query=$(seq -s, 22) project= antt= draft= out=
 for a; do
@@ -40,7 +41,7 @@ jq --arg of "$(cd "$of" && pwd)" '
 use native.Decide
 from Prim.Native.Nat use ℕ
 from Rattle.code.specs.Pieces use mark
-from Rattle.codecol.specs.Ran use Beside, found, guessed, pass, ran, search, set, table
+from Rattle.codecol.specs.Ran use Beside, cells, climb, found, guessed, pass, ran, search, set, table
 from Rattle.q3spec_programs.specs.Units use as-long
 from Rattle.rel.specs.Run.Has use has
 from Rattle.rel.specs.Typed use Obj, P, ◌⊗◌

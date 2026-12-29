@@ -6,11 +6,12 @@
 # A draft has the compiler's own code for the asm kernels, up to 8 times slower than the asm that a proved program has. So the asm of the
 # proved programs in $DONORS goes in first (asmin.cpp). A kernel changed since they were built would answer by its old asm: the rows
 # must be those of the draft as it was built.
-# $DATA has symbols/sfSCALE for the draft and strings/sfSCALE for the old program. One program at a time runs on the machine: $LOCK.
+# data.sh says where the tables are. One program at a time runs on the machine: $LOCK.
 set -euo pipefail
-BUILD=${BUILD:-bazel} DATA=${DATA:-/data2/tmp/rel-compiler} LOCK=${LOCK:-/data/tmp/bench.lock}
+BUILD=${BUILD:-bazel} LOCK=${LOCK:-/data/tmp/bench.lock}
 DONORS=${DONORS:-/data/tmp/rel-compiler/speed/main270/tpch_run /data/tmp/rel-compiler/speed/main270/frame_bench}
 here=$(cd "$(dirname "$0")" && pwd)
+. "$here/data.sh"
 die() { echo "time.sh: $*" >&2; exit 2; }
 query= scale= runs=8 threads=8 rounds=3 old= draft=
 for a; do
@@ -21,7 +22,7 @@ for a; do
 done
 [ -n "$query" ] && [ -n "$scale" ] || { sed -n '2s/^# //p' "$0" >&2; die "query= and scale= are needed"; }
 for n in "$scale" "$runs" "$threads" "$rounds"; do [[ $n =~ ^[1-9][0-9]*$ ]] || die "$n is no count"; done
-new_dir=$DATA/symbols/sf$scale old_dir=$DATA/strings/sf$scale
+new_dir=$DATA/symbols/sf$scale old_dir=$OLD_DATA/strings/sf$scale
 [ -d "$new_dir" ] || die "no tables in $new_dir"
 [ -z "$old" ] || { [ -x "$old" ] || die "no program $old"; [ -d "$old_dir" ] || die "no tables in $old_dir"; }
 if [ -z "$draft" ]; then

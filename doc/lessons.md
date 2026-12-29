@@ -2131,3 +2131,10 @@ table, one thread, proved builds, unless a line says otherwise.
   kernel's `starts` asks the last part by `met`, that is only whether an image is there. `Jobs.antt` has that asking
   now, and it goes on through a shared piece. In 8 of the 22 queries a step's price falls, most in Q7's customers,
   1,098,524 to 348,524 cycles, and none rises; no plan changes.
+- **A loop of n rows is no pass over the table of n rows** — the report counted Q7's loops over 10,000 marks as eight passes over the suppliers,
+  and three were some. A loop now says itself whether it read a stored column (`told::opens!`, at the place where the block is read), and else it
+  is a "loop over made numbers". A column read beside the loop's own rows is a climb.
+- **Old test tables make faults that no plan has** — the files of `bench/draft` were written before a column file had statistics, so no key was known
+  to count its rows, and Q7 made two sets of all 150,000 customers that drop nothing: 29.3 ms, and 22.0 with files as our writer makes them today
+  (one run each, one thread, in memory, unproved told draft). `bench/draft/data.sh` names the tables for both scripts, and the report says
+  "no statistics in the file of a column".
