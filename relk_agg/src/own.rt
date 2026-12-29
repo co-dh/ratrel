@@ -353,6 +353,7 @@ pub fn head(m: &[u8], size: usize) -> Result<OwnHead, Fail>
               × ((k : ℕ) → k < h.np → specs.Held size (get_or h.off k 0) (get_or h.len k 0))
     }
     ensures ours { (h : types.own-OwnHead) → result ≡ Ok h → ¬ (h.kind ≡ 5) → specs.ours m.now ≡ true }
+    ensures count { (h : types.own-OwnHead) → result ≡ Ok h → h.np ≡ get_or m.now 11 0 }
     ensures placed { (h : types.own-OwnHead) → result ≡ Ok h → (k : ℕ) → k < h.np → specs.HeadPlace m.now h.off h.len k }
     ensures back {
         (h : types.own-OwnHead) → result ≡ Ok h
@@ -580,9 +581,11 @@ impl<'a> Part<'a> {
 
 /// What the atom type `t` adds to `check_coc`, in own.rs's order: a type with a width, its code, `kind`, the writer's layout,
 /// no flagged block where `nul` is false, and the trailer's `sumn` and `sumnul`. The numbers of a block stay writer-trusted.
-pub fn fit(t: u8, nul: bool, kind: u8, h: &OwnHead, meta: Part, pk: Piece<u8>, steps: Part) -> Result<Mapped, Fail>
+///
+/// `none` says that the file tells of no null, so that no block of it is asked.
+pub fn fit(t: u8, nul: bool, none: bool, kind: u8, h: &OwnHead, meta: Part, pk: Piece<u8>, steps: Part) -> Result<Mapped, Fail>
     requires sound { specs.Sound meta.bytes.now }
-    requires kept { specs.Kept meta.bytes.now pk steps.bytes.now }
+    requires kept { specs.Kept meta.bytes.now pk steps.bytes.now × (none ≡ true → specs.Unflagged meta.bytes.now) }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v → (c : relk.Col)
           → specs.Metadata meta.bytes.now c.mblk c.base c.maxv c.off c.bsum c.width h.now.n c.lg (relk.stepAt c 0)
@@ -610,7 +613,9 @@ pub fn fit(t: u8, nul: bool, kind: u8, h: &OwnHead, meta: Part, pk: Piece<u8>, s
     if c.meta.n != v.n || !c.std(v.n) {
         return Err(Fail::Layout { n: h.n, meta: meta.bytes.len(), pack: v.pack.len() });
     }
-    unflagged(nul, code, &c)?;
+    if !nul && !none && flagged(&c) {
+        return Err(Fail::Flagged { code });
+    }
     let nblk = v.base.len();
     let found = u64::load(meta.bytes, 32 * nblk + 8);
     if found != h.n {
@@ -623,20 +628,24 @@ pub fn fit(t: u8, nul: bool, kind: u8, h: &OwnHead, meta: Part, pk: Piece<u8>, s
     Ok(v)
 }
 
-/// `fit`'s one test of the blocks, a byte of each: no block is flagged where `nul` is false. The type that the caller names says
-/// that and not the file, so `written` can't.
-fn unflagged(nul: bool, code: u8, c: &Coc) -> Result<(), Fail>
-    ensures clean { (u : Unit) → result ≡ Ok u → nul ≡ false → (b : ℕ) → b < c.now.meta.mblk → relk.nulAt (relk.of c.now) b ≡ false }
+/// Whether a block is flagged, by a byte of each: for a writer, and for a file that doesn't tell that its column has no null.
+fn flagged(c: &Coc) -> bool
+    ensures clean { result ≡ false → (b : ℕ) → b < c.now.meta.mblk → relk.nulAt (relk.of c.now) b ≡ false }
 {
-    let m = &c.meta;
-    if !nul {
-        for b in 0..m.mblk {
-            if m.nul(b) {
-                return Err(Fail::Flagged { code });
-            }
+    for b in 0..c.meta.mblk {
+        if c.meta.nul(b) {
+            return true;
         }
     }
-    Ok(())
+    false
+}
+
+/// The fourth part `told` counts the nulls of its column, and there are none.
+#[total]
+fn none_told(told: &[u8]) -> bool
+    ensures { result ≡ specs.noneTold told.now }
+{
+    told.len() >= 8 && u64::load(told, 0) == 0
 }
 
 /// The element type's q null word, which the writer's trailer records.
@@ -808,6 +817,9 @@ pub fn image<'a>(
         None => return Err(Fail::Type { code }),
     };
     let c = e.coc();
+    if none_told(told) && flagged(&c) {
+        return Err(Fail::Flagged { code });
+    }
     *meta = metadata(&c, e.n, width)?;
     *steps = step_bytes(c.meta.step)?;
     let parts: [&'a [u8]; OWN_MAXPARTS] = [meta.as_slice(), e.pack.as_slice(), steps.as_slice(), told];
@@ -825,7 +837,11 @@ pub fn own_write(path: &str, t: u8, e: &Enc) -> Result<(), Fail> {
 #[partial]
 #[unconfined]
 pub fn write_column(path: &str, t: u8, e: &Enc, cut: bool, told: Option<&Stats>) -> Result<(), Fail> {
-    let told = told.map_or(Vec::new(), |s| s.bytes());
+    let told = match told {
+        Some(s) => s.bytes(),
+        None if flagged(&e.coc()) => Vec::new(),
+        None => 0u64.to_le_bytes().to_vec(),
+    };
     let (mut meta, mut steps, mut head) = (Vec::new(), Vec::new(), Vec::new());
     replace(path, image(t, e, cut, told.as_slice(), &mut meta, &mut steps, &mut head)?.as_slice())
 }
@@ -885,7 +901,8 @@ pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool, cut: bool) -> Result<Mapp
     check_coc(h.n, meta.bytes)?;
     let Some(map) = all.mapping() else { return Err(Fail::Short { size: 0 }) };
     written(map);
-    fit(t, nul, kind, &h, meta, pk.piece(), steps)
+    let none = h.np == OWN_MAXPARTS && none_told(m.cut(h.off[3], h.len[3]).bytes);
+    fit(t, nul, none, kind, &h, meta, pk.piece(), steps)
 }
 
 /// What the column file `all` says of its whole column, None where it says nothing.
@@ -907,6 +924,7 @@ pub fn map_with(h: &OwnHead, m: Part, pk: Piece<u8>, steps: Part) -> Result<Mapp
     requires sound { specs.Sound m.bytes.now }
     requires kept { specs.Kept m.bytes.now pk steps.bytes.now }
     ensures blocks { (v : types.own-Mapped) → result ≡ Ok v → length v.base ≡ length m.bytes.now / 33 }
+    ensures widths { (v : types.own-Mapped) → result ≡ Ok v → v.width ≡ relk.Col.width (specs.storedCol m.bytes.now [] []) }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v
           → (nblk : ℕ) → (base maxv : List ℤ) → (off : List ℕ) → (bsum : List ℤ) → (width : List ℕ) → (lg step : ℕ)

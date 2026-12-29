@@ -651,8 +651,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Give what only the writer knows of a file to `main` as a trust, not to the opening as a loop** — `check_coc` read 9 bytes a block and
   `coc::view` read them again with the steps, so that `AllInside` could be proved. `relk_agg.written` says it of the file's bytes, `main`
   names it (`requires trust { … }`, `trusts_files = True`), and `image` proves that each file of our writer meets it.
-- **What a file can't say isn't a trust** — that no block is flagged comes from the type that the caller names, so `unflagged` still reads a
-  width byte of each block where `nul` is false. The file's count of nulls doesn't answer it: a block may be flagged without a null.
+- **Ask the number that the file has before storing another** — that no block is flagged follows from a null count of 0 (`written`), so a column
+  without nulls opens with one word read, not a byte of each block. `image` refuses to write a count of 0 beside a flagged block, and a
+  writer that knows nothing else of a column (a cut table's slots) stores the 0 alone. Files without a count are still walked.
 - Ask the metadata whether a block has one value before a pass reads its keys: `fresh::News` skips a block whose word is that
   of the row before it, and the first pass by symbol went from about 12 to 2 ms (10^7 rows, 468 symbols, one thread).
 
