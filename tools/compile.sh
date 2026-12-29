@@ -459,7 +459,11 @@ opened_codecol() { # N ENTRY
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
         # and with those of a shared `Forked` or `Boxed` the tactic breaks off at its limit.
         if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* && $2 =~ \((Lit|Own\ \(Begins)\  ) ]]; then
-            for it in "$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid"; do opened "$it-drop-value-ends" "grind_qf only"; done
+            local takes=("$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid")
+            [[ $2 != Shared* ]] || takes+=("$at-reads")
+            [[ $chain != share_chain ]] || takes+=("$at-chain")
+            [[ $run != share || -z ${capped[$1]:-} ]] || takes+=("$at-trusting")
+            for it in "${takes[@]}"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
         opened_parts "$at-chain" "$2" "$chains"
         opened_parts "$at-pairs" "$2" $([[ $2 != Listing* ]] || echo "$grids")

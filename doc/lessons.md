@@ -1781,8 +1781,9 @@ table, one thread, proved builds, unless a line says otherwise.
   29,818 have offers left, so a trial plan of Q11 filled the cell, found parts without a sum and summed the offers again: 2.80 ms instead of 1.46. No
   pass list said so, the told report did. Where the relation is `Meant` (relcol/specs/Lookup.antt), a row without a pair has no image: `share` is told.
 - **A generated proof counts what the generated code names, so a changed call needs its proof counted again** — `share_chain` takes the piece twice,
-  as rows and as `Whole`. Only a `Listing` had its premises twice, so Q9 and Q10 ran and passed every check but the proved build. A draft that runs
-  isn't proved: before a hand-in, prove each program that got the changed call.
+  as rows and as `Whole`. Only a `Listing` had its premises twice, so Q9 and Q10 ran and passed every check but the proved build. The drop of the
+  `Whole` was answered for five methods by name, and Q1's `chain` wasn't one of them. A draft that runs isn't proved: before a hand-in, prove each
+  program that got the changed call, `cols` with Q1 and Q3 too.
 - **Count a piece that isn't kept once for each time it is asked** — `Passes` joined all who ask one into one pass, and that plan cost 9.7 M cycles
   by the list and 27.1 M with every asking counted, against 12.2 M of today's plan. Of the 22 only Q16's price changed, by 15.1 M: its count by key
   was priced once, and the told report has it twice (5.6 and 5.2 ms, one thread, scale 1).
