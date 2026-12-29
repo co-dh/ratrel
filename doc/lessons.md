@@ -2081,3 +2081,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Measure a threshold over its whole range before you keep one** — `pull` unpacked a block where more than 16 of its rows were asked. By the eight-row reader a block's rows cost 420, 2030 and 3700 cycles
   for 128, 512 and 1024 of them at 12 bits, and by the unpacked block 1200, 3200 and 5400, so there is no crossing: a packed column goes to the reader always. The unpacking itself is 390 cycles, and the
   loop that then copies row by row costs 5 a row. Queries, scale 10, one thread, in memory, unproved with asm, least of 6 x 10 to 14: Q21 355 to 349 ms, Q3, Q7, Q9, Q10, Q16, Q18 and Q19 the same.
+- **State a result by what it is, not by how the first kernel made it, and a cheaper way can give it** — `By-source` said that the groups were first brought together in the order of their first
+  rows and then put in order, so a kernel whose cells stand in the order of the keys had no way to meet it. It now says: each key once, rising, of a row that has it (`Each-key`).
+  Q13 counts the orders of each customer. The least that it must do is one pass over the kept orders with one cell a customer, and no sort. Now it does that. Scale 10, in memory, unproved with asm,
+  least of 3 rounds in turn on a machine with a load of 9: 165.0 to 128.2 ms on one thread, 66.9 to 34.2 on 8; Q4 stays (76.0 and 75.2, 23.0 and 22.0). Told, one thread:
+  "ran counted: a cell for each number that a key may take: 15000000, 1499999, 1", 16.1 ms. No other query of the 22 changes its way.
+- **A price that counts adds may miss that they wait on each other** — Q13's second grouping counts 1,500,000 rows in 46 cells. The price says 14,490,601 cycles by bytes and 14,491,788 by the
+  cheapest other way, but the bytes took 1.36 ms and the other way 0.87: likely rows behind each other add to the same cell, and each add waits for the one before (not profiled). On 8 threads it is 0.5 ms.
