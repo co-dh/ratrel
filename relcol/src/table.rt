@@ -6,7 +6,7 @@ use crate::col::{all, append, Col, copy, mixed, size, take};
 use crate::cut::{broken, cut, joined, live, rows_summed, Broken, Uncut};
 use crate::facts::Known;
 use crate::failed::Failed;
-use crate::image::Image;
+use crate::image::{image, Image};
 use crate::nodes::some_of;
 use crate::picks::{constant, marked, Picks};
 use crate::nums::{Nums, Reader, Stored};
@@ -1670,20 +1670,27 @@ fn nulled(c: Enc, told: Option<Stats>, path: &str, threads: u32) -> Result<Store
     kept(&out, threads).map_err(|why| Refused::Failed(String::from(path), why))
 }
 
-/// What the file `f` holds. Of one that no program takes only the header is read, for its rows.
+/// What the file `f` holds, and what a program may trust of it. Of one that no program takes only the header is read, for its rows.
 #[partial]
 #[unconfined]
-fn first(f: &File, cut: bool, threads: u32) -> Result<Leaf, Refused> {
+fn first(f: &File, cut: bool, threads: u32) -> Result<(Leaf, Option<Image>), Refused>
+    ensures { (l : _) (i : types.image-Image) → result ≡ Ok (l, Some i) → specs.Written i }
+{
     let path = f.path();
     if let (Some(t), false) = (f.holds, f.blank) {
         let (c, told) = read_told(t as u8, f.nul, cut, path.as_str())?;
-        return Ok(Leaf::Column(if f.nul { nulled(c, told, path.as_str(), threads)? } else { Stored::told(Arc::new(c), told) }));
+        if f.nul {
+            return Ok((Leaf::Column(nulled(c, told, path.as_str(), threads)?), None));
+        }
+        let c = Arc::new(c);
+        let known = image(&c, told.as_ref());
+        return Ok((Leaf::Column(Stored::told(c, told)), known));
     }
     match own::head_at(path.as_str()) {
         Ok((Some(t), _)) if f.holds.is_none() => {
             Err(Refused::Said(format!("{}: a column of Rel.QAtomicType.{}, read as a side of `1`", path, named(t))))
         }
-        Ok((_, n)) => Ok(Leaf::One(n as usize)),
+        Ok((_, n)) => Ok((Leaf::One(n as usize), None)),
         Err(why) => Err(Refused::File(TableErr::File { path, why })),
     }
 }
@@ -1699,10 +1706,19 @@ pub struct Opened {
     rows: Option<Vec<usize>>,
     /// What is known of each of the `files`: of a column that no program has taken yet at most its count.
     known: Vec<Option<Leaf>>,
+    /// What a program may trust of the columns that were taken.
+    images: Vec<Image>,
     zeros: Vec<Stored>,
+    ghost written: { specs.Trusted images },
 }
 
 impl Opened {
+    pub fn images(&self) -> Vec<Image>
+        ensures { specs.Trusted result }
+    {
+        self.images.clone()
+    }
+
     #[partial]
     #[unconfined]
     pub fn open(dir: &str, threads: u32) -> Result<Opened, Refused> {
@@ -1720,7 +1736,7 @@ impl Opened {
     {
         let rows = if holds(format!("{}/{}", dir, cutRows).as_str())? { Some(readRows(dir, threads)?) } else { None };
         let known = files(&S, dir, &Takes::Whole).iter().map(|_| None).collect();
-        Ok(Opened { S, a, dir: String::from(dir), rows, known, zeros: Vec::new() })
+        Ok(Opened { S, a, dir: String::from(dir), rows, known, images: Vec::new(), zeros: Vec::new() })
     }
 
     /// The table, its key the places of its rows, for a program that takes only `takes` of a row: the other columns are blank, and
@@ -1751,7 +1767,12 @@ impl Opened {
                 None => f.blank && f.members,
             };
             if !enough {
-                *known = Some(first(f, self.rows.is_some(), threads)?);
+                let (leaf, trusted) = first(f, self.rows.is_some(), threads)?;
+                *known = Some(leaf);
+                if let Some(i) = trusted {
+                    self.images.push(i);
+                }
+                prove! { specs.Trusted self.old.images };
             }
             let n = match &*known {
                 _ if f.blank && f.members => 0,
