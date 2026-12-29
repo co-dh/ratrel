@@ -654,6 +654,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A proved program that maps a column file needs two lines** — `requires trust { relk_agg.written }` on `main` (with `ghost { use
   Rattle.relk_agg.specs as relk_agg };`), and `trusts_files = True`, which `proved_binary` of tools/proved.bzl gives. Without them the
   verdict refuses it and names both. A test that a wrong width, offset or step is refused can't stay: such a file breaks the trust.
+- **A stored "rises" of a column pays nothing** — the checks that a column rises (`grade::strict`, `grade::rising`) take at most 0.9 % of a query
+  (Q22: 0.30 of 32.0 ms, then 0.3 %), measured on the first run of each of the 22 at scale 10 in memory. What exists is `Climb` in
+  relcol/src/facts.rt: a loader that declares `up` or `strictly up` of a column gets it checked when the table is written, and
+  `Known::sorted` then answers without a row. The load of TPC-H declares none.
 - **Ask the number that the file has before storing another** — that no block is flagged follows from a null count of 0 (`written`), so a column
   without nulls opens with one word read, not a byte of each block. `image` refuses to write a count of 0 beside a flagged block, and a
   writer that knows nothing else of a column (a cut table's slots) stores the 0 alone. Files without a count are still walked. Measured by
