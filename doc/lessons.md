@@ -2088,3 +2088,14 @@ table, one thread, proved builds, unless a line says otherwise.
   "ran counted: a cell for each number that a key may take: 15000000, 1499999, 1", 16.1 ms. No other query of the 22 changes its way.
 - **A price that counts adds may miss that they wait on each other** — Q13's second grouping counts 1,500,000 rows in 46 cells. The price says 14,490,601 cycles by bytes and 14,491,788 by the
   cheapest other way, but the bytes took 1.36 ms and the other way 0.87: likely rows behind each other add to the same cell, and each add waits for the one before (not profiled). On 8 threads it is 0.5 ms.
+- **Whether a law pays by a look-up is a question to the kernel, not to the shape of the schema** — `Under` sent
+  nothing on to the rows behind a stored key, "for its rows aren't gone through". That holds for a key that is one
+  number, a row's own. An offer is found by its part and its supplier together: the kernel makes a table of all
+  offers first, 8,000,000 at scale 10, though a line that asks has a green part already. Now the offers of green
+  parts alone go in, 435,128. Q9 at scale 10, in memory, unproved with asm, least of 3 x 12 in turn: 222.3 to
+  146.6 ms on one thread, 46.0 to 30.1 on 8. The text of no other query changes.
+- **A price that is wrong by 3 may charge the right work to the wrong rows** — `Cost.paired` read the value at the
+  rows that ask; the table holds the value, so it is read for each row of the table. Untold profiles of the two
+  plans gave the cycles that one more row of the table costs (37), and the formula says 31 now.
+- **A "not" around a way hides the way** — `not (ofPart ≫ c)` isn't sent on to the offers, `ofPart ≫ not c` is, at the
+  same price as the form with `c`. WordingTest names it at `other9`.
