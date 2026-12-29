@@ -668,6 +668,7 @@ table, one thread, proved builds, unless a line says otherwise.
   it was encoded a second time and no kernel could use the sums and the greatest rows that its file has. `written` says now of a file of version 13 that each block's
   base, greatest row and sum are its rows', and that the rows rise where the fourth part says so. `image` refuses a column whose `exact_sums` is false, so a file older
   than version 13 has to be encoded anew from its rows, and `stored` takes `exact_sums` from the version alone, without a block read.
+  So the promise of a version 13 file is: each block's offset, width, base, greatest row and sum are those of its rows, and a column that says "rises" rises strictly. All else in `Stats` only guides a choice.
 - **Ask the number that the file has before storing another** — that no block is flagged follows from a null count of 0 (`written`), so a column
   without nulls opens with one word read, not a byte of each block. `image` refuses to write a count of 0 beside a flagged block, and a
   writer that knows nothing else of a column (a cut table's slots) stores the 0 alone. Files without a count are still walked. Measured by
@@ -1985,4 +1986,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A shorter proof is taken when the texts of the crates stay the same** — agy shortened 31 files of proofs with rw and laws that stood already. The 19 generated texts didn't change by a letter, so no timing was needed.
 - **A fact in the file changes a plan only through a kernel that asks for it: hold the told reports side by side before you read times** — new files (version 13, with blocks' ends trusted and
   "rises") against old ones, scale 10, in memory, unproved with asm: the times of one round differed by up to 1.49, and 40 runs in turn took nearly all of it away (Q18 6.6 and 7.5 ms, medians 8.3 and 8.2, 8 threads).
-  The told reports have the same pieces in nearly all queries. Only Q16 tests more groups of blocks by 4 columns in place of 3 (66.5 to 52.7 ms, one thread). No kernel asks for "rises" yet.
+  The told reports have the same pieces in nearly all queries. Only Q16 tests more groups of blocks by 4 columns in place of 3 (66.5 to 52.7 ms, one thread).
+- **A counted column is known without its rows, and so is every lookup by it** — a key that rises strictly over n rows, with last - first = n - 1, is first + i at row i, so the row of key k is k - first:
+  one subtraction and one comparison of bounds, no table, no scan. `counting` (relcol/src/nums.rt) is the only place of the law; `filed` asks it once, where a file's column is opened, so every reader has it.
+- **A better form can lose where a kernel asks the old one: name the function before you doubt the form** — the counted keys first made three queries slower, and both causes were faults that stood there before.
+  `Side::stays` asked the mask whether it holds a lookup that `Mask::has` leaves out because every row finds one, so a difference of two masks was marked over all rows by a pass of its own (Q7).
+  `look::tabled` wrote a start for each of 2 M counted keys to answer a few askers (Q2, Q18); the starts of a line are counts of the picked rows, 64 at a time, and no key is read.
+  Scale 10, in memory, unproved with asm, one thread, least of 15, before the change and with both mended: Q7 109.7 to 86.6 ms, Q2 18.0 to 15.3, Q18 16.9 to 14.7,
+  Q10 93.6 to 71.9, Q5 106.0 to 96.8; Q9 and Q21 the same. An empty difference of two told reports doesn't show an equal path: `outside::once` tells nothing of its choice.
