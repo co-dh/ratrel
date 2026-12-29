@@ -133,7 +133,7 @@ from, the conditions that stand before that column alone, and whether the number
   that ask don't rise. So the record says whether they do. If not, the price is the lesser of `tabled` of all
   rows and `turned` with a block for each number, as in `climbing` (relcol/src/maker.rt).
 
-**The price of each piece of Q3 beside its time, 2026-12-29.** Scale 1, in memory, one thread, unproved draft with asm; thousands of cycles at 5.2 GHz. The plan is priced at 35,352, the least of
+**The price of each piece of Q3 beside its time, 2026-12-29, before the two units below were measured again.** Scale 1, in memory, one thread, unproved draft with asm; thousands of cycles at 5.2 GHz. The plan is priced at 35,352, the least of
 the runs took 26,400 and the profiled ones 27,300, so the whole is 1.3 times too dear. The list with rows and prices is `priced3` in `tpch/brackets/specs/PlanTest.antt`.
 
 The kernels run in two passes that fuse their pieces, so no single piece has a time of its own there. "Took" is then measured by kernel in a profile (`perf`, 400 runs) and added
@@ -169,5 +169,19 @@ Why a price is off by more than 2 times:
   isn't measured. In the profile of the plain build the kernel that picks the first 10 takes 31 against the price of 43. No formula has a fixed cost for a call.
   All of them together are about 2 % of the query, so they decide nothing in Q3; they would in a query that is made of small pieces.
 
-**A gain that the comparison shows, derived and not built:** 47 % of the line blocks have keys of 11 bits and are unpacked only because `among` in `relcol/src/left.rt` asks for
-`more < 2048 - off` with `more` = 2,047, the most that 11 bits hold, and not the greatest number of the block. Tested packed they would save about 3,000 of the 27,300.
+**What came of the first two.** Both prices ask now how many bits the column is packed in, by the units `compare`, `bit`, `window` and `test` that `bench/blocks` measured on all columns of three
+tables. The bits stand in the file, and a test names them for a column (`bits`); a column that nothing is known of counts as 64.
+
+- 47 % of the line blocks have keys of 11 bits and were unpacked only because their first key didn't begin a word of the set. `among` (`relcol/src/left.rt`) moves these bits to their place now,
+  so every block of 11 bits or fewer is tested packed.
+- Scale 1, one thread, thousands of cycles. The least of 400 runs is measured, "took" of the line for the lines is derived: the time before less what the whole fell by.
+
+| What                  | Price before | Price now | Took   | Price / took              |
+|:----------------------|-------------:|----------:|-------:|--------------------------:|
+| dates compared        | 3,663        | 1,392     | 1,411  | 1.0                       |
+| lines ask the set     | 13,782       | 3,187     | ~1,700 | 1.9                       |
+| customers ask the set | 300          | 35        | ~190   | **0.19**, cause not known |
+| the whole plan        | 35,352       | 22,221    | 22,630 | 1.0                       |
+
+- The customers' set is one of words, and a customer's word is a number of 3 bits: the test itself is 147 blocks.
+- `Price.antt` doesn't know which column it prices and takes 32 bits for each, so the recorded prices fell by its formula and not by the plans. It goes once all queries are priced by their pieces.

@@ -1910,3 +1910,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Hold each piece's price against its time before the price chooses anything** — Q3's whole price was 1.3 times its time, which looked good, but two of its pieces were 2.5 times too dear:
   the look at a set that is made packed for keys that lie close, and dates of 12 bits, for which the unit `compare` was never measured. The table is in doc/choice-of-plan.md.
 - **A profile of a build with grafted asm names the wrong functions** — `perf report` gave the time of a grafted kernel to the dead body it lay over. Bin the addresses by the graft's own map.
+- **A unit of a block's test needs the width of its numbers** — `compare` was 500 cycles for every column, where 1 bit takes 83 and 26 bits 355, and a set was priced 2 cycles a row
+  where a block of 11 bits or fewer takes 240 in all. By width the price of Q3 is 0.98 times its time, and it was 1.3. The kernels read the width too: of a whole column by where its first and last block stand.
+- **What a kernel asks for each block must cost nothing** — the mean width of a column, worked out anew at each block for the order of the tests, took 5 % of Q3 (47.6 to 49.9 ms, scale 10, one thread).
+  The block's own width stands in the metadata that is read there anyway.
+- **A set that doesn't begin where a block does is moved, not refused** — `among` unpacked a block of 11 bits wherever its first key lay inside a word of the set. Two shifts of 32 words put it right: Q3 55.1 to
+  49.1 ms, Q10 96.6 to 87.9 (scale 10, one thread, in memory, unproved with asm).
