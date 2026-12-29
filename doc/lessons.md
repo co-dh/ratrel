@@ -2138,3 +2138,6 @@ table, one thread, proved builds, unless a line says otherwise.
   to count its rows, and Q7 made two sets of all 150,000 customers that drop nothing: 29.3 ms, and 22.0 with files as our writer makes them today
   (one run each, one thread, in memory, unproved told draft). `bench/draft/data.sh` names the tables for both scripts, and the report says
   "no statistics in the file of a column".
+- **Ask each side of a "but not" once: an answer may cost a whole set** — `apart` asked the second side for its rows, dropped the answer where `unless` had none, and `left` asked again. In Q22 the customers
+  of 15,000,000 orders were made a set twice (8.2 and 9.1 ms). Now `rest` uses the answer in hand: one pass chooses the first side's rows, and these alone are asked the other tests. Q22 on one thread
+  at scale 10: 37.6 and 29.3 ms, both by the plan of the next lesson, which first asks that way. A `met` for `Dom` was tried with it and taken out: Q17 then passed over its 60,000,000 lines twice, 54 and 80 ms.
