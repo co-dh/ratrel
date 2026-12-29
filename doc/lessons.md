@@ -2099,3 +2099,10 @@ table, one thread, proved builds, unless a line says otherwise.
   plans gave the cycles that one more row of the table costs (37), and the formula says 31 now.
 - **A "not" around a way hides the way** — `not (ofPart ≫ c)` isn't sent on to the offers, `ofPart ≫ not c` is, at the
   same price as the form with `c`. WordingTest names it at `other9`.
+- **Hold a run against its plan by numbers, never by reading a report** — `bench/draft/ran.sh query=17` runs the told draft at scale 1 and
+  `codecol/specs/Ran.antt` compares: Q17's plan makes the set of 204 parts once, the run twice (W104 and W32). The plan's side comes from the
+  jobs that give the price, and what no number was held against stands in the result (`jobs-unseen`, `passes-unplaced`, `loops-silent`).
+- **A report must not do the work that it counts** — the told report ran the tests that were still due to print "left 6088 of 6001215", so Q17
+  seemed to pass over the lines 16 times and to make its set 16 times. The program passes twice. `told::counted` now ends a run whose report does so.
+- **A piece in a run is where the work was asked for, not where the plan has it** — kernels put work off, so W104 passes over the lines where the
+  plan has the loop in W5. Compare a query's totals by table and by number of keys, and give the pieces of both sides beside them.

@@ -230,7 +230,7 @@ piece_code() { # N ENTRY
 # The body of a method of piece N, which reports the rows that it is asked and those left. Only for tools/told.bzl.
 telling() { # N VARIABLE ASKED PATTERN LEFT
     local -n body=$2
-    [[ $body == *([ ])'Ok(None)' ]] || body=" told::piece!(\"W$1 $2\", $3, $4 => $5, {$body })"
+    [[ $body == *([ ])'Ok(None)' ]] || body=" told::piece!($1, \"W$1 $2\", $3, $4 => $5, {$body })"
 }
 
 piece_codecol() { # N ENTRY

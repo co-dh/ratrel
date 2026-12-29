@@ -11,6 +11,7 @@ it read and those left.
 After a kernel that gave up the later ones are not reached: mend the first reason, then ask again.
 
 The clock stands while a line is counted and printed, but it is a build of its own: read its times, never compare them.
+With `TOLD_RAN=FILE` it also writes what it counts as terms, which `bench/draft/ran.sh` holds against the plan.
 A proved build with the flag is refused, since printing is IO. Without it, no generated text has such a line, and `//told/quiet`
 makes `()` of those in the kernels.
 """

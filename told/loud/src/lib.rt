@@ -1,23 +1,28 @@
 //! `//told/quiet` with a voice: each line goes to the standard error in one piece, with its thread, the microseconds since the start
 //! and those since the thread's line before. What a thread counts is its own: two threads that print at once would else each take
-//! the other's pause from its clock, and a time could fall below zero.
+//! the other's pause from its clock, and a time could fall below zero. What it counts also goes as AnTT terms to the file that
+//! `TOLD_RAN` names, which a test compares with the plan.
 
 #![dialect(Rust)]
 #![targets("x86_64-linux")]
 
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
+use std::fs::File;
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 static START: OnceLock<Instant> = OnceLock::new();
 static THREADS: AtomicUsize = AtomicUsize::new(0);
+static RAN: OnceLock<Option<Mutex<File>>> = OnceLock::new();
 
 std::thread_local! {
     static ME: Cell<usize> = Cell::new(THREADS.fetch_add(1, Ordering::Relaxed));
     static LAST: Cell<u64> = const { Cell::new(0) };
     static STOPPED: Cell<u64> = const { Cell::new(0) };
-    static DEPTH: Cell<usize> = const { Cell::new(0) };
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+    static PIECES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     static UNSAID: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -36,7 +41,7 @@ pub fn now() -> u64 { clock() - STOPPED.get() }
 /// The counting may itself report, after `t`: then no time has passed since the line before.
 pub fn say(t: u64, what: &str, why: &str, ns: &[String]) {
     let mut line = format!("{:>3} {:>9} {:>8} ", ME.get(), t + STOPPED.get(), t - LAST.replace(t).min(t));
-    for _ in 0..DEPTH.get() { line.push_str("  "); }
+    for _ in 0..PIECES.with_borrow(|p| p.len()) { line.push_str("  "); }
     line.push_str(what);
     line.push_str(why);
     for (i, n) in ns.iter().enumerate() {
@@ -47,23 +52,46 @@ pub fn say(t: u64, what: &str, why: &str, ns: &[String]) {
     STOPPED.set(STOPPED.get() + (now() - t));
 }
 
-/// The start of a piece.
-pub fn enter() -> u64 {
-    DEPTH.set(DEPTH.get() + 1);
+/// The file of the counts, where one is wanted. One that can't be made or written ends the run: a part of the counts would pass for all.
+fn counts() -> Option<Mutex<File>> {
+    let name = std::env::var_os("TOLD_RAN")?;
+    Some(Mutex::new(File::create(&name).unwrap_or_else(|e| panic!("TOLD_RAN {:?}: {}", name, e))))
+}
+
+/// One count, as an element of an AnTT list, with the innermost piece. A thread that a kernel starts has none.
+pub fn count(what: &str, n: usize) {
+    let Some(file) = RAN.get_or_init(counts) else { return };
+    if COUNTING.get() { panic!("told: the report itself makes a {} of {}, which the program doesn't", what, n); }
+    let piece = PIECES.with_borrow(|p| match p.last() { Some(k) => format!("(some {})", k), None => String::from("none") });
+    let line = format!("  ran {} {} {} ∷\n", piece, what, n);
+    file.lock().expect("TOLD_RAN: a thread failed while it wrote").write_all(line.as_bytes()).expect("TOLD_RAN: a count isn't written");
+}
+
+/// What a report counts for itself. A kernel that runs here would pass for work of the program.
+pub fn counted<T>(f: impl FnOnce() -> T) -> T {
+    COUNTING.set(true);
+    let out = f();
+    COUNTING.set(false);
+    out
+}
+
+/// The start of piece `n`.
+pub fn enter(n: usize) -> u64 {
+    PIECES.with_borrow_mut(|p| p.push(n));
     now()
 }
 
 /// The end of a piece at `to`: its microseconds are its own with those of all that it called. Those since the line before are told by no
 /// kernel: at the end of the outermost piece they are added up, with the pieces that have most of them.
 pub fn leave(piece: &str, from: u64, to: u64, asked: Option<usize>, left: Option<String>) {
-    DEPTH.set(DEPTH.get() - 1);
+    PIECES.with_borrow_mut(|p| p.pop());
     UNSAID.with_borrow_mut(|u| u.push((String::from(piece), to - LAST.get().min(to))));
     let mut ns = Vec::new();
     if let Some(n) = asked { ns.push(format!("asked {}", n)); }
     ns.push(match left { Some(n) => format!("left {}", n), None => String::from("no answer") });
     ns.push(format!("{} us", to - from));
     say(to, piece, "", &ns);
-    if DEPTH.get() == 0 {
+    if PIECES.with_borrow(|p| p.is_empty()) {
         let mut unsaid = UNSAID.take();
         let all: u64 = unsaid.iter().map(|(_, us)| us).sum();
         unsaid.sort_by_key(|(_, us)| core::cmp::Reverse(*us));
@@ -78,20 +106,29 @@ pub fn of(left: Option<usize>, all: usize) -> String {
 }
 
 #[macro_export]
-macro_rules! gave_up { ($why:literal $(, $n:expr)*) => {{ let t = $crate::now(); $crate::say(t, "gave up ", $why, &[$(format!("{:?}", $n)),*]) }} }
+macro_rules! gave_up { ($why:literal $(, $n:expr)*) => {{ let t = $crate::now(); $crate::say(t, "gave up ", $why, &$crate::counted(|| [$(format!("{:?}", $n)),*])) }} }
 
 #[macro_export]
-macro_rules! ran { ($way:literal $(, $n:expr)*) => {{ let t = $crate::now(); $crate::say(t, "ran ", $way, &[$(format!("{:?}", $n)),*]) }} }
+macro_rules! ran { ($way:literal $(, $n:expr)*) => {{ let t = $crate::now(); $crate::say(t, "ran ", $way, &$crate::counted(|| [$(format!("{:?}", $n)),*])) }} }
 
-/// A method of a generated piece, which `tools/compile.sh` writes so: its rows asked, what an answer looks like and leaves, and its body.
+#[macro_export]
+macro_rules! pass { ($n:expr) => { $crate::count("pass", $n) } }
+
+#[macro_export]
+macro_rules! made { ("set", $n:expr) => { $crate::count("set", $n) }; ("table", $n:expr) => { $crate::count("table", $n) }; ("search", $n:expr) => { $crate::count("search", $n) } }
+
+#[macro_export]
+macro_rules! keys { ("guessed", $n:expr) => { $crate::count("guessed", $n) }; ("found", $n:expr) => { $crate::count("found", $n) } }
+
+/// A method of a generated piece, which `tools/compile.sh` writes so: its number and name, its rows asked, what an answer looks like and leaves, and its body.
 #[macro_export]
 macro_rules! piece {
-    ($name:literal, $asked:expr, $out:pat => $left:expr, $body:expr) => {{
-        let from = $crate::enter();
-        let asked = $asked;
+    ($n:literal, $name:literal, $asked:expr, $out:pat => $left:expr, $body:expr) => {{
+        let from = $crate::enter($n);
+        let asked = $crate::counted(|| $asked);
         let out = $body;
         let to = $crate::now();
-        let left = match &out { $out => Some($left), _ => None };
+        let left = match &out { $out => $crate::counted(|| Some($left)), _ => None };
         $crate::leave($name, from, to, asked, left);
         out
     }};
