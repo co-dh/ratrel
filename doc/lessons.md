@@ -1983,3 +1983,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **The form as it is written counts as an asking** — a kernel that gives up runs it, and it asks a listing for its pairs and again for their images. Not counting it cost Q5 113 ms for 42 and Q22 33 for 13.
 - **What a try has found is kept for the next try** — "but not those" asked a test of a text of all rows, saw that no comparison came of it, and asked it again. Q13 68.9 to 58.9 ms, as above.
 - **A shorter proof is taken when the texts of the crates stay the same** — agy shortened 31 files of proofs with rw and laws that stood already. The 19 generated texts didn't change by a letter, so no timing was needed.
+- **A fact in the file changes a plan only through a kernel that asks for it: hold the told reports side by side before you read times** — new files (version 13, with blocks' ends trusted and
+  "rises") against old ones, scale 10, in memory, unproved with asm: the times of one round differed by up to 1.49, and 40 runs in turn took nearly all of it away (Q18 6.6 and 7.5 ms, medians 8.3 and 8.2, 8 threads).
+  The told reports have the same pieces in nearly all queries. Only Q16 tests more groups of blocks by 4 columns in place of 3 (66.5 to 52.7 ms, one thread). No kernel asks for "rises" yet.
