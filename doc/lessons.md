@@ -1212,7 +1212,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Reverse a list of rules to see whether its order decides anything, and name the plan that needs a boundary between two lists** — a total was taken apart before folds were shared, for a reason about an old kernel,
   and Q14 read `lines` twice; with `nothing-rule` among the folds it reads them once. The boundaries left stand in `Steps.antt`, each with the query that gets worse without it.
 - **Fewer reads in a plan can mean that a rule didn't fire: look at the term before you call it better** — with `bounds` before `rules` Q19 read `parts` 3 times and not 4, because the question asked before the
-  "or" was gone, and every line went into the "or". The smallest test of `either-rule` found it, the counts of the 22 queries did not.
+  "or" was gone, and every line went into the "or". The smallest test of an "or" of two conditions found it, the counts of the 22 queries did not.
 - **One pass for two sums of one key beats two only where the step looks a column up for the rows left** — Q14: 1.03 ms against 1.51 ms on `cells2`, 8 threads; before that kernel the look into `parts` for every row was the dearer way.
 - **Let a rule split a relation only as far as its mark splits** — on marks a table is one number, on the real tables a variable whose `≫` can be matched too. `Asked.front` matched the term alone and rewrote one side further than the other.
 - **Bracket the reads of a column to the right: `T ≫ (π₁ ≫ (π₁ ≫ π₂))`** — written `((T ≫ π₁) ≫ π₁) ≫ π₂`, two columns of one table share the text `(T ≫ π₁) ≫ π₁`, which
@@ -1795,3 +1795,16 @@ table, one thread, proved builds, unless a line says otherwise.
   a partner. `Weights::made` had returned the column, and two of its callers would have had to look at the count beside it. It returns an `Option` now,
   and the contract speaks only of `Some`: a caller that forgets the count doesn't compile. Q9, scale 10, in memory, least of 12 on 8 threads:
   79.6 ms to 50.6; one thread, least of 6: 447 to 266. Told: `ran weighed: rows, and look-ups that count those that they don't find: 59986052, 1`.
+- **What a sort's key carries is read from the key** — Q16 sorts by the count of suppliers and shows it, and the row worked it out again from the thing: its plan
+  ended `⟨ π₂ │ π₁ ≫ T ⟩` behind a list by `T`, and the told report had the count twice. `row-rule` (`Plan/Own.antt`) reads such a column there, turned back
+  where the sort falls. Drafts with their asm kernels, scale 1, in memory, least of 3 in turn: Q16 10.44 to 7.49 ms on one thread, 7.93 to 5.63 on 8. The plans of
+  Q2, 3, 5, 10, 11, 13, 20 and 21 change too, and none of their times by more than 7 %.
+- **One search finds a column in a key** — `Carried` had its own (`reads-itself`, `reads-first`, `reads-second`) beside `in-key` of `Plan/Least.antt`, and the new rule
+  would have been a third. `part-in` now answers all of them, so each finds a column that stands turned round in the key as well.
+- **Tried, no gain: a fold that says that its rows are the whole list** — with `whole` in `Reads`, `shared` would keep what `cost::fans` turns down. 20 queries at scale 1,
+  on 1 and 8 threads, didn't move: Q9's sum was kept already, and `fans` turned down no other shared fold whose run makes the whole list anyway.
+- **Equal prices don't say that a rule is needless** — with `ties-rule` left out, no price record of the 22 changes, as Price doesn't see which rows a later sort column
+  is looked up for. Two texts change, Q3 and Q21. Q3, scale 10, in memory: 14.2 to 86.1 ms on 8 threads, 51.8 to 166.5 on one; at scale 1 4.83 to 5.34 on one. Told, one
+  run: the orders and customers of all 114,003 groups are looked up without the rule, those of 10 with it. Q21 doesn't move. The rule stays.
+- **Marking an "or" of conditions as one condition made Q19 slower** — `either-rule` put `only` round the "or" of the parts, which a set by key answers as it stands. Without it, main's draft
+  against the new one, in memory, least of 3: 3.14 to 2.70 ms on one thread at scale 1; at scale 10 13.5 to 9.7 on 8 threads and 32.3 to 28.7 on one. The rule is gone.
