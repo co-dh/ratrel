@@ -1952,3 +1952,8 @@ table, one thread, proved builds, unless a line says otherwise.
   the pass was made twice as before. Scale 10, in memory, unproved with asm: 102.2 to 64.7 ms on one thread, 29.1 to 20.4 on 8. A mark on every grid that is shared gave Q17 the same, but Q12 lost 11 % and Q8 5 %, whose rows
   are read once: look first for the caller that throws the rows away, before a price says which of them to mark.
 - **Two numbers and a count don't tell that a column is a line** — 2, 1, 3 has the least, the greatest and the count of 1, 2, 3. It takes that the column rises strictly, and then the first and the last row are enough.
+- **A constant means the same on either side of a comparison, so `comparing` in Settled treats it the same on both** — "300 < sum" became a column and then a test of its number,
+  but "size < 6" a test of the pair `⟨ size │ 6 ⟩`. So `size < 6` and `size > 0` weren't one loop, the pieces weren't `kept`, and Q19 written with "less than" made 3 passes more.
+  Two bounds of one column have one shape now. A source that passed a test is left alone: "the first n rows" stays a test of the pair, which the choice of a cut reads.
+- **Bring a condition to its shape where it is made, not where it is read** — a bound left as a way to a constant was one test for a date and no test after a look-up: Q5 with "region.id within
+  the 2 △ the 3" went to the region twice for each line. `Bounds` gives one test for each bound, and `asking` drops a test of a test; with `dom (dom x)` Q18 made the sums of all orders again for its output.
