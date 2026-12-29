@@ -12,9 +12,9 @@
 //! The file is mapped, and each part of a column is a view of it: no byte is read before a kernel needs it. The registry of
 //! mapped columns, `source` and the copy of an unchanged column have no counterpart.
 
-use mapped::MappedFile;
+use mapped::{MappedFile, Mapping};
 use noroom::piece::{InWords, Piece};
-use relk::coc::{Coc, ViewErr, view, NUL_FLAG, WIDTH_MASK};
+use relk::coc::{Coc, Meta, ViewErr, NUL_FLAG};
 use relk::pod::{Elt, NoRoom, zeros};
 use relk::sink::Enc;
 use relk::{DEFAULT_LG, MAX_LG, MIN_LG};
@@ -46,8 +46,6 @@ pub const OWN_ROOM: u64 = 32;
 pub const OWN_HEAD: usize = 24;
 pub const OWN_VERSION: u8 = 12;
 pub const OWN_OLDEST: u8 = 11;
-/// The constructor index of `u1`, whose values are 0 and 1.
-const QT_U1: u8 = 0;
 /// The constructor index of the type of `long` columns.
 pub const QT_I64: u8 = 4;
 /// The zeros before a part, at most `OWN_ROOM` and 63 for its alignment, and after the last.
@@ -102,9 +100,6 @@ pub enum Fail {
     Lg { found: u64 },
     Blocks { n: u64, nblk: usize, lg: u64 },
     Step { found: u64 },
-    Width { block: usize, width: u8 },
-    /// A block's residuals outside the pack or at an offset that is no multiple of 8.
-    Pack { block: usize, need: u64, off: u64, pack: usize },
     /// Byte 9: a type of no fixed width, which the format holds no column of.
     Type { code: u8 },
     /// Byte 9: a code of no atom type.
@@ -124,8 +119,6 @@ pub enum Fail {
     Order { len: usize },
     /// Numbers that don't lie at a multiple of their size.
     Odd { at: usize, width: usize },
-    U1Step { found: u64 },
-    U1Block { block: usize, base: i64, width: u8 },
     /// A block flagged in a column of no null.
     Flagged { code: u8 },
     Sumn { want: u64, found: u64 },
@@ -231,13 +224,6 @@ impl fmt::Display for Fail {
                 write!(f, "part 0: blocks for {} elements, found {} blocks of {}", *n, *nblk, 1u64.wrapping_shl((*lg % 64) as u32))
             }
             Fail::Step { found } => write!(f, "part 0: a step in 1..2^63, found {}", *found),
-            Fail::Width { block, width } => {
-                write!(f, "part 0 block {}: a residual width of 0..64 bits, found {}", *block, *width)
-            }
-            Fail::Pack { block, need, off, pack } => write!(
-                f, "part 1 block {}: {} residual bytes at a pack offset that is a multiple of 8, found offset {} in a pack of {} bytes",
-                *block, *need, *off, *pack
-            ),
             Fail::Type { code } => {
                 write!(f, "type code {}: a type of no fixed width, which the own format holds no column of", *code)
             }
@@ -252,11 +238,6 @@ impl fmt::Display for Fail {
             ),
             Fail::Steps { nblk, len } => write!(f, "part 2: the steps of {} blocks, 8 bytes each, found {} bytes", *nblk, *len),
             Fail::Stats { len } => write!(f, "part 3: what is known of the whole column in 0, 32 or 576 bytes, found {} bytes", *len),
-            Fail::U1Step { found } => write!(f, "part 0: a u1 column of step 1, found step {}", *found),
-            Fail::U1Block { block, base, width } => write!(
-                f, "part 0 block {}: a u1 block of values 0 and 1, found base {} and residual width {}",
-                *block, base.cast_unsigned(), *width
-            ),
             Fail::Special => write!(f, "a regular file, which alone can be mapped, found a directory, a device, a fifo or a socket"),
             Fail::Order { len } => write!(
                 f, "{} words whose bytes can be counted, on a machine that keeps the lowest byte of a word first", *len
@@ -324,6 +305,7 @@ pub fn segments<'a>(
     code: u8, kind: u8, count: u64, parts: &[&'a [u8]], head: &'a mut Vec<u8>,
 ) -> Result<Vec<&'a [u8]>, Fail>
     ensures made { (v : List _) → result ≡ Ok v → specs.ownJoined (map (λ s. s.now) v) ≡ specs.ownImage code kind count (map (λ p. p.now) parts.now) }
+    ensures fits { (v : List _) → result ≡ Ok v → length (specs.ownJoined (map (λ s. s.now) v)) < 2 ^ 64 + 32 }
 {
     let np = parts.len();
     if nparts(OWN_VERSION, kind) != Some(np) {
@@ -370,6 +352,8 @@ pub fn head(m: &[u8], size: usize) -> Result<OwnHead, Fail>
           → (h.np ≤ 4) × (¬ (h.kind ≡ 5) → 3 ≤ h.np) × (length h.off ≡ 4) × (length h.len ≡ 4)
               × ((k : ℕ) → k < h.np → specs.Held size (get_or h.off k 0) (get_or h.len k 0))
     }
+    ensures ours { (h : types.own-OwnHead) → result ≡ Ok h → ¬ (h.kind ≡ 5) → specs.ours m.now ≡ true }
+    ensures placed { (h : types.own-OwnHead) → result ≡ Ok h → (k : ℕ) → k < h.np → specs.HeadPlace m.now h.off h.len k }
     ensures back {
         (h : types.own-OwnHead) → result ≡ Ok h
           → (code kind n : ℕ) → (ps : List (List ℕ)) → (rest : List ℕ) → size ≡ length m.now + length rest
@@ -419,9 +403,8 @@ pub fn head(m: &[u8], size: usize) -> Result<OwnHead, Fail>
     Ok(h)
 }
 
-/// What a kernel trusts about the metadata and the pack and the file could have wrong. Residuals and the cached `maxv` and
-/// `bsum` cannot make a read leave its part, so they are not checked.
-pub fn check_coc(n: u64, m: &[u8], pk: &[u8]) -> Result<(), Fail>
+/// What of the metadata is said once for the whole column. What each block says is `written`'s: it takes no block to open a file.
+pub fn check_coc(n: u64, m: &[u8]) -> Result<(), Fail>
     ensures sound { (u : Unit) → result ≡ Ok u → specs.Sound m.now }
 {
     let nblk = m.len() / 33;
@@ -439,18 +422,6 @@ pub fn check_coc(n: u64, m: &[u8], pk: &[u8]) -> Result<(), Fail>
     let step = u64::load(m, 33 * nblk + 24);
     if step == 0 || step >= 1 << 63 {
         return Err(Fail::Step { found: step });
-    }
-    let plen = pk.len() as u64;
-    for b in 0..nblk {
-        let width = m[32 * nblk + 24 + b] & WIDTH_MASK;
-        let off = u64::load(m, 16 * nblk + 8 * b);
-        if width > 64 {
-            return Err(Fail::Width { block: b, width });
-        }
-        let need = blk * width as u64 / 8;
-        if off % 8 != 0 || off > plen || need > plen - off {
-            return Err(Fail::Pack { block: b, need, off, pack: pk.len() });
-        }
     }
     Ok(())
 }
@@ -490,6 +461,16 @@ pub fn qtype_of_code(c: u8) -> Option<u8> {
     None
 }
 
+/// The words of a mapped file, of which nothing here checks what `main`'s trust says: that the blocks of a file with our header are
+/// as our writer makes them.
+#[total]
+fn written(map: &Mapping) -> &[u64]
+    requires trust { specs.written }
+    ensures { 0 < length map.now → specs.written.holds (cast.bytes map.now) ≡ true }
+{
+    map.words()
+}
+
 /// A column of a mapped file. The file stays mapped as long as a part of it is held.
 #[derive(Drop)]
 pub struct Mapped {
@@ -502,24 +483,35 @@ pub struct Mapped {
     pub bsum: Piece<i64>,
     pub width: Piece<u8>,
     pub pack: Piece<u8>,
+    ghost sized: { relk.Sized base maxv off bsum width step lg },
+    ghost inside: { relk.AllInside (relk.col base maxv off bsum width step lg n (length base) (length base) pack) },
 }
 
 impl Mapped {
     /// The column as every kernel takes it.
-    pub fn coc<'a>(&'a self) -> Result<Coc<'a>, ViewErr>
-        ensures blocks { (v : relk_types.coc-Coc) → result ≡ Ok v → v.meta.mblk ≡ length self.now.base }
-        ensures made {
-            (v : relk_types.coc-Coc) → result ≡ Ok v
-              → let rows = min self.now.n (length self.now.base * 2 ^ self.now.lg) in
-                relk.of v
-                  ≡ relk.col self.now.base self.now.maxv self.now.off self.now.bsum self.now.width self.now.step self.now.lg
-                      rows (relk.ceil rows self.now.lg) (length self.now.base) self.now.pack
+    pub fn coc<'a>(&'a self) -> Coc<'a>
+        ensures {
+            let rows = min self.now.n (length self.now.base * 2 ^ self.now.lg) in
+            relk.of result
+              ≡ relk.col self.now.base self.now.maxv self.now.off self.now.bsum self.now.width self.now.step self.now.lg
+                  rows (relk.ceil rows self.now.lg) (length self.now.base) self.now.pack
         }
     {
-        view(
-            self.base.as_slice(), self.maxv.as_slice(), self.off.as_slice(), self.bsum.as_slice(), self.width.as_slice(),
-            self.step.as_slice(), self.lg, self.pack.as_slice(), self.n,
-        )
+        let mblk = self.base.len();
+        let n = self.n.min(mblk << self.lg);
+        let meta = Meta {
+            base: self.base.as_slice(),
+            maxv: self.maxv.as_slice(),
+            off: self.off.as_slice(),
+            bsum: self.bsum.as_slice(),
+            width: self.width.as_slice(),
+            step: self.step.as_slice(),
+            lg: self.lg,
+            n,
+            nblk: n.div_ceil(1 << self.lg),
+            mblk,
+        };
+        Coc { meta, pack: self.pack.as_slice() }
     }
 }
 
@@ -587,10 +579,10 @@ impl<'a> Part<'a> {
 }
 
 /// What the atom type `t` adds to `check_coc`, in own.rs's order: a type with a width, its code, `kind`, the writer's layout,
-/// every value of a `u1` column below 2, a null row below `n` in each flagged block, no flagged block where `nul` is false,
-/// and the trailer's `sumn` and `sumnul`. `bsum`, `maxv` and the residuals stay writer-trusted: opening unpacks no block.
+/// no flagged block where `nul` is false, and the trailer's `sumn` and `sumnul`. The numbers of a block stay writer-trusted.
 pub fn fit(t: u8, nul: bool, kind: u8, h: &OwnHead, meta: Part, pk: Piece<u8>, steps: Part) -> Result<Mapped, Fail>
     requires sound { specs.Sound meta.bytes.now }
+    requires kept { specs.Kept meta.bytes.now pk steps.bytes.now }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v → (c : relk.Col)
           → specs.Metadata meta.bytes.now c.mblk c.base c.maxv c.off c.bsum c.width h.now.n c.lg (relk.stepAt c 0)
@@ -614,11 +606,11 @@ pub fn fit(t: u8, nul: bool, kind: u8, h: &OwnHead, meta: Part, pk: Piece<u8>, s
         return Err(Fail::Kind { want: kind, found: h.kind });
     }
     let v = map_with(h, meta, pk, steps)?;
-    match v.coc() {
-        Ok(c) if c.meta.n == v.n && c.std(v.n) => fit_rows(t, nul, code, &c)?,
-        Ok(_) => return Err(Fail::Layout { n: h.n, meta: meta.bytes.len(), pack: v.pack.len() }),
-        Err(why) => return Err(Fail::View(why)),
+    let c = v.coc();
+    if c.meta.n != v.n || !c.std(v.n) {
+        return Err(Fail::Layout { n: h.n, meta: meta.bytes.len(), pack: v.pack.len() });
     }
+    unflagged(nul, code, &c)?;
     let nblk = v.base.len();
     let found = u64::load(meta.bytes, 32 * nblk + 8);
     if found != h.n {
@@ -631,24 +623,12 @@ pub fn fit(t: u8, nul: bool, kind: u8, h: &OwnHead, meta: Part, pk: Piece<u8>, s
     Ok(v)
 }
 
-/// `fit`'s tests of the blocks: the values of a `u1` column by its metadata, then no flagged block where `nul` is false.
-fn fit_rows(t: u8, nul: bool, code: u8, c: &Coc) -> Result<(), Fail>
+/// `fit`'s one test of the blocks, a byte of each: no block is flagged where `nul` is false. The type that the caller names says
+/// that and not the file, so `written` can't.
+fn unflagged(nul: bool, code: u8, c: &Coc) -> Result<(), Fail>
     ensures clean { (u : Unit) → result ≡ Ok u → nul ≡ false → (b : ℕ) → b < c.now.meta.mblk → relk.nulAt (relk.of c.now) b ≡ false }
 {
     let m = &c.meta;
-    if t == QT_U1 {
-        for b in 0..m.mblk {
-            if m.step[b] != 1 {
-                return Err(Fail::U1Step { found: m.step[b] });
-            }
-            let (base, w) = (m.base[b], m.w(b));
-            let plain = w <= 1 && base >= 0 && base.cast_unsigned() <= 1 - w as u64;
-            // a flagged block of base -1 is the writer's `{0, 1, null}`: residuals 0 (the null), 1 and 2
-            if !plain && !(m.nul(b) && base == -1 && w <= 2) {
-                return Err(Fail::U1Block { block: b, base, width: w });
-            }
-        }
-    }
     if !nul {
         for b in 0..m.mblk {
             if m.nul(b) {
@@ -813,6 +793,7 @@ pub fn write(target: &str, code: u8, kind: u8, count: u64, parts: &[&[u8]]) -> R
 pub fn image<'a>(
     t: u8, e: &'a Enc, cut: bool, told: &'a [u8], meta: &'a mut Vec<u8>, steps: &'a mut Vec<u8>, head: &'a mut Vec<u8>,
 ) -> Result<Vec<&'a [u8]>, Fail>
+    ensures trusted { (v : List _) → result ≡ Ok v → specs.written.holds (specs.ownJoined (map (λ s. s.now) v)) ≡ true }
     ensures made { (v : List _) → result ≡ Ok v → (code : ℕ) × specs.OwnFile (specs.ownJoined (map (λ s. s.now) v)) code cut (relk.ofEnc e.now) }
 {
     if e.u {
@@ -901,7 +882,9 @@ pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool, cut: bool) -> Result<Mapp
     let meta = m.cut(h.off[0], h.len[0]);
     let pk = m.cut(h.off[1], h.len[1]);
     let steps = m.cut(h.off[2], h.len[2]);
-    check_coc(h.n, meta.bytes, pk.bytes)?;
+    check_coc(h.n, meta.bytes)?;
+    let Some(map) = all.mapping() else { return Err(Fail::Short { size: 0 }) };
+    written(map);
     fit(t, nul, kind, &h, meta, pk.piece(), steps)
 }
 
@@ -922,6 +905,7 @@ pub fn map_at(path: &str, t: u8, nul: bool) -> Result<Mapped, Fail> {
 /// The parts of a checked file, where they are.
 pub fn map_with(h: &OwnHead, m: Part, pk: Piece<u8>, steps: Part) -> Result<Mapped, Fail>
     requires sound { specs.Sound m.bytes.now }
+    requires kept { specs.Kept m.bytes.now pk steps.bytes.now }
     ensures blocks { (v : types.own-Mapped) → result ≡ Ok v → length v.base ≡ length m.bytes.now / 33 }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v
@@ -934,6 +918,9 @@ pub fn map_with(h: &OwnHead, m: Part, pk: Piece<u8>, steps: Part) -> Result<Mapp
 {
     let nblk = m.bytes.len() / 33;
     let lg = u64::load(m.bytes, 32 * nblk + 16) as u32;
+    if nblk > usize::MAX >> lg {
+        return Err(Fail::View(ViewErr::Meta));
+    }
     if steps.bytes.len() != 8 * nblk {
         return Err(Fail::Steps { nblk, len: steps.bytes.len() });
     }
@@ -990,13 +977,9 @@ pub fn stored(m: Mapped) -> Result<Enc, Fail>
         return Err(Fail::Grid { lg: m.lg });
     }
     let (rows, nblk) = (m.n, m.base.len());
-    match m.coc() {
-        Ok(c) => {
-            if c.meta.n != rows || c.meta.nblk != nblk {
-                return Err(Fail::Blocks { n: rows as u64, nblk, lg: DEFAULT_LG as u64 });
-            }
-        }
-        Err(why) => return Err(Fail::View(why)),
+    let c = m.coc();
+    if c.meta.n != rows || c.meta.nblk != nblk {
+        return Err(Fail::Blocks { n: rows as u64, nblk, lg: DEFAULT_LG as u64 });
     }
     let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
     Ok(Enc { base, maxv, off, bsum, width, step, n, pack: Arc::new(pack), u: false, exact_sums: false })

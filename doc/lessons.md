@@ -648,6 +648,11 @@ table, one thread, proved builds, unless a line says otherwise.
   version 11. Its counts for `l_orderkey` are 1,500,000 distinct and as many runs, which the table's own size confirms.
 - **`bench/decode`, `bench/engines` and their like pull in the frame programs, whose theorems take minutes** — build a bench's own `.dev`
   to see whether it still holds, never `//bench/...:all`.
+- **Give what only the writer knows of a file to `main` as a trust, not to the opening as a loop** — `check_coc` read 9 bytes a block and
+  `coc::view` read them again with the steps, so that `AllInside` could be proved. `relk_agg.written` says it of the file's bytes, `main`
+  names it (`requires trust { … }`, `trusts_files = True`), and `image` proves that each file of our writer meets it.
+- **What a file can't say isn't a trust** — that no block is flagged comes from the type that the caller names, so `unflagged` still reads a
+  width byte of each block where `nul` is false. The file's count of nulls doesn't answer it: a block may be flagged without a null.
 - Ask the metadata whether a block has one value before a pass reads its keys: `fresh::News` skips a block whose word is that
   of the row before it, and the first pass by symbol went from about 12 to 2 ms (10^7 rows, 468 symbols, one thread).
 
