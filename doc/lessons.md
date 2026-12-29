@@ -2097,8 +2097,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A price that is wrong by 3 may charge the right work to the wrong rows** — `Cost.paired` read the value at the
   rows that ask; the table holds the value, so it is read for each row of the table. Untold profiles of the two
   plans gave the cycles that one more row of the table costs (37), and the formula says 31 now.
-- **A "not" around a way hides the way** — `not (ofPart ≫ c)` isn't sent on to the offers, `ofPart ≫ not c` is, at the
-  same price as the form with `c`. WordingTest names it at `other9`.
+- **A "not" is a condition like the one it stands around** — `not (partId ≫ X)` stopped at the lines, so Q9 without the
+  green parts made its table of all offers. It isn't `partId ≫ not X`, which also asks that the part exists; but both
+  rows have the same key, so from a line without an `X` the way leads to an offer whose key has none: `Under.antt`'s
+  `not-left`. Each wording keeps its own meaning, and WordingTest's `other9` has the same work for both.
 - **Hold a run against its plan by numbers, never by reading a report** — `bench/draft/ran.sh query=17` runs the told draft at scale 1 and
   `codecol/specs/Ran.antt` compares: Q17's plan makes the set of 204 parts once, the run twice (W104 and W32). The plan's side comes from the
   jobs that give the price, and what no number was held against stands in the result (`jobs-unseen`, `passes-unplaced`, `loops-silent`).
