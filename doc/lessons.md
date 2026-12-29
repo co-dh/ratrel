@@ -2143,4 +2143,13 @@ table, one thread, proved builds, unless a line says otherwise.
   at scale 10: 37.6 and 29.3 ms, both by the plan of the next lesson, which first asks that way. A `met` for `Dom` was tried with it and taken out: Q17 then passed over its 60,000,000 lines twice, 54 and 80 ms.
 - **What one kernel answers keeps its own tests, but the relations inside it are programs of their own** — `lean` left a sum by key as it was, down to the relation that it groups. So a join inside
   it asked for all rows of the other side where only "is there one" was needed, and a test that the rest of the program shares stood there in another form and ran twice. `turned` now makes each
-  converse inside lean, the same at each place. Prices for one thread at scale 1, before and after, in million cycles of lines: Q21 129.6 and 77.8, Q5 73.7 and 55.7, Q10 69.6 and 63.2; Q7, Q8, Q9 and Q20 fall too.
+  converse inside lean, the same at each place. Price of Q21's lines at scale 1, before and after: 129.6 and 77.8 million
+  cycles, and Q20 passes over suppliers and nations once, not twice. The times did not follow the price: Q21 took 400 and 403 ms at scale 10 on one thread.
+- **A map is no loop of its own where a fold reads it** — the rules took `(lines ≫ map price) ≫ sum` for a list of prices that a sum reads later, so Q17's average, a sum and a count of the same rows, made
+  two lists and put them in order (`sorted`). `read-rule` brackets first: `(l ≫ f) ≫ s = l ≫ (f ≫ s)` as far as `f` gives a list. It is only associativity, and the rule "one fold for two" then does
+  Q17's and Q22's averages in one pass; the clauses for the other brackets went. A condition on the sum stays outside, where other rules look for it.
+- **Fewer sets can be the slower plan: time both before a `dom` is dropped** — `lean` writes `dom (r ≫ dom s°)` for `dom (r ≫ s°)`. Without the inner `dom`, `met` answers and Q22 makes no set of its
+  99,996 customers, and Q7 and Q21 one set less. But at scale 10 on one thread, with and without it: Q15 72 and 112 ms, Q16 45 and 48, Q17 80 and 86, Q21 403 and 440, Q22 32 and 38. So it stays.
+  Open: the two forms mean the same and should cost the same.
+- **What is kept of a shared piece is its pairs, not the set of their keys** — Q21's run makes the set of its 729,413 orders with status F three times where the plan says twice and once is enough. It is one mark,
+  read by three pieces, and each asker makes the set anew from the kept pairs. A kernel would have to keep the set beside the pairs. Open.
