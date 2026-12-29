@@ -43,8 +43,8 @@ None of these is always cheaper, so each needs its two prices before a rule writ
 
 ## Loops that read row by row beside the fetch
 
-`fetch::numbers` (relcol/src/fetch.rt) reads a packed column at a list of rows. These three do the same by themselves and could call it:
+`fetch::numbers` (relcol/src/fetch.rt) reads a packed column at a list of rows, eight rows of one block at once (`fetch512::eights`). `pull`
+(relcol/src/col.rt) calls it for the runs under 16 rows. These two do the same by themselves and could call it:
 
 - `each` (relcol/src/left.rt): the rows left of one block, by 16-bit places in the block, with a `soon` for its lines.
 - `Held::get` (relcol/src/climb.rt): one row at a time, from a block that is kept unpacked.
-- `pull` (relcol/src/col.rt): the runs under 16 rows, one `xs.get` a row.

@@ -2045,3 +2045,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **One comment for five faults is a guess for four of them** — "behind a not the column is read once more" stood at Q2, Q11, Q19, Q20 and Q21. A told draft of Q11 with the "not" shows a real second look: W11 asks
   whether the nation of each of 100,000 suppliers is there, "asked 100000, left 100000", and W27 asks the same column again for the one nation, "left 4049". `together-rule` joins two conditions behind one key, but
   knows "the key leads somewhere" only with a condition of its own. In Q19 the kernel does the same work for both forms, and only the price differs.
+- **Eight loads beat a gather, and the guard for them is one comparison** — rows that rise and whose eighth lies in the first one's block are eight loads of 8 bytes, one shift and one mask by lanes:
+  `numbers` asks only that before it calls `fetch512::eights`, which proves the other seven itself. Scale 10, one thread, in memory, unproved with asm, least of 5 x 14 in turn, on a machine with
+  other work: Q9 203.2 to 190.7 ms, Q10 61.0 to 57.1, Q16 41.6 to 38.0; Q7, Q19 and Q21 the same. Told, Q16: `W62 table: left 1186602` 13979 to 11896 us.
+- **A test program holds the Rattle body of an `asm fn`, not its asm** — with it as the donor of a draft the reader seemed slower (Q21 367 to 396 ms). The asm is in a proved program only, as
+  `NAME::asm-code`: `//bench/tally:tally_bench` is a small one that builds in seconds beside a proved relcol.
