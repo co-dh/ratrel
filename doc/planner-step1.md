@@ -43,7 +43,7 @@ A pass is one loop over a stored table's rows or blocks. A look-up by row number
 | Q12   | orders                       | 1          | the set of urgent orders                                                                                     | 1           | 1      |                                                      |
 | Q13   | orders                       | 2          | the comment's words, then the lists by customer                                                              | 1           | 1      | none                                                 |
 | Q13   | customers                    | 1          |                                                                                                              | 1           | 1      | none                                                 |
-| Q14   | lines                        | 2          | the PROMO sum and the whole sum have a pass each                                                             | 1           | 1      | type of the lines of the month                       |
+| Q14   | lines                        | 1          | both sums in one pass, by `Masked`                                                                           | 1           | 1      | type of the lines of the month                       |
 | Q14   | parts                        | 1          |                                                                                                              | 1           | 1      |                                                      |
 | Q15   | lines                        | 2          | which suppliers have a line, then the sums                                                                   | 1           | 1      | none                                                 |
 | Q15   | suppliers                    | 1          |                                                                                                              | 0           | 0      | the best supplier                                    |
@@ -63,7 +63,7 @@ A pass is one loop over a stored table's rows or blocks. A look-up by row number
 | Q22   | customers                    | 3          | country for the mean; balance above the mean; country again for 67,933 rows                                  | 2           | 1      | balance of 38,120 and 6,384 rows                     |
 | Q22   | orders                       | 1          |                                                                                                              | 1           | 1      | none                                                 |
 
-Over `lines` alone: 32 passes now, 18 in the old programs, 17 at least. The plans ask for 24.
+Over `lines` alone: 31 passes now, 18 in the old programs, 17 at least. The plans ask for 24.
 
 **What a plan asks for** is counted by `tpch/brackets/specs/PlanTest.antt`, from the pieces, and its numbers stand only there. This table counts what a run did, so
 the two differ, and neither is wrong:

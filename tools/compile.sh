@@ -89,7 +89,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Alone, Asof, Bar, Begins, Boxed, Cases, Cells, Chained, Columns, Common, Count, Dealt, Deals, Either, Falls, Filled, Firsts, Fixed, Forked, Free, General, Grouped, Hashed, Having, Lists, Map, Masked, Matches, Null, Otherwise, Pays, Peak, Place, Products, Repeats, Reverse, Rises, Rolled, Runs, Strewn, Tally, Tested, Total, Totals, When, Written'
+columns='Added, AddedReal, Alone, Asof, Bar, Begins, Boxed, Cases, Cells, Chained, Columns, Common, Count, Dealt, Deals, Either, Falls, Filled, Filter, Firsts, Fixed, Forked, Free, General, Grouped, Hashed, Having, Lists, Map, Masked, Matches, Null, Otherwise, Pays, Peak, Place, Products, Repeats, Reverse, Rises, Rolled, Runs, Strewn, Tally, Tested, Total, Totals, When, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"

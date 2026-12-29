@@ -1499,8 +1499,20 @@ table, one thread, proved builds, unless a line says otherwise.
   now one pass asks both. With any `r` for `dom p`, Q15's fold of revenues got a source of its own and was made twice (2.1 to 3.6 ms).
 - **Ask what the pass does with a condition after the brackets are right** — `Conv::met` had a grid of the 73,089 orders, but their numbers came by a look-up, no key for a set, so the pass listed
   all the same. `lacks` and `repays` say when they are written first. Drafts, scale 1, 8 threads: Q21 30.1 to 23.7 ms, Q19 2.9 to 1.7 by the same two.
-- **A law that holds may still not pay: take the price of its parts from a trial's rates** — least and greatest have a unit, the ends of a `long`, so a condition can go into them as 0 lets it into a sum.
-  But the column "late or the unit", made twice, takes about 10 ns a row: for Q21's 356,794 lines as much as the second grouping (3.8 ms) that it saves. Derived from a trial over 9 M rows; no rule was written.
+- **Leaving out a second grouping doesn't leave out the walks over its lists** — Q21's folds over the late lines are taken from the lists of all lines
+  (`passing p` before the fold). Antt counts 175.7 M cycles before and 125.0 M after, at scale 1. At scale 10 with one thread the least of 8 runs falls from 586 to 479 ms,
+  not by the 240 ms that were derived: the second fold still fetches the lists of 707,593 of 734,523 keys, and gathers and folds the late members alone.
+- **Two conditions on one row over the same list are asked of the list made once** — `dom q` moves behind `J = ⟨ 𝟙 │ list ⟩`: `c ≫ dom q = dom (J ≫ c' ≫ q')`, where `q = J ≫ q'` and
+  `c ≫ J = J ≫ c'`. Q21 made the lists of its orders for "another supplier" and again for "no other late one". Scale 10, in memory, least of 8 runs, mean of three rounds in turn:
+  469 to 411 ms on one thread, 162 to 120 on 8. The price takes the share of rows that the first condition leaves as 1, since that condition reads no new table: it counts the walk that goes.
+  By the told lines the joined form is the cheaper one while more than about 3 rows in 10 are left; Q21 keeps 707,593 of 734,523.
+- **A rule stands behind the one that makes what it looks for** — the lists of Q21 appear only once `known-under` has run, so the rule above never fired among `shares`. A new rule that changes no plan is first moved, then doubted.
+- **Match the mark before the term, for every factor in front as well** — a stored table is a variable in Claims, and a clause that matches the key first leaves the plan stuck: `refl` is refused while `unmet` is empty.
+- **`long` has no unit for least and greatest in the meaning** — a law with "else 0" is right for sums only. For any other fold the members that fail are taken out of the
+  list first, by the prelude's own fold, so the fold itself, its `mapL` and their kernels stay as they are, and a list with no member left has no value.
+- **A kernel's name has to stand in `tools/compile.sh` too** — else the program's text has it with its whole path, and the macro `rows!` matches no rule.
+- **A told report runs each step again to print it** — Q14 showed 13 `ran turns` lines of 20 ms and the program itself takes 31.6 ms. Count passes by the plan and time
+  by a program without told; of a told report only the rows and the way taken count.
 - **Fill what has no rows after the pass, never inside it** — a customer without an order has the count 0, and the fold over a list of all customers looked each one's orders up. By the power transpose,
   `Λ(b ≫ s') = b ≫ Λ s'`, the groups are one pass by the stored key, and `Filled` puts the fold's value for the empty list where a key has none: Q13 13.96 to 6.63 ms at scale 1, 155 to 60 at scale 10.
 - **Before a rule splits off the things without rows, ask whether the plan has any left** — Q20 keeps only offers that shipped something, so filling them made two passes over 909,455 lines for 5,843 offers:
@@ -1659,8 +1671,8 @@ table, one thread, proved builds, unless a line says otherwise.
   build. It has a crate of its own (`rel_tied` with `deps`), so that a change of a kernel doesn't check all plans again.
 - **Time the query that a change is for before the commit** — every bracket test was green while Q11 still stopped: its total is
   `⊤ ≫ (Λ G ≫ elems ≫ fold)`, with no condition before `Λ G`, and the rule took only gatherings that begin with one.
-- **Ask what a plan does of its pieces, not of its term** — the term of Q14 has two passes over `lines` and its pieces have three: the rows of
-  the month are kept, then read for each sum. Q15 and Q18 hid passes the same way. `codecol/specs/Passes.antt` reads the list that
+- **Ask what a plan does of its pieces, not of its term** — Q15 and Q18 had more passes over `lines` in their pieces than in their terms:
+  rows that are kept and then read for each sum are a pass each. Q14 did too, until `Masked` made both its sums in one. `codecol/specs/Passes.antt` reads the list that
   `tools/compile.sh` writes out, so a test and a run speak of the same pieces.
 - **Number the tables before a cut is compared, and put their values in last** — with a table as a variable, `eqb` on two pieces is stuck and no
   piece equals another. `mark k` is a value, so the cut runs through, and `steps-of-plan` puts the tables in where the text is printed.
@@ -1867,3 +1879,5 @@ table, one thread, proved builds, unless a line says otherwise.
   its lines. A step can climb only keys that rise in both columns; for others `Asked.small` (relcol/src/maker.rt) knows no price but a table of all, however few ask.
 - **Marking an "or" of conditions as one condition made Q19 slower** — `either-rule` put `only` round the "or" of the parts, which a set by key answers as it stands. Without it, main's draft
   against the new one, in memory, least of 3: 3.14 to 2.70 ms on one thread at scale 1; at scale 10 13.5 to 9.7 on 8 threads and 32.3 to 28.7 on one. The rule is gone.
+- **Ask the mark whether a factor is a condition before it is matched** — `divide` went into a key's own column, a table and so a variable in the proof: Q21's plan printed well on marks
+  and `p21-means` was stuck. `unmet` gave `[]`; the normal form of `(planned query21 t keys).needs` named `divide`. `conditions` on the mark comes first now.
