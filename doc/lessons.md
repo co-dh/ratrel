@@ -2005,7 +2005,6 @@ table, one thread, proved builds, unless a line says otherwise.
   `look::tabled` wrote a start for each of 2 M counted keys to answer a few askers (Q2, Q18); the starts of a line are counts of the picked rows, 64 at a time, and no key is read.
   Scale 10, in memory, unproved with asm, one thread, least of 15, before the change and with both mended: Q7 109.7 to 86.6 ms, Q2 18.0 to 15.3, Q18 16.9 to 14.7,
   Q10 93.6 to 71.9, Q5 106.0 to 96.8; Q9 and Q21 the same. An empty difference of two told reports doesn't show an equal path: `outside::once` told nothing of the pass that it makes. It does now.
-||||||| parent of da20a165 (One price of a plan, from its jobs; Passes.antt and Price.antt go)
 - **A price that holds for one method may lose the comparison it was measured for** — a table's lookup is 1.46 times dearer than priced where the places found are written down. A unit for that in `told` turned
   Q11 from its table to keys in turn: 22.0 to 43.4 ms (scale 10, one thread, in memory, unproved drafts). It was taken back: the price of keys in turn is too low as well, and one side alone must not be mended.
 - **What a piece without a formula asks for is unknown, not nothing** — it asked "no rows", which cost 0, so a plan with an unknown piece got a sum. Its rows are `untold` now and have no price.
@@ -2030,3 +2029,14 @@ table, one thread, proved builds, unless a line says otherwise.
   16.8 M cycles, Q18 48.3 to 44.5, Q7 64.4 to 58.9. The four wrong prices (Q9, Q11, Q18, Q19) stay as wrong: this wasn't their cause.
 - **What still differs between wordings is a fault with a name** — a range is asked as two comparisons of its column, a bound or a value as one; behind a "not" the column that leads to the condition is read whole
   once more. Both stand in WordingTest beside the forms.
+- **A wrong price is a wrong number of rows, seldom a wrong unit** — four prices of 22 were 6 to 8 times what the query takes, and each part of that stood in the told report as another count. Scale 1 priced,
+  scale 10 told, one thread, in memory, M cycles (a time is times 5.2 GHz, a tenth of it for scale 1): Q9 642 to 91 (takes 123), Q11 64 to 7.1 (11), Q18 44.5 to 6.2 (7.6),
+  Q19 114 to 17 (at most 15, with what the telling takes). The causes, each a rule for all queries:
+  - Values worked out row by row were taken for a table that is made whole once. Q9's offers were looked up for 6 M lines, 350 M cycles; told: "few rows left, worked together: … [58581, 3261613, 3273]". Only a
+    list, an order or a sum is made whole. With this Q9 goes over the lines once and not twice, as it does.
+  - A sum held against a bound, over rows that rise by its key, passes over the blocks that can't reach the bound (Q18, 28 M cycles for 5.5).
+  - Two keys at once had no kind of key, so they were priced as a hash of all offers (Q9, 94 M cycles for 14).
+  - A sum opened all its cells, 200,000, where 32,000 rows can open that many at most (Q11, 6.4 M for 1.9).
+  - The rows left by all conditions weren't counted in the test, so a step after them was priced for the whole table (Q11's sort 40 M, Q19's lookups 48 M). `about` marks such a price: list the marked jobs first.
+- **A row's own number is a place** — a lookup by it needs no table and no hash (Q11: 304,774 rows told, 0.4 ms).
+- **Before you call a "not" cheaper, look which side lacks a count** — Q11's and Q21's came out cheaper than their plain forms, because the plain one asked for suppliers by nation, which nobody had counted.
