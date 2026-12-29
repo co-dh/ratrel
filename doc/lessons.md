@@ -2027,8 +2027,7 @@ table, one thread, proved builds, unless a line says otherwise.
   of a change to `codecol/specs`.
 - **What the kernel no longer reads costs nothing in the plan either** — `s_suppkey` counts its rows, so its row is the key less one. Such a lookup is a probe for each asker, and its column isn't read: Q2 22.3 to
   16.8 M cycles, Q18 48.3 to 44.5, Q7 64.4 to 58.9. The four wrong prices (Q9, Q11, Q18, Q19) stay as wrong: this wasn't their cause.
-- **What still differs between wordings is a fault with a name** — a range is asked as two comparisons of its column, a bound or a value as one; behind a "not" the column that leads to the condition is read whole
-  once more. Both stand in WordingTest beside the forms.
+- **What still differs between wordings is a fault with a name** — behind a "not" the column that leads to the condition is read whole once more. It stands in WordingTest beside the forms.
 - **A wrong price is a wrong number of rows, seldom a wrong unit** — four prices of 22 were 6 to 8 times what the query takes, and each part of that stood in the told report as another count. Scale 1 priced,
   scale 10 told, one thread, in memory, M cycles (a time is times 5.2 GHz, a tenth of it for scale 1): Q9 642 to 91 (takes 123), Q11 64 to 7.1 (11), Q18 44.5 to 6.2 (7.6),
   Q19 114 to 17 (at most 15, with what the telling takes). The causes, each a rule for all queries:
@@ -2040,3 +2039,6 @@ table, one thread, proved builds, unless a line says otherwise.
   - The rows left by all conditions weren't counted in the test, so a step after them was priced for the whole table (Q11's sort 40 M, Q19's lookups 48 M). `about` marks such a price: list the marked jobs first.
 - **A row's own number is a place** — a lookup by it needs no table and no hash (Q11: 304,774 rows told, 0.4 ms).
 - **Before you call a "not" cheaper, look which side lacks a count** — Q11's and Q21's came out cheaper than their plain forms, because the plain one asked for suppliers by nation, which nobody had counted.
+- **Before you write a law for a dearer plan, read in the told report whether the kernel does the dearer thing** — a range was priced as two comparisons, and a law was to make one of them. Q6's told report has three
+  tests for five bounds, and a range costs there what a bound costs ([130, 110, 190] a block): `tighter` in grid.rt joins them. So the price was wrong, not the plan: the rows left by a condition name the columns
+  that were held against a least or greatest number for it, and a second bound on such a column is free. Q6 20.1 to 15.5 M cycles, and ten wordings became equal without a rule.
