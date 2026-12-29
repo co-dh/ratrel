@@ -2018,3 +2018,15 @@ table, one thread, proved builds, unless a line says otherwise.
   that a test holds a number against given ones stands with the piece now, so its form no longer matters.
 - **"Not c" is another query, and may be asked in another order** — the quarter keeps 57 thousand of 1.5 M orders and its "not" the others, so it is asked after what keeps less. A test of wordings claims the
   same plan for equal ones only; of a "not" it claims the same sums.
+- **A test that is made weaker hides what it no longer asks** — the test of wordings left out reads and comparisons, and passed. Compared by price again, 43 of 70 forms differed, and three causes were faults of
+  the price itself: the rows behind a "not" counted as picked one by one (Q1 with "not": 310 M cycles for 54), the test against a list that the query gives had no job, and a set by the one value of `one` was made
+  for each row that asks it, where the run asks it once ("W34 run: asked 1", under 419,974 rows). Q13 fell from 87 to 55 M cycles, Q16 from 52.8 to 50.4, Q22 from 27.4 to 24.6.
+- **How often a table is gone through is counted by who asks, not by what is named** — a condition's rows that three pieces ask for are gone through three times. Q15's list said "lines once"; its told report has
+  "ran a set: 2265714" four times, the set of one quarter's suppliers made again for each that asks. A loop is a job of its own now, from the walk that gives the other jobs, and Q15 shows 3.
+- **A list that a program is made from holds only what the program needs** — the jobs of a piece stood in the list that `compile.sh` prints, which drops them. When the loops came in, Q1 ran into the
+  limit of 50 M steps and nothing compiled, while the plan tests passed: they work out one price natively, the print writes every job out. The jobs stand beside the list now, and one compiled program is a check
+  of a change to `codecol/specs`.
+- **What the kernel no longer reads costs nothing in the plan either** — `s_suppkey` counts its rows, so its row is the key less one. Such a lookup is a probe for each asker, and its column isn't read: Q2 22.3 to
+  16.8 M cycles, Q18 48.3 to 44.5, Q7 64.4 to 58.9. The four wrong prices (Q9, Q11, Q18, Q19) stay as wrong: this wasn't their cause.
+- **What still differs between wordings is a fault with a name** — a range is asked as two comparisons of its column, a bound or a value as one; behind a "not" the column that leads to the condition is read whole
+  once more. Both stand in WordingTest beside the forms.
