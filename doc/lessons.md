@@ -2050,3 +2050,9 @@ table, one thread, proved builds, unless a line says otherwise.
   other work: Q9 203.2 to 190.7 ms, Q10 61.0 to 57.1, Q16 41.6 to 38.0; Q7, Q19 and Q21 the same. Told, Q16: `W62 table: left 1186602` 13979 to 11896 us.
 - **A test program holds the Rattle body of an `asm fn`, not its asm** — with it as the donor of a draft the reader seemed slower (Q21 367 to 396 ms). The asm is in a proved program only, as
   `NAME::asm-code`: `//bench/tally:tally_bench` is a small one that builds in seconds beside a proved relcol.
+- **A query that asks "is it there, and is it not so" asks once: look for every form in which a rule hides the pair** — a key that leads somewhere is a condition that asks nothing of what it finds, so
+  `together-rule` takes it as the partner of a "not" behind the same key (`past-without`, already in Branches.antt). Three later things still kept the forms of Q2, Q11, Q20 and Q21 apart. A left-over `𝟙 ≫` hid
+  the condition from the rules after it. `head-rule` put the rows of the table before the "not" while Q21's sum was not yet recognised as its own sort key, so it now runs with `one-order`, after `heads`. And
+  `dom T` of a table `T` was priced as a condition that drops rows. That last one had made Q13 too cheap by 0.4 M cycles: its text search runs over all 1,500,000 comments, not over the 1,483,918 orders left.
+- **A lemma written out inside an `abbrev` may close it to its users** — in place, `both-whole` needed an `unfolding` line on `in-parts`, and with it `in-parts` no longer unfolds elsewhere: `refl` failed in
+  Combos.antt, which no planner test reads. A proof goes in place only inside another proof, and a change of Plan/ is checked over every module of tpch/specs and frame/specs, not only the tests.
