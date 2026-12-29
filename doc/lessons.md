@@ -576,6 +576,9 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   looked at fell from 2 cycles to 0.55. The rest of the time is the cells' own misses, which no vector shortens.
 - **Fit the prices of one choice together, on one thread and over sizes on both sides of the cache** — a cell cost 47 cycles as long as the
   misses of the rows were counted in it. With a price of its own for a miss it is 28, and the sum of both had sent 14 M cells to a hash.
+- **Eight loads put together in one vector are quicker than the processor's gather** — `vpgatherqq` of eight words takes 40 micro-ops on Zen 5 (uops.info), and eight `vmovq`, four `vpunpcklqdq`, two
+  `vinserti128` and one `vinserti64x4` are 15 (counted). The seven that put together stand once, with what they hold, in relk/specs/Together.antt; the loads may be from any places. `in_set`, which asks a set for
+  the bit of each key, was one bit at a time. Scale 10, one thread, millions of cycles a run, that code, a gather, eight loads: Q17 92, 87, 77; Q20 101, 92, 84; Q5 68, 78, 58.
 
 ## Packed columns
 A block holds `base + scale * r` for each row, with the residuals `r` packed. Times are for 1024 rows of the real tick
