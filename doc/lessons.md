@@ -1916,3 +1916,16 @@ table, one thread, proved builds, unless a line says otherwise.
   The block's own width stands in the metadata that is read there anyway.
 - **A set that doesn't begin where a block does is moved, not refused** — `among` unpacked a block of 11 bits wherever its first key lay inside a word of the set. Two shifts of 32 words put it right: Q3 55.1 to
   49.1 ms, Q10 96.6 to 87.9 (scale 10, one thread, in memory, unproved with asm).
+- **Ask what a thing passed by the form that it was left in, not by the one that it was written in** — Q11 with two conditions on the nation (a range, a "not") lost the table of its groups:
+  what the first side of a pair said was the planned term, the second side's group was looked up as written, and two conditions stand in other brackets there. `under` now asks for both forms.
+- **A constant behind a condition is a step of its own** — `Bounds` gave `only p ≫ ⊤` as one step, so `asking`, which drops a constant at the end of a way, never saw it. With the set of values alone
+  Q19 makes 3 passes over the parts fewer, 458,640 cycles by the price. A condition that ends a way has to be asked behind the way, as a step to one is, or
+  Q5 by a range goes from the lines to the region twice.
+- **Two tests of one sum are one test before the plan is split, not after** — `Once` had the law, but as the last rule. By then one bound of Q18's range stood in the table of the sums and the other
+  had its own sum. For what a fold makes the same rule now runs among the first.
+- **A block can be tested packed wherever its first key lies in the set** — the test of 11-bit keys looked at 32 words of the set from the word of the least key, and a key 2047 above it can lie in
+  a 33rd word, so 47 % of the blocks of Q3's lines were unpacked. The 32 words begin at the key's own bit now. Scale 10, in memory, unproved with asm, least of 24, on one thread:
+  Q3 55.1 to 49.1 ms, Q5 113.0 to 108.0, Q10 96.6 to 87.9; on 8 threads 18.0 to 17.0, 39.4 to 38.0, 36.0 to 32.7.
+- **Equal passes don't mean an equal program: compare the texts of the crates** — two tests of one column, as in every range of dates, became one test when two conditions on a row were joined.
+  PlanTest showed Q19 alone, but compile.sh writes 11 of the 22 crates anew: Q4 to Q8, Q10, Q12, Q14, Q15, Q19, Q20. Scale 10, in memory, unproved with asm, on one thread: Q8 72.0 to 62.3 ms,
+  Q7 187.4 to 172.7, Q14 31.0 to 29.6, the others within 4 %. On 8 threads Q8 21.9 to 19.7, Q7 66.9 to 64.2. The 3 passes fewer give Q19 nothing that the clock shows: 28.5 to 28.3 and 9.8 to 9.9.
