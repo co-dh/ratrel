@@ -2122,6 +2122,11 @@ table, one thread, proved builds, unless a line says otherwise.
   cycles, and no program's text.
   Held against the runs by `ran.sh`: Q9 and Q20 have the parts right now, Q15's run passes the lines twice where the plan says once, and
   Q7 and Q16 pass more often than the plan says too: why is open.
+- **An answer with no row is an error in a run that is timed** — Q11's fraction is a ten thousandth *by the scale*, and the draft asked it for
+  scale 1 at every scale. At scale 10 that is ten times too much, so no part passed: no row, exit 0, and a time without a sort. The C++ loop
+  copied it, and so the two agreed. The caller takes the scale from the suppliers now (10,000 times the scale), and draft and loop refuse an
+  empty answer. Both give DuckDB's 1,048 rows at scale 1 and 8,685 at scale 10. The scale is a number of the query's text, so each scale is
+  a program of its own (`p11`, `p11_10`), as SQL has it written into the query; another scale is refused with its count of suppliers.
 - **`dom (r ≫ s)` works out no image of `s`** — the price asked a condition for its pairs, images and all, while the
   kernel's `starts` asks the last part by `met`, that is only whether an image is there. `Jobs.antt` has that asking
   now, and it goes on through a shared piece. In 8 of the 22 queries a step's price falls, most in Q7's customers,

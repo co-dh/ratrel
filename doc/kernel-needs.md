@@ -59,3 +59,19 @@ A price for them is missing: Q13's second grouping adds 1,500,000 rows into 46 c
 
 A cell's width follows from the greatest that its sum may reach by the metadata: the most rows of a key times the greatest of the column. `tallied` does
 the case of a count, whose greatest is 1, in a byte with a carry; a sum of small numbers still takes a cell of 8 bytes.
+
+## Where Q10's time goes beyond the least work
+
+Scale 10, in memory, phases as a told draft reports them. The least is the C++ loop on one thread, and at 8 threads an eighth of it, which
+is a lower bound and no measured time.
+
+| Cause                                                                | 8 threads, ms   | 1 thread, ms | Kind   | Other queries                               |
+|----------------------------------------------------------------------|-----------------|--------------|--------|---------------------------------------------|
+| Adding up after the pass: rows 2.1, sample 0.4, `dealt` 6.1          | 8.6, least 0.7  |              | kernel | none takes `dealt`                          |
+| The pass over the lines: the order's customer is looked up           | 11.3, least 2.8 | 53, least 28 | law    | Q7, Q8, Q9, Q12, Q16 price a like look-up   |
+| Cells become columns by first row and are sorted back by key         | 5 to 8, least 0 | 6.3, least 0 | law    | Q11 8 to 11 (1 thread), Q15 1.2 to 1.4      |
+| The set of the orders: the main thread is busy nearly all the time   | 6.8, least 0.6  | 8.6, least 5 | kernel |                                             |
+| Before the first piece: both bounds of the customers' texts are read | 4.5, least 0    | 4.2, least 0 | layout | Q13 7.4, Q16 1.3, Q20 1.3, Q18 0.9, Q22 0.8 |
+
+- The order's customer: one pass over the orders could give the set and the customer behind it. Q10's climb and hold take about 30 M cycles.
+- The set of the orders: 45 % of the main thread's time is in the system. That fresh memory causes it is a guess and not measured.
