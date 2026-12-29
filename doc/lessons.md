@@ -1868,15 +1868,19 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Price a rule at two ends before you make a choice at run time of it, and look at the passes before you believe a factor** — with one rule left out at a time, only
   `settled` is dearer at one end and cheaper at the other, by more than 2 (`doc/choice-of-plan.md`). Factors as large came from the price: Q18 "loses" 5 by
   `own-table` where nearly all orders are left, as the sort is counted in one plan and not in the other, and a `Grouped` is priced as a sort where its kernel takes cells.
+- **A look-up from one row to many is priced by the rows that it finds, and a price below half gets one draft before a mechanism** — Q4 with its lines looked up was
+  priced at 14.2 M cycles against 52.1 for the set of the late lines. The price had one search for each of the 57,218 orders and nothing for the commit and receipt
+  days of the 228,918 lines found: `Asker.columns` was 0, because it looked only for a table that no condition had named yet, and both conditions name orders. It is
+  24.3 M now. The clock gave no gain: 75 ms for both on one thread, 23.2 against 37.0 on eight (scale 10, in memory, unproved with asm), so no choice at run time was built.
+- **Ask what a zero in a price means before you correct the factor beside it** — "one line for each order" was how the fault looked, but `landed` was multiplied by 0
+  columns. The key alone had also counted as a condition: Q10's customers, which no condition reads, were priced as a set of all customers.
 - **`When` never comes back from the way that it chose** — when the choice moved from `grouped` into a tree, two paths were lost: a full thread hash
   (524,288 cells, 1,049,586 keys) no longer went on to parts of the keys, and a least number by a rising key went to cells. A way that may give up
   stands in `Otherwise (When q a General) b`. Nobody ran `//relcol_tests`, which showed both: a hand-in that touches `relcol` or `Plan/Ways.antt`
   builds and runs `//relcol_tests:relcol_test` beside `//relcol`, `//codecol` and `//tpch/brackets:tpch_brackets`.
-- **Equal prices don't say that a rule is needless** — with `ties-rule` left out, no price record of the 22 changes. Two texts change, Q3 and Q21. Q3, scale 10, in memory: 14.2 to
-  86.1 ms on 8 threads, 51.8 to 166.5 on one; at scale 1 4.83 to 5.34 on one. Q21 doesn't move. The rule stays.
-- **A look-up of few keys may read the whole table, so count what is built, not only what is asked** — without `ties-rule` Q3 asks the date and the customer of all 114,003 orders with a sum, not of 10. The
-  look-ups took 1.7 ms and the wider sort 4.8 of the 52 that are told up to the sort. After it the report has a table of the 15,000,000 orders by number: 35 ms, 13 ms and 36 ms between
-  its lines. A step can climb only keys that rise in both columns; for others `Asked.small` (relcol/src/maker.rt) knows no price but a table of all, however few ask.
+- **Equal prices don't say that a rule is needless** — with `ties-rule` left out, no price record of the 22 changes, as Price doesn't see which rows a later sort column
+  is looked up for. Two texts change, Q3 and Q21. Q3, scale 10, in memory: 14.2 to 86.1 ms on 8 threads, 51.8 to 166.5 on one; at scale 1 4.83 to 5.34 on one. Told, one
+  run: the orders and customers of all 114,003 groups are looked up without the rule, those of 10 with it. Q21 doesn't move. The rule stays.
 - **Marking an "or" of conditions as one condition made Q19 slower** — `either-rule` put `only` round the "or" of the parts, which a set by key answers as it stands. Without it, main's draft
   against the new one, in memory, least of 3: 3.14 to 2.70 ms on one thread at scale 1; at scale 10 13.5 to 9.7 on 8 threads and 32.3 to 28.7 on one. The rule is gone.
 - **Ask the mark whether a factor is a condition before it is matched** — `divide` went into a key's own column, a table and so a variable in the proof: Q21's plan printed well on marks

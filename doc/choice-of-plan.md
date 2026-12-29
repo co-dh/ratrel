@@ -65,38 +65,47 @@ rule makes the plan dearer. Prices are derived, in million cycles of one thread 
 
 - "Data" has the counts of TPC-H. At "few" each set of conditions leaves a thousandth of its table's rows, at "all" nine tenths; the numbers that the
   key of a sum may take stay as they are. Where a count for the plan without the rule was missing in the data, the column says so.
-- Shown are the queries with the largest factors, up or down. Planner of a794e740.
+- Shown are the queries with the largest factors, up or down. Planner of a794e740, prices with the rows that a look-up finds.
 
-| rule and law                                                                  | query | data              | few                | all                  |
-|-------------------------------------------------------------------------------|-------|-------------------|--------------------|----------------------|
-| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q4    | 14.2 → 52.1, 0.3  | 5.5 → 51.8, 0.1    | 41.3 → 57.3, 0.7     |
-| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q5    | no count          | 18.0 → 49.0, 0.4   | 618.2 → 557.5, 1.1   |
-| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q7    | 318.1 → 58.6, 5.4 | 24.2 → 58.6, 0.4   | 889.7 → 924.1, 1.0   |
-| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q3    | 416.8 → 42.6, 9.8 | 18.7 → 41.2, 0.5   | 570.2 → 155.9, 3.7   |
-| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q19   | no count          | 19.4 → 30.5, 0.6   | 133.6 → 30.5, 4.4    |
-| `known-under`: `dom (f ≫ q) ≫ f = f ≫ dom q`, and its kin                     | Q17   | 1224.3 → 35.4, 35 | 1224.3 → 35.4, 35  | 1316.0 → 1114.8, 1.2 |
-| `known-under`: `dom (f ≫ q) ≫ f = f ≫ dom q`, and its kin                     | Q20   | no count          | 18.0 → 44.4, 0.4   | 1113.6 → 1137.0, 1.0 |
-| `fold`: `⟨ Z ≫ f │ Z ≫ g ⟩ = Z ≫ ⟨ f │ g ⟩`, and a filter goes into the step  | Q1    | 1194.4 → 46.3, 26 | 11.4 → 19.1, 0.6   | 1091.3 → 44.3, 25    |
-| `by-key`: `(x ≫ b °) ° = b ≫ x °`                                             | Q18   | 219.5 → 15.8, 14  | 225.9 → 22.7, 10.0 | not judged           |
-| `by-key`: `(x ≫ b °) ° = b ≫ x °`                                             | Q15   | 75.3 → 15.2, 5.0  | 18.5 → 12.0, 1.5   | 1270.6 → 58.4, 22    |
-| `by-key`: `(x ≫ b °) ° = b ≫ x °`                                             | Q22   | no count          | 11.4 → 1.0, 11     | 39.7 → 33.1, 1.2     |
-| `head`: a relation turned round has its rows listed first                     | Q13   | 336.5 → 55.8, 6.0 | 39.3 → 39.3, 1.0   | 309.7 → 54.7, 5.7    |
-| `own-table`: `only (r ≫ s) ≫ r ≫ fold s = r ≫ (only s ≫ fold s)`              | Q20   | 79.2 → 34.7, 2.3  | 88.8 → 44.4, 2.0   | 1181.4 → 1137.0, 1.0 |
-| `has-row`: that a group has a row is asked of its fold                        | Q20   | 79.5 → 34.7, 2.3  | 89.6 → 44.4, 2.0   | 1182.2 → 1137.0, 1.0 |
-| `together`: two conditions behind one key are one                             | Q19   | 47.8 → 30.5, 1.6  | 47.8 → 30.5, 1.6   | 47.8 → 30.5, 1.6     |
-| `one-pass`: the groups and their folds are one table                          | Q12   | 63.8 → 46.2, 1.4  | 63.2 → 45.7, 1.4   | 117.7 → 100.1, 1.2   |
-| `row`: the columns that a sort's key carries are read there                   | Q16   | 63.6 → 48.5, 1.3  | 8.3 → 7.1, 1.2     | 293.5 → 233.8, 1.3   |
-| `bounds`: what an "or" asks of a key is asked in front of it too              | Q19   | 25.8 → 30.5, 0.8  | 25.8 → 30.5, 0.8   | 25.8 → 30.5, 0.8     |
+| rule and law                                                                  | query | data               | few                | all                  |
+|-------------------------------------------------------------------------------|-------|--------------------|--------------------|----------------------|
+| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q4    | 24.3 → 52.1, 0.5   | 5.7 → 51.8, 0.1    | 279.0 → 57.3, 4.9    |
+| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q5    | no count           | 19.1 → 49.1, 0.4   | 1568.8 → 676.3, 2.3  |
+| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q7    | 519.2 → 58.6, 8.9  | 24.9 → 58.6, 0.4   | 1483.8 → 924.1, 1.6  |
+| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q3    | 630.8 → 42.6, 14.8 | 19.1 → 41.2, 0.5   | 926.6 → 155.9, 5.9   |
+| `settled`: `only (c ≫ t ≫ p) = only (c ≫ only (t ≫ p) °)`, `t` a stored table | Q19   | no count           | 20.5 → 30.5, 0.7   | 1084.2 → 30.5, 35.5  |
+| `known-under`: `dom (f ≫ q) ≫ f = f ≫ dom q`, and its kin                     | Q17   | 1224.3 → 35.4, 35  | 1224.3 → 35.4, 35  | 1316.0 → 1114.8, 1.2 |
+| `known-under`: `dom (f ≫ q) ≫ f = f ≫ dom q`, and its kin                     | Q20   | no count           | 18.0 → 44.4, 0.4   | 1113.6 → 1137.0, 1.0 |
+| `fold`: `⟨ Z ≫ f │ Z ≫ g ⟩ = Z ≫ ⟨ f │ g ⟩`, and a filter goes into the step  | Q1    | 1194.4 → 46.3, 26  | 11.4 → 19.1, 0.6   | 1091.3 → 44.3, 25    |
+| `by-key`: `(x ≫ b °) ° = b ≫ x °`                                             | Q18   | 219.5 → 15.8, 14   | 225.9 → 22.7, 10.0 | not judged           |
+| `by-key`: `(x ≫ b °) ° = b ≫ x °`                                             | Q15   | 75.3 → 15.2, 5.0   | 18.5 → 12.0, 1.5   | 1270.6 → 58.4, 22    |
+| `by-key`: `(x ≫ b °) ° = b ≫ x °`                                             | Q22   | no count           | 11.4 → 1.0, 11     | 39.7 → 33.1, 1.2     |
+| `head`: a relation turned round has its rows listed first                     | Q13   | 336.5 → 55.8, 6.0  | 39.3 → 39.3, 1.0   | 309.7 → 54.7, 5.7    |
+| `own-table`: `only (r ≫ s) ≫ r ≫ fold s = r ≫ (only s ≫ fold s)`              | Q20   | 79.2 → 34.7, 2.3   | 88.8 → 44.4, 2.0   | 1181.4 → 1137.0, 1.0 |
+| `has-row`: that a group has a row is asked of its fold                        | Q20   | 79.5 → 34.7, 2.3   | 89.6 → 44.4, 2.0   | 1182.2 → 1137.0, 1.0 |
+| `together`: two conditions behind one key are one                             | Q19   | 47.8 → 30.5, 1.6   | 47.8 → 30.5, 1.6   | 47.8 → 30.5, 1.6     |
+| `one-pass`: the groups and their folds are one table                          | Q12   | 63.8 → 46.2, 1.4   | 63.2 → 45.7, 1.4   | 117.7 → 100.1, 1.2   |
+| `row`: the columns that a sort's key carries are read there                   | Q16   | 63.6 → 48.5, 1.3   | 8.3 → 7.1, 1.2     | 293.5 → 233.8, 1.3   |
+| `bounds`: what an "or" asks of a key is asked in front of it too              | Q19   | 25.8 → 30.5, 0.8   | 25.8 → 30.5, 0.8   | 25.8 → 30.5, 0.8     |
 
 **`settled` is the only rule that both ends turn round, and by more than 2.** Few orders left: today's Q4 still goes over all 6 million lines for the set of the
-late ones, 51.8 against 5.5, where the lines of these orders are looked up. All left: without the rule Q3 looks up an order for each line, 570 against 156.
-These are the plans O and F of Q8 above, so a choice at run time would be built on this rule.
+late ones, 51.8 against 5.7, where the lines of these orders are looked up. All left: without the rule Q3 looks up an order for each line, 927 against 156.
+These are the plans O and F of Q8 above, so a choice at run time would have been built on this rule. The clock says no, see Q4 below.
 
-- Q4 is dearer with the rule at the counts of the data too: 52.1 against 14.2. The second price takes one line for each of the 57,218 orders, where there
-  are about four, so it is too low: `landed` for the other 171,654 lines has to be added.
+- Q4 is dearer with the rule at the counts of the data too: 52.1 against 24.3. The second price has the 228,918 lines of the quarter's 57,218 orders, read in two
+  columns; 229,691 were counted.
 - The rest of the rules need no choice: `known-under` in Q20 is dearer by 2.5 where one condition on the day already leaves a thousandth of the lines, and
   `bounds` in Q19 by 1.2 everywhere.
-- Not measured: Q4 with its lines looked up. For Q8 the price said 2.7 and the clock 1.34, so one draft of Q4 comes before any mechanism.
+
+**Measured on 2026-12-29: Q4 with its lines looked up is no faster, so nothing was built.** Unproved drafts with asm, scale 10, in memory, equal rows, least of 24 runs,
+asked in turn three times, on a machine with a load of 14. The set of the late lines (today's plan), then the lines looked up:
+
+- eight threads: 24.19, 23.75 and 23.18 ms against 37.04, 39.39 and 37.42. One thread: 74.65, 75.42 and 77.72 against 76.41, 80.54 and 75.10.
+- The told reports: today's plan makes a set of the late lines' orders and asks it, "W34 grid: left 526040 of 15000000, 47254 us". The other finds
+  "asked 573671, left 2294856" lines. Two of its steps have no kernel that tells: "W32 run", the lines that came late, 39.1 ms on one thread and 16.9 on eight,
+  and "W34 table", the orders once each, 15.3 ms on one and on eight, so that step runs on one thread. Told times are for reading only.
+- One thread shows that the plan would only draw level with these two steps on all threads. Price says 2.1 in its favour: "W34 table", the distinct orders of the
+  lines found, is not counted.
 
 **Not judged, because the two plans differ in something that the price doesn't count or counts wrongly:**
 
