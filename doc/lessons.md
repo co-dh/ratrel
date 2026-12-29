@@ -653,7 +653,10 @@ table, one thread, proved builds, unless a line says otherwise.
   names it (`requires trust { … }`, `trusts_files = True`), and `image` proves that each file of our writer meets it.
 - **Ask the number that the file has before storing another** — that no block is flagged follows from a null count of 0 (`written`), so a column
   without nulls opens with one word read, not a byte of each block. `image` refuses to write a count of 0 beside a flagged block, and a
-  writer that knows nothing else of a column (a cut table's slots) stores the 0 alone. Files without a count are still walked.
+  writer that knows nothing else of a column (a cut table's slots) stores the 0 alone. Files without a count are still walked. Measured by
+  the pages of a column that Q6 touches before it asks: 7 at scale 1 and at scale 10, where it was 31 and 251.
+- **Count touched pages with nothing cached and no reading ahead** — with a warm file the kernel maps 16 pages around each touch, and another
+  program's read of the same file adds its own, so the first counts differed between the scales though the program read the same places.
 - Ask the metadata whether a block has one value before a pass reads its keys: `fresh::News` skips a block whose word is that
   of the row before it, and the first pass by symbol went from about 12 to 2 ms (10^7 rows, 468 symbols, one thread).
 
