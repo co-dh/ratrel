@@ -1963,3 +1963,8 @@ table, one thread, proved builds, unless a line says otherwise.
   680 us`, `W111 table: left 2395, 637 us` (scale 10, one thread, second run). The lines take 23.3 of the 28.0. The query needs the parts once.
 - **"But not those" has a price: one test more, where only comparisons are dropped** — `Passes` counted none, so Q7 stood at 57.9 instead of 60.2 million cycles. What another table's rows drop is a mask.
 - **A piece's number is no part of what a test expects** — `size < 6` for `6 > size` numbered Q3's 24 pieces anew, and its 24 lines all changed though no work did. The list says tables by name and pieces in order.
+- **A lookup's price needs to know whether its keys come in order** — the list of jobs priced every lookup as keys found in turn, which reads each block once. Keys picked from here and there each read a
+  block of their own, so a table is often the cheaper way: for Q5's 1,825,042 lines and 100,000 suppliers the kernel told "price of keys found in turn, of a table: 31192314, 11628018" (scale 10, one thread).
+  The job now says it, and `found` in Cost.antt takes the lesser of the two ways. A second lookup of the same keys took 1.345 ms, 7.0 million cycles, by the told report.
+- **What a kernel asks again as it was written is no work of the plan** — `Boxed` keeps the general term beside its loop, and `Filled` a constant beside its images. A list of jobs follows the loop and the
+  images, and Q4, Q5, Q6, Q10, Q11, Q13 and Q20 have no piece without a formula any more.
