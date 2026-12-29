@@ -2120,3 +2120,7 @@ table, one thread, proved builds, unless a line says otherwise.
   cycles, and no program's text.
   Held against the runs by `ran.sh`: Q9 and Q20 have the parts right now, Q15's run passes the lines twice where the plan says once, and
   Q7 and Q16 pass more often than the plan says too: why is open.
+- **`dom (r ≫ s)` works out no image of `s`** — the price asked a condition for its pairs, images and all, while the
+  kernel's `starts` asks the last part by `met`, that is only whether an image is there. `Jobs.antt` has that asking
+  now, and it goes on through a shared piece. In 8 of the 22 queries a step's price falls, most in Q7's customers,
+  1,098,524 to 348,524 cycles, and none rises; no plan changes.
