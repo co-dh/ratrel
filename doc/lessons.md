@@ -1895,3 +1895,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **"But not those" reads its rows twice, so they are chosen before both sides** — Q7 keeps the pairs of nations that differ. The test for the equal ones and the pass
   behind it each asked all lines for the date and both nations: 83 and 87 ms of 208 on one thread. `outside::once` marks them first: 204, 213, 204, 208 to 174, 182, 171, 179 ms
   (scale 10, in memory). Marking every shared piece was wrong: Q12 went from 143 to 155, since the second reader in its text is the way of a fold that isn't taken.
+- **A condition goes into a group by more than one rule, so taking one out measures nothing** — a trial let the look-up in a group choose its rows by the keys it is asked, and Under
+  no longer sent them (`sent known K`). Q21 went from 416 and 400 to 446 and 493 ms on one thread, Q17 from 102 and 95 to 108 and 124. The told report shows why: `sets O rm K` in the
+  same branch still put the keys in, as `dom W142`, a second list of the lines left (107 ms told). Read the plan's text for the condition before you time such a trial.
