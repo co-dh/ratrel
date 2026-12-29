@@ -668,7 +668,9 @@ table, one thread, proved builds, unless a line says otherwise.
   it was encoded a second time and no kernel could use the sums and the greatest rows that its file has. `written` says now of a file of version 13 that each block's
   base, greatest row and sum are its rows', and that the rows rise where the fourth part says so. `image` refuses a column whose `exact_sums` is false, so a file older
   than version 13 has to be encoded anew from its rows, and `stored` takes `exact_sums` from the version alone, without a block read.
-  So the promise of a version 13 file is: each block's offset, width, base, greatest row and sum are those of its rows, and a column that says "rises" rises strictly. All else in `Stats` only guides a choice.
+  So the promise of a version 13 file is: each block's offset, width, base, greatest row and sum are those of its rows, and a column that says "rises" rises strictly.
+  The file of a cut table (kind 7) promises less: some of its slots are no row and its sums leave them out, so it is read with `exact_sums: false`. The proofs were
+  green while `image` refused every such table: a contract of the form "if it answers, the file is right" holds of a writer that always refuses. Only relcol_test saw it. All else in `Stats` only guides a choice.
 - **Ask the number that the file has before storing another** — that no block is flagged follows from a null count of 0 (`written`), so a column
   without nulls opens with one word read, not a byte of each block. `image` refuses to write a count of 0 beside a flagged block, and a
   writer that knows nothing else of a column (a cut table's slots) stores the 0 alone. Files without a count are still walked. Measured by
