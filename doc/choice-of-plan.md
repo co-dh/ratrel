@@ -59,3 +59,8 @@ one thread, scale 1, least of 20 runs, equal rows from both plans. Prices are de
 
 - Price finds the crossing, but not how much F loses beyond it: 2.7 times by price, 1.34 by the clock. Why the look-ups of many lines cost less than
   priced is open.
+
+**The table of the rules.** "None" for a rule means that the price and the passes of the 22 don't show it, not that the rule does nothing. The price doesn't count:
+
+- the pairs of a comparison member by member: without `best` Q15 compares 10,000 × 10,000 values, at the same price;
+- the look-ups of the later columns of a sort, which `ties-rule` asks only of the rows that tie.

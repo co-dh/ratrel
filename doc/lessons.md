@@ -1676,10 +1676,6 @@ table, one thread, proved builds, unless a line says otherwise.
   for the plan.
 - **A test of a plan is cut with the ways that the compiler gets** — the list of passes was read with `known`, so it said `Chained` for every sum and
   not by which tree. `passes-of` takes the plan's `ways` as `compile.sh` does, and needs no second list of folds beside it.
-- **`When` never comes back from the way that it chose** — when the choice moved from `grouped` into a tree, two paths were lost: a full thread hash
-  (524,288 cells, 1,049,586 keys) no longer went on to parts of the keys, and a least number by a rising key went to cells. A way that may give up
-  stands in `Otherwise (When q a General) b`. Nobody ran `//relcol_tests`, which showed both: a hand-in that touches `relcol` or `Plan/Ways.antt`
-  builds and runs `//relcol_tests:relcol_test` beside `//relcol`, `//codecol` and `//tpch/brackets:tpch_brackets`.
 - **What several ways read is made once, before the first question** — sample, runs and hashes of Q9's sum each made the chain with its look-ups anew
   (18.1 ms; 13.3 with one chain; Q8 9.6 -> 6.0). A way takes the chain as an argument, so a further attempt costs its own pass and no more.
 - **A way that is handed a chain promises for any rows that the chain was made for** — `Chain-of … ks us` stands left of the arrow in `ensures`, with `ks` and `us`
@@ -1807,6 +1803,50 @@ table, one thread, proved builds, unless a line says otherwise.
   would have been a third. `part-in` now answers all of them, so each finds a column that stands turned round in the key as well.
 - **Tried, no gain: a fold that says that its rows are the whole list** — with `whole` in `Reads`, `shared` would keep what `cost::fans` turns down. 20 queries at scale 1,
   on 1 and 8 threads, didn't move: Q9's sum was kept already, and `fans` turned down no other shared fold whose run makes the whole list anyway.
+- **Check the function that makes a test's cases by one case made by hand** — `turned-round` (tpch/specs/Wordings.antt) left the rows inside a `sort` as they
+  were, since `Rules.inner` doesn't go into `sortedBy`. All tests of the plan passed all the same. Only `turns-round`, which holds its term for Q3 against
+  Q3 with its filters reversed by hand, showed it.
+- **Ask a query in another form before trusting its plan** — Q9 with parts of size 1 to 5 instead of a pattern in the name goes over lines 5 times more: priced
+  282 M cycles against 149 M at the same, estimated, count of rows left. A size in a list of two has Q9's plan. The order of the filters changed nothing in Q3.
+- **A plan holds for the wording that it was made for until other wordings are asked** — the 18 queries with two filters or more keep their planned term when the
+  filters are reversed or moved on by one. With one condition in another form, 24 of 72 forms go over lines, orders or offers in other passes. Q5 with regions "ASIA" or "EUROPE" makes
+  2 more passes over lines: its nation is the meet of the supplier's and the customer's, and only an equality is taken to one side of a meet. Asked of the
+  supplier's nation alone, the same list has the user's plan.
+- **A "not" is one more form of a condition, not a rule of its own** — Q3 without the segment "BUILDING" went over lines and orders in other passes, as the rule
+  that joins two conditions behind one key knew no "not". `dom (F ≫ C) ≫ (𝟙 - dom (F ≫ D)) = dom (F ≫ C ≫ (𝟙 - dom D))` for an `F` with one end is now the
+  same law with a flag (`asked-once` in Plan/Together.antt). It writes the "not" as `only (𝟙 - …)`, so every rule that reads a condition reads it. Q16's three
+  conditions on a part became one: 63.6 M cycles by the price, 64.2 M before; no other plan of the 22 changed. The first version had clauses for "or" and rows too:
+  left out one at a time they changed no form, and 32 lines for a "not" without a partner mended Q20's only, so both went.
+- **`not (F ≫ D)` isn't `F ≫ not D`** — the first keeps an offer whose supplier isn't there. Q2 and Q21 have a list that reads nothing of the supplier, so there the
+  two are other queries, and only the second has the user's passes. No law makes them one while the schema doesn't say that a stored key always leads somewhere.
+- **A condition at the end of a way is asked where the way before it starts, whatever its form** — Q5 with the regions "ASIA" or "EUROPE" as a list took 2 more passes
+  over lines, as the list was asked behind the meet of the supplier's and the customer's nation, and the equality of the supplier's nation alone. The normal form
+  stepped past a constant only, and an equality happened to end in one. `dom (R ≫ T) = dom (R ≫ dom T)` makes any step to the one point a condition, and the
+  law of the meet that was there takes it to one side. No other plan of the 22 changed.
+- **A thing that passed a condition is the same thing, so its key says as much, whatever form the condition has** — Q9 with parts of size 1 to 5 cost 282 M cycles by
+  the price against 149 M for the pattern: `in-key` stepped past one `dom` before a key, and a range is a row of two. It asks `Keeps.condition` now, as the
+  other rules do, and Q9 with a range or a "not" has the user's passes.
+- **A hand-in that touches `Plan/` or `Passes.antt` checks three tests by antt alone** — `tpch/brackets/specs/PlanTest.antt`, `tpch/brackets/specs/WordingTest.antt`
+  and `frame/specs/PlanTest.antt`; the last holds our only plans of queries outside the 22. f4ac1362 gave `Pass` the field `tests`, and 7 of its 10 tests
+  were refused from then on with nobody noticing, as only the first test got `bare`, which leaves out what the price alone counts. The planned terms of the
+  6 frame programs were the same to the letter from ca85f8f2, where all 10 passed, to here.
+- **What a rule writes for "the other rows" is a "not" of its step's condition, and that may be a "not" itself** — Q12's second sum counts the lines that are not
+  urgent, and its fold stood as `(𝟙 - (𝟙 - C)) ≫ 0`: a pass of its own that was made anew. `𝟙 - (𝟙 - p) = p` holds here only where `p` holds or doesn't, so the
+  rule asks the tables `p ⊔ (𝟙 - p) = 𝟙`, as `others-rule` did already. The pass is a loop that is kept now, and Q12 with an equality, a range or a "not" has it too.
+- **A changed condition is changed wherever the query says it, or the test asks another question** — Q12 asks `c` in one sum and `not c` in the other. With one of them
+  changed there are three conditions, and three forms stood on the list of failures for that. An order without lines passes the "not" of Q18, so that form left the
+  list too.
+- **Whether a piece drops rows is asked of its term, not of what stands before the first name in a list of its parts** — `ship < date` is `dom (⟨ship │ date⟩ ≫ <)`,
+  and `drops` took the pair inside the condition for a pair of images, so Q1's rows had the mark `whole`, while `ship = date` hadn't. `share` lists the
+  pairs only of what is whole. The four other forms of Q1's filter have the query's passes now; the mark changed in Q1 and in Q19, in no other of the 22.
+- **Tried, not kept: Q11's other forms by a second walk or by brackets put right before the walk** — a condition of two parts comes to `known-under` as
+  `(dom a ≫ dom b) ≫ T` and leaves it as `dom a ≫ (dom b ≫ T)`, so the first walk doesn't find that a group is known to have rows. To put the brackets right
+  before the walk mends Q11's range and "not", but Q2 then asks the condition on its parts twice in a row, and has two passes more over offers. A second walk
+  changes Q2, Q18 and Q21, and the last two no longer hold their price. To compare the texts without their brackets in `told` and `kept-way` changed no plan.
+- **`When` never comes back from the way that it chose** — when the choice moved from `grouped` into a tree, two paths were lost: a full thread hash
+  (524,288 cells, 1,049,586 keys) no longer went on to parts of the keys, and a least number by a rising key went to cells. A way that may give up
+  stands in `Otherwise (When q a General) b`. Nobody ran `//relcol_tests`, which showed both: a hand-in that touches `relcol` or `Plan/Ways.antt`
+  builds and runs `//relcol_tests:relcol_test` beside `//relcol`, `//codecol` and `//tpch/brackets:tpch_brackets`.
 - **Equal prices don't say that a rule is needless** — with `ties-rule` left out, no price record of the 22 changes, as Price doesn't see which rows a later sort column
   is looked up for. Two texts change, Q3 and Q21. Q3, scale 10, in memory: 14.2 to 86.1 ms on 8 threads, 51.8 to 166.5 on one; at scale 1 4.83 to 5.34 on one. Told, one
   run: the orders and customers of all 114,003 groups are looked up without the rule, those of 10 with it. Q21 doesn't move. The rule stays.
