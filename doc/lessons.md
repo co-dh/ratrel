@@ -1973,3 +1973,4 @@ table, one thread, proved builds, unless a line says otherwise.
   no kernel took them in one pass and the test ran 4 times. Scale 10, in memory, unproved with asm, 8 threads, least of 3: Q12 33.1 to 19.9 ms.
 - **The form as it is written counts as an asking** — a kernel that gives up runs it, and it asks a listing for its pairs and again for their images. Not counting it cost Q5 113 ms for 42 and Q22 33 for 13.
 - **What a try has found is kept for the next try** — "but not those" asked a test of a text of all rows, saw that no comparison came of it, and asked it again. Q13 68.9 to 58.9 ms, as above.
+- **A shorter proof is taken when the texts of the crates stay the same** — agy shortened 31 files of proofs with rw and laws that stood already. The 19 generated texts didn't change by a letter, so no timing was needed.
