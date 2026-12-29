@@ -923,6 +923,14 @@ table, one thread, proved builds, unless a line says otherwise.
   modes 1 %, and from the middle on the reverse, the first sample behind the middle turns the order, within 45 blocks and 25 us (6.0 ms, 5.9
   mixed). Where `ship < commit` and `commit < receipt` change places, the chain sees 50 % and 50 %, and half of the table has the wrong one first:
   0.4 to 0.5 ms of 10.6 for 950,000 lines, 0.5 ns a line, and nothing that can be measured with 8 threads.
+- **The least work behind the tests goes by the rows left, not by the blocks** — Q7 at scale 10 has 117,014 rows left in 48,330 blocks, 2.4 a block, and began each of 51 steps
+  48,330 times. `Run::more` lists such rows and works 1,024 of them as one block, 115 batches. Least ms in memory, one thread and 8: Q7 104.2 to 71.3 and 26.8 to
+  23.0, Q8 61.5 to 46.5 and 15.2 to 13.7, Q9 262 to 204 and 48.3 to 44.6, Q10 90.6 to 70.1 and 30.4 to 28.6 (unproved with asm).
+- **When to hold rows back is a price, not a number of rows** — `cost::waits`: the steps a block would begin against the rows it would list. The count comes from the block, so Q5,
+  whose blocks keep many rows, holds none back. The price of a step begun was tried as 70 and 120 cycles, and no query changed by more than the noise: near the bound the two ways cost the same.
+- **A batch of rows from many blocks is a block behind a function** — column `c` at row `p` of the batch is `c` at the row's number, so what is proved of a step stays true
+  behind `p ↦ row p` (`made-by-row`), and no step is proved twice. The batch differs in one register, which holds the rows' numbers.
+- **A new way in gets a function of its own beside the old one** — `packed` with a case for waiting rows changed the contract for three callers that never have any. `packed_more` keeps theirs.
 
 ## Kernels: scans, runs, hashes and joins by ranges
 

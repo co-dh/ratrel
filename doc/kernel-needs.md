@@ -40,3 +40,11 @@ None of these is always cheaper, so each needs its two prices before a rule writ
 | `(n ≫ k°) ≫ (n ≫ k°)° = n ≫ n°` for a one-to-one `k`, on the rows that have a partner           | Q21: the supplier's row is made for 6,001,215 lines, and 378,274 are asked        |
 | a kept piece is written where making it again, times its readers, costs more than writing it    | Q7: 11,723 rows read by two pieces; the table over 1.5 M orders is made 4 times   |
 | `R ≫ dom p ≫ dom q = R ≫ dom (p ∩ q)`: a test on what a pass gives is one more test of the pass | Q7: 11,723 rows are listed, 5,924 have a seller and a buyer of different nations  |
+
+## Loops that read row by row beside the fetch
+
+`fetch::numbers` (relcol/src/fetch.rt) reads a packed column at a list of rows. These three do the same by themselves and could call it:
+
+- `each` (relcol/src/left.rt): the rows left of one block, by 16-bit places in the block, with a `soon` for its lines.
+- `Held::get` (relcol/src/climb.rt): one row at a time, from a block that is kept unpacked.
+- `pull` (relcol/src/col.rt): the runs under 16 rows, one `xs.get` a row.
