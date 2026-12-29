@@ -2106,3 +2106,8 @@ table, one thread, proved builds, unless a line says otherwise.
   seemed to pass over the lines 16 times and to make its set 16 times. The program passes twice. `told::counted` now ends a run whose report does so.
 - **A piece in a run is where the work was asked for, not where the plan has it** — kernels put work off, so W104 passes over the lines where the
   plan has the loop in W5. Compare a query's totals by table and by number of keys, and give the pieces of both sides beside them.
+- **Counts under numbers are a table by place, for whoever asks the number** — Q13 made a list of the 999,979 counted customers and a table of keys,
+  then looked each of 1,500,000 customers up in it. `Chained::placed` keeps the cells: the count of a key is read at the key's place, 0 or no row where
+  the cell is 0. It asks only facts: the asker's keys are numbers whose ends the metadata has, and `cells_of` makes a cell for all of them.
+- **A pass that gives 0 for a key without rows must not be passed on as one that drops the key** — `Total` gives the bare count, 0 included, and
+  `Chained` only the counts from 1 on. One edit for both had given `Total` the way of `Chained`, and `Leads` would have been false for it.

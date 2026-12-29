@@ -7,6 +7,7 @@ use crate::cost::{self, hashed, less, marked, read, span};
 use crate::direct::Direct;
 use crate::failed::Failed;
 use crate::grade::{rising, strict};
+use crate::hull::Hull;
 use crate::image::Image;
 use crate::kept::{Kept, Lent};
 use crate::left::left;
@@ -42,6 +43,7 @@ ghost { from std.Bool use Bool, cond, false, true, ◌&&◌ };
 ghost { from std.List use List };
 ghost { from std.Option use Option, none, some };
 ghost { from std.Path use ◌≡◌ };
+ghost { from Rattle.relcol.specs use Within as Held_in };
 
 /// What stands at each row.
 #[derive(Drop)]
@@ -308,6 +310,24 @@ impl Side {
         }
     }
 
+    /// The one member of each set, where the runs tell that it has one.
+    fn member(&self) -> Option<Side>
+        requires { (ks : specs.Test) × specs.Stood ks self.now }
+        ensures {
+            (x : _) → result ≡ Some x → (ks : specs.Test) → specs.Stood ks self.now
+              → specs.Stood ks x × ((i : ℕ) → specs.keeps ks i ≡ true → raw.run raw.mem (specs.stood-at self.now i) ≡ some [ specs.stood-at x i ])
+        }
+    {
+        match self {
+            Side::Other(c) => {
+                let Col::List(Runs::Steps(_), b) = &**c else { return None };
+                Some(Side::of(b))
+            }
+            Side::At { f, y } => Some(over(y.member()?, f)),
+            _ => None,
+        }
+    }
+
     /// The rows of a column.
     pub fn of(c: &Col) -> Side
         requires { specs.Fine c.now }
@@ -553,6 +573,14 @@ impl Side {
             x => x.key().is_some() && l.key().is_none() && !l.is(x),
         }
     }
+
+    /// Two numbers that the rows lie between, as a hull. No column of texts or lists has one.
+    pub fn hull(&self) -> Option<Hull>
+        ensures {
+            (h : specs.Extent) → result ≡ Some h → (ks : specs.Test) → specs.Stood ks self.now
+              → (i : ℕ) → specs.keeps ks i ≡ true → Held_in h (specs.stood-at self.now i)
+        }
+    { if let Side::One = self { Some(Hull::One) } else { self.span().map(|(lo, hi)| Hull::Long(lo, hi)) } }
 
     /// Whether one value stands at every row, and it lies in no column.
     fn fixed(&self) -> bool
@@ -2043,6 +2071,29 @@ impl Grid {
         Some(Grid { xs: Side::Of { k: Rule::Unless(other.0), a: Box::new(test), b: Box::new(x.xs) }, keep: self.keep })
     }
 
+    /// `filled` where each key asked has a row in the table, and the only number that its test drops is `b`: what stands at the rows
+    /// without the test is the answer.
+    fn unsought(&self, keep: &Mask, b: &Side) -> Option<Grid>
+        requires { specs.tested keep.now ≡ specs.tested self.now.keep }
+        ensures {
+            (h : _) → result ≡ Some h
+              → (h.keep ≡ keep.now)
+                × ((i : ℕ) → specs.keeps keep.now i ≡ true
+                  → specs.stood-at h.xs i ≡ cond (specs.keeps self.now.keep i) (specs.stood-at self.now.xs i) (specs.stood-at b.now i))
+        }
+    {
+        let (Mask::Finding { p, f }, Side::At { f: g, y }, Side::Same(v)) = (&self.keep, &self.xs, b) else { return None };
+        let (Side::Due(d), Kept::Within { a, lo, hi: i64::MAX, .. }, Made::Rising) = (&**y, &f.of, &f.table) else { return None };
+        if !p.is(keep) || !f.is(g) || !a.is(d) || d.span()?.0 < *v || lo.checked_sub(1)? > *v {
+            return None;
+        }
+        let all = Found { xs: f.xs.share(), ks: f.ks.share(), of: Kept::All(f.of.len()), table: Made::Rising, abreast: false, within: None };
+        if !all.always() {
+            return None;
+        }
+        Some(Grid { xs: over(Side::Due(d.share()), &Arc::new(all)), keep: keep.share() })
+    }
+
     /// What stands in `self` where its mask keeps a row, and elsewhere the constant `b`, at the rows of `keep`.
     /// None where `b` is not one value for all rows.
     pub fn filled(self, keep: Mask, b: Side) -> Option<Grid>
@@ -2060,6 +2111,9 @@ impl Grid {
         if self.keep.is(&keep) {
             return Some(self);
         }
+        if let Some(h) = self.unsought(&keep, &b) {
+            return Some(h);
+        }
         // A number that every row has is chosen by another number, so that other results of the pass share its register.
         if let (Side::Same(c), Some(_)) = (&b, self.xs.span()) {
             if self.xs.stays(&keep) {
@@ -2068,6 +2122,11 @@ impl Grid {
         }
         Some(Grid { xs: Side::Else { m: Arc::new(self.keep), a: Box::new(self.xs), b: Box::new(b) }, keep })
     }
+
+    /// The one member of the set at each row. None where the sets don't have one each.
+    pub fn members(self) -> Option<Grid>
+        ensures { (h : _) → result ≡ Some h → specs.Leads (raw.run raw.mem) self.keep self.xs h.keep h.xs }
+    { Some(Grid { xs: self.xs.member()?, keep: self.keep }) }
 
     /// The rows whose value of a sum lies on the right, with that value, and the value on the left that all others have.
     pub fn sides(self) -> Option<(Grid, Side)>
