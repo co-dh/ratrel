@@ -1787,3 +1787,11 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Count a piece that isn't kept once for each time it is asked** — `Passes` joined all who ask one into one pass, and that plan cost 9.7 M cycles
   by the list and 27.1 M with every asking counted, against 12.2 M of today's plan. Of the 22 only Q16's price changed, by 15.1 M: its count by key
   was priced once, and the told report has it twice (5.6 and 5.2 ms, one thread, scale 1).
+- **A table's "or `d`" speaks for the rows whose key it has, not for those that a mask keeps** — a draft made one step of `Side::Else` over a look-up
+  for any mask, and an answer for a row that the mask dropped for another reason would have been the table's value and not `d`. No test saw it, the proof did (relcol_tests/src/elses_tests.rt sees it now):
+  `Asked::elses` makes the step only where the mask is all rows with a key found (`Mask::Finding` over `Kept::All`). A premise about all rows of a pass
+  went into a call of its own before `side`, so `side`'s contract, which speaks of whatever rows arrive, stayed as it was.
+- **A number that is right only under a condition carries the condition in its type** — a sum over a look-up is right where no row went without
+  a partner. `Weights::made` had returned the column, and two of its callers would have had to look at the count beside it. It returns an `Option` now,
+  and the contract speaks only of `Some`: a caller that forgets the count doesn't compile. Q9, scale 10, in memory, least of 12 on 8 threads:
+  79.6 ms to 50.6; one thread, least of 6: 447 to 266. Told: `ran weighed: rows, and look-ups that count those that they don't find: 59986052, 1`.

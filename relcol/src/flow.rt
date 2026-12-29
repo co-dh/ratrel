@@ -254,6 +254,94 @@ impl Finds for Lowers<'_> {
     }
 }
 
+/// `d` in place of the numbers of those of the first `z` rows that have no bit in `on`.
+fn put_else(on: &[u64], z: usize, d: i64, out: &mut [i64])
+    requires { (length on.now ≡ 16) × (length out.old ≡ 1024) × (z ≤ 1024) }
+    ensures same { length out.new ≡ 1024 }
+    ensures rows { (p : ℕ) → p < z → specs.num out.new p ≡ cond (specs.bit on.now p) (specs.num out.old p) d }
+{
+    let mut p = 0;
+    while p < z {
+        // Mostly every row of a word has its bit.
+        if p % 64 == 0 && z - p >= 64 && on[p / 64] == u64::MAX {
+            p += 64;
+        } else {
+            if on[p / 64] >> (p % 64) & 1 == 0 {
+                out[p] = d;
+            }
+            p += 1;
+        }
+    }
+}
+
+/// What `f` has, and `d` where it has none.
+#[derive(Drop)]
+struct Or<F> {
+    f: F,
+    d: i64,
+}
+
+impl<F: Finds + Drop> Finds for Or<F> {
+    ghost at = { λ s. specs.given-else s.d (F-Finds.at s.f) };
+
+    #[inline(always)]
+    fn find(&mut self, x: i64, y: i64) -> Option<i64> { Some(self.f.find(x, y).unwrap_or(self.d)) }
+
+    /// `f` has bits of its own, so that no row goes.
+    fn ask(&mut self, xs: &[i64], ys: &[i64], on: &mut [u64], out: &mut [i64]) {
+        let mut own = [0; 16];
+        mask_fill(&mut own, xs.len());
+        self.f.ask(xs, ys, &mut own, out);
+        put_else(&own, xs.len(), self.d, out);
+    }
+}
+
+/// A table that has the number of a key, or of two.
+#[derive(Drop)]
+#[total]
+pub enum Table {
+    Direct(Arc<Direct>),
+    Rank(Arc<Ranks>),
+    Offer(Arc<Offers>),
+}
+
+impl Model for Table {
+    ghost Value = { ℤ → ℤ → Option ℤ };
+    ghost Direct = { λ t x _. t.to t.least x };
+    ghost Rank = { λ t x _. specs.rank-in t x };
+    ghost Offer = { λ t. specs.offer t };
+}
+
+impl Table {
+    fn share(&self) -> Table
+        ensures { result ≡ self.now }
+    {
+        match self {
+            Table::Direct(t) => Table::Direct(t.clone()),
+            Table::Rank(t) => Table::Rank(t.clone()),
+            Table::Offer(t) => Table::Offer(t.clone()),
+        }
+    }
+
+    fn find(&self, x: i64, y: i64) -> Option<i64>
+        ensures { result ≡ self.now x y }
+    {
+        match self {
+            Table::Direct(t) => { let mut t = &**t; Finds::find(&mut t, x, y) }
+            Table::Rank(t) => { let mut t = &**t; Finds::find(&mut t, x, y) }
+            Table::Offer(t) => { let mut t = &**t; Finds::find(&mut t, x, y) }
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Table::Direct(t) => t.bytes(),
+            Table::Rank(t) => t.p.n / 8,
+            Table::Offer(t) => t.bytes(),
+        }
+    }
+}
+
 /// What makes the next register. `a` and `b` name registers before it. A test has a register too, of no use.
 #[derive(Drop)]
 #[total]
@@ -280,6 +368,8 @@ pub enum Step {
     Fetch(Due, usize, bool),
     /// The numbers in `a`, each no more than the greatest that the column stores of the block of the row in `at`.
     Lower { e: Arc<Enc>, a: usize, at: usize },
+    /// What a table has for the numbers of two registers, and `d` where it has none, so that no row goes.
+    Else { t: Table, a: usize, b: usize, d: i64 },
 }
 
 impl Model for Step {
@@ -297,6 +387,7 @@ impl Model for Step {
     ghost Climb = { λ ks a. specs.climbed-to ks a };
     ghost Fetch = { λ xs a near. specs.tabled-by (λ x _. specs.fetched (specs.evaluated xs) x) a a };
     ghost Lower = { λ e a at. specs.tabled-by (specs.lowers e.maxv e.n) a at };
+    ghost Else = { λ t a b d. specs.tabled-by (specs.given-else d t) a b };
 }
 
 /// `Step` as one part does it: a stored column is opened once, and a search keeps where it is.
@@ -321,6 +412,7 @@ pub enum Doing<'a> {
     Fetch(Opened<'a>, usize),
     Nearby(Box<Held<'a>>, usize),
     Lower { most: &'a [i64], n: usize, a: usize, at: usize },
+    Else { t: &'a Table, a: usize, b: usize, d: i64 },
 }
 
 impl<'a> Model for Doing<'a> {
@@ -339,6 +431,7 @@ impl<'a> Model for Doing<'a> {
     ghost Fetch = { λ s a. specs.tabled-by (λ x _. specs.fetched (specs.evaluated s.a.now) x) a a };
     ghost Nearby = { λ held a. specs.tabled-by (λ x _. specs.fetched held.of.now x) a a };
     ghost Lower = { λ most n a at. specs.tabled-by (specs.lowers most.now n) a at };
+    ghost Else = { λ t a b d. specs.tabled-by (specs.given-else d t.now) a b };
 }
 
 /// What register `r` is called.
@@ -367,6 +460,7 @@ impl Step {
             Step::Climb(_, a) => *a < k,
             Step::Fetch(_, a, _) => *a < k,
             Step::Lower { a, at, .. } => *a < k && *at < k,
+            Step::Else { a, b, .. } => *a < k && *b < k,
         }
     }
 
@@ -377,11 +471,12 @@ impl Step {
             Step::Calc { a, b, .. } | Step::Less { a, b, .. } | Step::Offer(_, a, b) | Step::Lower { a, at: b, .. } => Some((*a, *b)),
             Step::Within { a, .. } | Step::Place { a, .. } => Some((*a, *a)),
             Step::Direct(_, a) | Step::Rank(_, a) | Step::Has(_, a) | Step::Climb(_, a) | Step::Fetch(_, a, _) => Some((*a, *a)),
+            Step::Else { a, b, .. } => Some((*a, *b)),
         }
     }
 
     /// Whether it is one that many rows may have no number for.
-    pub(crate) fn drops(&self) -> bool { !matches!(self, Step::Of(_) | Step::Const(_) | Step::Calc { .. } | Step::Has(..) | Step::Fetch(..) | Step::Lower { .. }) }
+    pub(crate) fn drops(&self) -> bool { !matches!(self, Step::Of(_) | Step::Const(_) | Step::Calc { .. } | Step::Has(..) | Step::Fetch(..) | Step::Lower { .. } | Step::Else { .. }) }
 
     /// The cycles that it takes for a block.
     pub(crate) fn price(&self) -> usize {
@@ -392,6 +487,7 @@ impl Step {
             Step::Rank(t, _) | Step::Has(t, _) => cost::probed(t.p.n / 8, BLK),
             Step::Offer(t, _, _) => cost::probed(t.bytes(), BLK),
             Step::Climb(..) => cost::climbed(BLK, 1),
+            Step::Else { t, .. } => cost::probed(t.bytes(), BLK),
             Step::Fetch(_, _, near) => if *near { cost::unpacked(BLK, 1) } else { cost::landed(BLK, 1) },
         }
     }
@@ -414,6 +510,7 @@ impl Step {
             Step::Fetch(xs, a, near) => Step::Fetch(xs.share(), called(place, *a), *near),
             Step::Lower { e, a, at } => Step::Lower { e: e.clone(), a: called(place, *a), at: called(place, *at) },
             Step::Has(t, a) => Step::Has(t.clone(), called(place, *a)),
+            Step::Else { t, a, b, d } => Step::Else { t: t.share(), a: called(place, *a), b: called(place, *b), d: *d },
         }
     }
 
@@ -442,6 +539,7 @@ impl Step {
                 Doing::Fetch(Opened { a: xs, c: xs.coc(), n: xs.len() }, *a)
             }
             Step::Lower { e, a, at } => Doing::Lower { most: e.maxv.as_slice(), n: e.n, a: *a, at: *at },
+            Step::Else { t, a, b, d } => Doing::Else { t, a: *a, b: *b, d: *d },
         })
     }
 }
@@ -509,6 +607,7 @@ impl Doing<'_> {
             Doing::Calc { a, b, .. } | Doing::Less { a, b, .. } | Doing::Offer(_, a, b) | Doing::Lower { a, at: b, .. } => Some((*a, *b)),
             Doing::Within { a, .. } | Doing::Place { a, .. } => Some((*a, *a)),
             Doing::Direct(_, a) | Doing::Rank(_, a) | Doing::Has(_, a) | Doing::Climb(_, a) | Doing::Fetch(_, a) | Doing::Nearby(_, a) => Some((*a, *a)),
+            Doing::Else { a, b, .. } => Some((*a, *b)),
         }
     }
 
@@ -545,6 +644,7 @@ impl Doing<'_> {
             Doing::Fetch(f, _) => Some((*f).clone().find(x, y)),
             Doing::Lower { most, n, .. } => Some(Lowers { most: *most, n: *n }.find(x, y)),
             Doing::Has(f, _) => Some(Has(*f).find(x, y)),
+            Doing::Else { t, d, .. } => Some(Some(t.find(x, y).unwrap_or(*d))),
             _ => None,
         }
     }
@@ -635,6 +735,14 @@ impl Doing<'_> {
             Doing::Nearby(held, a) => held.fetch(&regs[*a][..z], on, out),
             Doing::Lower { most, n, a, at } => Lowers { most: *most, n: *n }.ask(&regs[*a][..z], &regs[*at][..z], on, out),
             Doing::Has(f, a) => Has(*f).ask(&regs[*a][..z], &regs[*a][..z], on, out),
+            Doing::Else { t, a, b, d } => {
+                let (xs, ys) = (&regs[*a][..z], &regs[*b][..z]);
+                match t {
+                    Table::Direct(f) => Or { f: &**f, d: *d }.ask(xs, ys, on, out),
+                    Table::Rank(f) => Or { f: &**f, d: *d }.ask(xs, ys, on, out),
+                    Table::Offer(f) => Or { f: &**f, d: *d }.ask(xs, ys, on, out),
+                }
+            }
         }
         true
     }

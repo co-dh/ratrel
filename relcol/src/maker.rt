@@ -8,7 +8,7 @@ use crate::climb::Near;
 use crate::cost::{climbed, landed, less, looked, marked, over, probed, span, tabled};
 use crate::direct::Direct;
 use crate::failed::Failed;
-use crate::flow::{Flow, Step};
+use crate::flow::{Flow, Step, Table};
 use crate::grid::{met, rows, share, Found, Key, Made, Mask, Side, Term};
 use crate::kept::Kept;
 use crate::nums::{Due, Nums, Stored};
@@ -350,6 +350,19 @@ impl Asked {
         if less!("price of the lookup as it stands, of a table of its answers", here, tabled(w.f.of.len(), span(Due::Leaf(ks.share()).span()), 4, n, threads)) { None } else { Some(ks.share()) }
     }
 
+    /// What stands in `y` at each row of a lookup's table, by the row's key in `ks`, from a pass over that table.
+    fn table(&self, f: &Found, ks: Stored, y: &Side) -> Result<Option<Direct>, Failed>
+        requires { (f.now.ks ≡ specs.stand-long ks) × specs.Stood f.now.of f.now.ks × specs.Stood f.now.of y.now × (specs.tested f.now.of < 4611686018427387904) }
+        ensures { (t : _) → result ≡ Ok (Some t) → specs.Keyed-table f.now y.now (t.to t.least) }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), rows: f.of.len(), threads: self.threads };
+        let k = m.due(&Due::Leaf(ks), None);
+        let Some(v) = m.side(y, None)? else { return Ok(None) };
+        let Asked { steps, .. } = m;
+        direct(steps, &f.of, k, v, self.rows, self.threads)
+    }
+
     /// Whether a set of the keys tells which of the `n` rows find one in `f` for less than a step does that finds the row of each. The
     /// tests of `f`'s table are then made once for each of its rows, and not where a row was found. No answer rests on it.
     fn sets(&self, f: &Arc<Found>, n: usize) -> bool {
@@ -482,18 +495,12 @@ impl Asked {
                 if let Some(r) = self.offered(i, y)? {
                     r
                 } else {
-                    // What stands in `y` at each row of the table, by the row's key, from a pass over the table.
                     let mut made = None;
                     if let (Some(ks), Key::One(a)) = (self.small(i), &f.xs) {
-                        let mut m = Asked { steps: Vec::new(), seen: Vec::new(), looks: Vec::new(), rows: f.of.len(), threads: self.threads };
-                        let k = m.due(&Due::Leaf(ks), None);
-                        if let Some(v) = m.side(y, None)? {
-                            let Asked { steps, .. } = m;
-                            if let Some(t) = direct(steps, &f.of, k, v, self.rows, self.threads)? {
-                                let k = self.due(a, at);
-                                self.looks[i].asked = true;
-                                made = Some(self.step(Step::Direct(Arc::new(t), k)));
-                            }
+                        if let Some(t) = self.table(f, ks, y)? {
+                            let k = self.due(a, at);
+                            self.looks[i].asked = true;
+                            made = Some(self.step(Step::Direct(Arc::new(t), k)));
                         }
                     }
                     match made {
@@ -519,6 +526,52 @@ impl Asked {
         };
         self.seen.push(Seen { at, x: x.share(), r });
         Ok(Some(r))
+    }
+
+    /// Steps for the parts of `x` that have a number where a look-up finds no row, in a chain of `n` rows, so that `side` finds them
+    /// made. They need `n`: past the last row such a part has `d`, where a step would look up the default of a column.
+    fn elses(&mut self, x: &Side, n: usize) -> Result<(), Failed>
+        ensures {
+            result ≡ Ok tt → specs.Steps-right n self.old
+              → specs.More self.old.steps self.new.steps × specs.Steps-right n self.new × ((of : _) → specs.Reached n self.old.steps self.new.steps of None)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let (m, a, b) = match x {
+            Side::Of { k: _, a, b } => {
+                self.elses(a, n)?;
+                return self.elses(b, n);
+            }
+            Side::Else { m, a, b } => (m, a, b),
+            _ => return Ok(()),
+        };
+        // Only a mask of all rows whose key is found says what the table says: one that drops a row for another reason has `d` there.
+        let (Mask::Finding { p, f: g }, Side::At { f, y }, Side::Same(d)) = (&**m, &**a, &**b) else { return Ok(()) };
+        if !matches!(&**p, Mask::Own(Kept::All(k)) if *k == n) || !g.is(f) || self.known(x, None).is_some() {
+            return Ok(());
+        }
+        f.fits();
+        let r = match (f.made(), &f.xs, &f.ks, &**y) {
+            (Made::Offers { set, t, .. }, Key::Two(p, q), _, Side::Due(Due::Leaf(vs))) => {
+                let Some(o) = t.at(vs, self.threads)? else { return Ok(()) };
+                let k = self.due(p, None);
+                let l = self.due(q, None);
+                p.fits();
+                q.fits();
+                // The table has no row for -1, so a first key that is not in the set finds none.
+                o.past();
+                let g = self.step(Step::Else { t: Table::Rank(set.clone()), a: k, b: k, d: -1 });
+                self.step(Step::Else { t: Table::Offer(Arc::new(o)), a: g, b: l, d: *d })
+            }
+            (Made::Direct(_) | Made::Rising, Key::One(p), Key::One(Due::Leaf(ks)), y) => {
+                let Some(t) = self.table(f, ks.share(), y)? else { return Ok(()) };
+                let k = self.due(p, None);
+                self.step(Step::Else { t: Table::Direct(Arc::new(t)), a: k, b: k, d: *d })
+            }
+            _ => return Ok(()),
+        };
+        self.seen.push(Seen { at: None, x: x.share(), r });
+        Ok(())
     }
 
     /// Whether a step compares the two registers so.
@@ -684,6 +737,7 @@ pub fn flowed(keep: &Mask, outs: &[Side], threads: u32) -> Result<Option<Flow>, 
     }
     let mut regs = Vec::new();
     while regs.len() < outs.len() {
+        m.elses(&outs[regs.len()], keep.len())?;
         let Some(r) = m.side(&outs[regs.len()], None)? else { return Ok(None) };
         regs.push(r);
     }

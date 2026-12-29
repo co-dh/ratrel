@@ -9,7 +9,9 @@ use relcol::calc::repeated;
 use relcol::col::{copy, size, Col};
 use relcol::failed::{spare, Failed};
 use relcol::gaps::named;
-use relcol::grid::{Grid, Mask, Side};
+use relcol::grid::{Found, Grid, Mask, Side};
+use relcol::kept::Kept;
+use relcol::rule::Rule;
 use relcol::grouped::grouped;
 use relcol::pairing::first;
 use relcol::image::Image;
@@ -153,6 +155,8 @@ impl Sums {
 pub enum Weights {
     One(Keep, Side),
     Beside(Box<Weights>, Box<Weights>),
+    /// These, where the column behind them comes to 0 for each key.
+    Found(Box<Weights>, Side),
 }
 
 impl Weights {
@@ -165,6 +169,10 @@ impl Weights {
             Weights::Beside(a, b) => {
                 a.columns(out);
                 b.columns(out);
+            }
+            Weights::Found(a, x) => {
+                a.columns(out);
+                out.push(x.share());
             }
         }
     }
@@ -179,6 +187,10 @@ impl Weights {
                 a.ways(out);
                 b.ways(out);
             }
+            Weights::Found(a, _) => {
+                a.ways(out);
+                out.push(Keep::Sum);
+            }
         }
     }
 
@@ -189,28 +201,41 @@ impl Weights {
         match self {
             Weights::One(..) => more == 0,
             Weights::Beside(a, b) => more > 0 && matches!(**a, Weights::One(..)) && b.flat(more - 1),
+            Weights::Found(..) => false,
         }
     }
 
-    /// The fold of the rows of each key, where `zs` begins with what its own columns come to by key, and how many these are.
-    pub fn made(&self, zs: &[Stored]) -> (Col, usize)
+    /// The fold of the rows of each key, where `zs` begins with what its own columns come to by key, and how many these are. None where a
+    /// look-up found nothing for a row of some key: main's way then answers, also where only the other keys are asked.
+    pub fn made(&self, zs: &[Stored]) -> Option<(Col, usize)>
         requires { length (sums.weights self.now) ≤ length zs.now }
         ensures {
-            (result.1 ≡ length (sums.weights self.now))
+            (out : cols.Col × ℕ) → result ≡ Some out → (out.1 ≡ length (sums.weights self.now))
               × ((of : ℕ → ℕ → Bool) (m n : ℕ) → cols.All-in (sums.ways self.now) of m n (sums.weights self.now) zs.now
-                → cols.Fine result.0 × (cols.size result.0 ≡ m)
-                  × ((p : ℕ) → p < m → sums.Comes self.now (of p) n (cols.at result.0 p)))
+                → cols.Fine out.0 × (cols.size out.0 ≡ m)
+                  × ((p : ℕ) → p < m → sums.Comes self.now (of p) n (cols.at out.0 p)))
         }
-        ensures shape { (m : ℕ) → ((i : ℕ) (ys : List ℤ) → get_elem? zs.now i ≡ some ys → length ys ≡ m) → cols.Fine result.0 × (cols.size result.0 ≡ m) }
+        ensures shape {
+            (out : cols.Col × ℕ) → result ≡ Some out
+              → (m : ℕ) → ((i : ℕ) (ys : List ℤ) → get_elem? zs.now i ≡ some ys → length ys ≡ m) → cols.Fine out.0 × (cols.size out.0 ≡ m)
+        }
     {
-        match self {
+        Some(match self {
             Weights::One(..) => (Col::Long(Nums::Stored(zs[0].share())), 1),
             Weights::Beside(a, b) => {
-                let (x, i) = a.made(zs);
-                let (y, j) = b.made(&zs[i..]);
+                let (x, i) = a.made(zs)?;
+                let (y, j) = b.made(&zs[i..])?;
                 (Col::Pair(Box::new(x), Box::new(y)), i + j)
             }
-        }
+            Weights::Found(a, _) => {
+                let (x, i) = a.made(zs)?;
+                if !zero(&zs[i]) {
+                    gave_up!("made: a look-up for what is added up drops rows", zs[i].len());
+                    return None;
+                }
+                (x, i + 1)
+            }
+        })
     }
 
     /// The fold of each row alone: what one row comes to is its numbers. None where one may be the least `i64`, whose size is none.
@@ -227,6 +252,7 @@ impl Weights {
                 if lo == i64::MIN { None } else { Some(x) }
             }
             Weights::Beside(a, b) => Some(Side::Pair(Box::new(a.alone()?), Box::new(b.alone()?))),
+            Weights::Found(..) => None,
         }
     }
 }
@@ -342,6 +368,82 @@ impl Folds for Peak {
     { Ok(Some(Weights::One(if self.0 { Keep::Greatest } else { Keep::Least }, g.xs))) }
 }
 
+fn zero(xs: &Stored) -> bool
+    ensures { result ≡ true → (i : ℕ) → i < length xs.now → cols.num xs.now i ≡ pos 0 }
+{
+    let mut i = 0;
+    while i < xs.len() {
+        if xs.get(i) != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `x` with the number below the least one where `f` finds nothing, and in `one` a column that has 1 there and else 0. None where no
+/// table of answers is made.
+fn elsed(x: &Side, f: &Arc<Found>, m: &Arc<Mask>, one: &mut Option<Side>, threads: u32) -> Option<Side>
+    requires { cols.Stood m.now f.now.xs × (m.now ≡ cols.twice (cols.every (cols.tested m.now)) (cols.having (cols.tested m.now) f.now)) }
+    requires { (o : _) → one.old ≡ Some o → sums.Flag m.now o }
+    ensures {
+        (y : _) → result ≡ Some y → ((j : ℕ) → cols.keeps m.now j ≡ true → cols.stood-at y j ≡ cols.stood-at x.now j)
+          × ((o : _) → one.new ≡ Some o → sums.Flag m.now o) × (cols.Fine-in x.now → cols.Fine-in y)
+    }
+{
+    Some(match x {
+        Side::At { f: g, y } if g.is(f) => {
+            if !f.tells(y, m.len(), threads) {
+                return None;
+            }
+            let (lo, _hi) = y.span()?;
+            let d = lo.checked_sub(1)?;
+            let e = Side::Else { m: m.clone(), a: Box::new(x.share()), b: Box::new(Side::Same(d)) };
+            if one.is_none() {
+                *one = Some(Side::Of { k: Rule::Lower(true), a: Box::new(e.share()), b: Box::new(Side::Same(lo)) });
+            }
+            e
+        }
+        Side::Of { k, a, b } => {
+            Side::Of { k: k.share(), a: Box::new(elsed(a, f, m, one, threads)?), b: Box::new(elsed(b, f, m, one, threads)?) }
+        }
+        Side::Pair(a, b) => Side::Pair(Box::new(elsed(a, f, m, one, threads)?), Box::new(elsed(b, f, m, one, threads)?)),
+        x => x.share(),
+    })
+}
+
+/// What stands at the rows of `m`, for all rows of `keep`, and in `ones` a column for each look-up of `m` that counts the rows it does not find.
+fn counted_out(xs: Side, m: &Mask, keep: &Mask, ones: &mut Vec<Side>, threads: u32) -> Option<Side>
+    requires { cols.Stood m.now xs }
+    ensures { (y : _) → result ≡ Some y → (more : List cols.Stand) × (ones.new ≡ ones.old ++ more) × sums.Counted m.now keep.now xs y more }
+{
+    if m.is(keep) {
+        return Some(xs);
+    }
+    let Mask::Finding { p, f } = m else { return None };
+    f.fits();
+    // Of all rows and not those of `p`, as the step that is made of it answers for any row that has the key.
+    let all = Arc::new(Mask::Finding { p: Box::new(Mask::Own(Kept::All(m.len()))), f: f.clone() });
+    let mut one = None;
+    let ys = elsed(&xs, f, &all, &mut one, threads)?;
+    ones.push(one?);
+    if !ys.stays(p) {
+        return None;
+    }
+    counted_out(ys, p, keep, ones, threads)
+}
+
+/// `w` where each of `ones` comes to 0.
+fn behind(w: Weights, ones: Vec<Side>) -> Weights
+    ensures { sums.Behind w result ones }
+{
+    let mut ones = ones;
+    match ones.pop() {
+        Some(one) => behind(Weights::Found(Box::new(w), one), ones),
+        None => w,
+    }
+}
+
 /// Whether a pass finds that `m` keeps all rows of `g`.
 fn all_stay(g: Grid, m: &Mask, threads: u32) -> Result<bool, Failed>
     requires { cols.tested m.now ≡ cols.tested g.keep }
@@ -387,9 +489,21 @@ impl<D: Rows, F: Folds> Folds for Comp<Map<D>, F> {
             return Ok(None);
         };
         // The fold is of all rows, so none may go here.
-        if !h.keep.is(&g.keep) && !all_stay(g, &h.keep, by.threads)? {
-            gave_up!("weighed: a look-up for what is added up drops rows", h.keep.len());
-            return Ok(None);
+        if !h.keep.is(&g.keep) {
+            if by.counts && !g.crosses() {
+                let mut ones = Vec::new();
+                if let Some(xs) = counted_out(h.xs.share(), &h.keep, &g.keep, &mut ones, by.threads) {
+                    if ones.len() > 0 {
+                        ran!("weighed: rows, and look-ups that count those that they don't find", g.keep.len(), ones.len());
+                        let Some(w) = self.1.weighed(Grid { xs, keep: g.keep }, by)? else { return Ok(None) };
+                        return Ok(Some(behind(w, ones)));
+                    }
+                }
+            }
+            if !all_stay(g, &h.keep, by.threads)? {
+                gave_up!("weighed: a look-up for what is added up drops rows", h.keep.len());
+                return Ok(None);
+            }
         }
         self.1.weighed(h, by)
     }
@@ -785,7 +899,7 @@ impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Rows> Forked<P, Q, B, F, G> {
             return Ok(None);
         }
         let g = Grid { xs: *at, keep };
-        let Some(sums) = self.tally.sum.weighed(g.share(), by)? else {
+        let Some(sums) = self.tally.sum.weighed(g.share(), &by.counting(tests.len() > 0))? else {
             gave_up!("tally: what is added up is no column on these rows", g.keep.len());
             return Ok(None);
         };
@@ -814,7 +928,7 @@ impl<P: Listed, Q: Rows, B: Listed, F: Folds, G: Rows> Forked<P, Q, B, F, G> {
             return Ok(None);
         };
         ran!("tally: groups left", size(&ks));
-        let (made, _) = sums.made(&zs);
+        let Some((made, _)) = sums.made(&zs) else { return Ok(None) };
         Ok(Some(counted(Box::new(Col::Pair(Box::new(ks), Box::new(made))))?))
     }
 
