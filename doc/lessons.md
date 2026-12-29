@@ -2056,3 +2056,15 @@ table, one thread, proved builds, unless a line says otherwise.
   `dom T` of a table `T` was priced as a condition that drops rows. That last one had made Q13 too cheap by 0.4 M cycles: its text search runs over all 1,500,000 comments, not over the 1,483,918 orders left.
 - **A lemma written out inside an `abbrev` may close it to its users** — in place, `both-whole` needed an `unfolding` line on `in-parts`, and with it `in-parts` no longer unfolds elsewhere: `refl` failed in
   Combos.antt, which no planner test reads. A proof goes in place only inside another proof, and a change of Plan/ is checked over every module of tpch/specs and frame/specs, not only the tests.
+- **A count that nobody could take says so, and a guess never stands in for it** — Q16 groups 1,186,602 offers
+  by brand, kind and size, which stand behind look-ups. The sample of 0dc13b8b read columns only, so it had no
+  row to read and gave 526,336 keys, the product of what the three numbers could be; 27,840 are there. One pass
+  over the list was priced 26.8 M cycles against 16.9 and turned down. No later commit touched the sample: `git
+  log -S` names none, the key had come to stand behind look-ups in the plan. `occurring` (`relcol/src/pairing.rt`)
+  now reads the key of a sampled row by `numbers`, the reader that every `Side` has, only at rows that are left,
+  and gives an `Option`: who asks writes down what it reckons with then, and the told report says why nothing was
+  counted. Q16 at scale 10, in memory, unproved with asm, least of 3 x 12 in turn: 33.9 to 25.8 ms on 8 threads,
+  66.9 to 57.9 on one; Q9 stays (47.1 and 47.9, 231.4 and 229.6).
+- **Numbers of a pair are mixed again after the second part** — `G a + b` for a pair, taken again for `(a,
+  (b, c))`, is `G (a + b) + c`, so brand 1 of kind 2 was brand 2 of kind 1 and the sample told 1,179 keys instead
+  of 27,840. The time didn't show it, the told line did.

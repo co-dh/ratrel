@@ -13,9 +13,11 @@ use crate::kept::Kept;
 use crate::kin::Plan;
 use crate::meets::Met;
 use crate::nums::{Due, Nums, Stored};
+use crate::rowwise::{numbers, ready, sample};
 use crate::rule::Rule;
 use rel::{Op, Verb};
 use relk::sink::Enc;
+use relk_agg::scan::mix_word;
 use relk::BLK;
 use std::sync::Arc;
 ghost { from Rattle.core.specs.Numbers.Int use wrapped };
@@ -374,7 +376,7 @@ fn joined(a: Rows, t: Rows, threads: u32) -> Result<Option<(usize, Vec<Stored>)>
 
 /// How many keys `n` rows have, as far as the metadata and a few of the rows tell. No answer rests on it.
 fn keys(key: &Side, n: usize) -> usize {
-    let Side::Due(xs) = key else { return cost::span(key.span()).min(n) };
+    let Side::Due(xs) = key else { return n };
     let m = xs.len();
     // Where equal keys stand side by side, a few rows and the ones behind them tell how many rows a key has.
     let (mut i, mut read, mut news) = (0usize, 0usize, 0usize);
@@ -458,7 +460,7 @@ fn summed(h: &Halves, s: &Factors, threads: u32) -> Result<Option<(usize, Vec<St
     let (l, r) = (&reached(&h.l, &h.x, &h.y), &reached(&h.r, &h.y, &h.x));
     // The table with fewer keys is brought together first. The rows of the other look theirs up in it where most of them find none, and
     // where cells cost more than they save.
-    let less = keys(&h.y, r.len()) < keys(&h.x, l.len());
+    let less = weight(r, &h.y).1 < weight(l, &h.x).1;
     let (b, early) = brought(r, &h.y, &s.far, less, threads)?;
     let (a, left) = brought(l, &h.x, &s.own, !(early && strays(&h.x, &h.y, threads)), threads)?;
     let (b, late) = brought(&b.of, &b.key, &b.cols, !less && !(left && strays(&h.y, &h.x, threads)), threads)?;
@@ -734,42 +736,34 @@ fn cells(x: &Side) -> usize {
     }
 }
 
-/// The rows of the columns of a key. None where it has no column.
-fn height(x: &Side) -> Option<usize> {
-    match x {
-        Side::Due(xs) => Some(xs.len()),
-        Side::Pair(a, b) => if let Some(n) = height(a) { Some(n) } else { height(b) },
-        _ => None,
+/// For each of `rows` a number that tells its key from others, wherever the key stands: in a column, behind look-ups or worked out. None where a
+/// part of it is no number, or where a table would have to be searched for each row.
+fn named(x: &Side, rows: &[usize]) -> Option<Vec<i64>>
+    requires { (ks : specs.Test) × specs.Stood ks x.now × (specs.tested ks < 2 ^ 62) × ((p : ℕ) → p < length rows.now → specs.keeps ks (get_or rows.now p 0) ≡ true) }
+{
+    let Side::Pair(a, b) = x else { return if x.writes() && ready(x) { Some(numbers(x, rows)) } else { None } };
+    let (mut ps, qs, mut j) = (named(a, rows)?, named(b, rows)?, 0);
+    while j < ps.len() && j < qs.len() {
+        // Mixed again after the second part: a sum of mixed parts is the same for (a, (b, c)) and (b, (a, c)).
+        ps[j] = mix_word(mix_word(ps[j].cast_unsigned()) ^ qs[j].cast_unsigned()).cast_signed();
+        j += 1;
     }
+    Some(ps)
 }
 
-/// A number that tells the key at row `i` from others. None where a part of it is looked up.
-fn named(x: &Side, i: usize) -> Option<i64> {
-    match x {
-        Side::Due(xs) if i < xs.len() => Some(xs.get(i)),
-        Side::Same(v) => Some(*v),
-        Side::Pair(a, b) => {
-            let (p, q) = (named(a, i)?, named(b, i)?);
-            Some(p.wrapping_mul(cells(b).min(1 << 62) as i64).wrapping_add(q))
-        }
-        _ => None,
-    }
-}
-
-/// How many keys `n` rows have by a sample: those that it has, and as many unseen ones as follow from how many it has once and twice (Chao).
-/// No answer rests on it.
-pub fn occurring(key: &Side, n: usize) -> usize {
-    let most = keys(key, n).min(cells(key));
-    let Some(m) = height(key) else { return most };
-    if most <= 1024 || m <= 4096 {
-        return most;
-    }
-    let (mut vs, mut i) = (Vec::new(), 0usize);
-    while i < m {
-        let Some(v) = named(key, i) else { return most };
-        vs.push(v);
-        i = i.saturating_add(m / 1024 + 1);
-    }
+/// How many rows `keep` keeps and how many keys these have, by a sample: the keys that it has, and as many unseen ones as follow from how
+/// many it has once and twice (Chao). None where no sample tells it, so who asks says what it then reckons with. No answer rests on it.
+pub fn occurring(key: &Side, keep: &Mask) -> Option<(usize, usize)>
+    requires { specs.Stood keep.now key.now × (specs.tested keep.now < 2 ^ 62) }
+{
+    let Some((rows, n)) = sample(keep) else {
+        told::ran!("no count of the keys: no row of the sample is left, or a test searches a table for each row", keep.len());
+        return None;
+    };
+    let Some(mut vs) = named(key, &rows) else {
+        told::ran!("no count of the keys: a part is no number, or is searched for in a table for each row", keep.len());
+        return None;
+    };
     vs.sort_unstable();
     let (mut seen, mut once, mut twice, mut run, mut i) = (0usize, 0usize, 0usize, 0usize, 0);
     while i < vs.len() {
@@ -785,11 +779,27 @@ pub fn occurring(key: &Side, n: usize) -> usize {
         }
         i += 1;
     }
-    if twice == 0 { most } else { most.min(seen.saturating_add(once.saturating_mul(once) / twice / 2)) }
+    let most = keys(key, n).min(cells(key));
+    if twice > 0 || once == 0 {
+        return Some((n, most.min(seen.saturating_add(once.saturating_mul(once) / twice.max(1) / 2))));
+    }
+    // No two rows of the sample share a key, so only a bound below the rows tells how many there are.
+    if most < n || rows.len() == keep.len() {
+        return Some((n, most));
+    }
+    told::ran!("no count of the keys: each row of the sample has its own", n, rows.len());
+    None
 }
 
-/// What a group by `x` costs is told by: the rows, their keys, the numbers that these lie over, and whether they rise.
-fn weight(of: &Kept, x: &Side) -> (usize, usize, usize, bool) { (of.len(), occurring(x, of.len()), cells(x), x.seems_risen()) }
+/// What a group by `x` costs is told by: the rows left, their keys, the numbers that these lie over, and whether they rise. Where no sample
+/// tells the keys, each row of the table is reckoned to be left with a key of its own.
+fn weight(of: &Kept, x: &Side) -> (usize, usize, usize, bool)
+    requires { specs.Stood of.now x.now × (specs.tested of.now < 2 ^ 62) }
+{
+    let span = cells(x);
+    let (n, held) = occurring(x, &Mask::Own(share(of))).unwrap_or((of.len(), of.len().min(span)));
+    (n, held, span, x.seems_risen())
+}
 
 /// Where `s` is the key `x` or a part of it, the same of `k`.
 fn part(s: &Side, x: &Side, k: &Side) -> Option<Side>
@@ -890,7 +900,9 @@ pub fn first(keep: &Mask, key: &Side, vs: &[Side], plan: Plan, threads: u32) -> 
     }
     let (n, held, span, risen) = weight(l, &x);
     // Of the keys no more find a row than there are rows.
-    let (y, m) = (f.ks.side(), f.of.len());
+    let y = f.ks.side();
+    f.fits();
+    let m = weight(&f.of, &y).0;
     let found = (n / held.max(1)).saturating_mul(m).min(n);
     if !cost::first(n, held, span, risen, found, cost::span(y.span()).min(m.saturating_mul(4)).saturating_mul(4), threads) {
         return Ok(None);
