@@ -1946,8 +1946,9 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Equal passes don't mean an equal program: compare the texts of the crates** — two tests of one column, as in every range of dates, became one test when two conditions on a row were joined.
   PlanTest showed Q19 alone, but compile.sh writes 11 of the 22 crates anew: Q4 to Q8, Q10, Q12, Q14, Q15, Q19, Q20. Scale 10, in memory, unproved with asm, on one thread: Q8 72.0 to 62.3 ms,
   Q7 187.4 to 172.7, Q14 31.0 to 29.6, the others within 4 %. On 8 threads Q8 21.9 to 19.7, Q7 66.9 to 64.2. The 3 passes fewer give Q19 nothing that the clock shows: 28.5 to 28.3 and 9.8 to 9.9.
-- **Who lists a part that others ask too lists it by the part's own `table`, not from its grid** — `Comp::table` wrote the rows of a grid that it had made for a chain (`standing`), so the shared piece never saw them:
-  Q17 chose its 61,385 of 59,986,052 lines twice, 25,356 and 25,735 us in the told report ("W32 table: left 61385, 25981 us"), and now once ("W32 table: left 61385, 0 us" for the second one who asks).
-  Scale 10, in memory, unproved with asm: 102.9 to 69.5 ms on one thread, 31.6 to 23.8 on 8, the other 21 queries within the noise. A mark on every grid that is shared gave Q17 the same, but Q12 lost 11 % and Q8 5 %, whose rows
+- **A part that others ask too is listed by its own `table`, one that nobody else asks from the grid that was begun (`Listed::KEEPS`)** — `Comp::table` wrote the rows of a grid that it had made for a chain (`standing`), so a shared
+  piece never saw them: Q17 chose its 61,385 of 59,986,052 lines twice, 25,356 and 25,735 us in the told report, and now once ("W32 table: left 61385, 27922 us", then "0 us" for the next one who asks). The first mend asked every part
+  for its table, and one that keeps nothing made its grid a second time for that. `Dom`, `Conv` and `Columns` read their table off their part's, so they answer as it does: Q17's piece is asked through a `Dom`, and without that line
+  the pass was made twice as before. Scale 10, in memory, unproved with asm: 102.2 to 64.7 ms on one thread, 29.1 to 20.4 on 8. A mark on every grid that is shared gave Q17 the same, but Q12 lost 11 % and Q8 5 %, whose rows
   are read once: look first for the caller that throws the rows away, before a price says which of them to mark.
 - **Two numbers and a count don't tell that a column is a line** — 2, 1, 3 has the least, the greatest and the count of 1, 2, 3. It takes that the column rises strictly, and then the first and the last row are enough.
