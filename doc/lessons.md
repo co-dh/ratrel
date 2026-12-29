@@ -1676,6 +1676,10 @@ table, one thread, proved builds, unless a line says otherwise.
   for the plan.
 - **A test of a plan is cut with the ways that the compiler gets** — the list of passes was read with `known`, so it said `Chained` for every sum and
   not by which tree. `passes-of` takes the plan's `ways` as `compile.sh` does, and needs no second list of folds beside it.
+- **`When` never comes back from the way that it chose** — when the choice moved from `grouped` into a tree, two paths were lost: a full thread hash
+  (524,288 cells, 1,049,586 keys) no longer went on to parts of the keys, and a least number by a rising key went to cells. A way that may give up
+  stands in `Otherwise (When q a General) b`. Nobody ran `//relcol_tests`, which showed both: a hand-in that touches `relcol` or `Plan/Ways.antt`
+  builds and runs `//relcol_tests:relcol_test` beside `//relcol`, `//codecol` and `//tpch/brackets:tpch_brackets`.
 - **What several ways read is made once, before the first question** — sample, runs and hashes of Q9's sum each made the chain with its look-ups anew
   (18.1 ms; 13.3 with one chain; Q8 9.6 -> 6.0). A way takes the chain as an argument, so a further attempt costs its own pass and no more.
 - **A way that is handed a chain promises for any rows that the chain was made for** — `Chain-of … ks us` stands left of the arrow in `ensures`, with `ks` and `us`
