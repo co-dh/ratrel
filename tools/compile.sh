@@ -95,7 +95,7 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Kept use Step, anew, kept, step, steps-of-plan\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Kept use Step, anew, kept, step, steps-of-plan, task\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
@@ -690,17 +690,20 @@ for word in "${programs[@]}"; do
     root= text=() kept=() sure=() entire=() capped=()
     words_are=${unfolds[*]/#/ programs.}
     for entry in "${entries[@]}"; do
+        # On columns the plan says before each piece how it answers, and for which rows it is asked.
+        does=
+        if [[ $machine == codecol ]]; then
+            [[ ! $entry =~ \ \((Named|Tabled|Listing|Shared)\  ]] || does=${entry%%"${BASH_REMATCH[0]}"*} entry=${entry#"$does ("}
+            [[ $does =~ ^(anew|\(kept\ (true|false)\ (true|false)\))\ \(task\ (true|false)\ .*\)$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]} holds=${BASH_REMATCH[2]} whole=${BASH_REMATCH[3]} caps=${BASH_REMATCH[4]}
+        fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
-        entry=${entry%% ∷*} form=anew
-        # On columns the plan says how each piece answers.
-        if [[ $machine == codecol ]]; then
-            [[ $entry =~ ^(anew|\(kept\ (true|false)\ (true|false)\))\ (true|false)\ \((.*)\)$ ]] || { echo "$specs.$name: no piece of a plan: $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]} entry=${BASH_REMATCH[5]}
-        fi
+        entry=${entry%% ∷*}
+        [[ $machine == code ]] || entry=${entry%)}
         n=${entry#* } n=${n%% *}
-        [[ $machine == code || ${BASH_REMATCH[4]} == false ]] || capped[n]=1
-        [[ $form == anew ]] || kept[n]="Kept<K$n>" sure[n]=${BASH_REMATCH[2]} entire[n]=${BASH_REMATCH[3]}
+        [[ $machine == code || $caps == false ]] || capped[n]=1
+        [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" sure[n]=$holds entire[n]=$whole
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${BASH_REMATCH[1]}}; done
         text[n]=$entry root=${root:-$n}
     done

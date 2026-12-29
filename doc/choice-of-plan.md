@@ -132,3 +132,42 @@ from, the conditions that stand before that column alone, and whether the number
 - The look-ups alone would not have shown the loss: 1.7 ms by the told report, of 72. The rest is a table of all 15,000,000 orders, which the kernel makes where the keys
   that ask don't rise. So the record says whether they do. If not, the price is the lesser of `tabled` of all
   rows and `turned` with a block for each number, as in `climbing` (relcol/src/maker.rt).
+
+**The price of each piece of Q3 beside its time, 2026-12-29.** Scale 1, in memory, one thread, unproved draft with asm; thousands of cycles at 5.2 GHz. The plan is priced at 35,352, the least of
+the runs took 26,400 and the profiled ones 27,300, so the whole is 1.3 times too dear. The list with rows and prices is `priced3` in `tpch/brackets/specs/PlanTest.antt`.
+
+The kernels run in two passes that fuse their pieces, so no single piece has a time of its own there. "Took" is then measured by kernel in a profile (`perf`, 400 runs) and added
+to the pieces by hand; ~ marks a value that is split between pieces by the number of rows, which is derived.
+
+| Pieces                           | What                                   | Rows                 | Price  | Took        | Price / took |
+|:---------------------------------|:---------------------------------------|:---------------------|-------:|------------:|-------------:|
+| W13, W41                         | dates compared                         | 1,500,000; 6,001,215 | 3,663  | 1,411       | **2.6**      |
+| W39                              | lines ask the set of orders            | 6,001,215            | 13,782 | ~5,500      | **2.5**      |
+| W31                              | orders ask the set of customers        | 1,500,000            | 3,230  | ~1,900      | 1.7          |
+| W25                              | customers ask the set of words         | 150,000              | 300    | ~190        | 1.6          |
+| W9, W17, W19, W30, W37, W54, W59 | columns drawn                          | whole blocks         | 8,317  | ~6,800      | 1.2          |
+| W60                              | price times one less discount          | 30,519               | 1,404  | 1,000-1,570 | 0.9-1.4      |
+| W124                             | sums by order                          | 30,519               | 4,401  | 2,300-3,400 | 1.3-1.9      |
+| W392                             | sums held against the last of the best | 11,620               | 152    | 135         | 1.1          |
+| W126                             | sums worked out                        | 11,620               | 5      | 5           | 1.0          |
+| W256                             | first 10 picked                        | 11,620               | 43     | 166         | **0.26**     |
+| W124                             | the 10 look up their sums              | 10                   | 17     | 73          | **0.24**     |
+| W526                             | the 10 look up date and priority       | 10                   | 34     | 62          | 0.55         |
+| W534                             | 10 sorted                              | 10                   | 2      | 73          | **0.03**     |
+| W12, W1080, W1082                | 10 landed or worked                    | 10                   | 1      | 47          | **0.01**     |
+| W24                              | words compared                         | 1,277                | 1      | 42          | **0.02**     |
+
+By pass: that over the orders is priced at 6,710 and took about 4,470 (1.5), the rest 28,640 and about 22,800 (1.3).
+
+Why a price is off by more than 2 times:
+
+- **Dates compared.** The unit `compare` is 500 cycles a block for every width. It was measured on widths up to 8 bits and on 17. Dates have 12 bits and a kernel of their own,
+  which takes 192 cycles a block at scale 1 and 213 at scale 10.
+- **Lines ask the set of orders.** The formula has 2 cycles for each row. 53 % of the line blocks span fewer than 1,024 orders and are tested still packed, for about 210 cycles a block, a tenth of that.
+  The others take about 1.25 a row, as their keys rise.
+- **The small pieces at the end.** Their times are told ones, 1 to 32 us for each piece, and hold the call, its first misses and the printing of the line. How much of it is the printing
+  isn't measured. In the profile of the plain build the kernel that picks the first 10 takes 31 against the price of 43. No formula has a fixed cost for a call.
+  All of them together are about 2 % of the query, so they decide nothing in Q3; they would in a query that is made of small pieces.
+
+**A gain that the comparison shows, derived and not built:** 47 % of the line blocks have keys of 11 bits and are unpacked only because `among` in `relcol/src/left.rt` asks for
+`more < 2048 - off` with `more` = 2,047, the most that 11 bits hold, and not the greatest number of the block. Tested packed they would save about 3,000 of the 27,300.

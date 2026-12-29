@@ -1902,3 +1902,11 @@ table, one thread, proved builds, unless a line says otherwise.
   number, 1 or 0 (`Rule::Lower`, `Rule::Unless`), so "it doesn't" is `that number < 1`, a test like any other. `Grid::unless` adds it to the tests of the pass that comes behind,
   where `outside` ran a pass that looked up both nations of each row and the fold looked them up again: 57 to 74 ms before, 34 to 38 after (scale 10, 8 threads, in memory), and
   185, 160, 184, 176 to 107, 109, 108, 108 on one thread. Rows are marked first only where the second side asks something else, as a look-up that may fail.
+- **Let the cut say what each piece is asked for, and read the price from that list** — Price.antt found the passes out of the pieces a second time and gave Q3's look-up of the 10 orders
+  that are left the price of 30,519 keys: 3,009,323 cycles, where the kernel tells 17,170. `Step` now has a `Task`: the rows for which others ask the piece, and its own steps on them.
+  compile.sh and Priced.antt read the same list. Q3's crate stays the same to the byte, and 7 of its steps, in 6 pieces, turn out to have no formula: arithmetic for each row, the first 10 of a sort, and a set of strewn keys.
+- **The set of a condition is asked for whole blocks** — Q3's lines are asked for a set of orders by all 6,001,215 rows, though a comparison of dates leaves 3,241,776:
+  the told price of the set has 2 cycles for each of all rows. A price by the rows left was 5.5 M cycles too low.
+- **Hold each piece's price against its time before the price chooses anything** — Q3's whole price was 1.3 times its time, which looked good, but two of its pieces were 2.5 times too dear:
+  the look at a set that is made packed for keys that lie close, and dates of 12 bits, for which the unit `compare` was never measured. The table is in doc/choice-of-plan.md.
+- **A profile of a build with grafted asm names the wrong functions** — `perf report` gave the time of a grafted kernel to the dead body it lay over. Bin the addresses by the graft's own map.
