@@ -1875,7 +1875,7 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A thing that passed a condition is the same thing, so its key says as much, whatever form the condition has** — Q9 with parts of size 1 to 5 cost 282 M cycles by
   the price against 149 M for the pattern: `in-key` stepped past one `dom` before a key, and a range is a row of two. It asks `Keeps.condition` now, as the
   other rules do, and Q9 with a range or a "not" has the user's passes.
-- **A hand-in that touches `Plan/` or `Passes.antt` checks three tests by antt alone** — `tpch/brackets/specs/PlanTest.antt`, `tpch/brackets/specs/WordingTest.antt`
+- **A hand-in that touches `Plan/` or `Priced.antt` checks three tests by antt alone** — `tpch/brackets/specs/PlanTest.antt`, `tpch/brackets/specs/WordingTest.antt`
   and `frame/specs/PlanTest.antt`; the last holds our only plans of queries outside the 22. f4ac1362 gave `Pass` the field `tests`, and 7 of its 10 tests
   were refused from then on with nobody noticing, as only the first test got `bare`, which leaves out what the price alone counts. The planned terms of the
   6 frame programs were the same to the letter from ca85f8f2, where all 10 passed, to here.
@@ -1985,7 +1985,8 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A piece's number is no part of what a test expects** — `size < 6` for `6 > size` numbered Q3's 24 pieces anew, and its 24 lines all changed though no work did. The list says tables by name and pieces in order.
 - **A lookup's price needs to know whether its keys come in order** — the list of jobs priced every lookup as keys found in turn, which reads each block once. Keys picked from here and there each read a
   block of their own, so a table is often the cheaper way: for Q5's 1,825,042 lines and 100,000 suppliers the kernel told "price of keys found in turn, of a table: 31192314, 11628018" (scale 10, one thread).
-  The job now says it, and `found` in Cost.antt takes the lesser of the two ways. A second lookup of the same keys took 1.345 ms, 7.0 million cycles, by the told report.
+  The job now says it, and `found` in Cost.antt takes the lesser of the two ways. The told lookup itself (piece 67) took 3.265 ms, 17.0 million cycles,
+  1.46 times its price; the 6.9 ms that stand after the price line read the picked lines' suppliers, which any program must.
 - **What a kernel asks again as it was written is no work of the plan** — `Boxed` keeps the general term beside its loop, and `Filled` a constant beside its images. A list of jobs follows the loop and the
   images, and Q4, Q5, Q6, Q10, Q11, Q13 and Q20 have no piece without a formula any more.
 - **One count of askings is enough, if a kept piece asks its parts once** — Kept.antt had three. The two that made a difference kept a condition inside a kept condition, such as TPC-H 12's test of
@@ -2004,3 +2005,16 @@ table, one thread, proved builds, unless a line says otherwise.
   `look::tabled` wrote a start for each of 2 M counted keys to answer a few askers (Q2, Q18); the starts of a line are counts of the picked rows, 64 at a time, and no key is read.
   Scale 10, in memory, unproved with asm, one thread, least of 15, before the change and with both mended: Q7 109.7 to 86.6 ms, Q2 18.0 to 15.3, Q18 16.9 to 14.7,
   Q10 93.6 to 71.9, Q5 106.0 to 96.8; Q9 and Q21 the same. An empty difference of two told reports doesn't show an equal path: `outside::once` told nothing of the pass that it makes. It does now.
+||||||| parent of da20a165 (One price of a plan, from its jobs; Passes.antt and Price.antt go)
+- **A price that holds for one method may lose the comparison it was measured for** — a table's lookup is 1.46 times dearer than priced where the places found are written down. A unit for that in `told` turned
+  Q11 from its table to keys in turn: 22.0 to 43.4 ms (scale 10, one thread, in memory, unproved drafts). It was taken back: the price of keys in turn is too low as well, and one side alone must not be mended.
+- **What a piece without a formula asks for is unknown, not nothing** — it asked "no rows", which cost 0, so a plan with an unknown piece got a sum. Its rows are `untold` now and have no price.
+- **A lookup's price depends on the rows that are asked, which the told report says** — Q12's list looked all 6 million lines up in the orders, 112 million cycles; the kernel asked 31 thousand
+  ("W61 any: asked 310803" at scale 10), for a condition that keeps nothing is asked for the rows that are left. Q5's list missed that the lines' order numbers rise. Prices of 21 queries fell, at most to a third.
+- **A view of a plan names every job, also the one it can't place** — the new list of what a plan does left out the jobs it had no word for, and so hid that `commit < receipt` had no job at all: Q4 went
+  over the lines in the old list and not in the new one, and its price lacked 2.6 M cycles. Two columns held against each other are a number worked out for each row now. The comparison of the old lists with
+  the new, table by table, showed it; the checks had all passed.
+- **"A column, then a bound" is the same test as "a bound on a column"** — Q6's discount was priced as read, unpacked and worked out, 4.5 M cycles a bound, since only the second form was known. The fact
+  that a test holds a number against given ones stands with the piece now, so its form no longer matters.
+- **"Not c" is another query, and may be asked in another order** — the quarter keeps 57 thousand of 1.5 M orders and its "not" the others, so it is asked after what keeps less. A test of wordings claims the
+  same plan for equal ones only; of a "not" it claims the same sums.
