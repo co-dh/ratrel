@@ -1,15 +1,19 @@
--- What our writer makes sure of in each block of a column's file, and nothing checks when the file is opened.
+-- What our writer makes sure of in each block of a column's file, and of its rows, and nothing checks when the file is opened.
 
-from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌%◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌%◌
 from Rattle.core.specs.Numbers.Bits use of_little_endian
-from Rattle.core.specs.Numbers.Int use signed
-from Rattle.relk.specs.Cols use Col, Inside, col, nulAt, offAt, stepAt, widthAt
+from Rattle.core.specs.Numbers.Int use signed, unsigned
+from Rattle.relk.specs.Column use nth
+from Rattle.relk.specs.Cols use Col, Inside, baseAt, col, isNul, maxvAt, nulAt, offAt, span, stepAt, widthAt, wordAt
+from Rattle.relk.specs.Enc use Kept as True, countAt, total
+from Rattle.relk_agg.specs.Told use risesTold, signedRow
 from Rattle.relk_agg.specs.Own use le64, ownMagic
 from Rattle.relk_agg.specs.Views use elements
+from RattleIntegers.Integer use leb_ℤ, ltb_ℤ, pos, ℤ
 from RattleLinux.SystemCalls use Trust
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length, take
-from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, []
 from std.Path use refl, ◌≡◌
 
@@ -32,6 +36,9 @@ storedCol meta pack steps =
     col (ints 0) (ints (8 * nblk)) (elements (λ v. v % 2 ^ 64) 8 meta (16 * nblk) nblk) (ints (24 * nblk))
       (elements (λ v. v % 2 ^ 8) 1 meta (32 * nblk + 24) nblk) (elements (λ v. v % 2 ^ 64) 8 steps 0 nblk)
       (le64 meta (32 * nblk + 16)) 0 nblk nblk pack
+
+abbrev pub storedRows : (meta pack steps : List ℕ) (n : ℕ) → Col
+storedRows meta pack steps n = record (storedCol meta pack steps) { n = n }
 
 -- Block `b` reads inside the pack, by a step that a division and a product of 128 bits may take.
 abbrev pub Whole : Col → ℕ → Type 0
@@ -64,6 +71,42 @@ abbrev pub every : (f : ℕ → Bool) (n : ℕ) → Bool
 every f zero = true
 every f (suc n) = f n && every f n
 
+-- `f` holds of some number below `n`.
+abbrev pub someOf : (f : ℕ → Bool) (n : ℕ) → Bool
+someOf f zero = false
+someOf f (suc n) = f n || someOf f n
+
+-- The column of a whole file.
+abbrev pub fileCol : (m : List ℕ) → Col
+fileCol m = storedRows (partAt m 0) (partAt m 1) (partAt m 2) (le64 m 16)
+
+-- Row `j` of block `b` lies between the block's ends, or is null.
+abbrev pub between : Col → (b j : ℕ) → Bool
+between c b j =
+    isNul c b j || (leb_ℤ (signed 64 (unsigned 64 (baseAt c b))) (signed 64 (wordAt c b j)) && leb_ℤ (signed 64 (wordAt c b j)) (signed 64 (unsigned 64 (maxvAt c b))))
+
+abbrev pub attained : Col → (b : ℕ) → ℤ → Bool
+attained c b v = someOf (λ j. eqb (wordAt c b j) (unsigned 64 v)) (countAt c b)
+
+-- Block `b`'s base, greatest row and sum are its rows': `Kept false` as a test.
+abbrev pub blockTrue : Col → ℕ → Bool
+blockTrue c b =
+    (every (between c b) (countAt c b) && (nulAt c b || (attained c b (baseAt c b) && attained c b (maxvAt c b))))
+      && eqb (unsigned 64 (nth (pos 0) c.bsum b)) (total (span (λ j. cond (isNul c b j) 0 (wordAt c b j)) 0 (countAt c b)) % 2 ^ 64)
+
+abbrev pub rising : Col → Bool
+rising c = every (λ i. ltb_ℤ (signedRow c i) (signedRow c (suc i))) (c.n - 1)
+
+-- From version 13 on a file says of each block's base, greatest row and sum that they are its rows'.
+abbrev pub exactly : (m : List ℕ) → Bool
+exactly m = leb 13 (get_or m 8 0)
+
+abbrev pub saysRises : (m : List ℕ) → Bool
+saysRises m = leb 4 (get_or m 11 0) && risesTold (partAt m 3)
+
+abbrev pub Exactly : (exact : Bool) → Col → Type 0
+Exactly exact c = exact ≡ true → (b : ℕ) → b < length c.base → True false c b
+
 abbrev pub written : Trust
 unfolding native.List.replicate
 written = record {
@@ -71,7 +114,8 @@ written = record {
     let nblk = length (partAt m 0) / 33 in
     cond (ours m)
       (every (whole (storedCol (partAt m 0) (partAt m 1) (partAt m 2))) nblk
-        && cond (nullless m) (every (unflagged (partAt m 0)) nblk) true)
+        && (cond (nullless m) (every (unflagged (partAt m 0)) nblk) true
+          && (cond (exactly m) (every (blockTrue (fileCol m)) nblk) true && cond (saysRises m) (rising (fileCol m)) true)))
       true;
   takes_zeros = elim [
     | zero ↦ refl

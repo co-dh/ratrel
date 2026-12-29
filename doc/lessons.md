@@ -664,6 +664,10 @@ table, one thread, proved builds, unless a line says otherwise.
   that rises strictly and has as many rows as numbers between its ends is x₀ + i, and is not read: Q7 at scale 10, in memory, 8 threads,
   34.6 to 27.7 ms. So version 13 of a column file says it in 8 bytes more of the fourth part, 584. `Stats::of` finds it in the pass that
   it makes anyway and proves it (`Rises`), and it is the one word of `Stats` that an answer may rest on.
+- **What is written down and trusted belongs to one premise, and the writer refuses what it can't vouch for** — an opened column said `exact_sums: false`, so a copy of
+  it was encoded a second time and no kernel could use the sums and the greatest rows that its file has. `written` says now of a file of version 13 that each block's
+  base, greatest row and sum are its rows', and that the rows rise where the fourth part says so. `image` refuses a column whose `exact_sums` is false, so a file older
+  than version 13 has to be encoded anew from its rows, and `stored` takes `exact_sums` from the version alone, without a block read.
 - **Ask the number that the file has before storing another** — that no block is flagged follows from a null count of 0 (`written`), so a column
   without nulls opens with one word read, not a byte of each block. `image` refuses to write a count of 0 beside a flagged block, and a
   writer that knows nothing else of a column (a cut table's slots) stores the 0 alone. Files without a count are still walked. Measured by

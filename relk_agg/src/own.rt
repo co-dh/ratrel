@@ -125,6 +125,8 @@ pub enum Fail {
     Sumnul { want: i64, width: usize, found: i64 },
     /// A column in unsigned order, which a file's `base` and `maxv` are not in.
     Unsigned,
+    /// A column whose blocks' greatest rows and sums nothing proves, such as one of a file older than version 13.
+    Unsure,
     /// More bytes than an offset holds.
     Big { len: usize },
     /// Sound blocks of another size than the 1024 rows that a stored column has.
@@ -253,6 +255,7 @@ impl fmt::Display for Fail {
                 write!(f, "part 0 trailer: sumnul {}, the null of a {}-byte element, found {}", *want, *width, *found)
             }
             Fail::Unsigned => write!(f, "a column in unsigned order, which the own format holds none of"),
+            Fail::Unsure => write!(f, "a column whose blocks' greatest rows and sums nothing proves: encode it anew from its rows"),
             Fail::Big { len } => write!(f, "a part of {} bytes, more than an offset holds", *len),
             Fail::Room { what, n } => write!(f, "no memory for {} of {}", *what, *n),
             Fail::Grid { lg } => write!(f, "part 0: blocks of {} rows, found a block size lg of {}", 1024, *lg),
@@ -339,6 +342,8 @@ pub struct OwnHead {
     pub len: [usize; OWN_MAXPARTS],
     pub code: u8,
     pub kind: u8,
+    /// Each block's base, greatest row and sum are its rows': the writer of a file older than version 13 didn't ask it of a column.
+    pub exact: bool,
 }
 
 /// The most bytes a header and its part table take.
@@ -352,8 +357,8 @@ pub fn head(m: &[u8], size: usize) -> Result<OwnHead, Fail>
           → (h.np ≤ 4) × (¬ (h.kind ≡ 5) → 3 ≤ h.np) × (length h.off ≡ 4) × (length h.len ≡ 4)
               × ((k : ℕ) → k < h.np → specs.Held size (get_or h.off k 0) (get_or h.len k 0))
     }
-    ensures ours { (h : types.own-OwnHead) → result ≡ Ok h → ¬ (h.kind ≡ 5) → specs.ours m.now ≡ true }
-    ensures count { (h : types.own-OwnHead) → result ≡ Ok h → h.np ≡ get_or m.now 11 0 }
+    ensures ours { (h : types.own-OwnHead) → result ≡ Ok h → 3 ≤ h.np → specs.ours m.now ≡ true }
+    ensures count { (h : types.own-OwnHead) → result ≡ Ok h → (h.np ≡ get_or m.now 11 0) × (h.n ≡ specs.le64 m.now 16) × (h.exact ≡ specs.exactly m.now) }
     ensures placed { (h : types.own-OwnHead) → result ≡ Ok h → (k : ℕ) → k < h.np → specs.HeadPlace m.now h.off h.len k }
     ensures back {
         (h : types.own-OwnHead) → result ≡ Ok h
@@ -382,7 +387,7 @@ pub fn head(m: &[u8], size: usize) -> Result<OwnHead, Fail>
     if hdr > got {
         return Err(Fail::PartTable { end: hdr, size });
     }
-    let mut h = OwnHead { n: u64::load(m, 16), np, off: [0; OWN_MAXPARTS], len: [0; OWN_MAXPARTS], code: m[9], kind };
+    let mut h = OwnHead { n: u64::load(m, 16), np, off: [0; OWN_MAXPARTS], len: [0; OWN_MAXPARTS], code: m[9], kind, exact: m[8] >= 13 };
     let mut end = hdr as u64;
     for k in 0..np {
         let at = OWN_HEAD + 16 * k;
@@ -485,7 +490,10 @@ pub struct Mapped {
     pub width: Piece<u8>,
     pub pack: Piece<u8>,
     ghost sized: { relk.Sized base maxv off bsum width step lg },
+    /// As `OwnHead::exact`.
+    pub exact: bool,
     ghost inside: { relk.AllInside (relk.col base maxv off bsum width step lg n (length base) (length base) pack) },
+    ghost exactly: { specs.Exactly exact (relk.col base maxv off bsum width step lg n (length base) (length base) pack) },
 }
 
 impl Mapped {
@@ -586,6 +594,8 @@ impl<'a> Part<'a> {
 pub fn fit(t: u8, nul: bool, none: bool, kind: u8, h: &OwnHead, meta: Part, pk: Piece<u8>, steps: Part) -> Result<Mapped, Fail>
     requires sound { specs.Sound meta.bytes.now }
     requires kept { specs.Kept meta.bytes.now pk steps.bytes.now × (none ≡ true → specs.Unflagged meta.bytes.now) }
+    requires exactly { specs.Exactly h.now.exact (specs.storedRows meta.bytes.now pk steps.bytes.now h.now.n) }
+    ensures is { (v : types.own-Mapped) → result ≡ Ok v → specs.ownCol v ≡ specs.storedRows meta.bytes.now pk steps.bytes.now h.now.n }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v → (c : relk.Col)
           → specs.Metadata meta.bytes.now c.mblk c.base c.maxv c.off c.bsum c.width h.now.n c.lg (relk.stepAt c 0)
@@ -802,11 +812,15 @@ pub fn write(target: &str, code: u8, kind: u8, count: u64, parts: &[&[u8]]) -> R
 pub fn image<'a>(
     t: u8, e: &'a Enc, cut: bool, told: &'a [u8], meta: &'a mut Vec<u8>, steps: &'a mut Vec<u8>, head: &'a mut Vec<u8>,
 ) -> Result<Vec<&'a [u8]>, Fail>
+    requires rises { specs.risesTold told.now ≡ true → specs.Rises (relk.ofEnc e.now) }
     ensures trusted { (v : List _) → result ≡ Ok v → specs.written.holds (specs.ownJoined (map (λ s. s.now) v)) ≡ true }
     ensures made { (v : List _) → result ≡ Ok v → (code : ℕ) × specs.OwnFile (specs.ownJoined (map (λ s. s.now) v)) code cut (relk.ofEnc e.now) }
 {
     if e.u {
         return Err(Fail::Unsigned);
+    }
+    if !e.exact_sums {
+        return Err(Fail::Unsure);
     }
     let code = match qtype_code(t) {
         Some(code) => code,
@@ -836,7 +850,9 @@ pub fn own_write(path: &str, t: u8, e: &Enc) -> Result<(), Fail> {
 /// `own_write`, of the slots of a cut table where `cut` says so, with `told` of the rows, which `Stats::of` says of numbers.
 #[partial]
 #[unconfined]
-pub fn write_column(path: &str, t: u8, e: &Enc, cut: bool, told: Option<&Stats>) -> Result<(), Fail> {
+pub fn write_column(path: &str, t: u8, e: &Enc, cut: bool, told: Option<&Stats>) -> Result<(), Fail>
+    requires rises { (s : _) → told ≡ Some s → specs.SaysRises s.now → specs.Rises (relk.ofEnc e.now) }
+{
     let told = match told {
         Some(s) => s.bytes(),
         None if flagged(&e.coc()) => Vec::new(),
@@ -881,6 +897,7 @@ pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool, cut: bool) -> Result<Mapp
           → specs.OwnRead v c c.n c.pack
     }
     ensures clean { (v : types.own-Mapped) → result ≡ Ok v → nul ≡ false → (b : ℕ) → b < length v.base → relk.nulAt (specs.ownCol v) b ≡ false }
+    ensures is { (v : types.own-Mapped) → result ≡ Ok v → specs.ownCol v ≡ specs.fileCol (cast.bytes (mapping.words_in all.now.mapping)) }
 {
     let m = Part::whole(all)?;
     let h = head(m.bytes, m.bytes.len())?;
@@ -898,18 +915,31 @@ pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool, cut: bool) -> Result<Mapp
     let meta = m.cut(h.off[0], h.len[0]);
     let pk = m.cut(h.off[1], h.len[1]);
     let steps = m.cut(h.off[2], h.len[2]);
+    let pack = pk.piece();
+    prove! { specs.storedRows meta.bytes.now pack steps.bytes.now h.n ≡ specs.fileCol m.bytes.now };
     check_coc(h.n, meta.bytes)?;
     let Some(map) = all.mapping() else { return Err(Fail::Short { size: 0 }) };
     written(map);
+    prove! { specs.written.holds m.bytes.now ≡ true };
     let none = h.np == OWN_MAXPARTS && none_told(m.cut(h.off[3], h.len[3]).bytes);
-    fit(t, nul, none, kind, &h, meta, pk.piece(), steps)
+    fit(t, nul, none, kind, &h, meta, pack, steps)
 }
 
 /// What the column file `all` says of its whole column, None where it says nothing.
-pub fn stats(all: &Arc<MappedFile>) -> Result<Option<Stats>, Fail> {
+pub fn stats(all: &Arc<MappedFile>) -> Result<Option<Stats>, Fail>
+    ensures rises {
+        (s : types.stats-Stats) → result ≡ Ok (Some s) → specs.SaysRises s → specs.Rises (specs.fileCol (cast.bytes (mapping.words_in all.now.mapping)))
+    }
+{
     let m = Part::whole(all)?;
     let h = head(m.bytes, m.bytes.len())?;
-    if h.np < OWN_MAXPARTS { Ok(None) } else { Stats::read(m.cut(h.off[3], h.len[3]).bytes) }
+    if h.np < OWN_MAXPARTS {
+        return Ok(None);
+    }
+    let Some(map) = all.mapping() else { return Err(Fail::Short { size: 0 }) };
+    written(map);
+    prove! { specs.written.holds m.bytes.now ≡ true };
+    Stats::read(m.cut(h.off[3], h.len[3]).bytes)
 }
 
 /// The column file at `path` at the atom type `t`.
@@ -923,8 +953,8 @@ pub fn map_at(path: &str, t: u8, nul: bool) -> Result<Mapped, Fail> {
 pub fn map_with(h: &OwnHead, m: Part, pk: Piece<u8>, steps: Part) -> Result<Mapped, Fail>
     requires sound { specs.Sound m.bytes.now }
     requires kept { specs.Kept m.bytes.now pk steps.bytes.now }
-    ensures blocks { (v : types.own-Mapped) → result ≡ Ok v → length v.base ≡ length m.bytes.now / 33 }
-    ensures widths { (v : types.own-Mapped) → result ≡ Ok v → v.width ≡ relk.Col.width (specs.storedCol m.bytes.now [] []) }
+    requires exactly { specs.Exactly h.now.exact (specs.storedRows m.bytes.now pk steps.bytes.now h.now.n) }
+    ensures is { (v : types.own-Mapped) → result ≡ Ok v → specs.ownCol v ≡ specs.storedRows m.bytes.now pk steps.bytes.now h.now.n }
     ensures back {
         (v : types.own-Mapped) → result ≡ Ok v
           → (nblk : ℕ) → (base maxv : List ℤ) → (off : List ℕ) → (bsum : List ℤ) → (width : List ℕ) → (lg step : ℕ)
@@ -948,7 +978,11 @@ pub fn map_with(h: &OwnHead, m: Part, pk: Piece<u8>, steps: Part) -> Result<Mapp
     let bsum = m.words::<i64>(24 * nblk, nblk)?;
     let width = m.words::<u8>(32 * nblk + 24, nblk)?;
     let step = steps.words::<u64>(0, nblk)?;
-    Ok(Mapped { n: h.n as usize, lg, step, base, maxv, off, bsum, width, pack: pk })
+    prove! {
+        relk.col base maxv off bsum width step lg h.now.n (length base) (length base) pk
+          ≡ specs.storedRows m.bytes.now pk steps.bytes.now h.now.n
+    };
+    Ok(Mapped { n: h.n as usize, lg, step, base, maxv, off, bsum, width, pack: pk, exact: h.exact })
 }
 
 /// `side` of the file at `path`. Only the header is read: a map of the file costs an unmap of all its pages.
@@ -982,8 +1016,8 @@ pub fn side(m: &[u8], size: usize) -> Result<(Option<u8>, u64), Fail>
     }
 }
 
-/// The column of any type in the form relcol reads: blocks of 1024 rows, none beyond the last row's. No block is read, so `maxv` and
-/// `bsum` stay what the file says, and `exact_sums` is false.
+/// The column of any type in the form relcol reads: blocks of 1024 rows, none beyond the last row's. No block is read: `exact_sums` is
+/// what the file's writer proved.
 pub fn stored(m: Mapped) -> Result<Enc, Fail>
     ensures same {
         (v : relk_types.sink-Enc) → result ≡ Ok v
@@ -999,6 +1033,6 @@ pub fn stored(m: Mapped) -> Result<Enc, Fail>
     if c.meta.n != rows || c.meta.nblk != nblk {
         return Err(Fail::Blocks { n: rows as u64, nblk, lg: DEFAULT_LG as u64 });
     }
-    let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack } = m;
-    Ok(Enc { base, maxv, off, bsum, width, step, n, pack: Arc::new(pack), u: false, exact_sums: false })
+    let Mapped { n, lg: _, step, base, maxv, off, bsum, width, pack, exact } = m;
+    Ok(Enc { base, maxv, off, bsum, width, step, n, pack: Arc::new(pack), u: false, exact_sums: exact })
 }
