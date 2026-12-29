@@ -12,5 +12,6 @@ Every rule is `imperative — because <reason>`.
   kernel, such as the cells of a tally, are not columns.
 - **Trust a column file's per-block metadata (base, max, sum, width, scale); never decompress blocks on opening to check
   it** — because a check that reads every block undoes `mmap`, whose point is that opening reads only what the query needs.
-  The contract states the assumption: the file is an image that our writer made. A block's offset and width are checked
-  when that block is read, never on opening; opening reads a fixed number of bytes, whatever the number of rows.
+  The contract states the assumption: the file is an image that our writer made. A block's offset and width are never
+  checked: our writer proves them, and a program's `main` states the trust (`requires trust { relk_agg.written }`); opening
+  reads a fixed number of bytes, whatever the number of rows.
