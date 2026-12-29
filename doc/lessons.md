@@ -2078,3 +2078,6 @@ table, one thread, proved builds, unless a line says otherwise.
   written ones then. In Q21 60 M lines are tested once less.
 - **A report runs nothing** — the count of rows left was made by the report itself: it ran the tests, filled cells, and so changed what it told of. It prints "some of N" now where no marks are made.
 - **Q4 ran without the planner's ways** — its BUILD.bazel alone lacked `ways = "Plan.Ways.ways"`. With it, 74.9 and 75.6 ms on one thread, 23.6 and 24.6 on eight: the same within noise (least of 4 x 5 in turn).
+- **Measure a threshold over its whole range before you keep one** — `pull` unpacked a block where more than 16 of its rows were asked. By the eight-row reader a block's rows cost 420, 2030 and 3700 cycles
+  for 128, 512 and 1024 of them at 12 bits, and by the unpacked block 1200, 3200 and 5400, so there is no crossing: a packed column goes to the reader always. The unpacking itself is 390 cycles, and the
+  loop that then copies row by row costs 5 a row. Queries, scale 10, one thread, in memory, unproved with asm, least of 6 x 10 to 14: Q21 355 to 349 ms, Q3, Q7, Q9, Q10, Q16, Q18 and Q19 the same.
