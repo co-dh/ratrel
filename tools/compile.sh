@@ -267,6 +267,7 @@ piece_codecol() { # N ENTRY
         for listed in chain met; do telling "$1" "$listed" "Some(g.keep.len())" "Ok(Some(g))" "$kept"; done
         for listed in table:"Ok(c)" lefts:"Ok(Some(c))" rights:"Ok(Some(c))"; do telling "$1" "${listed%%:*}" None "${listed#*:}" 'format!("{}", relcol::col::size(c))'; done
         for listed in grid pairs; do telling "$1" "$listed" None "Ok(Some(g))" "$kept"; done
+        telling "$1" asks "Some(g.keep.len())" "Ok(Some(q))" 'format!("{}, asked of a table of {}", q.keys.keep.len(), q.table.keep.len())'
         telling "$1" edge None "Ok(Some(e))" 'format!("{}", relcol::col::size(&e.0))'
     fi
     if [[ -n ${capped[$1]:-} ]]; then
