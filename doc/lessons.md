@@ -2111,3 +2111,12 @@ table, one thread, proved builds, unless a line says otherwise.
   the cell is 0. It asks only facts: the asker's keys are numbers whose ends the metadata has, and `cells_of` makes a cell for all of them.
 - **A pass that gives 0 for a key without rows must not be passed on as one that drops the key** — `Total` gives the bare count, 0 included, and
   `Chained` only the counts from 1 on. One edit for both had given `Total` the way of `Chained`, and `Leads` would have been false for it.
+- **A price must follow the kernel when the kernel gets better** — the plan said that Q9 goes twice through the parts for the green ones,
+  once for the lines and once for the offers. Both askings are one piece, and since the kept grid is asked (`share_met`) the run makes its
+  pairs once: "left 108782" stands once a run. `Kept.antt` still took each piece that drops rows as made anew for each that asks. Now the
+  kind of asking decides, as in the kernel: the pairs come from the kept grid, each asker still makes its set of their keys, and the
+  images of the rows that are left are worked out anew. Passes by the plan, before and now: Q7 nations 2 to 1, Q9 parts 2 to 1, Q15
+  lines 3 to 1, Q16 offers 2 to 1, Q20 parts and words 2 to 1, Q22 customers 5 to 4. One price changes, Q15's suppliers from 3.2 to 1.6 M
+  cycles, and no program's text.
+  Held against the runs by `ran.sh`: Q9 and Q20 have the parts right now, Q15's run passes the lines twice where the plan says once, and
+  Q7 and Q16 pass more often than the plan says too: why is open.
