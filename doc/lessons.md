@@ -1968,3 +1968,8 @@ table, one thread, proved builds, unless a line says otherwise.
   The job now says it, and `found` in Cost.antt takes the lesser of the two ways. A second lookup of the same keys took 1.345 ms, 7.0 million cycles, by the told report.
 - **What a kernel asks again as it was written is no work of the plan** — `Boxed` keeps the general term beside its loop, and `Filled` a constant beside its images. A list of jobs follows the loop and the
   images, and Q4, Q5, Q6, Q10, Q11, Q13 and Q20 have no piece without a formula any more.
+- **One count of askings is enough, if a kept piece asks its parts once** — Kept.antt had three. The two that made a difference kept a condition inside a kept condition, such as TPC-H 12's test of
+  orders, which no plan's price needs. Without them 9 lists of passes keep less. What was slower then, Q12 by 5 ms, was another fault: `1 - (1 - p)` had left the arms of a "not" in the other order, so
+  no kernel took them in one pass and the test ran 4 times. Scale 10, in memory, unproved with asm, 8 threads, least of 3: Q12 33.1 to 19.9 ms.
+- **The form as it is written counts as an asking** — a kernel that gives up runs it, and it asks a listing for its pairs and again for their images. Not counting it cost Q5 113 ms for 42 and Q22 33 for 13.
+- **What a try has found is kept for the next try** — "but not those" asked a test of a text of all rows, saw that no comparison came of it, and asked it again. Q13 68.9 to 58.9 ms, as above.
