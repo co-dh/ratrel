@@ -2068,3 +2068,13 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Numbers of a pair are mixed again after the second part** — `G a + b` for a pair, taken again for `(a,
   (b, c))`, is `G (a + b) + c`, so brand 1 of kind 2 was brand 2 of kind 1 and the sample told 1,179 keys instead
   of 27,840. The time didn't show it, the told line did.
+- **What is made again and again is asked past its cell** — Q21's set of the 7,309,184 orders with status F stood ten times in the told report ("ran a set: … 7309184"), although the plan names the piece once.
+  `met` of a shared piece asked the relation itself and never the grid that the piece keeps, so each asker had new marks. It asks the kept grid now (`share_met`), as `chain` did already: ten sets are two,
+  and Q15's 2265714 stands once for four times. A cell in each lookup was built first, proved with 200 lines and thrown away: with the kept grid asked, the report has as many sets without it.
+  Scale 10, in memory, unproved with asm, least of 3 x 5 in turn: Q21 392.0 to 305.2 ms on one thread, 126.2 to 106.8 on eight; Q8, Q9, Q17 the same within noise.
+- **A quick draft can't show that a rule needs a premise** — the draft let every shared piece answer by its kept pairs, with the right answers in all 22. The proof refused it: a row finds its images in the pairs only where
+  the relation is read off a table (`Meant`). The rule is taken for these pieces alone, and Q21 has the same time.
+- **Pairs that a reader has listed stand for the tests that made them** — a kept grid whose rows are tested by a lookup ran its tests again for the next reader, although a reader before had written the pairs. `grid` gives the
+  written ones then. In Q21 60 M lines are tested once less.
+- **A report runs nothing** — the count of rows left was made by the report itself: it ran the tests, filled cells, and so changed what it told of. It prints "some of N" now where no marks are made.
+- **Q4 ran without the planner's ways** — its BUILD.bazel alone lacked `ways = "Plan.Ways.ways"`. With it, 74.9 and 75.6 ms on one thread, 23.6 and 24.6 on eight: the same within noise (least of 4 x 5 in turn).

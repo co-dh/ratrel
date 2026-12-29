@@ -254,14 +254,14 @@ piece_codecol() { # N ENTRY
             run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
             edge="share_edge(&held.g$1, &held.k$1, &Whole($rows), by)"
-            [[ ${sure[$1]} == false ]] || chains=true chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
+            [[ ${sure[$1]} == false ]] || chains=true chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)" met="share_met(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
         esac
         grid="grid(&held.g$1, &held.k$1, &$rows, &$made, by)"
     fi
     if [[ -n ${TOLD:-} ]]; then
-        local asked="Some(relcol::col::size(xs))" kept="told::of(match g.keep.settled(by.threads) { Ok(Some(k)) => match k.picks(by.threads) { Ok(p) => Some(p.count), _ => None }, _ => None }, g.keep.len())"
+        local asked="Some(relcol::col::size(xs))" kept="told::of(g.keep.counted(), g.keep.len())"
         telling "$1" run "$asked" "Ok(at)" 'format!("{}", relcol::col::size(&at.1))'
         telling "$1" any "$asked" "Ok(Some(ends))" 'format!("{}", if ends.rows() == 0 { 0 } else { ends.run(ends.rows() - 1).1 })'
         for listed in chain met; do telling "$1" "$listed" "Some(g.keep.len())" "Ok(Some(g))" "$kept"; done
@@ -405,7 +405,7 @@ opened_trusting() { # N ENTRY ROWS LISTED RUN
 # The call's fact is the goal by computation alone. Where the piece makes an object or a constant, that call's equation is left to a
 # tactic.
 opened_codecol() { # N ENTRY
-    local clause term whole= close=grind_qf at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge chain=chain asks=asks grids=1 chains=1
+    local clause term whole= close=grind_qf at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge chain=chain met=met asks=asks grids=1 chains=1
     # The cell's word is this piece's, of the tables that the run holds.
     if [[ -n ${kept[$1]:-} ]]; then
         table=list
@@ -427,9 +427,11 @@ opened_codecol() { # N ENTRY
         Shared*)
             run=share hull=share_hull edge=share_edge
             if [[ ${sure[$1]} == true ]]; then
-                chain=share_chain
-                for clause in same own one; do opened "$at-chain-share_chain-requires-clause-$clause" grind_qf; done
-                opened "$at-chain-share_chain-requires-clause-meant" tt "$words_are"
+                chain=share_chain met=share_met
+                for it in chain met; do
+                    for clause in same own one; do opened "$at-$it-share_$it-requires-clause-$clause" grind_qf; done
+                    opened "$at-$it-share_$it-requires-clause-meant" tt "$words_are"
+                done
             fi
             ;;
         esac
@@ -456,13 +458,14 @@ opened_codecol() { # N ENTRY
         # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* && $chain == chain ]] || chains=$grids
-        for it in run reads hull any core met; do opened_parts "$at-$it" "$2"; done
+        for it in run reads hull any core; do opened_parts "$at-$it" "$2"; done
+        opened_parts "$at-met" "$2" $([[ $chain != share_chain ]] || echo "$grids")
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
         # and with those of a shared `Forked` or `Boxed` the tactic breaks off at its limit.
         if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* && $2 =~ \((Lit|Own\ \(Begins)\  ) ]]; then
             local takes=("$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid")
             [[ $2 != Shared* ]] || takes+=("$at-reads")
-            [[ $chain != share_chain ]] || takes+=("$at-chain")
+            [[ $chain != share_chain ]] || takes+=("$at-chain" "$at-met")
             [[ $run != share || -z ${capped[$1]:-} ]] || takes+=("$at-trusting")
             for it in "${takes[@]}"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
@@ -498,7 +501,7 @@ opened_codecol() { # N ENTRY
     fi
     opened "$at-core-returns" "λ is. ${whole}let said = known.core.ensures.value is in first_of (assumption, $close)"
     opened "$at-chain-returns" "λ h is. ${whole}let said = known.$chain.ensures.value h is in first_of (assumption, $close)"
-    opened "$at-met-returns" "λ k is. ${whole}let said = known.met.ensures.value k is in first_of (assumption, $close)"
+    opened "$at-met-returns" "λ k is. ${whole}let said = known.$met.ensures.value k is in first_of (assumption, $close)"
     opened "$at-pairs-returns" "λ h is x. ${whole}let said = known.pairs.ensures.value h is x in first_of (assumption, $close)"
     opened "$at-asks-returns" "λ q is. ${whole}let said = known.$asks.ensures.value q is in first_of (assumption, $close)"
     [[ $2 != Named* ]] || return 0
