@@ -2190,3 +2190,8 @@ table, one thread, proved builds, unless a line says otherwise.
   scale 10, before and after: 339 and 296 ms on one thread, 110 and 91 ms on eight. The told run still makes two passes over orders and four over lines, where the plan has one and three: a kernel asks one test twice.
 - **Match on the mark before the term, and check with tables that are variables** — a function of the planner that looks into a term first is stuck on a table that is a variable. `PlanTest` has tables with marks and passed, but
   `Claims` failed for 19 queries: "the two types can't be computed". `Claims.antt` belongs to the first check of any change in Plan/.
+- **A price that falls unseen is as wrong as one that rises** — PlanTest refused only a dearer plan, so seven recorded prices stood too high, and a price that forgot a step would have passed. Now a
+  price is the recorded one to the cycle, table by table. Q5, Q7, Q8 and Q10 had fallen by the test on the ends of keys that count up, Q11 because a sum has no more keys than rows; Q15 and Q22 by
+  the first too, less the 128 and 48,510 cycles of a look-up that had stood in no price.
+- **Whether a result is kept is said in one place** — `does` of Jobs.antt asked `by-rows` after Kept.antt had decided, and once the two disagreed: Q15's sums stood twice in the price. Now `steps` of
+  Kept.antt asks it, and `does` only writes the jobs of what was decided. No price changed.
