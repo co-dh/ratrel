@@ -89,7 +89,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Alone, Asof, Bar, Begins, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Dealt, Deals, Either, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Pays, Peak, Place, Products, Repeats, Reverse, Rises, Rolled, Runs, Strewn, Strews, Tally, Tested, Total, Totals, When, Written'
+columns='Added, AddedReal, Alone, Among, Asof, Bar, Begins, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Dealt, Deals, Either, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Pays, Peak, Place, Products, Repeats, Reverse, Rises, Rolled, Runs, Strewn, Strews, Tally, Tested, Total, Totals, When, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
@@ -237,9 +237,11 @@ piece_codecol() { # N ENTRY
     local listed rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= asks= pairs= grid= made= met= chains= trusting= listing=
     run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)" met="$rows.met(g, by)"
-    if [[ -n ${kept[$1]:-} ]]; then
+    if [[ -n ${kept[$1]:-}${keyed[$1]:-} ]]; then
         printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
             "$1" "$1" "$name" "$1" "${held//@/k}"
+    fi
+    if [[ -n ${kept[$1]:-} ]]; then
         # Its pairs are asked for elsewhere too, so its ends come from the cell and aren't made a second time.
         lefts=' Ok(None)' rights=' Ok(None)' made="Whole($rows)"
         case $2 in
@@ -292,17 +294,19 @@ piece_codecol() { # N ENTRY
     # The plan names this way of the piece: a program whose parts don't have it isn't one that compiles.
     [[ -z ${goes[$1]:-} ]] || printf '    impl<'"'a"'> Goes for W%s<'"'a"'> {\n        fn go(&self, g: Grid, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.go(g, by) }\n    }\n' "$1" "$bound" "$rows"
     [[ -z ${lies[$1]:-} ]] || printf '    impl<'"'a"'> Lies for W%s<'"'a"'> {\n        fn lie(&self, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.lie(by) }\n    }\n' "$1" "$bound" "$rows"
+    [[ -z ${keyed[$1]:-} ]] || printf '    impl<'"'a"'> Holds for W%s<'"'a"'> {\n        fn among(&self, g: Grid, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s among(&held.s%s, &%s, &%s, g, by) }\n    }\n' "$1" "$bound" "$1" "$rows" "$rows"
     [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn starts(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.starts(by) }\n    }\n' \
         "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$lefts" "$bound" "$edge" "$rights" "$bound" "$grid" "$bound" "$rows"
 }
 
-# The tables of one run, and a cell for the pairs of each piece that keeps them.
+# The tables of one run, a cell for the pairs of each piece that keeps them, and one for the set of the keys that steps ask.
 run_type() {
     local cells= keys= n
     for n in "${!kept[@]}"; do
         cells+="        pub k$n: KeyedOnce<On, ${kept[n]}>,"$'\n' keys+="${keys:+ × }(k$n ≡ on)"
         [[ $machine != codecol ]] || cells+="        pub g$n: KeyedOnce<On, Drawn<K$n>>,"$'\n' keys+=" × (g$n ≡ on)"
     done
+    for n in "${!keyed[@]}"; do cells+="        pub s$n: KeyedOnce<On, Set<K$n>>,"$'\n' keys+="${keys:+ × }(s$n ≡ on)"; done
     [[ -z $keys ]] || keys="        ghost keys: { $keys },"$'\n'
     printf '\n    #[derive(Drop)]\n    pub struct On(%s);\n    #[derive(Drop)]\n    pub struct Run {\n        pub on: On,\n%s%s    }\n' \
         "$fields" "$cells" "$keys"
@@ -412,6 +416,10 @@ opened_trusting() { # N ENTRY ROWS LISTED RUN
 # tactic.
 opened_codecol() { # N ENTRY
     local clause term whole= close=grind_qf at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge chain=chain met=met asks=asks grids=1 chains=1
+    if [[ -n ${keyed[$1]:-} ]]; then
+        for clause in same own; do opened "$name$tail-impl-Holds-for-W$1-a-among-among-requires-clause-$clause" grind_qf; done
+        opened "$name$tail-impl-Holds-for-W$1-a-among-returns" "λ k is. let said = known.among.ensures.value k is in first_of (assumption, grind_qf)"
+    fi
     # The cell's word is this piece's, of the tables that the run holds.
     if [[ -n ${kept[$1]:-} ]]; then
         table=list
@@ -548,7 +556,7 @@ inline() {
         [[ ! $entry =~ $fused ]] || continue
         while [[ $entry =~ \(@([0-9]+)\) ]]; do
             it=${BASH_REMATCH[1]} entry=${entry/"${BASH_REMATCH[0]}"/}
-            ((named[it] == 1)) && [[ -z ${kept[it]:-} && ! ${text[it]} =~ $fused && ${text[it]} != *'(cons '* ]] || continue
+            ((named[it] == 1)) && [[ -z ${kept[it]:-}${keyed[it]:-} && ! ${text[it]} =~ $fused && ${text[it]} != *'(cons '* ]] || continue
             # What an entry says comes last, after its kind, its number and its two objects.
             body=${text[it]} depth=0
             for ((at = ${#body} - 1; at >= 0; at--)); do
@@ -571,6 +579,7 @@ new_cells() {
         printf 'k%s: KeyedOnce::new(&on), ' "$n"
         [[ $machine != codecol ]] || printf 'g%s: KeyedOnce::new(&on), ' "$n"
     done
+    for n in "${!keyed[@]}"; do printf 's%s: KeyedOnce::new(&on), ' "$n"; done
 }
 
 # The program itself: its word is the term that the specs give. With tables that is what the function promises which takes them.
@@ -710,15 +719,15 @@ for word in "${programs[@]}"; do
     unset 'entries[0]'
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
-    root= text=() kept=() sure=() entire=() capped=() goes=() lies=()
+    root= text=() kept=() sure=() entire=() capped=() goes=() lies=() keyed=()
     words_are=${unfolds[*]/#/ programs.}
     for entry in "${entries[@]}"; do
         # On columns the plan says before each piece how it answers.
         does=
         if [[ $machine == codecol ]]; then
             [[ ! $entry =~ \ \((Named|Tabled|Listing|Shared)\  ]] || does=${entry%%"${BASH_REMATCH[0]}"*} entry=${entry#"$does ("}
-            [[ $does =~ ^(anew|\(kept\ (true|false)\ (true|false)\))\ (true|false)\ (true|false)\ (true|false)$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]} holds=${BASH_REMATCH[2]} whole=${BASH_REMATCH[3]} caps=${BASH_REMATCH[4]} on=${BASH_REMATCH[5]} under=${BASH_REMATCH[6]}
+            [[ $does =~ ^(anew|\(kept\ (true|false)\ (true|false)\))\ (true|false)\ (true|false)\ (true|false)\ (true|false)$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]} holds=${BASH_REMATCH[2]} whole=${BASH_REMATCH[3]} caps=${BASH_REMATCH[4]} on=${BASH_REMATCH[5]} under=${BASH_REMATCH[6]} held_as_set=${BASH_REMATCH[7]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
@@ -728,6 +737,7 @@ for word in "${programs[@]}"; do
         [[ $machine == code || $caps == false ]] || capped[n]=1
         [[ $machine == code || $on == false ]] || goes[n]=1
         [[ $machine == code || $under == false ]] || lies[n]=1
+        [[ $machine == code || $held_as_set == false ]] || keyed[n]=1
         [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" sure[n]=$holds entire[n]=$whole
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${BASH_REMATCH[1]}}; done
         text[n]=$entry root=${root:-$n}
