@@ -4,6 +4,7 @@
 # of how many keys there are. Without query= all 22. The draft runs once a query, at scale 1 on one thread, where every event has its piece.
 # The counts go into out/specs/Lib.antt, which RanTest.antt of tpch/brackets compares by the jobs that give the plan its price. The file is made
 # anew each time and is not to be committed. A query that isn't its plan is printed with the plan's number, the run's, and the pieces of both.
+# It ends with 1 where the queries that are their plan aren't those that `passing` of RanTest.antt names.
 # project= is the project file of //tpch/brackets, whose mounts are used. draft= was built with --define=told=1; without it, $BUILD builds it.
 set -euo pipefail
 BUILD=${BUILD:-bazel}
@@ -61,8 +62,11 @@ EOF
         [ -s "$out/p$n" ] || die "p$n told no count"
         printf '\n  abbrev beside%s : Beside\n  beside%s = plans.against%s ok (\n' "$n" "$n" "$n"
         sed 's/^/  /' "$out/p$n"
-        printf '    [])\n\n  as-planned%s : beside%s.unlike ≡ []\n  unfolding as-long native.Decide.ℕ_discrete std.List.any\n  as-planned%s = refl\n' "$n" "$n" "$n"
+        printf '    [])\n'
     done
+    printf '\n  as-recorded : plans.unrecorded ok ('
+    for n in ${query//,/ }; do printf '(%s, beside%s) ∷ ' "$n" "$n"; done
+    printf '[]) ≡ []\n  unfolding as-long native.Decide.ℕ_discrete std.List.any\n  as-recorded = refl\n'
 } > "$out/specs/Lib.antt"
 cd "$out"
 echo "$out"
@@ -73,4 +77,5 @@ for n in ${query//,/ }; do
     sed 's/Rattle\.codecol\.specs\.Ran\.//g; s/^λ ok\. //' "$out/beside$n"
     echo
 done
+[ $rc = 0 ] || echo "ran.sh: these runs aren't as \`passing\` of RanTest.antt says, or the check failed: $out/check.log" >&2
 exit $rc
