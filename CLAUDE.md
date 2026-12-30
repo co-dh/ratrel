@@ -2,6 +2,12 @@
 
 Every rule is `imperative — because <reason>`.
 
+## Operators
+
+- **Give every infix operator the same precedence, read from left to right (`infixl 50`, the level of `≫`), and write `( )` for
+  any other grouping: `π₁ ▷ (π₂ ≫ at 0)`** — because parentheses are seen in the text, where a table of precedences has to be
+  remembered.
+
 ## Columns
 
 - **COC, the compressed column (`relk/src/coc.rt`), is the first-class column: design, prove, optimise and benchmark for it
