@@ -2,9 +2,10 @@
 //! to the cells of their keys as they are read, and neither the keys nor the numbers that are added up are stored.
 
 use crate::arrived::arrived;
+use crate::calc::kept as stored;
 use crate::celled::celled;
 use crate::cells::{unflip, Sums};
-use crate::col::{copy, Col};
+use crate::col::{copy, gather, size, Col};
 use crate::cost;
 use crate::counted::tallied;
 use crate::dealt::dealt;
@@ -269,18 +270,58 @@ pub fn all_add(ways: &[Keep]) -> bool
     true
 }
 
-/// Whether all keys are asked for, by ways that cells tell.
-fn untested(plan: Plan) -> bool
-    ensures { result ≡ true → ((i : ℕ) → specs.way-at plan.ways.now i ≡ Last → ⊥) × (plan.tests.now ≡ []) }
+/// Whether cells tell what all `ways` ask: they know no last row.
+fn unordered(ways: &[Keep]) -> bool
+    ensures { result ≡ true → (i : ℕ) → specs.way-at ways.now i ≡ Last → ⊥ }
 {
     let mut i = 0;
-    while i < plan.ways.len() {
-        if matches!(plan.ways[i], Keep::Last) {
+    while i < ways.len() {
+        if matches!(ways[i], Keep::Last) {
             return false;
         }
         i += 1;
     }
-    plan.tests.len() == 0
+    true
+}
+
+/// The groups of `c` whose numbers in `zs` pass the tests of `plan`, in their order. The runs test a group where it ends, the cells know
+/// its numbers only after all rows.
+fn sifted(c: &Col, zs: &[Stored], plan: Plan, threads: u32) -> Result<(Col, Vec<Stored>), Failed>
+    requires { specs.Fine c.now }
+    ensures { (at : _) → result ≡ Ok at → specs.Over plan.tests.now c.now zs.now at.0 at.1 }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = size(c);
+    let mut i = 0;
+    while i < zs.len() {
+        if zs[i].len() != n {
+            return Err(Failed::Missing { operator: "a sum by key with a test", case: "numbers that aren't one for each key" });
+        }
+        i += 1;
+    }
+    let mut ix = Vec::new();
+    let mut p = 0;
+    while p < n {
+        let mut nums = Vec::new();
+        while nums.len() < zs.len() {
+            nums.push(zs[nums.len()].get(p));
+        }
+        if plan.lets(&nums) {
+            ix.push(p);
+        }
+        p += 1;
+    }
+    ran!("grouped: groups, and those that pass the test", n, ix.len());
+    let d = gather(c, &ix, threads)?;
+    let mut ys = Vec::new();
+    while ys.len() < zs.len() {
+        let mut y = Vec::new();
+        while y.len() < ix.len() {
+            y.push(zs[ys.len()].get(ix[y.len()]));
+        }
+        ys.push(stored(&y, threads)?);
+    }
+    Ok((d, ys))
 }
 
 /// The key and the other columns that `of` asks, at the rows that it leaves, as sides over columns of their own: nothing is looked up again.
@@ -382,13 +423,22 @@ fn walked(how: &How, of: &Flow, keep: &Mask, key: &Side, plan: Plan, known: &mut
             }
         }
         _ => {
-            // Cells know neither a last row nor a test.
-            if !untested(plan) {
+            if !unordered(plan.ways) {
                 return Ok(None);
             }
             let left = if let Some(s) = known { s.left } else { of.keep.len() };
             let Some((c, zs)) = by_cells(how, of, key, plan.ways, left, threads)? else { return Ok(None) };
-            Ok(Some(Folded::Firsts(c, zs)))
+            if plan.tests.len() == 0 {
+                return Ok(Some(Folded::Firsts(c, zs)));
+            }
+            let mut keys = Vec::new();
+            key.leaves(&mut keys);
+            // A test names a number by its place, so there must be one for each column.
+            if zs.len() != of.outs.len().saturating_sub(keys.len()) {
+                return Err(Failed::Missing { operator: "a sum by key with a test", case: "more numbers than columns" });
+            }
+            let (d, ys) = sifted(&c, &zs, plan, threads)?;
+            Ok(Some(Folded::Firsts(d, ys)))
         }
     }
 }
@@ -416,7 +466,7 @@ pub fn planned(how: &How, keep: &Mask, key: &Side, vs: &[Side], plan: Plan, thre
 
 /// The ways for a sum that no plan has named: those of `usual` in the planner's `Ways.antt`.
 pub fn usual(plan: Plan) -> How {
-    if !untested(plan) {
+    if !unordered(plan.ways) {
         return How::Runs;
     }
     let cells = || Box::new(How::When(Ask::Deals, Box::new(How::Dealt), Box::new(How::Cells)));
