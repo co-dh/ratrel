@@ -89,7 +89,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Alone, Asof, Bar, Begins, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Dealt, Deals, Either, Falls, Filled, Filter, Firsts, Fixed, Forked, Free, General, Grouped, Hashed, Having, Lists, Map, Masked, Matches, Null, Otherwise, Pays, Peak, Place, Products, Repeats, Reverse, Rises, Rolled, Runs, Strewn, Tally, Tested, Total, Totals, When, Written'
+columns='Added, AddedReal, Alone, Asof, Bar, Begins, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Dealt, Deals, Either, Falls, Filled, Filter, Firsts, Fixed, Forked, Free, General, Grouped, Hashed, Having, Lists, Lone, Map, Masked, Matches, Null, Otherwise, Pays, Peak, Place, Products, Repeats, Reverse, Rises, Rolled, Runs, Strewn, Tally, Tested, Total, Totals, When, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
@@ -455,7 +455,7 @@ opened_codecol() { # N ENTRY
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
-    if [[ $2 =~ \(Own\ \(?(Begins|Boxed|Cases|Chained|Columns|Common|Covered|Either|Filled|Firsts|Forked|Masked|Matches|Products|Rolled|Tested|Total|Totals)[\ \)] ]]; then
+    if [[ $2 =~ \(Own\ \(?(Begins|Boxed|Cases|Chained|Columns|Common|Covered|Either|Filled|Firsts|Forked|Lone|Masked|Matches|Products|Rolled|Tested|Total|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
         opened_trusting "$1" "$2" "$at" "$listed" "$run"
         # The claim is taken at the row asked: over all rows the tactic stopped at its limit for a `Masked`.
@@ -538,7 +538,7 @@ opened_codecol() { # N ENTRY
 # longer from some level of nesting on, so a piece nests at most `deep` levels; the proofs give up on one with too many constructors, so
 # it has at most `most`.
 inline() {
-    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Begins|Chained|Common|Covered|Either|Filled|Firsts|Forked|Having|Products|Rolled|Tested|Total|Totals) |Own (Boxed|Cases|Columns|Masked|Matches|Total)\))'
+    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Begins|Chained|Common|Covered|Either|Filled|Firsts|Forked|Having|Products|Rolled|Tested|Total|Totals) |Own (Boxed|Cases|Columns|Lone|Masked|Matches|Total)\))'
     for n in "${!text[@]}"; do
         entry=${text[n]}
         while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
