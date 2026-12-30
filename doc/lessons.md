@@ -2220,3 +2220,7 @@ table, one thread, proved builds, unless a line says otherwise.
   unpacked for less than a cycle a row, and a new byte of memory takes one (`units.clean`): the 6,001,215 lines asked for once whole and once for 2,603 rows take 2.6 M cycles, and kept 50 M.
 - **A run that isn't its plan says which way** — `made-again`: a kernel makes a result twice that the plan has once. `no-job`: the price leaves a step out. `idle-job`: the price has a step too many. Each
   asks for another repair, and one word for all three hid that.
+- **A wrapper names the parts that it holds, never a whole pass as one type parameter behind a trait** — `Lone<P: Sole>` stood around `Chained<R, F, G>`, so each goal of a piece spelled out every trait of
+  every part again. In Q1, whose sum has six columns, one goal that a value ends was 3.1 million characters long; 30 goals stayed open, and nobody saw it for half an hour, as Q18 with one column had passed.
+  With `Lone<R, F, G>` and `LoneBoxed<R, F, G, H>` none is open. So before a second query gets a new type, run `.dev -- --only` on the largest piece that will have it (Q1's W173 for a sum) and look at the
+  longest goal: if it is more than twice as long as before, change the type, and don't give the prover more time, threads or memory.
