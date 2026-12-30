@@ -89,7 +89,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Alone, Asof, Bar, Begins, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Dealt, Deals, Either, Falls, Filled, Filter, Firsts, Fixed, Forked, Free, General, Grouped, Hashed, Having, Lists, Lone, Map, Masked, Matches, Null, Otherwise, Pays, Peak, Place, Products, Repeats, Reverse, Rises, Rolled, Runs, Strewn, Tally, Tested, Total, Totals, When, Written'
+columns='Added, AddedReal, Alone, Asof, Bar, Begins, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Dealt, Deals, Either, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Pays, Peak, Place, Products, Repeats, Reverse, Rises, Rolled, Runs, Strewn, Strews, Tally, Tested, Total, Totals, When, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
@@ -260,9 +260,9 @@ piece_codecol() { # N ENTRY
         esac
         grid="grid(&held.g$1, &held.k$1, &$rows, &$made, by)"
     fi
-    # The way that the plan names, and no other one behind it.
-    [[ -z ${goes[$1]:-} ]] || chains=true chain="Ok(Some($rows.go(g, by)?))"
-    [[ -z ${lies[$1]:-} ]] || table="lain(&$rows, by)" grid="Ok(Some($rows.lie(by)?))"
+    # The way that the plan names, and no other one behind it. One that keeps its pairs answers all others from these.
+    [[ -z ${goes[$1]:-} || -n ${kept[$1]:-} ]] || chains=true chain="Ok(Some($rows.go(g, by)?))"
+    [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" grid="Ok(Some($rows.lie(by)?))"
     if [[ -n ${TOLD:-} ]]; then
         local asked="Some(relcol::col::size(xs))" kept="told::of(g.keep.counted(), g.keep.len())"
         telling "$1" run "$asked" "Ok(at)" 'format!("{}", relcol::col::size(&at.1))'
@@ -481,7 +481,7 @@ opened_codecol() { # N ENTRY
         opened_parts "$at-pairs" "$2" $([[ $2 != Listing* ]] || echo "$grids")
         # Only a table with a cell seeks in the pairs that the cell has.
         opened_parts "$at-asks" "$2" $([[ $asks != sought ]] || echo $((grids + 1)))
-        [[ $asks == sought || $chain != chain || -n ${goes[$1]:-} ]] || opened_parts "$at-chains" "$2"
+        [[ $asks == sought || $chain != chain || ( -n ${goes[$1]:-} && -z ${kept[$1]:-} ) ]] || opened_parts "$at-chains" "$2"
         [[ $2 != Named* ]] || return 0
         for it in table lefts edge rights grid starts; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] || continue
@@ -509,7 +509,7 @@ opened_codecol() { # N ENTRY
     fi
     [[ -z ${goes[$1]:-} ]] || opened "$name$tail-impl-Goes-for-W$1-a-go-returns" "λ h is. ${whole}let said = known.go.ensures.value h is in first_of (assumption, $close)"
     opened "$at-core-returns" "λ is. ${whole}let said = known.core.ensures.value is in first_of (assumption, $close)"
-    if [[ -n ${goes[$1]:-} ]]; then
+    if [[ -n ${goes[$1]:-} && -z ${kept[$1]:-} ]]; then
         opened "$at-chain-returns" "λ h is. ${whole}let said = known.go.ensures.value known.in_ok-go.field-0 known.in_ok-go.is in $close"
     else
         opened "$at-chain-returns" "λ h is. ${whole}let said = known.$chain.ensures.value h is in first_of (assumption, $close)"
@@ -518,9 +518,9 @@ opened_codecol() { # N ENTRY
     opened "$at-pairs-returns" "λ h is x. ${whole}let said = known.pairs.ensures.value h is x in first_of (assumption, $close)"
     opened "$at-asks-returns" "λ q is. ${whole}let said = known.$asks.ensures.value q is in first_of (assumption, $close)"
     [[ $2 != Named* ]] || return 0
-    if [[ -n ${lies[$1]:-} ]]; then
+    [[ -z ${lies[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" "λ h is. ${whole}let said = known.lie.ensures.value h is in first_of (assumption, $close)"
+    if [[ -n ${lies[$1]:-} && -z ${kept[$1]:-} ]]; then
         table=lain
-        opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" "λ h is. ${whole}let said = known.lie.ensures.value h is in first_of (assumption, $close)"
         opened "$listed-grid-returns" "λ h is. ${whole}let said = known.lie.ensures.value known.in_ok-lie.field-0 known.in_ok-lie.is in $close"
     else
         opened "$listed-grid-returns" "λ h is. ${whole}let said = known.grid.ensures.value h is in first_of (assumption, $close)"

@@ -16,7 +16,7 @@ use crate::maker::flowed;
 use crate::nums::{Due, Nums, Stored};
 use crate::picks::{constant, ends};
 use crate::scatter;
-use crate::strewn::{own, strewn};
+use crate::strewn::strewn;
 use crate::tally::told;
 use crate::walk::rises;
 use told::{gave_up, ran};
@@ -64,16 +64,6 @@ impl Side {
         first < last && rises(xs) || constant(xs).is_some()
     }
 
-    /// Whether the metadata shows a packed column whose blocks fall somewhere. No answer rests on it.
-    fn seems_fallen(&self) -> bool {
-        match self {
-            Side::Due(Due::Leaf(xs)) => matches!(xs, Stored::For { .. }) && !rises(xs),
-            // Pairs go by their first number, then by the other.
-            Side::Pair(a, _) => a.seems_fallen(),
-            _ => false,
-        }
-    }
-
     /// What stands at `n` rows, from the numbers of its columns there, with which `cs` begins, and how many these are.
     pub(crate) fn rebuilt(&self, cs: &[Col], n: usize) -> (Col, usize)
         requires { length (specs.leaves self.now) ≤ length cs.now }
@@ -101,12 +91,12 @@ impl Side {
 pub enum Ask {
     /// Whether the metadata shows that the blocks of the keys rise.
     Rises,
-    /// Whether the metadata or the sample shows a key that falls.
-    Falls,
     /// Whether so few keys come that a hash of all of them stays near each thread.
     Repeats,
     /// Whether a cell for each number that a key may take costs less than a sort.
     Pays,
+    /// Whether a hash on each thread costs less than a sort, also where it may fill up and the pass is made again by parts of the keys.
+    Strews,
     /// Whether a range of the cells for each thread costs less than cells of its own.
     Deals,
     /// Whether cells would pay if the rows left stood in columns of their own.
@@ -117,34 +107,27 @@ pub enum Ask {
 #[derive(Drop)]
 #[total]
 pub enum How {
-    /// The program as it is written.
-    General,
     /// Runs of equal keys, which stop at a key that falls.
     Runs,
     /// A cell for each number that a key may take, on each of some threads.
     Cells,
     /// A range of these cells for each thread.
     Dealt,
-    /// A hash of the whole table on each thread.
-    Hashed,
     /// A hash on each thread, or parts of the keys where one fills up.
     Strewn,
     /// The rows left are written down first, and then added up so.
     Written(Box<How>),
     When(Ask, Box<How>, Box<How>),
-    /// The second where the first finds in its rows that it can't.
-    Otherwise(Box<How>, Box<How>),
 }
 
-/// What the questions go by: the chain's cost and rows, those left of a sample, how many keys they have, whether these fall, and the
-/// numbers that a key may take.
+/// What the questions go by: the chain's cost and rows, those left of a sample, how many keys they have, and the numbers that a key
+/// may take.
 #[derive(Clone, Copy)]
 struct Seen {
     pass: usize,
     rows: usize,
     left: usize,
     keys: Option<(usize, usize)>,
-    falls: bool,
     cells: usize,
 }
 
@@ -170,11 +153,11 @@ fn seen(of: &Flow, key: &Side, threads: u32) -> Result<Option<Seen>, Failed>
     let m = of.keep.len();
     let pass = cost::passed(of.steps.len(), m);
     let ask = cost::asks(pass, m, SAMPLE * BLK, n, threads);
-    let Some((left, known, falls)) = of.left(if ask { &keys } else { &[] }, cost::room(threads) / 4)? else { return Ok(None) };
+    let Some((left, known)) = of.left(if ask { &keys } else { &[] }, cost::room(threads) / 4)? else { return Ok(None) };
     if ask {
         told::keys!("guessed", known.1);
     }
-    Ok(Some(Seen { pass, rows: m, left, keys: if ask { Some(known) } else { None }, falls, cells: n }))
+    Ok(Some(Seen { pass, rows: m, left, keys: if ask { Some(known) } else { None }, cells: n }))
 }
 
 /// The answer, from the metadata alone where that tells it.
@@ -184,18 +167,16 @@ fn answer(ask: Ask, of: &Flow, key: &Side, known: &mut Option<Seen>, threads: u3
     if matches!(ask, Ask::Rises) {
         return Ok(key.seems_risen());
     }
-    if matches!(ask, Ask::Falls) && key.seems_fallen() {
-        return Ok(true);
-    }
     if known.is_none() {
         *known = seen(of, key, threads)?;
     }
     let Some(s) = *known else { return Ok(false) };
     Ok(match ask {
         Ask::Rises => false,
-        Ask::Falls => s.falls,
         Ask::Repeats => if let Some(keys) = s.keys { cost::hashes(s.pass, s.left, keys, s.cells, threads) } else { false },
         Ask::Pays => cost::shares(s.pass, s.left, s.cells, threads).is_some() || cost::deals(s.pass, s.left, s.cells, threads),
+        // Each thread's hash gets its share of the rows, twice that where they lie unevenly.
+        Ask::Strews => (s.left / threads.max(1) as usize).saturating_mul(2).min(s.cells) <= cost::room(threads) || cost::again(s.pass, s.left, threads),
         Ask::Deals => cost::deals(s.pass, s.left, s.cells, threads),
         Ask::Alone => cost::shares(0, s.left, s.cells, threads).is_some() || cost::deals(0, s.left, s.cells, threads),
     })
@@ -223,13 +204,8 @@ fn summed(how: &How, of: &Flow, keys: &[(i64, usize)], ways: &[Keep], n: usize, 
             ran!("grouped: rows dealt by their keys", m, left);
             Ok(Some((c, None)))
         }
-        How::Hashed => {
-            let Some((c, ix)) = own(of, keys, ways, threads)? else { gave_up!("grouped: a hash of the whole table on each thread", m, left); return Ok(None) };
-            ran!("grouped: a hash of the whole table on each thread", m, left);
-            Ok(Some((c, Some(ix))))
-        }
         _ => {
-            let Some((c, ix)) = strewn(of, keys, ways, left, threads)? else { gave_up!("grouped: a hash on each thread", m, n); return Ok(None) };
+            let Some((c, ix)) = strewn(of, keys, ways, threads)? else { gave_up!("grouped: a hash on each thread", m, n); return Ok(None) };
             ran!("grouped: a hash on each thread, or parts of the keys", m, left);
             Ok(Some((c, Some(ix))))
         }
@@ -349,16 +325,17 @@ fn walked(how: &How, of: &Flow, key: &Side, plan: Plan, known: &mut Option<Seen>
     total_if { 2 < this-call.lock_limit }
 {
     match how {
-        How::General => Ok(None),
         How::When(ask, a, b) => {
-            let then = if answer(*ask, of, key, known, threads)? { a } else { b };
-            walked(then, of, key, plan, known, threads)
-        }
-        How::Otherwise(a, b) => {
-            if let Some(at) = walked(a, of, key, plan, known, threads)? {
-                return Ok(Some(at));
+            if !answer(*ask, of, key, known, threads)? {
+                return walked(b, of, key, plan, known, threads);
             }
-            walked(b, of, key, plan, known, threads)
+            let at = walked(a, of, key, plan, known, threads)?;
+            // Blocks that rise may hold a key that falls, which only the rows tell: the answer was no.
+            if at.is_none() && matches!(ask, Ask::Rises) {
+                ran!("grouped: blocks that rise, and rows of them that don't", of.keep.len(), 0);
+                return walked(b, of, key, plan, known, threads);
+            }
+            Ok(at)
         }
         How::Runs => {
             let at = by_runs(of, key, plan, threads)?;
@@ -385,8 +362,8 @@ fn walked(how: &How, of: &Flow, key: &Side, plan: Plan, known: &mut Option<Seen>
 }
 
 /// What stands in `key` at the rows that `keep` keeps, each value once in the order of its first row, and for each what `vs` come to over
-/// its rows by the ways of `plan`, of the keys whose numbers pass its tests. None where `how` ends in the program as it is written. The
-/// chain with its look-ups is made once, for the sample and for each way that is tried.
+/// its rows by the ways of `plan`, of the keys whose numbers pass its tests. None where the one way that `how` comes to can't. The chain
+/// with its look-ups is made once, for the sample and for that way.
 pub fn planned(how: &How, keep: &Mask, key: &Side, vs: &[Side], plan: Plan, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
     requires few { specs.tested keep.now < 4611686018427387904 }
     requires stood { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now }
@@ -397,33 +374,21 @@ pub fn planned(how: &How, keep: &Mask, key: &Side, vs: &[Side], plan: Plan, thre
     }
     total_if { 2 < this-call.lock_limit }
 {
-    if let How::General = how {
-        return Ok(None);
-    }
     let counted = key.counted(threads)?;
     let Some(of) = asked(keep, &counted, vs, threads)? else { gave_up!("grouped: the columns are not made in one chain", keep.len()); return Ok(None) };
     walked(how, &of, &counted, plan, &mut None, threads)
 }
 
-/// The ways for a sum that no plan has named: those of `usual` in the planner's `Ways.antt`.
+/// The ways for a sum that no plan has named: those of `any-order` in the planner's `Ways.antt`.
 pub fn usual(plan: Plan) -> How {
     if !untested(plan) {
         return How::Runs;
     }
     let cells = || Box::new(How::When(Ask::Deals, Box::new(How::Dealt), Box::new(How::Cells)));
-    let alone = How::When(Ask::Alone, Box::new(How::Written(cells())), Box::new(How::General));
-    let mut many = How::Otherwise(Box::new(How::Strewn), Box::new(alone));
-    let adds = all_add(plan.ways);
-    if adds {
-        many = How::Otherwise(Box::new(How::When(Ask::Falls, Box::new(How::General), Box::new(How::Runs))), Box::new(many));
-    }
-    let hashed = How::When(Ask::Repeats, Box::new(How::Hashed), Box::new(How::General));
-    let some = How::Otherwise(Box::new(hashed), Box::new(How::When(Ask::Pays, cells(), Box::new(many))));
-    if adds {
-        How::Otherwise(Box::new(How::When(Ask::Rises, Box::new(How::Runs), Box::new(How::General))), Box::new(some))
-    } else {
-        How::When(Ask::Rises, Box::new(How::General), Box::new(some))
-    }
+    let alone = How::When(Ask::Alone, Box::new(How::Written(cells())), Box::new(How::Strewn));
+    let many = How::When(Ask::Strews, Box::new(How::Strewn), Box::new(alone));
+    let some = How::When(Ask::Repeats, Box::new(How::Strewn), Box::new(How::When(Ask::Pays, cells(), Box::new(many))));
+    How::When(Ask::Rises, Box::new(How::Runs), Box::new(some))
 }
 
 /// `planned` by the usual ways.

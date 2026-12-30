@@ -16,7 +16,7 @@ Proposal, nothing is built. Costs are in cycles of one thread at scale 1. They a
 - `F ⊔ O` means what `F` means, as `X ⊔ X = X`. But the kernel of a union runs both sides, and its contract doesn't know that they are equal.
 - The planner does: each plan is a `Done q`, a term with the proof that it means `q`. So two `Done q` are kept, and both proofs reach the crate.
 - The union is still of use for the cut: cutting `F ⊔ O` gives each piece that both have one number, so it is compiled once.
-- `When` and `Otherwise` stay as they are: they choose the way of one sum, inside a plan.
+- `When` stays as it is: it chooses the way of one sum, inside a plan.
 
 **The smallest mechanism**, four changes:
 

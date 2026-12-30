@@ -1911,10 +1911,9 @@ table, one thread, proved builds, unless a line says otherwise.
   24.3 M now. The clock gave no gain: 75 ms for both on one thread, 23.2 against 37.0 on eight (scale 10, in memory, unproved with asm), so no choice at run time was built.
 - **Ask what a zero in a price means before you correct the factor beside it** — "one line for each order" was how the fault looked, but `landed` was multiplied by 0
   columns. The key alone had also counted as a condition: Q10's customers, which no condition reads, were priced as a set of all customers.
-- **`When` never comes back from the way that it chose** — when the choice moved from `grouped` into a tree, two paths were lost: a full thread hash
-  (524,288 cells, 1,049,586 keys) no longer went on to parts of the keys, and a least number by a rising key went to cells. A way that may give up
-  stands in `Otherwise (When q a General) b`. Nobody ran `//relcol_tests`, which showed both: a hand-in that touches `relcol` or `Plan/Ways.antt`
-  builds and runs `//relcol_tests:relcol_test` beside `//relcol`, `//codecol` and `//tpch/brackets:tpch_brackets`.
+- **`When` never comes back from the way that it chose, so each way has to answer for all rows it can be given** — when the choice moved from `grouped` into a tree, a full thread hash (524,288 cells, 1,049,586
+  keys) no longer went on to parts of the keys. `Otherwise` put a second way behind it at first; now `Strewn` goes on by parts itself, and `Otherwise` is gone. Nobody ran `//relcol_tests`, which showed the
+  fault: a hand-in that touches `relcol` or `Plan/Ways.antt` builds and runs `//relcol_tests:relcol_test` beside `//relcol`, `//codecol` and `//tpch/brackets:tpch_brackets`.
 - **Equal prices don't say that a rule is needless** — with `ties-rule` left out, no price record of the 22 changes, as Price doesn't see which rows a later sort column
   is looked up for. Two texts change, Q3 and Q21. Q3, scale 10, in memory: 14.2 to 86.1 ms on 8 threads, 51.8 to 166.5 on one; at scale 1 4.83 to 5.34 on one. Told, one
   run: the orders and customers of all 114,003 groups are looked up without the rule, those of 10 with it. Q21 doesn't move. The rule
@@ -2226,3 +2225,9 @@ table, one thread, proved builds, unless a line says otherwise.
   that a piece has only where its parts have them: a plan that names a wrong way doesn't compile, and rows that it can't take are a `Failed::Missing` with the operator and the case.
 - **"No row is left" is an answer, not a reason to give up** — `added` said "none" both for a column that is looked up and for a sum of no row, so the program as it is written had to stand behind the pass.
   It gives the number of keys now, one or none, and `chain::summed` proves what none means: no row is kept.
+- **Which pieces a run goes through is worked out before the values of the tables stand in them** — Q14 reads the ship date in two conditions, so that column was kept, and the search through the kept piece found
+  no way for its sums.
+- **A parameter that nobody reads any more is found where the answer became simpler, not where it was changed** — `by-key` stopped asking which fold it is, and five words of Known.antt still handed the fold on.
+  antt warns of an unused import, not of an unused argument: follow each argument to its last reader when a choice loses a case.
+- **A test that asks for no answer pins the old way** — `extremes_tests` wanted none for keys that rise, as "the program as it is written" had them. A test of a kernel compares its answer with a loop over the
+  rows, and which way ran stands in the told report.
