@@ -2185,3 +2185,8 @@ table, one thread, proved builds, unless a line says otherwise.
   turned to the groups' keys, Q15's price rose from 16.25 to 16.31 million: `most` asks for the same set of suppliers, so it is made anyway. What costs 1.58 million is that this set is
   made from the keys of 243,150 lines, where the table of the sums has the 10,000 keys already. With `groups-tested` among `heads` Q13 also got six times dearer. Open.
 - **"A way, or none" is one type with one set of functions** — `Lead` in Plan/Asked.antt has `way`, `lead-on` and `reach`. Carried, Planned, Steps, Once and Groups each had a copy under another name.
+- **A condition on a value that one row passes holds for all rows of the value** — Q21 groups the late lines with status F by order, and the group's key set asked "status F" of the order a second time, as the planner
+  only knew what a row says of itself. In `(r ≫ k) °` where `k` is a stored column, `k` has one value, so what `r` says of `k` holds for the value (`has-value`, `held` in Implied.antt). Orders 2 to 1 pass in the plan. At
+  scale 10, before and after: 339 and 296 ms on one thread, 110 and 91 ms on eight. The told run still makes two passes over orders and four over lines, where the plan has one and three: a kernel asks one test twice.
+- **Match on the mark before the term, and check with tables that are variables** — a function of the planner that looks into a term first is stuck on a table that is a variable. `PlanTest` has tables with marks and passed, but
+  `Claims` failed for 19 queries: "the two types can't be computed". `Claims.antt` belongs to the first check of any change in Plan/.
