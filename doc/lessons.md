@@ -2213,3 +2213,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Two rounds of times don't decide a difference of a millisecond** — with the foreign keys Q18 at scale 10 on eight threads looked 25 % slower
   after two rounds in turn (best 5.19 and 6.49 ms, load 10). Five more rounds gave medians of 7.32 and 7.33, and the told report has the same steps
   above 0.1 ms in both. Read the told report before you call a small difference a fault, and give the times of all rounds.
+- **What is made more than once stands in the plan's jobs, so no run is needed to find it** — `does` gives the jobs by the asking that they are done for, and `again` (Priced.antt) lists each result that
+  two askings of a piece make alike, with its price each time and once. A result is the rows that a condition or a set leaves, a column, a set, a table, sums or an order. In five of the 22 one is
+  worth keeping: Q9 a set of parts (99,640 cycles saved at scale 1), Q20 two sets, Q21 and Q3 an order, Q7 a set of two nations. The largest, Q21's set of orders with 5.9 M, went with its second pass.
+- **To keep a column costs more than to read it twice, at 8 bytes written a row** — the first form of the formula let numbers be kept for nothing and named columns in Q17, Q19 and Q21. A packed column is
+  unpacked for less than a cycle a row, and a new byte of memory takes one (`units.clean`): the 6,001,215 lines asked for once whole and once for 2,603 rows take 2.6 M cycles, and kept 50 M.
+- **A run that isn't its plan says which way** — `made-again`: a kernel makes a result twice that the plan has once. `no-job`: the price leaves a step out. `idle-job`: the price has a step too many. Each
+  asks for another repair, and one word for all three hid that.
