@@ -12,7 +12,7 @@ use relcol::col::{is_level, size, take, Col};
 use relcol::counted::{cells_of, numbered};
 use relcol::failed::{spare, Failed};
 use relcol::grid::{Grid, Mask, Side};
-use relcol::grouped::{all_add, grouped, planned, usual, Folded, How};
+use relcol::grouped::{all_add, planned, Folded, How};
 use relcol::image::Image;
 use relcol::kin::{Check, Plan};
 use relcol::nodes::{dom, look};
@@ -48,7 +48,7 @@ pub struct Chained<R: Listed, F: Folds, G: Rows> {
     pub sum: F,
     pub general: G,
     /// The way that a plan names.
-    pub how: Option<How>,
+    pub how: How,
     pub more: usize,
     pub tests: Vec<Check>,
     // What its table lists is all that it gives for a key, so a key that the pass doesn't find has no answer.
@@ -79,46 +79,44 @@ fn empties(k: usize) -> Result<Option<Vec<Stored>>, Failed>
     Ok(Some(zs))
 }
 
-/// The sums of the columns over the rows that `keep` keeps, and of how many keys: one, or none where no row is left. None where a
-/// column is looked up.
-fn added(keep: &Mask, vs: &[Side], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
+/// The way that the plan names for all rows at once has no kernel for this.
+fn unadded(case: &'static str) -> Failed { Failed::Missing { operator: "a sum of all rows, each column by its blocks", case } }
+
+/// The sums of the columns over the rows that `keep` keeps, each in a pass over its own blocks, and of how many keys: one, or none where
+/// no row is left. The plan names it for the rows and the columns of one table alone.
+fn added(keep: &Mask, vs: &[Side], threads: u32) -> Result<(usize, Vec<Stored>), Failed>
     requires { cols.All-stood keep.now vs.now × (cols.tested keep.now < 4611686018427387904) }
     ensures {
-        (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (Some (n, zs))
+        (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (n, zs)
           → cols.All-by (λ _. cols.keeps keep.now) n (cols.tested keep.now) vs.now zs × (n ≤ 1)
             × (n ≡ 1 → 0 < length vs.now → (j : ℕ) × (j < cols.tested keep.now) × (cols.keeps keep.now j ≡ true))
             × (n ≡ 0 → (j : ℕ) → j < cols.tested keep.now → cols.keeps keep.now j ≡ false)
     }
     total_if { 2 < this-call.lock_limit }
 {
-    let Mask::Own(own) = keep else { gave_up!("added: the rows are pairs of two tables", keep.len()); return Ok(None) };
+    let Mask::Own(own) = keep else { return Err(unadded("rows that a look-up leaves")) };
     let mut zs: Vec<Stored> = Vec::new();
     while zs.len() < vs.len() {
         let sum = match &vs[zs.len()] {
             Side::Due(d) => summed(own, d, threads)?,
             Side::Same(v) => times(own, *v, threads)?,
-            _ => None,
+            _ => return Err(unadded("a column that is looked up")),
         };
-        let Some((s, any)) = sum else {
-            gave_up!("added: a column is looked up, or its sum may pass an i64", keep.len());
-            return Ok(None);
-        };
+        let Some((s, any)) = sum else { return Err(unadded("numbers whose sum may pass an i64")) };
         // Where no row is left there is no key, and no other column needs a look.
         if !any {
-            let Some(none) = empties(vs.len())? else { return Ok(None) };
-            return Ok(Some((0, none)));
+            let Some(none) = empties(vs.len())? else { return Err(unadded("columns of no row")) };
+            return Ok((0, none));
         }
-        let Nums::Stored(z) = repeated(s, 1, 1)? else {
-            return Ok(None);
-        };
+        let Nums::Stored(z) = repeated(s, 1, 1)? else { return Err(unadded("a column of one row")) };
         zs.push(z);
     }
-    Ok(Some((1, zs)))
+    Ok((1, zs))
 }
 
 /// What the columns come to by `ways` over all rows that `keep` keeps, also where rows are looked up, and of how many keys: one, or none
 /// where no row is left.
-fn together(ways: &[Keep], keep: &Mask, vs: &[Side], files: &[Image], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
+fn together(how: &How, ways: &[Keep], keep: &Mask, vs: &[Side], files: &[Image], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
     requires { cols.All-stood keep.now vs.now × (cols.tested keep.now < 4611686018427387904) }
     ensures {
         (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (Some (n, zs)) → cols.Trusted files.now
@@ -129,20 +127,27 @@ fn together(ways: &[Keep], keep: &Mask, vs: &[Side], files: &[Image], threads: u
     total_if { 2 < this-call.lock_limit }
 {
     let adds = all_add(ways);
-    if adds {
-        if let Some(at) = added(keep, vs, threads)? {
-            ran!("added: all rows in one group", keep.len(), at.0);
-            return Ok(Some(at));
+    if let How::Whole = how {
+        if !adds {
+            return Err(unadded("a fold that isn't a sum"));
         }
-        if let Some(at) = relcol::pairing::added(keep, vs, files, threads)? {
+        let at = added(keep, vs, threads)?;
+        ran!("added: all rows in one group", keep.len(), at.0);
+        return Ok(Some(at));
+    }
+    if adds {
+        if let Some(at) = relcol::pairing::added(how, keep, vs, files, threads)? {
             ran!("pairing: all rows in one group, also where they are looked up", keep.len(), at.0);
             return Ok(Some(at));
         }
     }
     // Other folds are made by runs, which take a key to lie in.
     let key = if adds { Side::One } else { Side::Same(0) };
-    let Some((c, zs)) = grouped(keep, &key, vs, Plan { ways, tests: &[] }, threads)? else {
+    let Some(found) = planned(how, keep, &key, vs, Plan { ways, tests: &[] }, threads)? else {
         return Ok(None);
+    };
+    let Folded::Firsts(c, zs) = found else {
+        return Err(Failed::Missing { operator: "a sum of all rows", case: "a way that only counts the rows, as the plan has it" });
     };
     let n = size(&c);
     // One value stands at every row, so it is one key at most.
@@ -151,7 +156,7 @@ fn together(ways: &[Keep], keep: &Mask, vs: &[Side], files: &[Image], threads: u
 
 /// What the fold makes of the rows of each key whose numbers pass `tests`, the keys in their own order and not in that of their first rows: the sources of a relation
 /// are a set.
-fn keyed(folds: &Weights, keep: Mask, key: &Side, vs: &[Side], plan: Plan, how: &Option<How>, files: &[Image], threads: u32) -> Result<Option<Col>, Failed>
+fn keyed(folds: &Weights, keep: Mask, key: &Side, vs: &[Side], plan: Plan, how: &How, files: &[Image], threads: u32) -> Result<Option<Col>, Failed>
     requires { cols.Stood keep key.now × cols.All-stood keep vs.now × (cols.tested keep < 4611686018427387904) }
     requires named { (vs.now ≡ sums.weights folds.now) × (plan.ways.now ≡ sums.ways folds.now) }
     ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
@@ -160,8 +165,6 @@ fn keyed(folds: &Weights, keep: Mask, key: &Side, vs: &[Side], plan: Plan, how: 
     total_if { 2 < this-call.lock_limit }
 {
     let keep = keep.sharpened(key, vs, files);
-    let own = usual(plan);
-    let how = if let Some(how) = how { how } else { &own };
     let Some(found) = planned(how, &keep, key, vs, plan, threads)? else {
         gave_up!("keyed: no kernel adds up by this key");
         return Ok(None);
@@ -189,7 +192,7 @@ fn keyed(folds: &Weights, keep: Mask, key: &Side, vs: &[Side], plan: Plan, how: 
 
 impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
     /// From the program as it is written.
-    pub fn of(of: R, sum: F, general: G, how: Option<How>) -> Self
+    pub fn of(of: R, sum: F, general: G, how: How) -> Self
         requires tabled { cols.Meant (R-Rows.word of) }
         requires same { (t : Tm) × cols.Gathers t (R-Rows.word of) × (G-Rows.word general ≡ raw.comp t (F-Folds.term sum)) }
         ensures { result.general ≡ general }
@@ -197,7 +200,7 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
     { Chained { of, sum, general, how, more: 0, tests: Vec::new() } }
 
     /// From the program as it is written, whose last step is a test of the numbers.
-    pub fn tested(of: R, sum: F, general: G, how: Option<How>, more: usize, tests: Vec<Check>) -> Self
+    pub fn tested(of: R, sum: F, general: G, how: How, more: usize, tests: Vec<Check>) -> Self
         requires tabled { cols.Meant (R-Rows.word of) }
         requires same {
             (t : Tm) × cols.Gathers t (R-Rows.word of) × (cs : List kin_Check) × (tests ≡ cs) × (0 < length cs)
@@ -286,7 +289,7 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
         if tested {
             return Ok(None);
         }
-        let Some((n, zs)) = together(&ways, &g.keep, &vs, files, by.threads)? else {
+        let Some((n, zs)) = together(&self.how, &ways, &g.keep, &vs, files, by.threads)? else {
             gave_up!("folded: no kernel adds up one group", g.keep.len());
             return Ok(None);
         };
@@ -330,7 +333,7 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
             return Ok(None);
         };
         let Some(Col::Pair(k, y)) = written(Grid { xs: Side::Pair(l, r), keep: g.keep }, by)? else { return Ok(None) };
-        let Some((ks, ns)) = relcol::distinct::distinct(&k, &y, files, by.threads)? else {
+        let Some((ks, ns)) = relcol::distinct::distinct(&self.how, &k, &y, files, by.threads)? else {
             gave_up!("images: a key and its value take more than a word", size(&k));
             return Ok(None);
         };
