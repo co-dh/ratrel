@@ -238,7 +238,7 @@ telling() { # N VARIABLE ASKED PATTERN LEFT
 }
 
 piece_codecol() { # N ENTRY
-    local listed on=${onward[$1]:-share_chain} rows="rows!($2)" run= table= reads= hull= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing= lying=self
+    local listed on=${onward[$1]%%$'\n'*} rows="rows!($2)" run= table= reads= hull= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing= lying=self
     run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" ends="$rows.ends(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)"
     if [[ -n ${kept[$1]:-}${keyed[$1]:-} ]]; then
@@ -325,16 +325,19 @@ opened() { # GOAL PROOF [WORDS]
     printf '\npub %s {𝓁} : needs.%s-goal {𝓁}\n\nunfolding%s\n%s known = %s\n' "$1" "$1" "${3:- words.$name-w$n}" "$1" "$2"
 }
 
-# What the kernels of piece N ask of its parts: each call of `rows!` with its goals and proofs, by the records of Jobs.antt. A kernel that has
+# What CALLS ask, each call with its goals, by the records of Jobs.antt: by `claims` the calls of `rows!` that make a piece. A kernel that has
 # no record yet is named there, and its answers stand here. A second call of one name has a number, in `calls`.
-opened_parts() { # AT N [TIMES [MACRO]]
-    local time line proof at= before= macro=${4:-rows!}
+opened_calls() { # AT CALLS [TIMES [MACRO]]
+    local time line goal opens proof at= before= macro=${4-rows!}
     declare -gA calls=()
-    [[ -n ${claims[$2]:-} ]] || return 0
     for ((time = 0; time < ${3:-1}; time++)); do
         while IFS= read -r line; do
             case $line in
-            *' '*) proof=${line#* } && opened "$1-$at-${line%% *}" "${proof//@/$before}" "$words_are" ;;
+            *' '*)
+                read -r goal opens proof <<< "$line"
+                [[ $opens == alone ]] && opens= || opens=$words_are
+                opened "$1-$at-$goal" "${proof//@/$before}" "$opens"
+                ;;
             Common)
                 called of
                 opened "$1-$at-requires-clause-same" grind_qf "$words_are"
@@ -355,7 +358,7 @@ opened_parts() { # AT N [TIMES [MACRO]]
             Total | Covered | Either | Firsts | Matches | Products | Rolled | Totals | Cases) called of && opened "$1-$at-requires" grind_qf "$words_are" ;;
             *) called "$line" ;;
             esac
-        done < <(printf '%s' "${claims[$2]}")
+        done < <(printf '%s' "$2")
     done
 }
 
@@ -385,10 +388,10 @@ opened_trusting() { # N ENTRY ROWS LISTED RUN
     else
         opened "$3-trusting-returns" "record { shape = known.trusting.ensures.shape; value = λ at is trusted. let said = known.trusting.ensures.value at is trusted $close; }"
     fi
-    opened_parts "$3-trusting" "$1"
+    opened_calls "$3-trusting" "${claims[$1]}"
     [[ -z ${kept[$1]:-} && $2 != Named* ]] || return 0
     opened "$4-listing-returns" "record { fine = known.listing.ensures.fine; value = λ c is trusted. let said = known.listing.ensures.value c is trusted $close; }"
-    opened_parts "$4-listing" "$1"
+    opened_calls "$4-listing" "${claims[$1]}"
 }
 
 # The call's fact is the goal by computation alone. Where the piece makes an object or a constant, that call's equation is left to a
@@ -398,7 +401,7 @@ opened_codecol() { # N ENTRY
     if [[ -n ${keyed[$1]:-} ]]; then
         for clause in same own; do opened "$name$tail-impl-Holds-for-W$1-a-among-among-requires-clause-$clause" grind_qf; done
         opened "$name$tail-impl-Holds-for-W$1-a-among-returns" "λ k is. let said = known.among.ensures.value k is in first_of (assumption, grind_qf)"
-        opened_parts "$name$tail-impl-Holds-for-W$1-a-among" "$1"
+        opened_calls "$name$tail-impl-Holds-for-W$1-a-among" "${claims[$1]}"
     fi
     # The cell's word is this piece's, of the tables that the run holds.
     if [[ -n ${kept[$1]:-} ]]; then
@@ -420,9 +423,8 @@ opened_codecol() { # N ENTRY
         Shared*)
             run=share hull=share_hull
             if [[ ${sure[$1]} == true ]]; then
-                chain=${onward[$1]}
-                for clause in same own one; do opened "$at-chain-$chain-requires-clause-$clause" grind_qf; done
-                opened "$at-chain-$chain-requires-clause-meant" tt "$words_are"
+                chain=${onward[$1]%%$'\n'*}
+                opened_calls "$at-chain" "${onward[$1]}" 1 ''
             fi
             ;;
         esac
@@ -457,9 +459,9 @@ opened_codecol() { # N ENTRY
         # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* && $chain == chain ]] || chains=$grids
-        for it in run reads hull any core; do opened_parts "$at-$it" "$1"; done
-        [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; opened_parts "$name$tail-impl-Goes-for-W$1-a-go" "$1"; }
-        [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_parts "$name$tail-impl-Lies-for-W$1-a-lie" "$1"; }
+        for it in run reads hull any core; do opened_calls "$at-$it" "${claims[$1]}"; done
+        [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; opened_calls "$name$tail-impl-Goes-for-W$1-a-go" "${claims[$1]}"; }
+        [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_calls "$name$tail-impl-Lies-for-W$1-a-lie" "${claims[$1]}"; }
         [[ -z ${laid[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
         # and with those of a shared sum or `Forked` the tactic breaks off at its limit.
@@ -470,16 +472,16 @@ opened_codecol() { # N ENTRY
             [[ $run != share || -z ${capped[$1]:-} ]] || takes+=("$at-trusting")
             for it in "${takes[@]}"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
-        opened_parts "$at-chain" "$1" "$chains"
-        opened_parts "$at-pairs" "$1" $([[ $2 != Listing* ]] || echo "$grids")
+        opened_calls "$at-chain" "${claims[$1]}" "$chains"
+        opened_calls "$at-pairs" "${claims[$1]}" $([[ $2 != Listing* ]] || echo "$grids")
         # Only a table with a cell seeks in the pairs that the cell has.
-        opened_parts "$at-asks" "$1" $([[ $asks != sought ]] || echo $((grids + 1)))
-        [[ $asks == sought || $chain != chain || ( -n ${goes[$1]:-} && -z ${kept[$1]:-} ) ]] || opened_parts "$at-chains" "$1"
+        opened_calls "$at-asks" "${claims[$1]}" $([[ $asks != sought ]] || echo $((grids + 1)))
+        [[ $asks == sought || $chain != chain || ( -n ${goes[$1]:-} && -z ${kept[$1]:-} ) ]] || opened_calls "$at-chains" "${claims[$1]}"
         [[ $2 != Named* ]] || return 0
         for it in table lefts rights grid; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] || continue
             opened "$listed-$it-returns" grind_qf
-            opened_parts "$listed-$it" "$1" $([[ $it != grid ]] || echo "$grids")
+            opened_calls "$listed-$it" "${claims[$1]}" $([[ $it != grid ]] || echo "$grids")
         done
         return 0
     fi
@@ -624,7 +626,7 @@ program_codecol() { # N ENTRY
     if [[ -n $joined ]]; then
         asked='asof!asof' trusted=' trusted' within=" → cols.Trusted by.now.files$within" call="${bound/self.0/"&held"} asof!($2, by)"
         opened "$name$tail-program-asof!asof-requires" "(tt, tt, tt)" "$words_are"
-        opened_parts "$name$tail-program" "$1" 1 'asof!'
+        opened_calls "$name$tail-program" "${claims[$1]}" 1 'asof!'
         # Each part that is made here is known by an equation alone, as the tables are.
         made_parts=
         for ((it = ${calls[of]:-0}; it > 0; it--)); do made_parts+="known.asof!of$( ((it == 1)) || echo "-$it").ensures.value, "; done
@@ -733,7 +735,7 @@ for word in "${programs[@]}"; do
         [[ $machine == code || $under != ranked ]] || ranked[n]=1
         [[ $machine == code || $held_as_set == false ]] || keyed[n]=1
         [[ $machine == code || -z $way ]] || ways_of[n]=$way
-        [[ $machine == code ]] || sure[n]=$holds onward[n]=$on_by allowed[n]=$may claims[n]=${asks_of//\\n/$'\n'}
+        [[ $machine == code ]] || sure[n]=$holds onward[n]=${on_by//\\n/$'\n'} allowed[n]=$may claims[n]=${asks_of//\\n/$'\n'}
         [[ $machine == code || $holds_value == false ]] || valued[n]=1
         [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" entire[n]=$whole
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${BASH_REMATCH[1]}}; done
