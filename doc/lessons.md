@@ -2224,3 +2224,5 @@ table, one thread, proved builds, unless a line says otherwise.
   Q6 among the runs that are their plan. A draft counts each `gave_up!` now, and the report names what ran instead.
 - **A way without an Option in its result can have no other one behind it** — `chain`, `met` and `pairs` may answer "none", so each caller needs a next one. `Goes` and `Lies` (codecol/src/goes.rt) are traits
   that a piece has only where its parts have them: a plan that names a wrong way doesn't compile, and rows that it can't take are a `Failed::Missing` with the operator and the case.
+- **"No row is left" is an answer, not a reason to give up** — `added` said "none" both for a column that is looked up and for a sum of no row, so the program as it is written had to stand behind the pass.
+  It gives the number of keys now, one or none, and `chain::summed` proves what none means: no row is kept.
