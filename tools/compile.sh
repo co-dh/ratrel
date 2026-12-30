@@ -238,7 +238,7 @@ telling() { # N VARIABLE ASKED PATTERN LEFT
 }
 
 piece_codecol() { # N ENTRY
-    local listed on=share_chain rows="rows!($2)" run= table= reads= hull= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing= lying=self
+    local listed on=${onward[$1]:-share_chain} rows="rows!($2)" run= table= reads= hull= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing= lying=self
     run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" ends="$rows.ends(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)"
     if [[ -n ${kept[$1]:-}${keyed[$1]:-} ]]; then
@@ -258,8 +258,6 @@ piece_codecol() { # N ENTRY
         Shared*)
             run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
-            # A sum that the plan has one pass for gives its pairs, and is asked for no way on.
-            [[ $2 != *'(Own Lone)'* ]] || on=share_sought
             [[ ${sure[$1]} == false ]] || chains=true chain="$on(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
@@ -425,7 +423,7 @@ opened_trusting() { # N ENTRY ROWS LISTED RUN
 # The call's fact is the goal by computation alone. Where the piece makes an object or a constant, that call's equation is left to a
 # tactic.
 opened_codecol() { # N ENTRY
-    local clause term whole= close=grind_qf at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull chain=chain asks=asks grids=1 chains=1
+    local clause term whole= close=grind_qf at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull chain=chain asks=asks grids=1 chains=1 allows=${allowed[$1]:-}
     if [[ -n ${keyed[$1]:-} ]]; then
         for clause in same own; do opened "$name$tail-impl-Holds-for-W$1-a-among-among-requires-clause-$clause" grind_qf; done
         opened "$name$tail-impl-Holds-for-W$1-a-among-returns" "λ k is. let said = known.among.ensures.value k is in first_of (assumption, grind_qf)"
@@ -438,9 +436,9 @@ opened_codecol() { # N ENTRY
         opened "$listed-grid-grid-requires-clause-same" grind_qf
         opened "$listed-grid-grid-requires-clause-own" grind_qf
         opened "$listed-grid-grid-requires-clause-one" grind_qf
-        # Where the inner one may stop, so may this one, by the two clauses alone; a table of all folds brings the facts of each fold beside
-        # them, so the tactic gets all the steps it can have.
-        [[ $2 != *"(Own Boxed)"* && $2 != *"(Own Lone)"* ]] || opened "$listed-grid-grid-allowed" "grind_qf only steps 12800000"
+        # Where the inner one may stop, so may this one. A table of all folds brings the facts of each, so the tactic gets all its steps.
+        [[ $2 != *"(Own Boxed)"* ]] || allows="grind_qf only steps 12800000"
+        [[ -z $allows ]] || opened "$listed-grid-grid-allowed" "$allows"
         case $2 in
         Listing*)
             run=look hull=hull asks=sought
@@ -452,8 +450,7 @@ opened_codecol() { # N ENTRY
         Shared*)
             run=share hull=share_hull
             if [[ ${sure[$1]} == true ]]; then
-                chain=share_chain
-                [[ $2 != *'(Own Lone)'* ]] || chain=share_sought
+                chain=${onward[$1]:-share_chain}
                 for clause in same own one; do opened "$at-chain-$chain-requires-clause-$clause" grind_qf; done
                 opened "$at-chain-$chain-requires-clause-meant" tt "$words_are"
             fi
@@ -481,7 +478,7 @@ opened_codecol() { # N ENTRY
         [[ -n ${kept[$1]:-} ]] || opened "$at-chain-by_key-requires-clause-meant" tt "$words_are"
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
-    if [[ $2 =~ \(Own\ \(?(Begins|Boxed|Cases|Chained|Columns|Common|Covered|Either|Filled|Firsts|Forked|Lone|Masked|Matches|Products|Rolled|Tested|Total|Totals)[\ \)] ]]; then
+    if [[ $2 =~ \(Own\ \(?(Begins|Boxed|Cases|Chained|Columns|Common|Covered|Either|Filled|Firsts|Forked|Masked|Matches|Products|Rolled|Tested|Total|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
         opened_trusting "$1" "$2" "$at" "$listed" "$run"
         # The claim is taken at the row asked: over all rows the tactic stopped at its limit for a `Masked`.
@@ -568,7 +565,7 @@ opened_codecol() { # N ENTRY
 # impls of a nested type takes several times longer from some level of nesting on, so a piece nests at most `deep` levels; the proofs
 # give up on one with too many constructors, so it has at most `most`.
 inline() {
-    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Begins|Chained|Common|Covered|Either|Filled|Firsts|Forked|Having|Products|Rolled|Tested|Total|Totals) |Own (Boxed|Cases|Columns|Lone|Masked|Matches|Total)\))'
+    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Begins|Chained|Common|Covered|Either|Filled|Firsts|Forked|Having|Products|Rolled|Tested|Total|Totals) |Own (Boxed|Cases|Columns|Masked|Matches|Total)\))'
     for n in "${!text[@]}"; do
         entry=${text[n]}
         while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
@@ -741,15 +738,15 @@ for word in "${programs[@]}"; do
     unset 'entries[0]'
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
-    root= text=() kept=() sure=() entire=() capped=() goes=() lies=() keyed=() laid=() ranked=() ways_of=()
+    root= text=() kept=() sure=() entire=() capped=() goes=() lies=() keyed=() laid=() ranked=() ways_of=() onward=() allowed=()
     words_are=${unfolds[*]/#/ programs.}
     for entry in "${entries[@]}"; do
         # On columns the plan says before each piece how it answers.
         does=
         if [[ $machine == codecol ]]; then
             [[ ! $entry =~ \ \((Named|Tabled|Listing|Shared)\  ]] || does=${entry%%"${BASH_REMATCH[0]}"*} entry=${entry#"$does ("}
-            [[ $does =~ ^\((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (true|false)\ (apart|lie|laid|ranked)\ (true|false)\ (none|\(some\ (.*)\))$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]}
+            [[ $does =~ ^\((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (true|false)\ (apart|lie|laid|ranked)\ (true|false)\ (none|\(some\ (.*)\))\ (none|\(some\ \(\"(.*)\",\ \"(.*)\"\)\))$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]} on_by=${BASH_REMATCH[12]} may=${BASH_REMATCH[13]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
@@ -763,7 +760,7 @@ for word in "${programs[@]}"; do
         [[ $machine == code || $under != ranked ]] || ranked[n]=1
         [[ $machine == code || $held_as_set == false ]] || keyed[n]=1
         [[ $machine == code || -z $way ]] || ways_of[n]=$way
-        [[ $machine == code ]] || sure[n]=$holds
+        [[ $machine == code ]] || sure[n]=$holds onward[n]=$on_by allowed[n]=$may
         [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" entire[n]=$whole
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${BASH_REMATCH[1]}}; done
         text[n]=$entry root=${root:-$n}
