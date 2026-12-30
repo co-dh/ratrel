@@ -2,10 +2,10 @@
 use crate::calc::kept;
 use crate::col::{size, Col};
 use crate::failed::{full, missing, Failed};
-use crate::nodes::stay;
+use crate::nodes::{some_of, stay};
 use crate::nums::{Nums, Stored};
 use crate::parts::{joined, Parts};
-use crate::picks::Picks;
+use crate::picks::{widened, Picks};
 use crate::reduce::bare;
 use crate::runs::Runs;
 use like::{like, Refused};
@@ -17,13 +17,13 @@ use std::sync::Arc;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌ };
 ghost { from Rattle.core.specs.Numbers.Int use unsigned };
 ghost { use Rattle.like.specs as places };
-ghost { use Rattle.rel.specs.Untyped as raw };
-ghost { use Rattle.rel.specs.Words as words };
+ghost { from Rattle.rel.specs.Values use Val };
 ghost { from Rattle.relk.specs use ceil };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
-ghost { from std.List use List };
-ghost { from std.Logic use ◌⊎◌ };
+ghost { from std.List use List, [] };
+ghost { from std.Logic use ◌⊎◌, ◌↔◌ };
+ghost { from std.Option use Option, some };
 
 /// The ends after the first in the form of a file's column, which the search reads.
 fn tops(ends: &Runs, threads: u32) -> Result<Stored, Failed>
@@ -101,42 +101,75 @@ fn marks(first: Option<usize>, ps: &[Vec<u8>], ends: &Runs, text: &Nums, threads
     Ok(joined(&Likes { first, ps, ends: &ends, text: &text }, n, n, cost, threads)?)
 }
 
-/// The rows whose text has the patterns, each with the one unit.
-pub fn matched(ps: &[Vec<u8>], xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
+/// Whether a text without a character has the patterns, or begins with one of them.
+fn blank(first: Option<usize>, ps: &[Vec<u8>]) -> bool
+    ensures { (result ≡ true) ↔ places.Meets first ps.now [] }
+{
+    let Some(_) = first else { return likes(ps, &[]) };
+    let mut k = 0;
+    while k < ps.len() {
+        if ps[k].is_empty() {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// The rows whose text has the patterns, or whose `first` characters are one of them.
+fn meeting(first: Option<usize>, ps: &[Vec<u8>], xs: &Col, threads: u32) -> Result<Picks, Failed>
     requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
-    ensures { (at : List ℕ × specs.Col) → result ≡ Ok at → specs.Answers (words.apply (words.Op.like ps.now)) xs.now at.0 at.1 }
+    ensures {
+        (r : _) → result ≡ Ok r
+          → (r.n ≡ specs.size xs.now)
+            × ((f : Val → Option (List Val)) → specs.Texts first ps.now f → (i : ℕ) → i < specs.size xs.now → f (specs.at xs.now i) ≡ some (specs.unit-if (specs.pick r i)))
+    }
     total_if { 2 < this-call.lock_limit }
 {
     let n = size(xs);
-    let rows = if !bare(xs) {
-        let Col::List(ends, m) = xs else {
-            return Err(missing("like", xs));
-        };
-        let Col::Long(text) = &**m else {
-            return Err(missing("like", xs));
-        };
-        let Some(words) = marks(None, ps, ends, text, threads)? else {
-            return Err(Failed::Missing { operator: "like", case: "texts with a character of more than a byte" });
-        };
-        Picks::of(n, words)?
-    } else if likes(ps, &[]) {
-        Picks::all(n)
-    } else {
-        Picks::of(n, pod::words("like", "the bits of the rows", n.div_ceil(64))?)?
+    if bare(xs) {
+        return Ok(if blank(first, ps) { Picks::all(n) } else { Picks::of(n, pod::words("like", "the bits of the rows", n.div_ceil(64))?)? });
+    }
+    let Col::List(ends, m) = xs else {
+        return Err(missing("like", xs));
     };
+    let Col::Long(text) = &**m else {
+        return Err(missing("like", xs));
+    };
+    let Some(words) = marks(first, ps, ends, text, threads)? else {
+        return Err(Failed::Missing { operator: "like", case: "texts with a character of more than a byte" });
+    };
+    Ok(Picks::of(n, words)?)
+}
+
+/// The same rows, each with the one unit.
+pub fn matched(first: Option<usize>, ps: &[Vec<u8>], xs: &Col, threads: u32) -> Result<(Runs, Col), Failed>
+    requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
+    ensures {
+        (at : List ℕ × specs.Col) (f : Val → Option (List Val)) → result ≡ Ok at → specs.Texts first ps.now f → specs.Answers f xs.now at.0 at.1
+    }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = size(xs);
+    let rows = meeting(first, ps, xs, threads)?;
     Ok(stay(Arc::new(Picks::all(n)), Arc::new(rows), &Col::One(n), threads)?)
 }
 
-/// The rows whose first `w` characters are one of the patterns, each with the one unit. None for a column in another form.
-pub fn begun(w: usize, ps: &[Vec<u8>], xs: &Col, threads: u32) -> Result<Option<(Runs, Col)>, Failed>
-    requires { specs.Fine xs.now × (specs.size xs.now < 4611686018427387904) }
-    ensures { (at : List ℕ × specs.Col) (G : raw.Tm) → result ≡ Ok (Some at) → specs.Fronted w ps.now G → specs.Answers (raw.run G) xs.now at.0 at.1 }
+/// Those of the rows that `p` picks. No text of another row is read.
+pub fn texted(p: &Arc<Picks>, first: Option<usize>, ps: &[Vec<u8>], xs: &Col, threads: u32) -> Result<Arc<Picks>, Failed>
+    requires { specs.Fine xs.now × (specs.size xs.now ≡ p.now.n) × (p.now.n < 4611686018427387904) }
+    ensures {
+        (r : _) → result ≡ Ok r
+          → specs.Among p.now r
+            × ((f : Val → Option (List Val)) → specs.Texts first ps.now f → (i : ℕ) → i < p.now.n → specs.pick p.now i ≡ true
+              → f (specs.at xs.now i) ≡ some (specs.unit-if (specs.pick r i)))
+    }
     total_if { 2 < this-call.lock_limit }
 {
-    let Col::List(ends, m) = xs else { return Ok(None) };
-    let Col::Long(text) = &**m else { return Ok(None) };
-    let n = size(xs);
-    let Some(words) = marks(Some(w), ps, ends, text, threads)? else { return Ok(None) };
-    let rows = Picks::of(n, words)?;
-    Ok(Some(stay(Arc::new(Picks::all(n)), Arc::new(rows), &Col::One(n), threads)?))
+    told::ran!("a test of texts: rows asked, of a table of", p.count, p.n);
+    if p.full() {
+        return Ok(Arc::new(meeting(first, ps, xs, threads)?));
+    }
+    let ys = some_of(&Picks::all(p.n), p, xs, threads)?;
+    Ok(widened(p, &Arc::new(meeting(first, ps, &ys, threads)?))?)
 }
