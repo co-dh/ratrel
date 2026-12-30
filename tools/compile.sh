@@ -227,6 +227,9 @@ piece_code() { # N ENTRY
         "$life" "$1" "$life" "$2" "$2" "$2" "$with" "$table"
 }
 
+# Whether the pairs of piece N are those that lie on rows: a search in them is its meaning, and no cell has them.
+stands() { [[ -n ${lies[$1]:-} && ${sure[$1]:-} == true && ( -z ${kept[$1]:-} || $2 != Listing* ) ]]; } # N ENTRY
+
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
 # The body of a method of piece N, which reports the rows that it is asked and those left. Only for tools/told.bzl.
 telling() { # N VARIABLE ASKED PATTERN LEFT
@@ -269,6 +272,7 @@ piece_codecol() { # N ENTRY
     [[ -z ${ways_of[$1]:-} ]] || go="by_key(&$rows, &how!(${ways_of[$1]}), g, by)"
     [[ -z ${goes[$1]:-} || -n ${kept[$1]:-} ]] || chains=true chain="Ok(Some($go?))"
     [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" grid="Ok(Some($rows.lie(by)?))"
+    ! stands "$1" "$2" || pairs="Ok(Some(stand(&$rows, by)?))"
     if [[ -n ${TOLD:-} ]]; then
         local asked="Some(relcol::col::size(xs))" kept="told::of(g.keep.counted(), g.keep.len())"
         telling "$1" run "$asked" "Ok(at)" 'format!("{}", relcol::col::size(&at.1))'
@@ -470,6 +474,15 @@ opened_codecol() { # N ENTRY
             [[ $run != look ]] || for clause in same one; do opened "$at-any-any-requires-clause-$clause" grind_qf; done
         fi
     fi
+    local pairs="known.pairs.ensures.value h is x"
+    if stands "$1" "$2"; then
+        pairs="known.stand.ensures.value known.in_ok-stand.field-0 known.in_ok-stand.is x"
+        opened "$at-pairs-stand-requires-clause-meant" tt "$words_are"
+    fi
+    if [[ -n ${ways_of[$1]:-} ]]; then
+        opened "$name$tail-impl-Goes-for-W$1-a-go-by_key-requires-clause-meant" tt "$words_are"
+        [[ -n ${kept[$1]:-} ]] || opened "$at-chain-by_key-requires-clause-meant" tt "$words_are"
+    fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
     if [[ $2 =~ \(Own\ \(?(Begins|Boxed|Cases|Chained|Columns|Common|Covered|Either|Filled|Firsts|Forked|Lone|Masked|Matches|Products|Rolled|Tested|Total|Totals)[\ \)] ]]; then
         opened "$at-run-returns" grind_qf
@@ -534,7 +547,7 @@ opened_codecol() { # N ENTRY
         opened "$at-chain-returns" "λ h is. ${whole}let said = known.$chain.ensures.value h is in first_of (assumption, $close)"
     fi
     opened "$at-met-returns" "λ k is. ${whole}let said = known.$met.ensures.value k is in first_of (assumption, $close)"
-    opened "$at-pairs-returns" "λ h is x. ${whole}let said = known.pairs.ensures.value h is x in first_of (assumption, $close)"
+    opened "$at-pairs-returns" "λ h is x. ${whole}let said = $pairs in first_of (assumption, ${close/whole/whole, is})"
     opened "$at-asks-returns" "λ q is. ${whole}let said = known.$asks.ensures.value q is in first_of (assumption, $close)"
     [[ $2 != Named* ]] || return 0
     [[ -z ${lies[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" "λ h is. ${whole}let said = known.lie.ensures.value h is in first_of (assumption, $close)"
@@ -545,7 +558,7 @@ opened_codecol() { # N ENTRY
     fi
     if [[ -n ${lies[$1]:-} && -z ${kept[$1]:-} ]]; then
         table=lain
-        opened "$listed-grid-returns" "λ h is. ${whole}let said = known.lie.ensures.value known.in_ok-lie.field-0 known.in_ok-lie.is in $close"
+        opened "$listed-grid-returns" "λ h is. ${whole}let said = known.lie.ensures.value known.in_ok-lie.field-0 known.in_ok-lie.is in ${close/whole/whole, is}"
     else
         opened "$listed-grid-returns" "λ h is. ${whole}let said = known.grid.ensures.value h is in first_of (assumption, $close)"
     fi
@@ -741,8 +754,8 @@ for word in "${programs[@]}"; do
         does=
         if [[ $machine == codecol ]]; then
             [[ ! $entry =~ \ \((Named|Tabled|Listing|Shared)\  ]] || does=${entry%%"${BASH_REMATCH[0]}"*} entry=${entry#"$does ("}
-            [[ $does =~ ^(anew|\(kept\ (true|false)\ (true|false)\))\ (true|false)\ (true|false)\ (apart|lie|laid|ranked)\ (true|false)\ (none|\(some\ (.*)\))$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]} holds=${BASH_REMATCH[2]} whole=${BASH_REMATCH[3]} caps=${BASH_REMATCH[4]} on=${BASH_REMATCH[5]} under=${BASH_REMATCH[6]} held_as_set=${BASH_REMATCH[7]} way=${BASH_REMATCH[9]}
+            [[ $does =~ ^\((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (true|false)\ (apart|lie|laid|ranked)\ (true|false)\ (none|\(some\ (.*)\))$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
@@ -756,7 +769,8 @@ for word in "${programs[@]}"; do
         [[ $machine == code || $under != ranked ]] || ranked[n]=1
         [[ $machine == code || $held_as_set == false ]] || keyed[n]=1
         [[ $machine == code || -z $way ]] || ways_of[n]=$way
-        [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" sure[n]=$holds entire[n]=$whole
+        [[ $machine == code ]] || sure[n]=$holds
+        [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" entire[n]=$whole
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${BASH_REMATCH[1]}}; done
         text[n]=$entry root=${root:-$n}
     done
