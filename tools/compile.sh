@@ -293,7 +293,7 @@ piece_codecol() { # N ENTRY
     # The plan names this way of the piece: a program whose parts don't have it isn't one that compiles.
     [[ -z ${goes[$1]:-} ]] || printf '    impl<'"'a"'> Goes for W%s<'"'a"'> {\n        fn go(&self, g: Grid, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.go(g, by) }\n    }\n' "$1" "$bound" "$rows"
     [[ -z ${lies[$1]:-} ]] || printf '    impl<'"'a"'> Lies for W%s<'"'a"'> {\n        fn lie(&self, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.lie(by) }\n    }\n' "$1" "$bound" "$rows"
-    [[ -z ${laid[$1]:-} ]] || printf '    impl<'"'a"'> Lies for W%s<'"'a"'> {\n        fn lie(&self, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        { laid(self, by) }\n    }\n' "$1"
+    [[ -z ${laid[$1]:-} ]] || printf '    impl<'"'a"'> Lies for W%s<'"'a"'> {\n        fn lie(&self, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        { lay_out(self, by) }\n    }\n' "$1"
     [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn starts(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.starts(by) }\n    }\n' \
         "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$lefts" "$bound" "$edge" "$rights" "$bound" "$grid" "$bound" "$rows"
 }
@@ -522,7 +522,7 @@ opened_codecol() { # N ENTRY
     opened "$at-asks-returns" "λ q is. ${whole}let said = known.$asks.ensures.value q is in first_of (assumption, $close)"
     [[ $2 != Named* ]] || return 0
     [[ -z ${lies[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" "λ h is. ${whole}let said = known.lie.ensures.value h is in first_of (assumption, $close)"
-    [[ -z ${laid[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" "λ h is. known.laid.ensures.value h is"
+    [[ -z ${laid[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" "λ h is. known.lay_out.ensures.value h is"
     if [[ -n ${lies[$1]:-} && -z ${kept[$1]:-} ]]; then
         table=lain
         opened "$listed-grid-returns" "λ h is. ${whole}let said = known.lie.ensures.value known.in_ok-lie.field-0 known.in_ok-lie.is in $close"
