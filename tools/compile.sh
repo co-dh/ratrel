@@ -235,7 +235,7 @@ telling() { # N VARIABLE ASKED PATTERN LEFT
 }
 
 piece_codecol() { # N ENTRY
-    local listed rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= asks= pairs= grid= made= met= chains= trusting= listing=
+    local listed on=share_chain rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= asks= pairs= grid= made= met= chains= trusting= listing=
     run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)" met="$rows.met(g, by)"
     if [[ -n ${kept[$1]:-}${keyed[$1]:-} ]]; then
@@ -257,7 +257,9 @@ piece_codecol() { # N ENTRY
             run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
             edge="share_edge(&held.g$1, &held.k$1, &Whole($rows), by)"
-            [[ ${sure[$1]} == false ]] || chains=true chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)" met="share_met(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
+            # A sum that the plan has one pass for gives its pairs, and is asked for no way on.
+            [[ $2 != *'(Own Lone)'* ]] || on=share_sought
+            [[ ${sure[$1]} == false ]] || chains=true chain="$on(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)" met="share_met(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
         esac
@@ -445,9 +447,10 @@ opened_codecol() { # N ENTRY
             run=share hull=share_hull edge=share_edge
             if [[ ${sure[$1]} == true ]]; then
                 chain=share_chain met=share_met
-                for it in chain met; do
-                    for clause in same own one; do opened "$at-$it-share_$it-requires-clause-$clause" grind_qf; done
-                    opened "$at-$it-share_$it-requires-clause-meant" tt "$words_are"
+                [[ $2 != *'(Own Lone)'* ]] || chain=share_sought
+                for it in chain-$chain met-$met; do
+                    for clause in same own one; do opened "$at-$it-requires-clause-$clause" grind_qf; done
+                    opened "$at-$it-requires-clause-meant" tt "$words_are"
                 done
             fi
             ;;
@@ -479,13 +482,13 @@ opened_codecol() { # N ENTRY
         [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; opened_parts "$name$tail-impl-Goes-for-W$1-a-go" "$2"; }
         [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_parts "$name$tail-impl-Lies-for-W$1-a-lie" "$2"; }
         [[ -z ${laid[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf
-        opened_parts "$at-met" "$2" $([[ $chain != share_chain ]] || echo "$grids")
+        opened_parts "$at-met" "$2" $([[ $chain != share_* ]] || echo "$grids")
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
         # and with those of a shared `Forked` or `Boxed` the tactic breaks off at its limit.
         if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* && $2 =~ \((Lit|Own\ \(Begins)\  ) ]]; then
             local takes=("$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid")
             [[ $2 != Shared* ]] || takes+=("$at-reads")
-            [[ $chain != share_chain ]] || takes+=("$at-chain" "$at-met")
+            [[ $chain != share_* ]] || takes+=("$at-chain" "$at-met")
             [[ $run != share || -z ${capped[$1]:-} ]] || takes+=("$at-trusting")
             for it in "${takes[@]}"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
