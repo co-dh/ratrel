@@ -260,6 +260,9 @@ piece_codecol() { # N ENTRY
         esac
         grid="grid(&held.g$1, &held.k$1, &$rows, &$made, by)"
     fi
+    # The way that the plan names, and no other one behind it.
+    [[ -z ${goes[$1]:-} ]] || chains=true chain="Ok(Some($rows.go(g, by)?))"
+    [[ -z ${lies[$1]:-} ]] || table="lain(&$rows, by)" grid="Ok(Some($rows.lie(by)?))"
     if [[ -n ${TOLD:-} ]]; then
         local asked="Some(relcol::col::size(xs))" kept="told::of(g.keep.counted(), g.keep.len())"
         telling "$1" run "$asked" "Ok(at)" 'format!("{}", relcol::col::size(&at.1))'
@@ -286,6 +289,9 @@ piece_codecol() { # N ENTRY
     fi
     printf '\n    #[derive(Drop)]\n    pub struct W%s<'"'a"'>(pub &'"'a"' Run);\n    impl<'"'a"'> Rows for W%s<'"'a"'> {\n        type Kind = ();\n        ghost word = { λ p. specs.%s-w%s%s };\n\n        fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn reads(&self, by: &By) -> Result<Reads, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn any(&self, xs: &Col, by: &By) -> Result<Option<Runs>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn core(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.core() }\n\n        fn chain(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn met(&self, g: Grid, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn chains(&self) -> bool\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn pairs(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn asks(&self, g: Grid, by: &By) -> Result<Option<Asked>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
         "$1" "$1" "$name" "$1" "${held//@/p.field-0.now.on}" "$bound" "$run" "$trusting" "$bound" "$reads" "$bound" "$hull" "$bound" "$any" "$bound" "$rows" "$bound" "$chain" "$bound" "$met" "$bound" "$chains" "$bound" "$pairs" "$bound" "$asks"
+    # The plan names this way of the piece: a program whose parts don't have it isn't one that compiles.
+    [[ -z ${goes[$1]:-} ]] || printf '    impl<'"'a"'> Goes for W%s<'"'a"'> {\n        fn go(&self, g: Grid, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.go(g, by) }\n    }\n' "$1" "$bound" "$rows"
+    [[ -z ${lies[$1]:-} ]] || printf '    impl<'"'a"'> Lies for W%s<'"'a"'> {\n        fn lie(&self, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.lie(by) }\n    }\n' "$1" "$bound" "$rows"
     [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn starts(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.starts(by) }\n    }\n' \
         "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$lefts" "$bound" "$edge" "$rights" "$bound" "$grid" "$bound" "$rows"
 }
@@ -459,6 +465,8 @@ opened_codecol() { # N ENTRY
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* && $chain == chain ]] || chains=$grids
         for it in run reads hull any core; do opened_parts "$at-$it" "$2"; done
+        [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; opened_parts "$name$tail-impl-Goes-for-W$1-a-go" "$2"; }
+        [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_parts "$name$tail-impl-Lies-for-W$1-a-lie" "$2"; }
         opened_parts "$at-met" "$2" $([[ $chain != share_chain ]] || echo "$grids")
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
         # and with those of a shared `Forked` or `Boxed` the tactic breaks off at its limit.
@@ -473,7 +481,7 @@ opened_codecol() { # N ENTRY
         opened_parts "$at-pairs" "$2" $([[ $2 != Listing* ]] || echo "$grids")
         # Only a table with a cell seeks in the pairs that the cell has.
         opened_parts "$at-asks" "$2" $([[ $asks != sought ]] || echo $((grids + 1)))
-        [[ $asks == sought || $chain != chain ]] || opened_parts "$at-chains" "$2"
+        [[ $asks == sought || $chain != chain || -n ${goes[$1]:-} ]] || opened_parts "$at-chains" "$2"
         [[ $2 != Named* ]] || return 0
         for it in table lefts edge rights grid starts; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] || continue
@@ -499,13 +507,24 @@ opened_codecol() { # N ENTRY
         opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
         opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
     fi
+    [[ -z ${goes[$1]:-} ]] || opened "$name$tail-impl-Goes-for-W$1-a-go-returns" "λ h is. ${whole}let said = known.go.ensures.value h is in first_of (assumption, $close)"
     opened "$at-core-returns" "λ is. ${whole}let said = known.core.ensures.value is in first_of (assumption, $close)"
-    opened "$at-chain-returns" "λ h is. ${whole}let said = known.$chain.ensures.value h is in first_of (assumption, $close)"
+    if [[ -n ${goes[$1]:-} ]]; then
+        opened "$at-chain-returns" "λ h is. ${whole}let said = known.go.ensures.value known.in_ok-go.field-0 known.in_ok-go.is in $close"
+    else
+        opened "$at-chain-returns" "λ h is. ${whole}let said = known.$chain.ensures.value h is in first_of (assumption, $close)"
+    fi
     opened "$at-met-returns" "λ k is. ${whole}let said = known.$met.ensures.value k is in first_of (assumption, $close)"
     opened "$at-pairs-returns" "λ h is x. ${whole}let said = known.pairs.ensures.value h is x in first_of (assumption, $close)"
     opened "$at-asks-returns" "λ q is. ${whole}let said = known.$asks.ensures.value q is in first_of (assumption, $close)"
     [[ $2 != Named* ]] || return 0
-    opened "$listed-grid-returns" "λ h is. ${whole}let said = known.grid.ensures.value h is in first_of (assumption, $close)"
+    if [[ -n ${lies[$1]:-} ]]; then
+        table=lain
+        opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" "λ h is. ${whole}let said = known.lie.ensures.value h is in first_of (assumption, $close)"
+        opened "$listed-grid-returns" "λ h is. ${whole}let said = known.lie.ensures.value known.in_ok-lie.field-0 known.in_ok-lie.is in $close"
+    else
+        opened "$listed-grid-returns" "λ h is. ${whole}let said = known.grid.ensures.value h is in first_of (assumption, $close)"
+    fi
     opened "$listed-starts-returns" "λ h is. ${whole}let said = known.starts.ensures.value h is in first_of (assumption, $close)"
     opened "$listed-table-returns" "λ c is. ${whole}let said = known.$table.ensures.value c is in first_of (assumption, $close)"
     [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lefts.ensures.value x is in first_of (assumption, $close)"
@@ -691,15 +710,15 @@ for word in "${programs[@]}"; do
     unset 'entries[0]'
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
-    root= text=() kept=() sure=() entire=() capped=()
+    root= text=() kept=() sure=() entire=() capped=() goes=() lies=()
     words_are=${unfolds[*]/#/ programs.}
     for entry in "${entries[@]}"; do
         # On columns the plan says before each piece how it answers.
         does=
         if [[ $machine == codecol ]]; then
             [[ ! $entry =~ \ \((Named|Tabled|Listing|Shared)\  ]] || does=${entry%%"${BASH_REMATCH[0]}"*} entry=${entry#"$does ("}
-            [[ $does =~ ^(anew|\(kept\ (true|false)\ (true|false)\))\ (true|false)$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]} holds=${BASH_REMATCH[2]} whole=${BASH_REMATCH[3]} caps=${BASH_REMATCH[4]}
+            [[ $does =~ ^(anew|\(kept\ (true|false)\ (true|false)\))\ (true|false)\ (true|false)\ (true|false)$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]} holds=${BASH_REMATCH[2]} whole=${BASH_REMATCH[3]} caps=${BASH_REMATCH[4]} on=${BASH_REMATCH[5]} under=${BASH_REMATCH[6]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
@@ -707,6 +726,8 @@ for word in "${programs[@]}"; do
         [[ $machine == code ]] || entry=${entry%)}
         n=${entry#* } n=${n%% *}
         [[ $machine == code || $caps == false ]] || capped[n]=1
+        [[ $machine == code || $on == false ]] || goes[n]=1
+        [[ $machine == code || $under == false ]] || lies[n]=1
         [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" sure[n]=$holds entire[n]=$whole
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${BASH_REMATCH[1]}}; done
         text[n]=$entry root=${root:-$n}

@@ -2222,3 +2222,5 @@ table, one thread, proved builds, unless a line says otherwise.
   asks for another repair, and one word for all three hid that.
 - **A way that gives up may read no row and still hides that the plan isn't what runs** — a condition of Q6 on 6,001,215 lines had no answer to `met` and none to `pairs` before `chain` ran, and `RanTest` had
   Q6 among the runs that are their plan. A draft counts each `gave_up!` now, and the report names what ran instead.
+- **A way without an Option in its result can have no other one behind it** — `chain`, `met` and `pairs` may answer "none", so each caller needs a next one. `Goes` and `Lies` (codecol/src/goes.rt) are traits
+  that a piece has only where its parts have them: a plan that names a wrong way doesn't compile, and rows that it can't take are a `Failed::Missing` with the operator and the case.
