@@ -2207,3 +2207,6 @@ table, one thread, proved builds, unless a line says otherwise.
   wanted, but the suppliers' test stands before the look-up of the group. Without the parts' test all 800,000 offers asked for their supplier,
   with it 2,988. The text was shorter and the price higher. `asked-next` in `Under.antt` gives a filter only what the next filter asks; it holds
   for a filter by itself too, as what is known from the end stands behind that one.
+- **Which clause of the planner is still needed is found by leaving it out, one at a time, over the 22 plans** — 257 clauses in 25 minutes, by
+  antt only. 62 lines went whole: a thing in its own group (`in-group`), the empty side of an "or" (`empty`) and `in-order`, whose work `line-rule`
+  does before. Compare the plan's own line of the output: the notes above it differ by run, and at first they made every clause look needed.
