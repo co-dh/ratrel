@@ -440,7 +440,7 @@ opened_codecol() { # N ENTRY
         opened "$listed-grid-grid-requires-clause-one" grind_qf
         # Where the inner one may stop, so may this one, by the two clauses alone; a table of all folds brings the facts of each fold beside
         # them, so the tactic gets all the steps it can have.
-        [[ $2 != *"(Own Boxed)"* ]] || opened "$listed-grid-grid-allowed" "grind_qf only steps 12800000"
+        [[ $2 != *"(Own Boxed)"* && $2 != *"(Own Lone)"* ]] || opened "$listed-grid-grid-allowed" "grind_qf only steps 12800000"
         case $2 in
         Listing*)
             run=look hull=hull asks=sought
@@ -495,8 +495,8 @@ opened_codecol() { # N ENTRY
         [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_parts "$name$tail-impl-Lies-for-W$1-a-lie" "$2"; }
         [[ -z ${laid[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
-        # and with those of a shared `Forked` or `Boxed` the tactic breaks off at its limit.
-        if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* && $2 =~ \((Lit|Own\ \(Begins)\  ) ]]; then
+        # and with those of a shared sum or `Forked` the tactic breaks off at its limit.
+        if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 =~ \((Lit|Own\ \(Begins)\  ) ]]; then
             local takes=("$at-run" "$at-hull" "$listed-table" "$listed-grid")
             [[ $2 != Shared* ]] || takes+=("$at-reads")
             [[ $chain != share_* ]] || takes+=("$at-chain")
