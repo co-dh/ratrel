@@ -235,8 +235,8 @@ telling() { # N VARIABLE ASKED PATTERN LEFT
 }
 
 piece_codecol() { # N ENTRY
-    local listed rows="rows!($2)" run= table= reads= hull= edge= any= lefts= rights= chain= asks= pairs= grid= made= met= chains= trusting= listing= lying=self
-    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" edge="$rows.edge(by)" ends="$rows.ends(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
+    local listed rows="rows!($2)" run= table= reads= hull= any= lefts= rights= chain= asks= pairs= grid= made= met= chains= trusting= listing= lying=self
+    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" ends="$rows.ends(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)" met="$rows.met(g, by)"
     if [[ -n ${kept[$1]:-}${keyed[$1]:-} ]]; then
         printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
@@ -249,14 +249,13 @@ piece_codecol() { # N ENTRY
         Listing*)
             made=$rows chains=true chain="chain(&held.g$1, &held.k$1, &$rows, &$rows, g, by)" pairs="pairs(&held.g$1, &held.k$1, &$rows, &$rows, by)"
             run="look(&held.g$1, &held.k$1, &$rows, xs, by)" table="list(&held.g$1, &held.k$1, &$rows, by)"
-            reads="reads(&held.g$1, &held.k$1, &$rows, by)" hull="hull(&held.g$1, &held.k$1, &$rows, h, by)" edge="edge(&held.g$1, &held.k$1, &$rows, by)" ends="ends(&held.g$1, &held.k$1, &$rows, by)"
+            reads="reads(&held.g$1, &held.k$1, &$rows, by)" hull="hull(&held.g$1, &held.k$1, &$rows, h, by)" ends="ends(&held.g$1, &held.k$1, &$rows, by)"
             any="any(&held.g$1, &held.k$1, &$rows, xs, by)" asks="sought($pairs?, &$rows, g, by)"
             met="met(&held.g$1, &held.k$1, &$rows, &$rows, g, by)"
             ;;
         Shared*)
             run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
-            edge="share_edge(&held.g$1, &held.k$1, &Whole($rows), by)"
             [[ ${sure[$1]} == false ]] || chains=true chain="share_chain(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)" met="share_met(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
@@ -274,7 +273,6 @@ piece_codecol() { # N ENTRY
         for listed in table:"Ok(c)" lefts:"Ok(Some(c))" rights:"Ok(Some(c))"; do telling "$1" "${listed%%:*}" None "${listed#*:}" 'format!("{}", relcol::col::size(c))'; done
         for listed in grid pairs; do telling "$1" "$listed" None "Ok(Some(g))" "$kept"; done
         telling "$1" asks "Some(g.keep.len())" "Ok(Some(q))" 'format!("{}, asked of a table of {}", q.keys.keep.len(), q.table.keep.len())'
-        telling "$1" edge None "Ok(Some(e))" 'format!("{}", relcol::col::size(&e.0))'
     fi
     if [[ -n ${capped[$1]:-} ]]; then
         trusting="$rows.trusting(xs, by)" listing="$rows.listing(by)"
@@ -300,8 +298,8 @@ piece_codecol() { # N ENTRY
     [[ -n ${laid[$1]:-} ]] || lying="&$rows"
     [[ -z ${ranked[$1]:-} ]] || printf '    impl<'"'a"'> Edged for W%s<'"'a"'> {\n        fn ends(&self, by: &By) -> Result<(Col, Hull), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' "$1" "$bound" "$ends"
     [[ -z ${keyed[$1]:-} ]] || printf '    impl<'"'a"'> Holds for W%s<'"'a"'> {\n        fn among(&self, g: Grid, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s among(&held.s%s, %s, &%s, g, by) }\n    }\n' "$1" "$bound" "$1" "$lying" "$rows"
-    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn edge(&self, by: &By) -> Result<Option<(Col, Hull)>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn starts(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.starts(by) }\n    }\n' \
-        "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$lefts" "$bound" "$edge" "$rights" "$bound" "$grid" "$bound" "$rows"
+    [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn starts(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s.starts(by) }\n    }\n' \
+        "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$lefts" "$rights" "$bound" "$grid" "$bound" "$rows"
 }
 
 # The tables of one run, a cell for the pairs of each piece that keeps them, and one for the set of the keys that steps ask.
@@ -420,7 +418,7 @@ opened_trusting() { # N ENTRY ROWS LISTED RUN
 # The call's fact is the goal by computation alone. Where the piece makes an object or a constant, that call's equation is left to a
 # tactic.
 opened_codecol() { # N ENTRY
-    local clause term whole= close=grind_qf at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull edge=edge chain=chain met=met asks=asks grids=1 chains=1
+    local clause term whole= close=grind_qf at="$name$tail-impl-Rows-for-W$1-a" listed="$name$tail-impl-Listed-for-W$1-a" run=run table=table hull=hull chain=chain met=met asks=asks grids=1 chains=1
     if [[ -n ${keyed[$1]:-} ]]; then
         for clause in same own; do opened "$name$tail-impl-Holds-for-W$1-a-among-among-requires-clause-$clause" grind_qf; done
         opened "$name$tail-impl-Holds-for-W$1-a-among-returns" "λ k is. let said = known.among.ensures.value k is in first_of (assumption, grind_qf)"
@@ -437,14 +435,14 @@ opened_codecol() { # N ENTRY
         [[ $2 != *"(Own Boxed)"* ]] || opened "$listed-grid-grid-allowed" "grind_qf only steps 12800000"
         case $2 in
         Listing*)
-            run=look hull=hull edge=edge asks=sought
+            run=look hull=hull asks=sought
             for clause in same own one; do
                 for it in chain-chain met-met pairs-pairs asks-pairs; do opened "$at-$it-requires-clause-$clause" grind_qf; done
             done
             opened "$at-asks-sought-requires" "λ h is x. let said = known.pairs.ensures.value h (known.in_ok-pairs.is ∙ ap Ok is) x in first_of (assumption, grind_qf)"
             ;;
         Shared*)
-            run=share hull=share_hull edge=share_edge
+            run=share hull=share_hull
             if [[ ${sure[$1]} == true ]]; then
                 chain=share_chain met=share_met
                 for it in chain met; do
@@ -464,7 +462,6 @@ opened_codecol() { # N ENTRY
             for clause in same one; do opened "$at-hull-$hull-requires-clause-$clause" grind_qf; done
             opened "$at-hull-$hull-requires-clause-tabled" tt "$words_are"
             [[ $run != look ]] || for clause in same one; do opened "$at-any-any-requires-clause-$clause" grind_qf; done
-            for clause in same one; do opened "$listed-edge-$edge-requires-clause-$clause" grind_qf; done
         fi
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
@@ -485,7 +482,7 @@ opened_codecol() { # N ENTRY
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
         # and with those of a shared `Forked` or `Boxed` the tactic breaks off at its limit.
         if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 == *'(Own Boxed)'* && $2 =~ \((Lit|Own\ \(Begins)\  ) ]]; then
-            local takes=("$at-run" "$at-hull" "$listed-table" "$listed-edge" "$listed-grid")
+            local takes=("$at-run" "$at-hull" "$listed-table" "$listed-grid")
             [[ $2 != Shared* ]] || takes+=("$at-reads")
             [[ $chain != share_chain ]] || takes+=("$at-chain" "$at-met")
             [[ $run != share || -z ${capped[$1]:-} ]] || takes+=("$at-trusting")
@@ -497,7 +494,7 @@ opened_codecol() { # N ENTRY
         opened_parts "$at-asks" "$2" $([[ $asks != sought ]] || echo $((grids + 1)))
         [[ $asks == sought || $chain != chain || ( -n ${goes[$1]:-} && -z ${kept[$1]:-} ) ]] || opened_parts "$at-chains" "$2"
         [[ $2 != Named* ]] || return 0
-        for it in table lefts edge rights grid starts; do
+        for it in table lefts rights grid starts; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] || continue
             opened "$listed-$it-returns" grind_qf
             opened_parts "$listed-$it" "$2" $([[ $it != grid ]] || echo "$grids")
@@ -548,7 +545,6 @@ opened_codecol() { # N ENTRY
     opened "$listed-table-returns" "λ c is. ${whole}let said = known.$table.ensures.value c is in first_of (assumption, $close)"
     [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lefts.ensures.value x is in first_of (assumption, $close)"
     [[ -n ${kept[$1]:-} ]] || opened "$listed-rights-returns" "λ x is. ${whole}let said = known.rights.ensures.value x is in first_of (assumption, $close)"
-    opened "$listed-edge-returns" "λ at is. ${whole}let said = known.$edge.ensures.value at is in first_of (assumption, $close)"
 }
 
 # A piece that is named once stands where it is named, since each piece is a type with a proof for each method. One that keeps its
