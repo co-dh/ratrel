@@ -267,7 +267,10 @@ piece_codecol() { # N ENTRY
     fi
     # The way that the plan names, and no other one behind it. One that keeps its pairs answers all others from these.
     local go="$rows.go(g, by)"
-    [[ -z ${ways_of[$1]:-} ]] || go="by_key(&$rows, &how!(${ways_of[$1]}), g, by)"
+    # A sum is looked up in its table, which one that keeps its pairs has already.
+    local from="by_key(&$rows"
+    [[ $2 != *'(Own Lone)'* ]] || { from="by_sum(&$rows"; [[ $2 == Named* ]] || from='by_sum(self'; }
+    [[ -z ${ways_of[$1]:-} ]] || go="$from, &how!(${ways_of[$1]}), g, by)"
     [[ -z ${goes[$1]:-} || -n ${kept[$1]:-} ]] || chains=true chain="Ok(Some($go?))"
     [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" grid="Ok(Some($rows.lie(by)?))"
     if [[ -n ${TOLD:-} ]]; then
@@ -484,7 +487,7 @@ opened_codecol() { # N ENTRY
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* && $chain == chain ]] || chains=$grids
         for it in run reads hull any core; do opened_parts "$at-$it" "$2"; done
-        [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; opened_parts "$name$tail-impl-Goes-for-W$1-a-go" "$2"; }
+        [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; opened_goes "$name$tail-impl-Goes-for-W$1-a-go" "$1" "$2"; }
         [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_parts "$name$tail-impl-Lies-for-W$1-a-lie" "$2"; }
         [[ -z ${laid[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf
         opened_parts "$at-met" "$2" $([[ $chain != share_* ]] || echo "$grids")
@@ -557,6 +560,13 @@ opened_codecol() { # N ENTRY
     [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lefts.ensures.value x is in first_of (assumption, $close)"
     [[ -n ${kept[$1]:-} ]] || opened "$listed-rights-returns" "λ x is. ${whole}let said = known.rights.ensures.value x is in first_of (assumption, $close)"
     opened "$listed-edge-returns" "λ at is. ${whole}let said = known.$edge.ensures.value at is in first_of (assumption, $close)"
+}
+
+# A look-up in a sum asks that the sum answers by its table.
+opened_goes() { # AT N ENTRY
+    [[ $3 == *'(Own Lone)'* && -n ${ways_of[$2]:-} ]] || { opened_parts "$1" "$3"; return 0; }
+    opened "$1-by_sum-requires" tt "$words_are"
+    [[ $3 != Named* ]] || opened_parts "$1" "$3"
 }
 
 # A piece that is named once stands where it is named, since each piece is a type with a proof for each method. One that keeps its
