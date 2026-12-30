@@ -325,72 +325,43 @@ opened() { # GOAL PROOF [WORDS]
     printf '\npub %s {𝓁} : needs.%s-goal {𝓁}\n\nunfolding%s\n%s known = %s\n' "$1" "$1" "${3:- words.$name-w$n}" "$1" "$2"
 }
 
-# The kernels of ENTRY that make a claim of their parts, in `claims`, in the order in which `rows!` calls them. One is called once its last
-# part is made: where the `With`s that begin with it end. So a kernel within a part of another one comes first.
-claims_in() { # ENTRY
-    local rest=$1 token='^ *(\(|\)|"([^"\\]|\\.)*"|[^ ()"]+)' depth=0 made= heads=() places=() kernels=()
-    [[ $1 != "${claimed:-}" ]] || return 0
-    claimed=$1 claims=()
-    while [[ $rest =~ $token ]]; do
-        rest=${rest:${#BASH_REMATCH[0]}}
-        case ${BASH_REMATCH[1]} in
-        '(')
-            depth=$((depth + 1)) heads[depth]= places[depth]=0 kernels[depth]=
-            ;;
-        ')')
-            made=${kernels[depth]} depth=$((depth - 1))
-            places[depth]=$((${places[depth]:-0} + 1))
-            if [[ ${heads[depth]:-} == With && ${places[depth]} == 1 ]]; then
-                kernels[depth]=$made
-            elif [[ $made == @(Begins|Boxed|Cases|Chained|Columns|Common|Covered|Either|Filled|Firsts|Forked|Having|Masked|Matches|Products|Rolled|Tested|Total|Totals) ]]; then
-                claims+=("$made")
-            fi
-            ;;
-        *)
-            # The first word of `(Own (Forked …))` stands in parentheses of its own.
-            if [[ -z ${heads[depth]:-} ]]; then
-                heads[depth]=${BASH_REMATCH[1]}
-                [[ ${heads[depth - 1]:-} != Own || -n ${kernels[depth - 1]} ]] || kernels[depth - 1]=${BASH_REMATCH[1]}
-            else
-                [[ ${heads[depth]} != Own || -n ${kernels[depth]} ]] || kernels[depth]=${BASH_REMATCH[1]}
-                places[depth]=$((places[depth] + 1))
-            fi
-            ;;
-        esac
-    done
-    [[ -z ${rest// /} && $depth == 0 ]] || { echo "$specs.$name: the parentheses of a piece don't close: $1" >&2; exit 1; }
-}
-
-# What a fused kernel asks of its parts: that they are those of the program, of `Common` and `Chained` also that a table
-# answers for the first, and of `Forked` that its keys are what a pass finds. A second call of `of` has a number.
-opened_parts() { # AT ENTRY [TIMES [MACRO]]
-    local of=of made=1 time kernel macro=${4:-rows!} nth= tests=1
-    claims_in "$2"
+# What the kernels of piece N ask of its parts: each call of `rows!` with its goals and proofs, by the records of Jobs.antt. A kernel that has
+# no record yet is named there, and its answers stand here. A second call of one name has a number, in `calls`.
+opened_parts() { # AT N [TIMES [MACRO]]
+    local time line proof at= before= macro=${4:-rows!}
+    declare -gA calls=()
+    [[ -n ${claims[$2]:-} ]] || return 0
     for ((time = 0; time < ${3:-1}; time++)); do
-        for kernel in "${claims[@]}"; do
-            case $kernel in
-            # It asks only for a table.
-            Columns) opened "$1-$macro$of-requires" tt "$words_are" ;;
-            Chained | Common)
-                opened "$1-$macro$of-requires-clause-same" grind_qf "$words_are"
-                opened "$1-$macro$of-requires-clause-tabled" tt "$words_are"
+        while IFS= read -r line; do
+            case $line in
+            *' '*) proof=${line#* } && opened "$1-$at-${line%% *}" "${proof//@/$before}" "$words_are" ;;
+            Common)
+                called of
+                opened "$1-$at-requires-clause-same" grind_qf "$words_are"
+                opened "$1-$at-requires-clause-tabled" tt "$words_are"
                 ;;
+            # Its keys are what a pass finds.
             Forked)
-                opened "$1-$macro$of-requires-clause-same" "first_of (grind_qf only, grind_qf)" "$words_are"
-                opened "$1-$macro$of-requires-clause-keyed" grind_qf "$words_are"
+                called of
+                opened "$1-$at-requires-clause-same" "first_of (grind_qf only, grind_qf)" "$words_are"
+                opened "$1-$at-requires-clause-keyed" grind_qf "$words_are"
                 ;;
             Tested)
-                opened "$1-${macro}tested$nth-requires-clause-same" "(_, grind_qf, _, known.${macro}from_array$nth.ensures.value, omega, _, refl, search only (passes))" "$words_are"
-                opened "$1-${macro}tested$nth-requires-clause-tabled" tt "$words_are"
-                tests=$((tests + 1)) nth=-$tests
-                continue
+                called from_array && called tested
+                opened "$1-$at-requires-clause-same" "(_, grind_qf, _, known.$before.ensures.value, omega, _, refl, search only (passes))" "$words_are"
+                opened "$1-$at-requires-clause-tabled" tt "$words_are"
                 ;;
-            Having) opened "$1-$macro$of-requires" "(_, known.${macro}from_array.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are" ;;
-            *) opened "$1-$macro$of-requires" grind_qf "$words_are" ;;
+            Having) called from_array && called of && opened "$1-$at-requires" "(_, known.$before.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are" ;;
+            Total | Covered | Either | Firsts | Matches | Products | Rolled | Totals | Cases) called of && opened "$1-$at-requires" grind_qf "$words_are" ;;
+            *) called "$line" ;;
             esac
-            made=$((made + 1)) of=of-$made
-        done
+        done < <(printf '%s' "${claims[$2]}")
     done
+}
+
+called() { # NAME
+    calls[$1]=$((${calls[$1]:-0} + 1)) before=$at at=$macro$1
+    [[ ${calls[$1]} == 1 ]] || at+=-${calls[$1]}
 }
 
 # That a lookup in the piece's pairs answers every row, where the run is told so.
@@ -414,10 +385,10 @@ opened_trusting() { # N ENTRY ROWS LISTED RUN
     else
         opened "$3-trusting-returns" "record { shape = known.trusting.ensures.shape; value = λ at is trusted. let said = known.trusting.ensures.value at is trusted $close; }"
     fi
-    opened_parts "$3-trusting" "$2"
+    opened_parts "$3-trusting" "$1"
     [[ -z ${kept[$1]:-} && $2 != Named* ]] || return 0
     opened "$4-listing-returns" "record { fine = known.listing.ensures.fine; value = λ c is trusted. let said = known.listing.ensures.value c is trusted $close; }"
-    opened_parts "$4-listing" "$2"
+    opened_parts "$4-listing" "$1"
 }
 
 # The call's fact is the goal by computation alone. Where the piece makes an object or a constant, that call's equation is left to a
@@ -427,7 +398,7 @@ opened_codecol() { # N ENTRY
     if [[ -n ${keyed[$1]:-} ]]; then
         for clause in same own; do opened "$name$tail-impl-Holds-for-W$1-a-among-among-requires-clause-$clause" grind_qf; done
         opened "$name$tail-impl-Holds-for-W$1-a-among-returns" "λ k is. let said = known.among.ensures.value k is in first_of (assumption, grind_qf)"
-        opened_parts "$name$tail-impl-Holds-for-W$1-a-among" "$2"
+        opened_parts "$name$tail-impl-Holds-for-W$1-a-among" "$1"
     fi
     # The cell's word is this piece's, of the tables that the run holds.
     if [[ -n ${kept[$1]:-} ]]; then
@@ -436,8 +407,7 @@ opened_codecol() { # N ENTRY
         opened "$listed-grid-grid-requires-clause-same" grind_qf
         opened "$listed-grid-grid-requires-clause-own" grind_qf
         opened "$listed-grid-grid-requires-clause-one" grind_qf
-        # Where the inner one may stop, so may this one. A table of all folds brings the facts of each, so the tactic gets all its steps.
-        [[ $2 != *"(Own Boxed)"* ]] || allows="grind_qf only steps 12800000"
+        # Where the inner one may stop, so may this one.
         [[ -z $allows ]] || opened "$listed-grid-grid-allowed" "$allows"
         case $2 in
         Listing*)
@@ -450,7 +420,7 @@ opened_codecol() { # N ENTRY
         Shared*)
             run=share hull=share_hull
             if [[ ${sure[$1]} == true ]]; then
-                chain=${onward[$1]:-share_chain}
+                chain=${onward[$1]}
                 for clause in same own one; do opened "$at-chain-$chain-requires-clause-$clause" grind_qf; done
                 opened "$at-chain-$chain-requires-clause-meant" tt "$words_are"
             fi
@@ -478,7 +448,7 @@ opened_codecol() { # N ENTRY
         [[ -n ${kept[$1]:-} ]] || opened "$at-chain-by_key-requires-clause-meant" tt "$words_are"
     fi
     # That its parts are those of the program as it is written, which lies in the pieces before it.
-    if [[ $2 =~ \(Own\ \(?(Begins|Boxed|Cases|Chained|Columns|Common|Covered|Either|Filled|Firsts|Forked|Masked|Matches|Products|Rolled|Tested|Total|Totals)[\ \)] ]]; then
+    if [[ -n ${claims[$1]:-} ]]; then
         opened "$at-run-returns" grind_qf
         opened_trusting "$1" "$2" "$at" "$listed" "$run"
         # The claim is taken at the row asked: over all rows the tactic stopped at its limit for a `Masked`.
@@ -487,29 +457,29 @@ opened_codecol() { # N ENTRY
         # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* && $chain == chain ]] || chains=$grids
-        for it in run reads hull any core; do opened_parts "$at-$it" "$2"; done
-        [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; opened_parts "$name$tail-impl-Goes-for-W$1-a-go" "$2"; }
-        [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_parts "$name$tail-impl-Lies-for-W$1-a-lie" "$2"; }
+        for it in run reads hull any core; do opened_parts "$at-$it" "$1"; done
+        [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; opened_parts "$name$tail-impl-Goes-for-W$1-a-go" "$1"; }
+        [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_parts "$name$tail-impl-Lies-for-W$1-a-lie" "$1"; }
         [[ -z ${laid[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
         # and with those of a shared sum or `Forked` the tactic breaks off at its limit.
-        if [[ -n ${kept[$1]:-} && ( $2 == *'(Own (Forked'* || $2 =~ \((Lit|Own\ \(Begins)\  ) ]]; then
+        if [[ -n ${kept[$1]:-} && ( -n ${valued[$1]:-} || $2 == *'(Own (Forked'* ) ]]; then
             local takes=("$at-run" "$at-hull" "$listed-table" "$listed-grid")
             [[ $2 != Shared* ]] || takes+=("$at-reads")
             [[ $chain != share_* ]] || takes+=("$at-chain")
             [[ $run != share || -z ${capped[$1]:-} ]] || takes+=("$at-trusting")
             for it in "${takes[@]}"; do opened "$it-drop-value-ends" "grind_qf only"; done
         fi
-        opened_parts "$at-chain" "$2" "$chains"
-        opened_parts "$at-pairs" "$2" $([[ $2 != Listing* ]] || echo "$grids")
+        opened_parts "$at-chain" "$1" "$chains"
+        opened_parts "$at-pairs" "$1" $([[ $2 != Listing* ]] || echo "$grids")
         # Only a table with a cell seeks in the pairs that the cell has.
-        opened_parts "$at-asks" "$2" $([[ $asks != sought ]] || echo $((grids + 1)))
-        [[ $asks == sought || $chain != chain || ( -n ${goes[$1]:-} && -z ${kept[$1]:-} ) ]] || opened_parts "$at-chains" "$2"
+        opened_parts "$at-asks" "$1" $([[ $asks != sought ]] || echo $((grids + 1)))
+        [[ $asks == sought || $chain != chain || ( -n ${goes[$1]:-} && -z ${kept[$1]:-} ) ]] || opened_parts "$at-chains" "$1"
         [[ $2 != Named* ]] || return 0
         for it in table lefts rights grid; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] || continue
             opened "$listed-$it-returns" grind_qf
-            opened_parts "$listed-$it" "$2" $([[ $it != grid ]] || echo "$grids")
+            opened_parts "$listed-$it" "$1" $([[ $it != grid ]] || echo "$grids")
         done
         return 0
     fi
@@ -559,23 +529,26 @@ opened_codecol() { # N ENTRY
     [[ -n ${kept[$1]:-} ]] || opened "$listed-rights-returns" "λ x is. ${whole}let said = known.rights.ensures.value x is in first_of (assumption, $close)"
 }
 
+# One that asks something of its parts has a proof of its own.
+stays_whole() { [[ -n ${claims[$1]:-} || ${text[$1]} == *'(Own (Asof '* ]]; } # N
+
 # A piece that is named once stands where it is named, since each piece is a type with a proof for each method. One that keeps its
 # pairs needs its own type, and a fused kernel a proof of its own, about parts that are named. A table that is written out is known by
 # an equation and not by unfolding, so it stays apart too, as does a look-up, whose way is told of the piece. Rattle's search for the
 # impls of a nested type takes several times longer from some level of nesting on, so a piece nests at most `deep` levels; the proofs
 # give up on one with too many constructors, so it has at most `most`.
 inline() {
-    local named=() n it entry body depth at most=20 deep=5 fused='\(((Asof|Begins|Chained|Common|Covered|Either|Filled|Firsts|Forked|Having|Products|Rolled|Tested|Total|Totals) |Own (Boxed|Cases|Columns|Masked|Matches|Total)\))'
+    local named=() n it entry body depth at most=20 deep=5
     for n in "${!text[@]}"; do
         entry=${text[n]}
         while [[ $entry =~ @([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/} named[BASH_REMATCH[1]]=$((${named[BASH_REMATCH[1]]:-0} + 1)); done
     done
     for n in "${!text[@]}"; do
         entry=${text[n]}
-        [[ ! $entry =~ $fused ]] || continue
+        ! stays_whole "$n" || continue
         while [[ $entry =~ \(@([0-9]+)\) ]]; do
             it=${BASH_REMATCH[1]} entry=${entry/"${BASH_REMATCH[0]}"/}
-            ((named[it] == 1)) && [[ -z ${kept[it]:-}${keyed[it]:-}${laid[it]:-}${ways_of[it]:-} && ! ${text[it]} =~ $fused && ${text[it]} != *'(cons '* ]] || continue
+            ((named[it] == 1)) && [[ -z ${kept[it]:-}${keyed[it]:-}${laid[it]:-}${ways_of[it]:-} && ${text[it]} != *'(cons '* ]] && ! stays_whole "$it" || continue
             # What an entry says comes last, after its kind, its number and its two objects.
             body=${text[it]} depth=0
             for ((at = ${#body} - 1; at >= 0; at--)); do
@@ -651,10 +624,10 @@ program_codecol() { # N ENTRY
     if [[ -n $joined ]]; then
         asked='asof!asof' trusted=' trusted' within=" → cols.Trusted by.now.files$within" call="${bound/self.0/"&held"} asof!($2, by)"
         opened "$name$tail-program-asof!asof-requires" "(tt, tt, tt)" "$words_are"
-        opened_parts "$name$tail-program" "$2" 1 'asof!'
+        opened_parts "$name$tail-program" "$1" 1 'asof!'
         # Each part that is made here is known by an equation alone, as the tables are.
         made_parts=
-        for ((it = ${#claims[@]}; it > 0; it--)); do made_parts+="known.asof!of$( ((it == 1)) || echo "-$it").ensures.value, "; done
+        for ((it = ${calls[of]:-0}; it > 0; it--)); do made_parts+="known.asof!of$( ((it == 1)) || echo "-$it").ensures.value, "; done
         copies=$made_parts$copies
     fi >> "$proofs"
     if [[ -n ${capped[$1]:-} ]]; then
@@ -738,15 +711,15 @@ for word in "${programs[@]}"; do
     unset 'entries[0]'
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
-    root= text=() kept=() sure=() entire=() capped=() goes=() lies=() keyed=() laid=() ranked=() ways_of=() onward=() allowed=()
+    root= text=() kept=() sure=() entire=() capped=() goes=() lies=() keyed=() laid=() ranked=() ways_of=() valued=() onward=() allowed=() claims=()
     words_are=${unfolds[*]/#/ programs.}
     for entry in "${entries[@]}"; do
         # On columns the plan says before each piece how it answers.
         does=
         if [[ $machine == codecol ]]; then
             [[ ! $entry =~ \ \((Named|Tabled|Listing|Shared)\  ]] || does=${entry%%"${BASH_REMATCH[0]}"*} entry=${entry#"$does ("}
-            [[ $does =~ ^\((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (true|false)\ (apart|lie|laid|ranked)\ (true|false)\ (none|\(some\ (.*)\))\ (none|\(some\ \(\"(.*)\",\ \"(.*)\"\)\))$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]} on_by=${BASH_REMATCH[12]} may=${BASH_REMATCH[13]}
+            [[ $does =~ ^\((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (true|false)\ (apart|lie|laid|ranked)\ (true|false)\ (none|\(some\ (.*)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]} holds_value=${BASH_REMATCH[11]} on_by=${BASH_REMATCH[12]} may=${BASH_REMATCH[13]} asks_of=${BASH_REMATCH[14]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
@@ -760,7 +733,8 @@ for word in "${programs[@]}"; do
         [[ $machine == code || $under != ranked ]] || ranked[n]=1
         [[ $machine == code || $held_as_set == false ]] || keyed[n]=1
         [[ $machine == code || -z $way ]] || ways_of[n]=$way
-        [[ $machine == code ]] || sure[n]=$holds onward[n]=$on_by allowed[n]=$may
+        [[ $machine == code ]] || sure[n]=$holds onward[n]=$on_by allowed[n]=$may claims[n]=${asks_of//\\n/$'\n'}
+        [[ $machine == code || $holds_value == false ]] || valued[n]=1
         [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" entire[n]=$whole
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${BASH_REMATCH[1]}}; done
         text[n]=$entry root=${root:-$n}
