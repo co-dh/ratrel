@@ -191,7 +191,7 @@ def rel_code(name, specs, programs, listed = [], machine = "code", laws = False,
 
     Each of `unfolds` is a name of the specs, such as `Units.as-long`, that a program needs opened to be computed.
 
-    `ways` names what gives the ways of a plan, such as `Plan.Ways.ways`: its sums by key are then made by these alone.
+    `ways` names what gives the ways of a plan, such as `Plan.Ways.ways`: its sums and look-ups by key are then made by these alone.
 
     It needs a package of its own, since its specs/ is written too.
     """
