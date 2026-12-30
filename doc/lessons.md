@@ -2210,3 +2210,6 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Which clause of the planner is still needed is found by leaving it out, one at a time, over the 22 plans** — 257 clauses in 25 minutes, by
   antt only. 62 lines went whole: a thing in its own group (`in-group`), the empty side of an "or" (`empty`) and `in-order`, whose work `line-rule`
   does before. Compare the plan's own line of the output: the notes above it differ by run, and at first they made every clause look needed.
+- **Two rounds of times don't decide a difference of a millisecond** — with the foreign keys Q18 at scale 10 on eight threads looked 25 % slower
+  after two rounds in turn (best 5.19 and 6.49 ms, load 10). Five more rounds gave medians of 7.32 and 7.33, and the told report has the same steps
+  above 0.1 ms in both. Read the told report before you call a small difference a fault, and give the times of all rounds.
