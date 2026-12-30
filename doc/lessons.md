@@ -2153,3 +2153,15 @@ table, one thread, proved builds, unless a line says otherwise.
   Open: the two forms mean the same and should cost the same.
 - **What is kept of a shared piece is its pairs, not the set of their keys** — Q21's run makes the set of its 729,413 orders with status F three times where the plan says twice and once is enough. It is one mark,
   read by three pieces, and each asker makes the set anew from the kept pairs. A kernel would have to keep the set beside the pairs. Open.
+- **A test on what a group comes to is made in the groups' table, so what the row leads to is read for the groups that pass** — `only (h ≫ t) = only ((only t ≫ h °) °)`, where `t`
+  begins with the list of a group (`groups-tested`, Plan/Once.antt). Q11's plan went over the parts twice, once to ask each of 200,000 parts for its sum; now once, for the 1,048 that pass.
+  Of the 22 it fires in Q11 and Q18. Q2, Q17 and Q20 compare with a value of the row itself, so they have no such test.
+- **Keys that count up answer "is this one of yours" by their two ends** — if the first is f and there are n, every number from f to f + n - 1 is a key, so a column whose least and greatest lie between
+  is all in, and nobody reads a row (`sought::ranged`; the least and the greatest stand in the file). Q5 and Q10 asked 4.6 and 3.9 million cycles for that at scale 1. Where a bound
+  doesn't hold, the test runs as before. The other set tests of the 22 ask a filtered table, or a key that doesn't count up (`orders.id`), and need their test.
+- **A test on finished groups is priced for all groups, and what comes after it for those that pass** — `chosen` in Jobs.antt keeps the two apart. Q11's test was priced for the 1,048 parts that pass and
+  runs over the 31,829 that have a sum.
+- **A filter that the next test says again may still cost nothing** — Q15 asks "has a line in the quarter" and then tests a sum that only such suppliers have. With the first filter dropped and the test
+  turned to the groups' keys, Q15's price rose from 16.25 to 16.31 million: `most` asks for the same set of suppliers, so it is made anyway. What costs 1.58 million is that this set is
+  made from the keys of 243,150 lines, where the table of the sums has the 10,000 keys already. With `groups-tested` among `heads` Q13 also got six times dearer. Open.
+- **"A way, or none" is one type with one set of functions** — `Lead` in Plan/Asked.antt has `way`, `lead-on` and `reach`. Carried, Planned, Steps, Once and Groups each had a copy under another name.
