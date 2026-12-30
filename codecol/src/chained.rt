@@ -9,10 +9,10 @@ use relcol::calc::{kept, repeated};
 use relcol::cost;
 use relcol::chain::{summed, times};
 use relcol::col::{is_level, size, take, Col};
-use relcol::counted::{cells_of, numbered, tallied};
+use relcol::counted::{cells_of, numbered};
 use relcol::failed::{spare, Failed};
 use relcol::grid::{Grid, Mask, Side};
-use relcol::grouped::{all_add, grouped, planned, usual, How};
+use relcol::grouped::{all_add, grouped, planned, usual, Folded, How};
 use relcol::image::Image;
 use relcol::kin::{Check, Plan};
 use relcol::nodes::{dom, look};
@@ -160,18 +160,22 @@ fn keyed(folds: &Weights, keep: Mask, key: &Side, vs: &[Side], plan: Plan, how: 
     total_if { 2 < this-call.lock_limit }
 {
     let keep = keep.sharpened(key, vs, files);
-    // A count needs no sum of a number for each row, and its cells stand in the keys' own order.
-    if let (Weights::One(Keep::Sum, Side::Same(1)), 0) = (folds, plan.tests.len()) {
-        if let Some((ks, ns)) = tallied(&keep, key, threads)? {
+    let own = usual(plan);
+    let how = if let Some(how) = how { how } else { &own };
+    let Some(found) = planned(how, &keep, key, vs, plan, threads)? else {
+        gave_up!("keyed: no kernel adds up by this key");
+        return Ok(None);
+    };
+    let (ks, zs) = match found {
+        Folded::Firsts(ks, zs) => (ks, zs),
+        // A count needs no sum of a number for each row, and its cells stand in the keys' own order.
+        Folded::Counts(ks, ns) => {
+            let (Weights::One(Keep::Sum, Side::Same(1)), 0) = (folds, plan.tests.len()) else {
+                return Err(Failed::Missing { operator: "a sum by key", case: "a way that only counts the rows, as the plan has it" });
+            };
             ran!("keyed: groups left", ks.len());
             return Ok(Some(Col::Pair(Box::new(Col::Long(ks)), Box::new(Col::Long(ns)))));
         }
-    }
-    let own = usual(plan);
-    let how = if let Some(how) = how { how } else { &own };
-    let Some((ks, zs)) = planned(how, &keep, key, vs, plan, threads)? else {
-        gave_up!("keyed: no kernel adds up by this key");
-        return Ok(None);
     };
     told::keys!("found", size(&ks));
     ran!("keyed: groups left", size(&ks));
@@ -251,8 +255,9 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
             gave_up!("folded: the rows hold no pair of a key and a value");
             return Ok(None);
         };
-        // The images are a set, so an image that stood at two rows would count once.
-        if !r.climbs() {
+        // The images are a set, so an image that stood at two rows would count once. The numbers of a table that the run wrote are read
+        // for it, as nothing else says that they rise.
+        if !r.rises(by.threads) {
             return self.images(Grid { xs: Side::Pair(l, r), keep }, files, by);
         }
         let g = Grid { xs: *r, keep };
@@ -372,7 +377,7 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
         let of = Kept::Within { a: Due::Leaf(c.share()), lo: 1, hi: i64::MAX, bits: None };
         let xs = if boxed { Side::Other(Arc::new(Col::List(steps(n), Box::new(Col::Long(Nums::Stored(c)))))) } else { Side::Due(Due::Leaf(c)) };
         ran!("placed: the count of a key is read at its place", g.keep.len(), n);
-        g.looked(numbered(from, n, xs, of), by.threads)
+        g.looked(numbered(from, n, xs, of), false, by.threads)
     }
 }
 
@@ -541,16 +546,74 @@ impl<R: Listed, F: Folds, G: Rows, H: Listed> Listed for Boxed<R, F, G, H> {
     no_listing! {}
 }
 
-/// `Boxed` by the one pass that the plan names: it goes over the rows on which the pairs of `of` lie and adds them up by their keys, and
-/// there is no other way behind it.
+/// `Chained`, with or without tests, by the one pass that the plan names: there is no other way behind it.
 #[derive(Drop)]
 #[keyed_by(Rows, Listed, Folds)]
-pub struct Lone<R: Listed, F: Folds, G: Rows, H: Rows>(pub Boxed<R, F, G, H>);
+pub struct Lone<R: Listed, F: Folds, G: Rows>(pub Chained<R, F, G>);
 
-impl<R: Lies, F: Folds, G: Rows, H: Rows> Lone<R, F, G, H> {
+impl<R: Lies, F: Folds, G: Rows> Lone<R, F, G> {
+    /// The table of the keys and their sums.
+    fn whole(&self, by: &By) -> Result<Col, Failed>
+        ensures { (c : cols.Col) → result ≡ Ok c → cols.Meant (G-Rows.word self.now.field-0.general) × cols.Tables (raw.table (G-Rows.word self.now.field-0.general)) c }
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Lies.lie-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
+    {
+        // Without the files, as in `run` of `Chained`.
+        if let Some(c) = self.0.folded(self.0.of.lie(by)?, &[], by)? {
+            return Ok(c);
+        }
+        Err(Failed::Missing { operator: "a sum by key", case: "rows that the pass which the plan names doesn't add up" })
+    }
+}
+
+impl<R: Lies, F: Folds, G: Rows> Rows for Lone<R, F, G> {
+    type Kind = ();
+    ghost word = { λ p. G-Rows.word p.field-0.general };
+
+    fn run(&self, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Lies.lie-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
+    { look(&self.whole(by)?, xs, &by.read, by.threads) }
+
+    fn reads(&self, by: &By) -> Result<Reads, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → G-Rows.reads-total_if call s by) }
+    { self.0.general.reads(by) }
+
+    fn hull(&self, h: &Hull, by: &By) -> Result<Option<Hull>, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (h : _) (by : _) → 2 < call.lock_limit → G-Rows.hull-total_if call s h by) }
+    { self.0.general.hull(h, by) }
+
+    no_any! {}
+    no_core! {}
+    no_chain! {}
+    no_pairs! {}
+    no_met! {}
+
+    no_trusting! {}
+}
+
+impl<R: Lies, F: Folds, G: Rows> Listed for Lone<R, F, G> {
+    fn table(&self, by: &By) -> Result<Col, Failed>
+        total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Lies.lie-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
+    { self.whole(by) }
+
+    no_lefts! {}
+    no_edge! {}
+    no_rights! {}
+    no_grid! {}
+    no_starts! {}
+
+    no_listing! {}
+}
+
+/// `Boxed` by that one pass. A type of its own, not `Lone` over a trait for both: the proofs that a query's piece ends spell out the traits
+/// of each parameter, and a parameter that has them all itself made those of Q1 too long for the tactic.
+#[derive(Drop)]
+#[keyed_by(Rows, Listed, Folds)]
+pub struct LoneBoxed<R: Listed, F: Folds, G: Rows, H: Rows>(pub Boxed<R, F, G, H>);
+
+impl<R: Lies, F: Folds, G: Rows, H: Rows> LoneBoxed<R, F, G, H> {
     /// The table of the keys and their sets.
     fn whole(&self, by: &By) -> Result<Col, Failed>
-        ensures { (c : cols.Col) → result ≡ Ok c → cols.Tables (raw.table (H-Rows.word self.now.field-0.general)) c }
+        ensures { (c : cols.Col) → result ≡ Ok c → cols.Meant (H-Rows.word self.now.field-0.general) × cols.Tables (raw.table (H-Rows.word self.now.field-0.general)) c }
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Lies.lie-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
     {
         if self.0.by.tests.len() == 0 {
@@ -564,7 +627,7 @@ impl<R: Lies, F: Folds, G: Rows, H: Rows> Lone<R, F, G, H> {
     }
 }
 
-impl<R: Lies, F: Folds, G: Rows, H: Rows> Rows for Lone<R, F, G, H> {
+impl<R: Lies, F: Folds, G: Rows, H: Rows> Rows for LoneBoxed<R, F, G, H> {
     type Kind = ();
     ghost word = { λ p. H-Rows.word p.field-0.general };
 
@@ -589,7 +652,7 @@ impl<R: Lies, F: Folds, G: Rows, H: Rows> Rows for Lone<R, F, G, H> {
     no_trusting! {}
 }
 
-impl<R: Lies, F: Folds, G: Rows, H: Rows> Listed for Lone<R, F, G, H> {
+impl<R: Lies, F: Folds, G: Rows, H: Rows> Listed for LoneBoxed<R, F, G, H> {
     fn table(&self, by: &By) -> Result<Col, Failed>
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Lies.lie-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
     { self.whole(by) }

@@ -2231,3 +2231,12 @@ table, one thread, proved builds, unless a line says otherwise.
   antt warns of an unused import, not of an unused argument: follow each argument to its last reader when a choice loses a case.
 - **A test that asks for no answer pins the old way** — `extremes_tests` wanted none for keys that rise, as "the program as it is written" had them. A test of a kernel compares its answer with a loop over the
   rows, and which way ran stands in the told report.
+- **A wrapper names the parts that it holds, never a whole pass as one type parameter behind a trait** — `Lone<P: Sole>` stood around `Chained<R, F, G>`, so each goal of a piece spelled out every trait of
+  every part again. In Q1, whose sum has six columns, one goal that a value ends was 3.1 million characters long; 30 goals stayed open, and nobody saw it for half an hour, as Q18 with one column had passed.
+  With `Lone<R, F, G>` and `LoneBoxed<R, F, G, H>` none is open. So before a second query gets a new type, run `.dev -- --only` on the largest piece that will have it (Q1's W173 for a sum) and look at the
+  longest goal: if it is more than twice as long as before, change the type, and don't give the prover more time, threads or memory.
+- **A set answers "is this key in it" and can't list its keys** — the rule that names a set put it in each place where the keys of a piece stood, also where a sum over one group lists them
+  (`codecol/onepass`), so the program didn't compile. None of the 22 has that shape; `//relcol_tests:relcol_test` showed it. `by-sets` of Kept.antt now goes down with the question whether the place asks or
+  lists. A rule that names a way is tried on a program outside the 22 before it is merged.
+- **Whether a value has one row at most is in the schema, not in the rows** — a look-up of a line's order by its `id` tried several shapes in turn. `ways-by` reads the keys of the schema and says `Unique`, and a
+  key that isn't unique is an error that names it.

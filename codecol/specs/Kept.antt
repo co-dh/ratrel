@@ -1,11 +1,13 @@
 -- The last step of a plan: its pieces, each once, with whether its pairs are kept. `tools/compile.sh` writes them one after another.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌
-from Rattle.code.specs.Pieces use Asc, Atom, Both, Comp, Conv, Diff, Dom, Entry, Foldl, Foldr, Id, Join, Lam, Listing, Lit, Loop, Loopr, Lt, Meet, Named, Nu, Object, Outl, Outr, Own, Pair, Piece, Ref, Shared, Tab, Tabled, Unit, With, every, filled, named-in, once, parts
+from Rattle.code.specs.Pieces use Asc, Atom, Both, Call, Comp, Conv, Diff, Dom, Entry, Foldl, Foldr, Id, Join, Lam, Listing, Lit, Loop, Loopr, Lt, Meet, Minus, Named, Nu, Object, Outl, Outr, Own, Pair, Piece, Plus, Ref, Shared, Tab, Tabled, Unit, With, every, filled, named-in, once, parts
 use Rattle.codecol.specs.Jobs as jobs
 from Rattle.codecol.specs.Known use has-any
-from Rattle.codecol.specs.Pieces use Added, Boxed, Chained, Columns, Filled, Grouped, How, Kernel, Lone, Map, Peak, Tested, Covered, Total
+from Rattle.codecol.specs.Pieces use Added, Among, Boxed, Chained, Columns, Filled, Grouped, How, Kernel, Laid, Lone, Map, Masked, Peak, Tested, Covered, Total, Unique
+from Rattle.rel.specs.Kernel.Value use QAtomicType, i64
 from Rattle.rel.specs.Values use Val, int
+from Rattle.rel.specs.Words use Op
 from RattleIntegers.Integer use pos
 from native.Bool use eqb, ltb
 from native.Decide use ℕ_discrete
@@ -203,69 +205,148 @@ facts (e ∷ es) = let f = facts es in parts (λ _ n a _ p. let own = facts-of f
 
 -- ## How a run goes through a piece
 
+-- It leads a value to itself or nowhere, so what another part leaves of the rows can be told by a mask.
+abbrev core : (on : ℕ → Bool × Bool) → Piece Kernel → Bool
+core g (Ref n) = (g n).1
+core _ Id = true
+core _ (Dom _) = true
+core _ (With (Own Among) _) = true
+core g (Comp r s) = core g r && core g s
+core g (Diff r _) = core g r
+core _ _ = false
+
 -- It gives a row at most one image, from the row alone or from a stored table at the row's number: `Goes` of codecol/src/goes.rt. A stored
 -- table stands as its number; one that the query writes out is looked up by its values, so it is neither.
-abbrev goes : (ℕ → Bool) → Piece Kernel → Bool
-goes g (Ref n) = g n
+abbrev goes : (on : ℕ → Bool × Bool) → Piece Kernel → Bool
+goes g (Ref n) = (g n).0
 goes _ Id = true
 goes _ Outl = true
 goes _ Outr = true
 goes _ Lt = true
+goes _ Plus = true
+goes _ Minus = true
+goes _ (Call _ _ (Op.verb _)) = true
+goes _ (Call _ _ (Op.cast QAtomicType.date QAtomicType.i64)) = true
 goes _ (Lit _ _) = true
 goes _ (Tab _ _ (int (pos _))) = true
 goes g (Comp r s) = goes g r && goes g s
 goes g (Both r s) = goes g r && goes g s
 goes g (Dom r) = goes g r
+goes g (Diff Id r) = core g r && goes g r
+goes g (Meet r s) = goes g r && goes g s
 goes g (With (Own Columns) r) = goes g r
+goes _ (With (Own Among) _) = true
+goes g (With (With (With (With (Own Masked) p) x) y) _) = goes g p && (goes g x && goes g y)
 goes _ _ = false
 
 -- Its pairs stand on the rows of one stored table, at most one a row: `Lies` of codecol/src/goes.rt.
-abbrev lies : (on under : ℕ → Bool) → Piece Kernel → Bool
+abbrev lies : (on : ℕ → Bool × Bool) (under : ℕ → Bool) → Piece Kernel → Bool
 lies _ l (Ref n) = l n
 lies _ _ (Tab _ _ (int (pos _))) = true
 lies g l (Comp r s) = lies g l r && goes g s
+lies g l (Both r s) = lies g l r && goes g s
 lies g l (Dom r) = lies g l r
 lies g l (With (Own Columns) r) = lies g l r
 lies _ _ _ = false
 
 -- The same of pairs turned round, whose left ends needn't rise, so no `Dom` reads them as rows.
-abbrev lists : (on under : ℕ → Bool) → Piece Kernel → Bool
+abbrev lists : (on : ℕ → Bool × Bool) (under : ℕ → Bool) → Piece Kernel → Bool
 lists g l (Conv _ r) = lies g l r
+lists g l (With (Own Unique) r) = lists g l r
 lists g l r = lies g l r
 
--- A count by key still has a try of its own before the way that the plan names: `tallied` in codecol/src/chained.rt.
-abbrev counts-rows : Piece Kernel → Bool
-counts-rows (Comp (With (Own Map) (Lit _ _)) (Own Added)) = true
-counts-rows _ = false
+-- A look-up by a key that the plan calls unique: a pass over the rows that have the keys tells the one of each.
+abbrev looks-up : (on : ℕ → Bool × Bool) (under : ℕ → Bool) → Piece Kernel → Bool
+looks-up g l (With (Own Unique) r) = lists g l r
+looks-up _ _ _ = false
+
+-- The rows of a table that the plan has written out once: `lay_out` of codecol/src/goes.rt.
+abbrev lays : Piece Kernel → Bool
+lays (With (Own Laid) _) = true
+lays _ = false
 
 -- A fold by key over pairs that stand on rows: one pass adds them all up, by the way that the plan names. With the one key `𝟙` none is
--- needed.
+-- needed, but a test reads the sums of a key beside it.
 abbrev lone : (turned : ℕ → Bool) → Object → Piece Kernel → Piece Kernel
-lone t obj (With (With (Own Boxed) (With (With (With (Own (Chained how)) (Ref n)) sum) each)) whole) =
-    let boxed : Option How → Piece Kernel = λ how. With (With (Own Boxed) (With (With (With (Own (Chained how)) (Ref n)) sum) each)) whole in
-    let named : Bool × Option How = elim obj [ Unit ↦ (true, none) | _ ↦ (has-any how && not (counts-rows sum), how) ] in
-    cond (t n && named.0) (With (Own Lone) (boxed named.1)) (boxed how)
-lone _ _ p = p
+lone t obj p = go p
+  where
+    by : Bool × Option How → Option How → ℕ → (Option How → Piece Kernel) → Piece Kernel
+    by (named, way) how n made = cond (t n && named) (With (Own Lone) (made way)) (made how)
 
--- Which pieces a run goes through, which lie on rows with left ends that rise, and which lie on rows whatever stands on the left.
+    own : Option How → Bool × Option How
+    own how = (has-any how, how)
+
+    any-key : Option How → Bool × Option How
+    any-key how = elim obj [ Unit ↦ (true, none) | _ ↦ own how ]
+
+    go : Piece Kernel → Piece Kernel
+    go (With (With (Own Boxed) (With (With (With (Own (Chained how)) (Ref n)) sum) each)) whole) =
+        by (any-key how) how n (λ how. With (With (Own Boxed) (With (With (With (Own (Chained how)) (Ref n)) sum) each)) whole)
+    go (With (With (With (Own (Chained how)) (Ref n)) sum) whole) = by (any-key how) how n (λ how. With (With (With (Own (Chained how)) (Ref n)) sum) whole)
+    go (With (With (With (Own (Tested how more bars)) (Ref n)) sum) whole) = by (own how) how n (λ how. With (With (With (Own (Tested how more bars)) (Ref n)) sum) whole)
+    go p = p
+
+abbrev is-long : Object → Bool
+is-long (Atom i64) = true
+is-long _ = false
+
+-- Which pieces a run goes through and which are conditions, which lie on rows with left ends that rise, which lie on rows whatever stands
+-- on the left, and which are laid on rows that the run writes; last, whose keys a set can hold: the pairs lie on rows, and a key is one number.
 abbrev Ways : Type 0
-Ways = (ℕ → Bool) × (ℕ → Bool) × (ℕ → Bool)
+Ways = (ℕ → Bool × Bool) × (ℕ → Bool) × (ℕ → Bool) × (ℕ → Bool) × (ℕ → Bool)
 
 abbrev no-ways : Ways
-no-ways = ((λ _. false), (λ _. false), (λ _. false))
+no-ways = ((λ _. (false, false)), (λ _. false), (λ _. false), (λ _. false), (λ _. false))
 
 -- The ways with those of the piece `e`. A piece may be so and keep its pairs too: who goes through it reads or works out its rows, and
 -- doesn't ask for the kept ones.
 abbrev ways-with : Entry Kernel → Ways → Ways
-ways-with e (g, l, t) =
-    parts (λ _ n _ _ p.
+ways-with e (g, l, t, w, s) =
+    parts (λ _ n a _ p.
       let own = not (is-named e) in
       let with : Bool → (ℕ → Bool) → ℕ → Bool = λ b f k. cond (eqb k n) b (f k) in
-      (with (goes g p) g, with (own && lies g l p) l, with (own && lists g l p) t)) e
+      ((λ k. cond (eqb k n) (goes g p || looks-up g l p, core g p) (g k)), with (own && (lays p || lies g l p)) l, with (own && (lays p || lists g l p)) t, with (own && lays p) w,
+        with (own && (lists g l p && (not (lies g l p) && is-long a))) s)) e
+
+-- Rows are asked of a piece by its keys alone, and its pairs, turned round, lie on rows: one set of these keys answers all who ask, and the
+-- piece names it. Only a part that is `asked` whether it has a value names a set: one that lists its pairs, as what is turned round and the
+-- first part of a listed step do, has the keys themselves to give, and a set gives none.
+abbrev by-sets : Ways → (asked : Bool) → Piece Kernel → Piece Kernel
+by-sets w asked (Dom (Ref n)) = cond (asked && w.4 n) (With (Own Among) (Dom (Ref n))) (Dom (Ref n))
+by-sets w asked (Dom r) = Dom (by-sets w asked r)
+by-sets w asked (Comp r s) = Comp (by-sets w asked r) (by-sets w true s)
+by-sets w asked (Both r s) = Both (by-sets w asked r) (by-sets w true s)
+by-sets w asked (Diff r s) = Diff (by-sets w asked r) (by-sets w true s)
+by-sets w asked (Meet r s) = Meet (by-sets w asked r) (by-sets w true s)
+by-sets w _ (Conv a r) = Conv a (by-sets w false r)
+by-sets w asked (With (Own Columns) r) = With (Own Columns) (by-sets w asked r)
+by-sets w asked (With (Own Unique) r) = With (Own Unique) (by-sets w asked r)
+by-sets w _ (With (With (With (With (Own Masked) p) x) y) q) =
+    With (With (With (With (Own Masked) (by-sets w true p)) (by-sets w true x)) (by-sets w true y)) q
+by-sets _ _ p = p
+
+abbrev set-entry : Ways → Entry Kernel → Entry Kernel
+set-entry w (Named n a b p) = Named n a b (by-sets w true p)
+set-entry w (Tabled n a b p) = Tabled n a b (by-sets w false p)
+set-entry w (Listing n a b p) = Listing n a b (by-sets w false p)
+set-entry w (Shared n a b p) = Shared n a b (by-sets w false p)
+
+-- The pieces that these ask for a set of their keys.
+abbrev set-keys : Pieces → List ℕ
+set-keys [] = []
+set-keys (With (Own Among) (Dom (Ref n)) ∷ ps) = n ∷ set-keys ps
+set-keys (_ ∷ ps) = set-keys ps
+
+abbrev all-keys : Ways → List (Entry Kernel) → List ℕ
+all-keys _ [] = []
+all-keys ws (e ∷ es) = parts (λ _ _ _ _ p. set-keys (every p)) (set-entry ws e) ++ all-keys ws es
 
 abbrev lone-entry : (turned : ℕ → Bool) → Entry Kernel → Entry Kernel
 lone-entry t (Tabled n a b p) = Tabled n a b (lone t a p)
+lone-entry _ (Shared n a b (With (Own Laid) p)) = Tabled n a b p
 lone-entry t (Shared n a b p) = Shared n a b (lone t a p)
+-- How the rows go through a unique key is told beside the piece from here on, as is a table that is written out.
+lone-entry _ (Listing n a b (With (Own Unique) p)) = Listing n a b p
 lone-entry _ e = e
 
 -- Which sums have one key is said before it is asked how often a run asks a piece, as such a sum asks less.
@@ -273,7 +354,7 @@ abbrev lone-named : List (Entry Kernel) → List (Entry Kernel) × Ways
 lone-named [] = ([], no-ways)
 lone-named (e ∷ es) =
     let (done, ws) = lone-named es in
-    (lone-entry ws.2 e ∷ done, ways-with e ws)
+    (lone-entry ws.2 e ∷ done, ways-with (set-entry ws e) ws)
 
 -- ## How often a run asks a piece
 
@@ -300,9 +381,9 @@ asked n ((m, a) ∷ old) = let b = asked n old in cond (eqb m n) (both b) b
       uses = a.uses + b.uses;
       beside = a.beside || b.beside; paired = a.paired || b.paired; back = a.back || b.back; }
 
--- What a run goes by of a piece: of a fold with one way the pass alone.
+-- What a run goes by of a piece: of a fold with one way the pass alone, without the program as it is written.
 abbrev ran : Piece Kernel → Piece Kernel
-ran (With (Own Lone) (With (With (Own Boxed) (With by _)) _)) = by
+ran (With (Own Lone) (With by _)) = by
 ran p = p
 
 -- The pieces that a run of this one asks: without the forms as they are written that its kernel never runs.
@@ -347,14 +428,18 @@ pub data Form : Type 0 where
   anew : Form
   kept : (goes-on whole : Bool) → Form
 
+-- Whether the pairs of a piece lie on the rows of a stored table, or are laid on those of a table that the run writes.
+pub data Stands : Type 0 where
+  apart lie laid : Stands
+
 -- What the files store can decide an answer where a piece is `capped`.
 pub data Step : Type 0 where
-  -- Whether a run goes on through it from any rows in one pass, and whether its pairs lie on the rows of a stored table.
-  step : Form → (capped goes lies : Bool) → Entry Kernel → Step
+  -- Whether a run goes on through it from any rows in one pass, where its pairs stand, and whether the run holds its keys as a set.
+  step : Form → (capped goes : Bool) → Stands → (held : Bool) → Entry Kernel → Step
 
-abbrev steps : Ways → (ℕ → Facts) → (ℕ → jobs.Facts) → Asks → jobs.Asks → List (Entry Kernel) → List (Step × List (List jobs.Job))
-steps _ _ _ _ _ [] = []
-steps ws f g old wants (e ∷ es) =
+abbrev steps : Ways → (keys : List ℕ) → (ℕ → Facts) → (ℕ → jobs.Facts) → Asks → jobs.Asks → List (Entry Kernel) → List (Step × List (List jobs.Job))
+steps _ _ _ _ _ _ [] = []
+steps ws keys f g old wants (e ∷ es) =
     parts (λ entry n a b p.
       let own = f n in
       let ask = asked n old in
@@ -386,8 +471,8 @@ steps ws f g old wants (e ∷ es) =
       -- Its images are read or worked out row by row, so each that asks for them asks the piece itself.
       let by-rows = jobs.by-rows g n p asks-for in
       let (does, names) = jobs.does g (λ m k. cell && once-for m k && not by-rows) listing n p (jobs.wants (λ _ _. false) n wants) asks-for in
-      (step (cond cell (kept own.sure (not own.drops)) anew) own.capped (ws.0 n) (ws.2 n) (cond shared (Shared n a b p) e), does)
-        ∷ steps ws f g (each to (run-by (ran p)) (ends first last (named-in ps) old)) (names ++ wants) es) e
+      (step (cond cell (kept own.sure (not own.drops)) anew) own.capped (ws.0 n).0 (cond (ws.2 n) (cond (ws.3 n) laid lie) apart) (any keys (eqb n)) (set-entry ws (cond shared (Shared n a b p) e)), does)
+        ∷ steps ws keys f g (each to (run-by (ran p)) (ends first last (named-in ps) old)) (names ++ wants) es) e
   where
     each : Ask → List ℕ → Asks → Asks
     each _ [] old = old
@@ -412,8 +497,8 @@ jobs-of-plan es = let (named, ws) = lone-named (once same es) in go ws named
 
     go : Ways → List (Entry Kernel) → List (Step × List (List jobs.Job))
     go _ [] = []
-    go ws (e ∷ es) = parts (λ _ n _ _ _. steps ws (facts (e ∷ es)) (jobs.facts (e ∷ es)) ((n, record nothing { uses = 1 }) ∷ []) ((n, (jobs.listed, (jobs.worked-out, jobs.nowhere))) ∷ []) (e ∷ es)) e
+    go ws (e ∷ es) = parts (λ _ n _ _ _. steps ws (all-keys ws (e ∷ es)) (facts (e ∷ es)) (jobs.facts (e ∷ es)) ((n, record nothing { uses = 1 }) ∷ []) ((n, (jobs.listed, (jobs.worked-out, jobs.nowhere))) ∷ []) (e ∷ es)) e
 
 -- The same without the jobs, which no program needs: `tools/compile.sh` prints this list, and to work the jobs out took most of its steps.
 abbrev pub steps-of-plan : (tables : List Val) → List (Entry Kernel) → List Step
-steps-of-plan tables es = map (λ (s, _). elim s [ step f c on under e ↦ step f c on under (filled tables e) ]) (jobs-of-plan es)
+steps-of-plan tables es = map (λ (s, _). elim s [ step f c on under held e ↦ step f c on under held (filled tables e) ]) (jobs-of-plan es)
