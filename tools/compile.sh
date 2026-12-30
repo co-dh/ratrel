@@ -267,7 +267,7 @@ piece_codecol() { # N ENTRY
         grid="grid(&held.g$1, &held.k$1, &$rows, &$made, by)"
     fi
     # The way that the plan names, and no other one behind it. One that keeps its pairs answers all others from these.
-    local go="$rows.go(g, by)"
+    local go="gone(&$rows, g, by)"
     [[ -z ${ways_of[$1]:-} ]] || go="by_key(&$rows, &how!(${ways_of[$1]}), g, by)"
     [[ -z ${goes[$1]:-} || -n ${kept[$1]:-} ]] || chains=true chain="Ok(Some($go?))"
     [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" lefts="$bound Ok(Some(lain_lefts(&$rows, by)?))" grid="Ok(Some($rows.lie(by)?))"
@@ -534,7 +534,7 @@ opened_codecol() { # N ENTRY
         opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
     fi
     local goer=${ways_of[$1]:+by_key}
-    goer=${goer:-go}
+    goer=${goer:-gone}
     [[ -z ${goes[$1]:-} ]] || opened "$name$tail-impl-Goes-for-W$1-a-go-returns" "λ h is. ${whole}let said = known.$goer.ensures.value h is in first_of (assumption, $close)"
     opened "$at-core-returns" "λ is. ${whole}let said = known.core.ensures.value is in first_of (assumption, $close)"
     if [[ -n ${goes[$1]:-} && -z ${kept[$1]:-} ]]; then
