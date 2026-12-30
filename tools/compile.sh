@@ -661,7 +661,9 @@ program_codecol() { # N ENTRY
         copies=$made_parts$copies
     fi >> "$proofs"
     if [[ -n ${capped[$1]:-} ]]; then
-        trusted=' trusted' within=" → cols.Trusted by.now.files$within" call=trusted_$call asked=trusted_run
+        trusted=' trusted' within=" → cols.Trusted by.now.files$within" asked=trusted_run
+        [[ -z ${lies[$1]:-}${laid[$1]:-} ]] || asked=lain_run
+        call=$asked${call#run}
     fi
     local promise="raw.Gives (raw.table (typed.erase $typed)) (values.members out)"
     [[ -z $settles ]] || promise="meant.Lists $typed (values.members out)"
@@ -760,7 +762,11 @@ for word in "${programs[@]}"; do
         [[ $machine == code || $on == false ]] || goes[n]=1
         [[ $machine == code || $under != lie ]] || lies[n]=1
         [[ $machine == code || $under != laid ]] || laid[n]=1
-        [[ $machine == code || $under != ranked ]] || ranked[n]=1
+        # Whose ranks are asked lies on the rows of an order, or is one.
+        if [[ $machine != code && $under == ranked ]]; then
+            ranked[n]=1
+            [[ $entry == Listing* ]] && laid[n]=1 || lies[n]=1
+        fi
         [[ $machine == code || $held_as_set == false ]] || keyed[n]=1
         [[ $machine == code || -z $way ]] || ways_of[n]=$way
         [[ $machine == code ]] || sure[n]=$holds
