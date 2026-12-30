@@ -2195,3 +2195,15 @@ table, one thread, proved builds, unless a line says otherwise.
   the first too, less the 128 and 48,510 cycles of a look-up that had stood in no price.
 - **Whether a result is kept is said in one place** — `does` of Jobs.antt asked `by-rows` after Kept.antt had decided, and once the two disagreed: Q15's sums stood twice in the price. Now `steps` of
   Kept.antt asks it, and `does` only writes the jobs of what was decided. No price changed.
+- **A foreign key is a fact of the schema, and two laws use it** — `offer.partId refers part.id` says that every value of the one is a value of the other, as `key : unique id` says that none comes twice; both
+  are premises of the program's contract and nothing is scanned for them. The partner's key is read from the row itself for any key (`r ≫ k ° ≫ k ≫ s = r ≫ ran k ≫ s`), and the foreign key drops the
+  test `ran k` that is left. Q10 and Q21 lost their test for a customer and a supplier, Q2 a look-up of rows in the same rows.
+- **A row's look-up of its partner keeps the rows as they are, and with a foreign key that count is exact** — `sought` hands on the rows that ask. Only a test for a partner made them fewer in the estimate,
+  and it was a guess: `dom (c ≫ k °) = dom c`, not 1, as a row number without a row has no value of `c`.
+- **A plan's text may grow where its work shrinks** — `only r ≫ Λ r` is the one kept table of the groups, so Q2's text went from 3,137 to 4,171 letters with two look-ups fewer. Compare the jobs.
+- **A rule that changes a group's key needs its key sets compared with what the rows ask already** — with `offer.partId` as the key itself Q2's condition on parts was put a second time, and Q21 got a set of
+  44 million rows more, because the test was one of the partner's rows before and is one behind the key now. Both sides have to stand in one nesting first.
+- **A test may leave for what the very next step says, not for what stands further behind** — in Q2 the group of a part says that the part is
+  wanted, but the suppliers' test stands before the look-up of the group. Without the parts' test all 800,000 offers asked for their supplier,
+  with it 2,988. The text was shorter and the price higher. `asked-next` in `Under.antt` gives a filter only what the next filter asks; it holds
+  for a filter by itself too, as what is known from the end stands behind that one.
