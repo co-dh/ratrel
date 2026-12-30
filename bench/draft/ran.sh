@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # usage: ran.sh query=17,21 project=ANTT-PROJECT.json antt=ANTT [draft=FILE] [out=DIR]
 # Holds what the kernels of each query do against its plan: the passes over each stored table, the sets and tables made of keys, and the guesses
-# of how many keys there are. Without query= all 22. The draft runs once a query, at scale 1 on one thread, where every event has its piece.
+# of how many keys there are. A way that gave up, for which another ran, is always a difference. Without query= all 22. The draft runs once a
+# query, at scale 1 on one thread, where every event has its piece.
 # The counts go into out/specs/Lib.antt, which RanTest.antt of tpch/brackets compares by the jobs that give the plan its price. The file is made
 # anew each time and is not to be committed. A query that isn't its plan is printed with the plan's number, the run's, and the pieces of both.
 # It ends with 1 where the queries that are their plan aren't those that `passing` of RanTest.antt names.
@@ -42,7 +43,7 @@ jq --arg of "$(cd "$of" && pwd)" '
 use native.Decide
 from Prim.Native.Nat use ℕ
 from Rattle.code.specs.Pieces use mark
-from Rattle.codecol.specs.Ran use Beside, cells, climb, found, guessed, pass, ran, search, set, table
+from Rattle.codecol.specs.Ran use Beside, cells, climb, found, gave-up, guessed, pass, ran, search, set, table
 from Rattle.q3spec_programs.specs.Units use as-long
 from Rattle.rel.specs.Run.Has use has
 from Rattle.rel.specs.Typed use Obj, P, ◌⊗◌
