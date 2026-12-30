@@ -2140,7 +2140,15 @@ table, one thread, proved builds, unless a line says otherwise.
 - **A rule is idle only if every generated text stays the same without it** — the plan tests compare loops over tables and prices, and
   both leave steps out. `tests-rule` seemed idle by them and was deleted: Q21 asked its two conditions on an order's other lines apart,
   so 734,523 orders and then 707,593 of them looked up their list, and it took 172.6 ms for 135.4 (scale 10, 8 threads) at the same price.
-  The price has no job for the look-up of a list. Compare all generated `lib.rt` with main's before a hand-in.
+  Compare all generated `lib.rt` with main's before a hand-in.
+- **Rows are the same only if the same conditions left them** — `same` in `Jobs.antt` compared the tables that the conditions read. Q21's
+  734,523 orders and the 707,593 of them that a second condition leaves read the same five tables, so the second look-up of their lists passed
+  for the first. Rows name the pieces of their conditions now, and a grouping that is asked by keys has a job for the look-up. Q21's price is
+  89.1 M cycles with `tests-rule` and 93.3 M without (scale 1), so `PlanTest` refuses the plan without it.
+- **An equality that is too coarse hides other faults** — once `same` was right, Q17 lost its second pass over the lines and Q15 gathered its
+  sums twice, in the price only. Loops were counted by the askings that `same` had merged; now by what is made: a kept list once. And `by-rows`
+  took a piece that reads a sum for one that is worked out row by row, against `Kept.antt` and the run; a sum needs all of its rows. Three
+  wordings of Q19 and Q22 that `WordingTest` had marked as priced wrong cost the same as the plain form now.
 - **A price that takes the cells for the keys charges for rows that aren't there** — a dense count has 187,500 cells, but no more keys
   than the rows that it sums (118,324 in Q16). `keys-of` in `Priced.antt` takes the smaller of both.
 - **A loop of n rows is no pass over the table of n rows** — the report counted Q7's loops over 10,000 marks as eight passes over the suppliers,
