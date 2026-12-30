@@ -2131,6 +2131,18 @@ table, one thread, proved builds, unless a line says otherwise.
   kernel's `starts` asks the last part by `met`, that is only whether an image is there. `Jobs.antt` has that asking
   now, and it goes on through a shared piece. In 8 of the 22 queries a step's price falls, most in Q7's customers,
   1,098,524 to 348,524 cycles, and none rises; no plan changes.
+- **A key without an image keeps its row by its own law** — `dom K ≫ Λ(K ≫ s) ≫ f` groups `K ≫ s` and has to know which keys of `K` it
+  lost. Q16 did this with a second pass: its 1,186,602 rows were read once for the counts and once more for the keys. The planner
+  gives the condition and the fold to one step now (the last pass of `plan`), and the kernel `Covered` does both in
+  one pass where the step loses no row: as many rows after the step as before means the same rows, so the same keys. Two counts of marks
+  decide it, no row is read for it. Where a row is lost, the program as it is written runs. Scale 10, in memory, least of 36 runs in turn: 8
+  threads 21.6 -> 15.0 ms (old program 17.2), one thread 43.5 -> 27.6 (old 32.0).
+- **A rule is idle only if every generated text stays the same without it** — the plan tests compare loops over tables and prices, and
+  both leave steps out. `tests-rule` seemed idle by them and was deleted: Q21 asked its two conditions on an order's other lines apart,
+  so 734,523 orders and then 707,593 of them looked up their list, and it took 172.6 ms for 135.4 (scale 10, 8 threads) at the same price.
+  The price has no job for the look-up of a list. Compare all generated `lib.rt` with main's before a hand-in.
+- **A price that takes the cells for the keys charges for rows that aren't there** — a dense count has 187,500 cells, but no more keys
+  than the rows that it sums (118,324 in Q16). `keys-of` in `Priced.antt` takes the smaller of both.
 - **A loop of n rows is no pass over the table of n rows** — the report counted Q7's loops over 10,000 marks as eight passes over the suppliers,
   and three were some. A loop now says itself whether it read a stored column (`told::opens!`, at the place where the block is read), and else it
   is a "loop over made numbers". A column read beside the loop's own rows is a climb.
