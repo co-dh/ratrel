@@ -2220,3 +2220,5 @@ table, one thread, proved builds, unless a line says otherwise.
   unpacked for less than a cycle a row, and a new byte of memory takes one (`units.clean`): the 6,001,215 lines asked for once whole and once for 2,603 rows take 2.6 M cycles, and kept 50 M.
 - **A run that isn't its plan says which way** — `made-again`: a kernel makes a result twice that the plan has once. `no-job`: the price leaves a step out. `idle-job`: the price has a step too many. Each
   asks for another repair, and one word for all three hid that.
+- **A way that gives up may read no row and still hides that the plan isn't what runs** — a condition of Q6 on 6,001,215 lines had no answer to `met` and none to `pairs` before `chain` ran, and `RanTest` had
+  Q6 among the runs that are their plan. A draft counts each `gave_up!` now, and the report names what ran instead.

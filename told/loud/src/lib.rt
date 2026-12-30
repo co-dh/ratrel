@@ -23,11 +23,52 @@ std::thread_local! {
     static STOPPED: Cell<u64> = const { Cell::new(0) };
     static COUNTING: Cell<bool> = const { Cell::new(false) };
     static PIECES: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    /// What gave up and has no other way named yet: below each piece that runs, and first what no piece asked for.
+    static OPEN: RefCell<Vec<Asker>> = RefCell::new(vec![Asker::new(0)]);
+    /// The rows of all loops that ended.
+    static READ: Cell<usize> = const { Cell::new(0) };
     /// The loops that run: how many rows each has, whether a file's column of so many was opened in it, and the lengths of the files'
     /// columns that it climbs beside its rows.
     static LOOPS: RefCell<Vec<(usize, bool, Vec<usize>)>> = const { RefCell::new(Vec::new()) };
     static NEXT: Cell<Option<usize>> = const { Cell::new(None) };
     static UNSAID: RefCell<Vec<(String, u64)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A way that gave up: what it was, why, the rows that it read before, and whether it is counted.
+struct Failure { what: String, why: String, rows: usize, counted: bool }
+
+/// Who asks one way after the other: the rows read when it began, what gave up under it, and the kernel that ran last since then.
+struct Asker { begun: usize, open: Vec<Failure>, ran: Option<&'static str> }
+
+impl Asker {
+    const fn new(begun: usize) -> Self { Asker { begun, open: Vec::new(), ran: None } }
+}
+
+/// A kernel gives up. One that no piece asked for is counted at once, since no piece ends after it.
+pub fn give_up(why: &'static str) {
+    let outside = PIECES.with_borrow(|p| p.is_empty());
+    let rows = OPEN.with_borrow_mut(|o| {
+        let a = o.last_mut().expect("told: the outermost asker stays");
+        let rows = READ.get() - a.begun;
+        a.open.push(Failure { what: String::from("a kernel"), why: String::from(why), rows, counted: outside });
+        a.ran = None;
+        rows
+    });
+    if outside { count("gave-up", rows); }
+}
+
+pub fn has_run(way: &'static str) { OPEN.with_borrow_mut(|o| if let Some(a) = o.last_mut() { a.ran = Some(way) }) }
+
+/// Another way begins, or the asker has its answer: each that gave up before is counted, and told with the way that runs instead.
+fn instead(next: &str) {
+    let (open, ran) = OPEN.with_borrow_mut(|o| {
+        let a = o.last_mut().expect("told: the outermost asker stays");
+        (core::mem::take(&mut a.open), a.ran.take())
+    });
+    for f in open {
+        if !f.counted { count("gave-up", f.rows); }
+        say(now(), "instead of ", &f.what, &[format!("{} runs", ran.unwrap_or(next)), format!("{} rows read before", f.rows), format!("why: {}", f.why)]);
+    }
 }
 
 fn begin() -> Instant {
@@ -86,6 +127,7 @@ impl Drop for Loop {
     fn drop(&mut self) {
         let Some((n, read, beside)) = LOOPS.with_borrow_mut(|l| l.pop()) else { panic!("told: a loop ends that never began") };
         let t = now();
+        READ.set(READ.get() + n);
         say(t, if read { "pass" } else { "loop over made numbers" }, "", &[format!("{} rows, {} us", n, t - self.0), format!("climbed beside {:?}", beside)]);
         count(if read { "pass" } else { "cells" }, n);
         for m in beside { count("climb", m); }
@@ -119,14 +161,21 @@ pub fn counted<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// The start of piece `n`.
-pub fn enter(n: usize) -> u64 {
+pub fn enter(n: usize, piece: &str) -> u64 {
+    instead(piece);
     PIECES.with_borrow_mut(|p| p.push(n));
+    OPEN.with_borrow_mut(|o| o.push(Asker::new(READ.get())));
     now()
 }
 
 /// The end of a piece at `to`: its microseconds are its own with those of all that it called. Those since the line before are told by no
 /// kernel: at the end of the outermost piece they are added up, with the pieces that have most of them.
 pub fn leave(piece: &str, from: u64, to: u64, asked: Option<usize>, left: Option<String>) {
+    let failed = left.is_none();
+    if !failed { instead("the rest of the piece"); }
+    let mut own = OPEN.with_borrow_mut(|o| o.pop()).expect("told: a piece ends that never began");
+    let rows = READ.get() - own.begun;
+    if failed { count("gave-up", rows); }
     PIECES.with_borrow_mut(|p| p.pop());
     UNSAID.with_borrow_mut(|u| u.push((String::from(piece), to - LAST.get().min(to))));
     let mut ns = Vec::new();
@@ -134,6 +183,14 @@ pub fn leave(piece: &str, from: u64, to: u64, asked: Option<usize>, left: Option
     ns.push(match left { Some(n) => format!("left {}", n), None => String::from("no answer") });
     ns.push(format!("{} us", to - from));
     say(to, piece, "", &ns);
+    if failed {
+        // The last failure below is the one after which the piece gave up too.
+        let why = own.open.pop().map_or_else(|| String::from("not told"), |f| if f.what == "a kernel" { f.why } else { format!("{}, as {}", f.why, f.what) });
+        OPEN.with_borrow_mut(|o| if let Some(a) = o.last_mut() {
+            a.open.push(Failure { what: String::from(piece), why, rows, counted: true });
+            a.ran = None;
+        });
+    }
     if PIECES.with_borrow(|p| p.is_empty()) {
         let mut unsaid = UNSAID.take();
         let all: u64 = unsaid.iter().map(|(_, us)| us).sum();
@@ -149,10 +206,10 @@ pub fn of(left: Option<usize>, all: usize) -> String {
 }
 
 #[macro_export]
-macro_rules! gave_up { ($why:literal $(, $n:expr)*) => {{ let t = $crate::now(); $crate::say(t, "gave up ", $why, &$crate::counted(|| [$(format!("{:?}", $n)),*])) }} }
+macro_rules! gave_up { ($why:literal $(, $n:expr)*) => {{ let t = $crate::now(); $crate::say(t, "gave up ", $why, &$crate::counted(|| [$(format!("{:?}", $n)),*])); $crate::give_up($why) }} }
 
 #[macro_export]
-macro_rules! ran { ($way:literal $(, $n:expr)*) => {{ let t = $crate::now(); $crate::say(t, "ran ", $way, &$crate::counted(|| [$(format!("{:?}", $n)),*])) }} }
+macro_rules! ran { ($way:literal $(, $n:expr)*) => {{ let t = $crate::now(); $crate::say(t, "ran ", $way, &$crate::counted(|| [$(format!("{:?}", $n)),*])); $crate::has_run($way) }} }
 
 #[macro_export]
 macro_rules! pass { ($n:expr) => { $crate::begin_loop($n) } }
@@ -170,7 +227,7 @@ macro_rules! keys { ("guessed", $n:expr) => { $crate::count("guessed", $n) }; ("
 #[macro_export]
 macro_rules! piece {
     ($n:literal, $name:literal, $asked:expr, $out:pat => $left:expr, $body:expr) => {{
-        let from = $crate::enter($n);
+        let from = $crate::enter($n, $name);
         let asked = $crate::counted(|| $asked);
         let out = $body;
         let to = $crate::now();
