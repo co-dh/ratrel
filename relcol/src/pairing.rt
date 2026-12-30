@@ -7,7 +7,7 @@ use crate::col::{size, Col};
 use crate::cost;
 use crate::failed::Failed;
 use crate::grid::{all_stay, met, narrower, over as at, pair, share, Found, Grid, Key, Made, Mask, Side};
-use crate::grouped::{all_add, grouped};
+use crate::grouped::{all_add, grouped, How};
 use crate::image::{among, Image};
 use crate::kept::Kept;
 use crate::kin::Plan;
@@ -319,7 +319,7 @@ struct Rows {
 }
 
 /// One row for each key, with what each column comes to over the rows that have it.
-fn groups(of: &Kept, key: &Side, cols: &[Side], threads: u32) -> Result<Option<Rows>, Failed>
+fn groups(how: &How, of: &Kept, key: &Side, cols: &[Side], threads: u32) -> Result<Option<Rows>, Failed>
     requires { (specs.tested of.now < 4611686018427387904) × specs.Stood of.now key.now × specs.All-stood of.now cols.now }
     ensures {
         (r : _) → result ≡ Ok (Some r) → specs.Brought of.now key.now cols.now r.of r.key r.cols
@@ -327,7 +327,7 @@ fn groups(of: &Kept, key: &Side, cols: &[Side], threads: u32) -> Result<Option<R
     ensures rows { (r : _) → result ≡ Ok (Some r) → specs.Row-a-key of.now key.now r.of r.key }
     total_if { 2 < this-call.lock_limit }
 {
-    let Some((c, zs)) = grouped(&Mask::Own(share(of)), key, cols, Plan { ways: &[], tests: &[] }, threads)? else { return Ok(None) };
+    let Some((c, zs)) = grouped(how, &Mask::Own(share(of)), key, cols, Plan { ways: &[], tests: &[] }, threads)? else { return Ok(None) };
     if size(&c) >= 4611686018427387904 {
         return Ok(None);
     }
@@ -357,7 +357,7 @@ fn products(own: &[Side], far: &[Side], f: &Arc<Found>) -> Vec<Side>
 
 /// What the products of the columns come to over the pairs of rows that have the same key, and 1, or 0 where there is no such pair. None
 /// where two rows of `t` have one key.
-fn joined(a: Rows, t: Rows, threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
+fn joined(how: &How, a: Rows, t: Rows, threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
     requires { length t.cols ≡ length a.cols }
     ensures {
         (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (Some (n, zs)) → specs.Joined a.of a.key a.cols t.of t.key t.cols n zs
@@ -365,12 +365,12 @@ fn joined(a: Rows, t: Rows, threads: u32) -> Result<Option<(usize, Vec<Stored>)>
     total_if { 2 < this-call.lock_limit }
 {
     let (Some(xs), Some(ks)) = (a.key.key(), t.key.key()) else { return Ok(None) };
-    let Some(f) = Found::of(xs, ks, t.of, false, threads)? else { return Ok(None) };
+    let Some(f) = Found::of(xs, ks, t.of, threads)? else { return Ok(None) };
     let f = Arc::new(f);
     let outs = products(&a.cols, &t.cols, &f);
     // One value stands at every row, so it is one key at most.
     let (all, sums) = (Side::Same(0), Plan { ways: &[], tests: &[] });
-    let Some((c, zs)) = grouped(&Mask::Own(a.of).has(&f), &all, &outs, sums, threads)? else { return Ok(None) };
+    let Some((c, zs)) = grouped(how, &Mask::Own(a.of).has(&f), &all, &outs, sums, threads)? else { return Ok(None) };
     if size(&c) > 1 { Ok(None) } else { Ok(Some((size(&c), zs))) }
 }
 
@@ -406,13 +406,13 @@ fn strays(key: &Side, t: &Side, threads: u32) -> bool {
 }
 
 /// The rows brought together by the key where they are `asked` to be and that costs less than it saves, else as they are; and whether they were.
-fn brought(of: &Kept, key: &Side, cols: &[Side], asked: bool, threads: u32) -> Result<(Rows, bool), Failed>
+fn brought(how: &How, of: &Kept, key: &Side, cols: &[Side], asked: bool, threads: u32) -> Result<(Rows, bool), Failed>
     requires { (specs.tested of.now < 4611686018427387904) × specs.Stood of.now key.now × specs.All-stood of.now cols.now }
     ensures { (r : _) → result ≡ Ok r → specs.Brought of.now key.now cols.now r.0.of r.0.key r.0.cols }
     total_if { 2 < this-call.lock_limit }
 {
     if asked {
-        if let Some(r) = groups(of, key, cols, threads)? {
+        if let Some(r) = groups(how, of, key, cols, threads)? {
             return Ok((r, true));
         }
     }
@@ -448,7 +448,7 @@ fn laid(at: &[(usize, usize)], own: &[Side], far: &[Side]) -> (Vec<Side>, Vec<Si
 }
 
 /// The products of the columns added up over the pairs of rows that have the same key: both tables are brought together by the key first.
-fn summed(h: &Halves, s: &Factors, threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
+fn summed(how: &How, h: &Halves, s: &Factors, threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
     requires left { (specs.tested h.now.l < 4611686018427387904) × specs.Stood h.now.l h.now.x × specs.All-stood h.now.l s.now.own }
     requires right { (specs.tested h.now.r < 4611686018427387904) × specs.Stood h.now.r h.now.y × specs.All-stood h.now.r s.now.far }
     requires places { (i p q : ℕ) → get_elem? s.now.at i ≡ some (p, q) → (p < length s.now.own) × (q < length s.now.far) }
@@ -461,9 +461,9 @@ fn summed(h: &Halves, s: &Factors, threads: u32) -> Result<Option<(usize, Vec<St
     // The table with fewer keys is brought together first. The rows of the other look theirs up in it where most of them find none, and
     // where cells cost more than they save.
     let less = weight(r, &h.y).1 < weight(l, &h.x).1;
-    let (b, early) = brought(r, &h.y, &s.far, less, threads)?;
-    let (a, left) = brought(l, &h.x, &s.own, !(early && strays(&h.x, &h.y, threads)), threads)?;
-    let (b, late) = brought(&b.of, &b.key, &b.cols, !less && !(left && strays(&h.y, &h.x, threads)), threads)?;
+    let (b, early) = brought(how, r, &h.y, &s.far, less, threads)?;
+    let (a, left) = brought(how, l, &h.x, &s.own, !(early && strays(&h.x, &h.y, threads)), threads)?;
+    let (b, late) = brought(how, &b.of, &b.key, &b.cols, !less && !(left && strays(&h.y, &h.x, threads)), threads)?;
     let right = early || late;
     if !left && !right {
         return Ok(None);
@@ -471,7 +471,7 @@ fn summed(h: &Halves, s: &Factors, threads: u32) -> Result<Option<(usize, Vec<St
     let (c, d) = laid(&s.at, &a.cols, &b.cols);
     let (a, b) = (Rows { cols: c, of: a.of, key: a.key }, Rows { cols: d, of: b.of, key: b.key });
     // The table that is asked has one row for each key.
-    if !right || left && a.of.len() < b.of.len() { joined(b, a, threads) } else { joined(a, b, threads) }
+    if !right || left && a.of.len() < b.of.len() { joined(how, b, a, threads) } else { joined(how, a, b, threads) }
 }
 
 fn shared(vs: &[Side]) -> Vec<Side>
@@ -655,7 +655,7 @@ fn met_by(h: &Halves, s: &Factors, files: &[Image], threads: u32) -> Result<Opti
 
 /// What the columns come to over the pairs that `keep` keeps, where each is a product of numbers of the two tables, and of how many
 /// keys: one, or none where no pair is left. By what `files` say of their blocks, where both tables rise by a key and a time.
-pub fn added(keep: &Mask, vs: &[Side], files: &[Image], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
+pub fn added(how: &How, keep: &Mask, vs: &[Side], files: &[Image], threads: u32) -> Result<Option<(usize, Vec<Stored>)>, Failed>
     requires { specs.All-stood keep.now vs.now × (specs.tested keep.now < 4611686018427387904) }
     ensures {
         (n : ℕ) (zs : List (List ℤ)) → result ≡ Ok (Some (n, zs)) → specs.Trusted files.now → specs.Sums-of keep.now vs.now n zs
@@ -677,7 +677,7 @@ pub fn added(keep: &Mask, vs: &[Side], files: &[Image], threads: u32) -> Result<
     if let Side::Pair(..) = &h.x {
         return Ok(None);
     }
-    let Some((n, zs)) = summed(&h, &s, threads)? else { return Ok(None) };
+    let Some((n, zs)) = summed(how, &h, &s, threads)? else { return Ok(None) };
     // A count below 1 is of no pair, and then there is no key.
     if n == 1 {
         let few = zs[vs.len()].get(0);
@@ -706,7 +706,7 @@ pub fn leads(keep: &Mask, key: &Side) -> bool {
 }
 
 /// The same for each value of `key`, where that is the first number of the key by which the two tables are joined.
-pub fn by_key(keep: &Mask, key: &Side, vs: &[Side], files: &[Image], threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
+pub fn by_key(how: &How, keep: &Mask, key: &Side, vs: &[Side], files: &[Image], threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
     requires { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now × (specs.tested keep.now < 4611686018427387904) }
     ensures shape {
         (at : specs.Col × List (List ℤ)) → result ≡ Ok (Some at)
@@ -721,7 +721,7 @@ pub fn by_key(keep: &Mask, key: &Side, vs: &[Side], files: &[Image], threads: u3
     let Some(h) = halves(keep) else { return Ok(None) };
     let Some(s) = factored(vs, &h) else { return Ok(None) };
     if !leading(&h, key) {
-        return both(keep, key, vs, &h, &s, threads);
+        return both(how, keep, key, vs, &h, &s, threads);
     }
     let Some(met) = met_by(&h, &s, files, threads)? else { return Ok(None) };
     let Some((ks, zs)) = counted(vs, &s, &met) else { return Ok(None) };
@@ -827,7 +827,7 @@ fn bound(v: &Side, h: &Halves, k: &Side) -> Option<Side>
 }
 
 /// What `by_key` gives where the key by which the two tables are joined tells the group: each table is added up by the key first.
-fn both(keep: &Mask, key: &Side, vs: &[Side], h: &Halves, s: &Factors, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
+fn both(how: &How, keep: &Mask, key: &Side, vs: &[Side], h: &Halves, s: &Factors, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
     requires stood { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now × (specs.tested keep.now < 4611686018427387904) }
     requires left { (specs.tested h.now.l < 4611686018427387904) × specs.Stood h.now.l h.now.x × specs.All-stood h.now.l s.now.own }
     requires right { (specs.tested h.now.r < 4611686018427387904) × specs.Stood h.now.r h.now.y × specs.All-stood h.now.r s.now.far }
@@ -839,15 +839,15 @@ fn both(keep: &Mask, key: &Side, vs: &[Side], h: &Halves, s: &Factors, threads: 
     if bound(key, h, &h.x).is_none() || !cost::both(weight(&h.l, &h.x), weight(&h.r, &h.y), threads) {
         return Ok(None);
     }
-    let Some(a) = groups(&reached(&h.l, &h.x, &h.y), &h.x, &s.own, threads)? else { return Ok(None) };
-    let Some(b) = groups(&reached(&h.r, &h.y, &h.x), &h.y, &s.far, threads)? else { return Ok(None) };
+    let Some(a) = groups(how, &reached(&h.l, &h.x, &h.y), &h.x, &s.own, threads)? else { return Ok(None) };
+    let Some(b) = groups(how, &reached(&h.r, &h.y, &h.x), &h.y, &s.far, threads)? else { return Ok(None) };
     let (Some(xs), Some(ks), Some(k)) = (a.key.key(), b.key.key(), bound(key, h, &a.key)) else { return Ok(None) };
     let asking = a.of.len().max(b.of.len());
     let (c, d) = laid(&s.at, &a.cols, &b.cols);
     let Some(f) = Found::asked(xs, ks, b.of, asking, threads)? else { return Ok(None) };
     let f = Arc::new(f);
     let outs = products(&c, &d, &f);
-    let Some((ks, mut zs)) = grouped(&Mask::Own(a.of).has(&f), &k, &outs, Plan { ways: &[], tests: &[] }, threads)? else { return Ok(None) };
+    let Some((ks, mut zs)) = grouped(how, &Mask::Own(a.of).has(&f), &k, &outs, Plan { ways: &[], tests: &[] }, threads)? else { return Ok(None) };
     // Behind the sums stands how many pairs each group has.
     if !within(vs, keep.len() as i64) && !signed(vs) && !within(vs, most(&zs[vs.len()])) {
         return Ok(None);
@@ -884,7 +884,7 @@ fn led(v: &Side, f: &Found, x: &Side, k: &Side, h: &Arc<Found>) -> Option<Side>
 
 /// What `grouped` gives for sums where the rows look for one of a table, and that and the key tell the group: the rows are added up by the
 /// key, and each sum looks for the row.
-pub fn first(keep: &Mask, key: &Side, vs: &[Side], plan: Plan, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
+pub fn first(how: &How, keep: &Mask, key: &Side, vs: &[Side], plan: Plan, threads: u32) -> Result<Option<(Col, Vec<Stored>)>, Failed>
     requires { specs.Stood keep.now key.now × specs.All-stood keep.now vs.now × (specs.tested keep.now < 4611686018427387904) }
     ensures { (at : specs.Col × List (List ℤ)) → result ≡ Ok (Some at) → (plan.tests.now ≡ []) × specs.Grouped-in plan.ways.now keep.now key.now vs.now at.0 at.1 }
     total_if { 2 < this-call.lock_limit }
@@ -907,9 +907,9 @@ pub fn first(keep: &Mask, key: &Side, vs: &[Side], plan: Plan, threads: u32) -> 
     if !cost::first(n, held, span, risen, found, cost::span(y.span()).min(m.saturating_mul(4)).saturating_mul(4), threads) {
         return Ok(None);
     }
-    let Some(a) = groups(&reached(l, &x, &y), &x, vs, threads)? else { return Ok(None) };
+    let Some(a) = groups(how, &reached(l, &x, &y), &x, vs, threads)? else { return Ok(None) };
     let Some(xs) = a.key.key() else { return Ok(None) };
     let h = Arc::new(f.again(xs));
     let Some(k) = led(key, f, &x, &a.key, &h) else { return Ok(None) };
-    Ok(grouped(&Mask::Own(a.of).has(&h), &k, &a.cols, Plan { ways: &[], tests: &[] }, threads)?)
+    Ok(grouped(how, &Mask::Own(a.of).has(&h), &k, &a.cols, Plan { ways: &[], tests: &[] }, threads)?)
 }

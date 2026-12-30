@@ -29,7 +29,8 @@ What was learnt on the old TPC-H and frame programs, mostly why they are fast, s
 - A result that is worked out once behind a `&` is a `KeyedOnce` whose key is the input (`relcol::tab::Shelf`), because a
   contract sees its key, and so says what it holds, where it sees nothing of a `OnceCell`.
 - An answer that may be missing is an `Option` with `ensures { (at : _) → result ≡ Some at → … }`, because `None`
-  claims nothing and the caller falls back to the function that is proved for all.
+  claims nothing and the caller falls back to the function that is proved for all. A kernel's way of running is no such
+  answer: the plan names it, and a trait without `Option` holds it, because a silent second way makes the run differ from its plan.
 - Write the contracts of a draft before you extend it, also where all its answers are right: the 22 queries of TPC-H passed
   a chain that summed an image at two rows twice, where a set has it once, that lost an image of a key with two rows, and
   that took the ranks under two filters for one column. Keep a small program for each.
@@ -383,6 +384,14 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   folder first and put it back.
 - Declare a new system call in `std` (`src/os/mapping.rt`) and use it from there, because Rattle accepts
   `#[system_call]` only in `core`, `alloc`, `os` and `std`.
+
+### Checks that exit with 0 and check nothing
+- Check a crate by `bazel run X.dev`, never by `bazel build X.dev`, because the build only writes the script that checks:
+  a hand-in with every `.dev` "green" had a crate with 8 open goals and 13 failed price tests.
+- A change of the way that a kernel runs has a told draft of all 22 beside its `.dev`, because a way that is missing for some
+  data shows only in a run: an order whose image holds a text had no bounds, and Q2 and Q21 stopped there.
+- When a new wrapper comes into the plan (`Lone`, `Among`), look through `tools/compile.sh` for every place that asks for
+  an older one by its name, because the script picks the proof of a goal by that name and leaves the new one without.
 
 ## Fast code
 - Derive what the query must read and in what order before trimming a profile, because a program can be quadratic with
