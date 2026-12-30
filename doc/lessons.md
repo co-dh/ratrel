@@ -908,10 +908,10 @@ table, one thread, proved builds, unless a line says otherwise.
 - **Bound the number of a kept row by how many are kept, not by how many there are** — a key (part, supplier) whose rows were looked up among
   8,000 kept of 800,000 offers was numbered below 800,000, so the pass took a hash for what dense cells hold. `Side::counted` counts the
   kept rows once before the way is chosen; a table that no set can be made of keeps the old bound.
-- **A lookup by two keys asks the second one first as a set, also where the row found is the answer** — `among` did, `looked` did not, so
-  the pass for a sum by the row found looked up a pair for each row whose supplier no kept offer has.
-  The quantity of 1994 by kept offer (6,001,215 lines, scale 1, draft with proved kernels, least of 12 runs): 1.71 ms on 8 threads and
-  3.88 on one, against 3.13 and 7.60 where a pass for the offers that have a line comes first. Three results take 3.93 ms on one thread.
+- **A test that a kernel adds by itself stands in no plan, so it goes** — a lookup by two keys priced a set of the second keys beside the pair
+  (`Found::second`). In the 22 queries at scale 1 that price was asked three times (Q1 once, Q9 twice), and the set never paid. Where it does pay, as in
+  a sum by offer whose suppliers mostly have none, the plan has to write it as a condition, `dom ((a, b) ≫ T) ⊆ dom (b ≫ T₂)`: then a step names
+  the set, and its price is seen. `Grid::looked` and `among` lost 98 lines of code and proof with it.
 - **A test that one result has for itself is a number 0 or 1, no mask of the pass** — `Grid::filled` over a constant gives
   `c ⊔ v` by a register, so the other results of the pass keep their rows and share the register of `v`. As a value under a mask
   (`Side::Else`) `v` was a pass of its own. A set that holds the key 0 can't be asked by key there, as a column reads 0 behind its
