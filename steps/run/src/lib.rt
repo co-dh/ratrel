@@ -45,12 +45,21 @@ pub enum Line {
 
 type Named = Vec<(&'static str, Val)>;
 
+/// The block that a let read last of a column. It outlives the call, so a pass reads a block once where its places rise.
+struct Held {
+    b: usize,
+    xs: Vec<i64>,
+}
+
+fn nothing() -> Held { Held { b: usize::MAX, xs: Vec::new() } }
+
 /// A column under a word that reads it itself.
 struct Reader<'a> {
     xs: Blocks<'a, i64>,
     of: &'a Stored,
     n: usize,
     blocks: &'a mut usize,
+    held: &'a mut Held,
 }
 
 impl words::Stored for Reader<'_> {
@@ -66,8 +75,15 @@ impl words::Stored for Reader<'_> {
     }
 
     fn unpack(&mut self, b: usize, out: &mut [i64; BLK]) -> usize {
-        *self.blocks += 1;
-        unpacked(&self.xs, b, self.n, out)
+        if self.held.b != b {
+            *self.blocks += 1;
+            self.held.b = b;
+            self.held.xs.resize((self.n - b * BLK).min(BLK), 0);
+            unpacked(&self.xs, b, self.n, &mut self.held.xs);
+        }
+        let nb = self.held.xs.len();
+        out[..nb].copy_from_slice(&self.held.xs);
+        nb
     }
 }
 
@@ -77,7 +93,9 @@ fn unpacked(xs: &Blocks<'_, i64>, b: usize, n: usize, out: &mut [i64]) -> usize 
     nb
 }
 
-fn reader<'a>(xs: &'a Stored, blocks: &'a mut usize) -> Reader<'a> { Reader { xs: xs.blocks(), of: xs, n: xs.len(), blocks } }
+fn reader<'a>(xs: &'a Stored, blocks: &'a mut usize, held: &'a mut Held) -> Reader<'a> {
+    Reader { xs: xs.blocks(), of: xs, n: xs.len(), blocks, held }
+}
 
 /// What the header of a column says of its order. One that the opener found to count `k, k + 1, ..` needs no mark.
 fn rises(f: &File, strict: bool) -> Option<bool> {
@@ -176,17 +194,20 @@ pub fn settled(plan: &'static Steps, files: &mut [File], said: &mut String) -> R
     Ok(lines)
 }
 
-/// The number of a name among the files' symbols.
-fn code(name: &str, files: &mut [File]) -> Result<i64, String> {
+/// The number of a name among the files' symbols. It reads all of them, before the plan runs, so `said` has its blocks and no file.
+fn code(name: &str, files: &mut [File], said: &mut String) -> Result<i64, String> {
     let symbols = Of::Col("symbol", "text");
     let f = file(files, symbols)?;
     let Some(chars) = &f.chars else { return Err(format!("{}: no texts", shown(symbols))) };
     let all: Vec<i64> = (0..f.xs.len() as i64).collect();
-    let read = texts(&mut reader(&f.xs, &mut f.blocks), &mut reader(chars, &mut f.charBlocks), &all, 1024, symbols, &mut 0)?;
+    let (mut blocks, mut charBlocks) = (0, 0);
+    let (mut held, mut heldChars) = (nothing(), nothing());
+    let read = texts(&mut reader(&f.xs, &mut blocks, &mut held), &mut reader(chars, &mut charBlocks, &mut heldChars), &all, 1024, symbols, &mut 0)?;
     let (Val::Texts(ends, chars), want) = (read, name.chars().map(|c| c as i64).collect::<Vec<i64>>()) else { return Err(String::from("no texts")) };
     let mut from = 0;
     for (i, to) in ends.iter().enumerate() {
         if chars[from..*to as usize] == want[..] {
+            let _ = writeln!(said, "code \"{}\": {}, read from {} symbols in {} blocks and {} of characters", name, i, all.len(), blocks, charBlocks);
             return Ok(i as i64);
         }
         from = *to as usize;
@@ -201,7 +222,7 @@ fn straight(steps: &'static [Step], files: &mut [File], seen: &mut Vec<&'static 
             Step::Let(name, word) => {
                 bound(&[*name], seen)?;
                 let word = match *word {
-                    Word::Is(x, Key::Code(name)) => Word::Is(x, Key::Coded(name, code(name, files)?)),
+                    Word::Is(x, Key::Code(name)) => Word::Is(x, Key::Coded(name, code(name, files, said)?)),
                     word => word,
                 };
                 out.push(Line::Let { name: *name, word, rows: 0, doubled: 0 });
@@ -291,6 +312,8 @@ enum Kept {
 /// The block that a word runs on. The last one finishes what is open: in a pass it is empty, and a finished column is one last block.
 struct Turn<'a> {
     kept: &'a mut Kept,
+    /// For the column that the word reads itself, and for its characters.
+    held: &'a mut [Held; 2],
     last: bool,
 }
 
@@ -364,6 +387,7 @@ fn outside(c: Of, p: &[i64], i: usize, n: usize) -> String {
 
 /// One word on its values: the value that it gives, and the rows that it was handed.
 fn applied(w: &Word, env: &Env<'_>, files: &mut [File], turn: Turn<'_>, doubled: &mut usize) -> Result<(Val, usize), String> {
+    let [held, heldChars] = turn.held;
     Ok(match *w {
         Word::Neg(x) => {
             let xs = env.longs(x)?;
@@ -420,7 +444,7 @@ fn applied(w: &Word, env: &Env<'_>, files: &mut [File], turn: Turn<'_>, doubled:
             let mut out = vec![0; ps.len()];
             let (done, n) = if env.stored(x) {
                 let f = file(files, x)?;
-                (words::at_stored(&mut reader(&f.xs, &mut f.blocks), ps, &mut out), f.xs.len())
+                (words::at_stored(&mut reader(&f.xs, &mut f.blocks, held), ps, &mut out), f.xs.len())
             } else {
                 let xs = env.longs(x)?;
                 (words::at(xs, ps, &mut out), xs.len())
@@ -445,13 +469,13 @@ fn applied(w: &Word, env: &Env<'_>, files: &mut [File], turn: Turn<'_>, doubled:
             }
             let f = file(files, x)?;
             let Some(chars) = &f.chars else { return Err(format!("{}: no texts", shown(x))) };
-            (texts(&mut reader(&f.xs, &mut f.blocks), &mut reader(chars, &mut f.charBlocks), ps, room, x, doubled)?, ps.len())
+            (texts(&mut reader(&f.xs, &mut f.blocks, held), &mut reader(chars, &mut f.charBlocks, heldChars), ps, room, x, doubled)?, ps.len())
         }
         Word::Bin(c, k) => {
             let ks = env.longs(k)?;
             let mut out = vec![0; ks.len()];
             let f = file(files, c)?;
-            words::bin(&mut reader(&f.xs, &mut f.blocks), ks, &mut out);
+            words::bin(&mut reader(&f.xs, &mut f.blocks, held), ks, &mut out);
             (Val::Longs(out), ks.len())
         }
         Word::Hash(c) => {
@@ -595,7 +619,7 @@ fn passed(of: &'static str, lines: &mut [Line], give: &[Of], files: &mut [File],
     }
     let Some(first) = cols.first() else { return Err(format!("pass {}: it reads no column", of)) };
     let n = file(files, *first)?.xs.len();
-    let mut kept: Vec<Kept> = lines.iter().map(|_| Kept::Nothing).collect();
+    let mut kept: Vec<(Kept, [Held; 2])> = lines.iter().map(|_| (Kept::Nothing, [nothing(), nothing()])).collect();
     let mut out: Vec<Option<Val>> = give.iter().map(|_| None).collect();
     let nblk = n.div_ceil(BLK);
     for b in 0..nblk + 1 {
@@ -611,10 +635,10 @@ fn passed(of: &'static str, lines: &mut [Line], give: &[Of], files: &mut [File],
             block.push((*c, buf));
         }
         let mut inner: Named = Vec::new();
-        for (l, kept) in lines.iter_mut().zip(kept.iter_mut()) {
+        for (l, (kept, held)) in lines.iter_mut().zip(kept.iter_mut()) {
             let Line::Let { name, word, rows, doubled } = l else { continue };
             let env = Env { block: &block, inner: &inner, outer };
-            let (v, k) = applied(word, &env, files, Turn { kept, last: b == nblk }, doubled)?;
+            let (v, k) = applied(word, &env, files, Turn { kept, held, last: b == nblk }, doubled)?;
             *rows += k;
             inner.push((*name, v));
         }
@@ -634,7 +658,8 @@ pub fn run(lines: &mut [Line], give: &[Of], files: &mut [File]) -> Result<Vec<Va
             Line::Let { name, word, rows, doubled } => {
                 let none = Vec::new();
                 let here = Env { block: &[], inner: &none, outer: &env };
-                let (v, k) = applied(word, &here, files, Turn { kept: &mut Kept::Nothing, last: true }, doubled)?;
+                let turn = Turn { kept: &mut Kept::Nothing, held: &mut [nothing(), nothing()], last: true };
+                let (v, k) = applied(word, &here, files, turn, doubled)?;
                 *rows += k;
                 env.push((*name, v));
             }
