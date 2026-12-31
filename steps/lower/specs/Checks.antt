@@ -8,8 +8,9 @@ from Rattle.steps_meaning.specs.Types use Ask, Choice, Let, Name, Of, One, Pass,
 from RattleIntegers.Integer use eqb_ℤ, ℤ
 from RattleOwnership.References use RefValue
 from native.List use length
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
 
 pub data Fault : Type 0 where
   -- The line, and what it reads though it isn't there after some answers.
@@ -20,6 +21,8 @@ pub data Fault : Type 0 where
   twice : Text → Fault
   -- The table that some answers have read from end to end by two passes. A hash of a whole key outside them isn't counted: Readings.antt has it.
   read-again : Text → Fault
+  -- The line, and the column that it reads at places which a pass over its table made, though that pass could have read it there.
+  read-behind : Text → Of → Fault
   -- The line, and two values that it puts side by side though they stand on two sets of rows.
   two-sets : Text → Of → Of → Fault
   no-plan : String → Fault
@@ -30,8 +33,18 @@ record Chosen : Type 0 where
   made : Guard
   says-yes : Guard
 
+-- What a value is to the pass over a table, each after which answers: it goes by the rows of a block, as a value or as places among them, or
+-- it is groups that are full when the pass ends, or something that needed all rows.
+record Goes : Type 0 where
+  by-row : Guard
+  places : Guard
+  growing : Guard
+  finished : Guard
+
 record Seen : Type 0 where
   made : List (Of × Guard)
+  -- For the tables whose passes have led to it.
+  goes : List ((Of × Text) × Goes)
   chosen : List Chosen
   -- Each table that a pass goes through, and after which answers.
   read : List (Text × Guard)
@@ -78,14 +91,76 @@ mod _ (n : ℕ) (as' : List Ask) where
       lists g (l ∷ rest) =
           let (faults, h) = one g l.now in let (more, k) = lists (but-not n g h) rest in (faults ++ more, one-of n [ h, k ])
 
-  lets : List Let → Seen → List Fault × Seen
-  lets [] s = ([], s)
-  lets (l ∷ ls) s =
+  any-of : Goes → Guard
+  any-of v = one-of n [ v.by-row, v.places, v.growing, v.finished ]
+
+  nowhere : Goes
+  nowhere = record { by-row = never; places = never; growing = never; finished = never }
+
+  goes-of : Option Text → List ((Of × Text) × Goes) → Text → Of → Goes
+  goes-of (some u) made t (Of.Col v _) = cond (same t u && same t v) (record nowhere { by-row = always }) nowhere
+  goes-of none made t (Of.Col _ _) = nowhere
+  goes-of now' [] t (Name _) = nowhere
+  goes-of now' (((y, u), v) ∷ rest) t (Name x) =
+      let w = goes-of now' rest t (Name x) in
+      cond (alike y (Name x) && same u t) (record {
+        by-row = one-of n [ v.by-row, w.by-row ]; places = one-of n [ v.places, w.places ];
+        growing = one-of n [ v.growing, w.growing ]; finished = one-of n [ v.finished, w.finished ] }) w
+
+  -- What a line's value is, by what it reads: `h` is where it stands.
+  goes-on : (Of → Goes) → Guard → Word → Goes
+  goes-on f h w = go w
+    where
+      led : List Of → Guard
+      led xs = one-of n (map (λ x. any-of (f x)) xs)
+      done : List Of → Guard
+      done xs = one-of n (map (λ x. (f x).finished) xs)
+      -- After the answers `all'` it needs all rows; after others that lead to it, it is a place where `p` holds, a group that grows where `g` does.
+      of-parts : Guard → Guard → Guard → Goes
+      of-parts all' p g =
+          let whole' = one-of n [ done (reads w), all' ] in
+          let rest = but-not n (all-of n [ h, led (reads w) ]) whole' in
+          record { finished = all-of n [ h, whole' ]; growing = all-of n [ rest, g ]; places = but-not n (all-of n [ rest, p ]) g;
+                   by-row = but-not n (but-not n rest g) p }
+      fold : Of → Goes
+      fold g = of-parts (f g).growing never never
+      go : Word → Goes
+      go (Word.Hash xs) = of-parts (led xs.now) never never
+      go (Word.Iasc xs) = of-parts (led xs.now) never never
+      go (Word.Sublist _ x) = of-parts (led [ x ]) never never
+      go (Word.Where _) = of-parts never always never
+      -- At anything but places among the rows of the block, x has to be there whole.
+      go (Word.At x p) = of-parts (but-not n (led [ x ]) (f p).places) (all-of n [ (f x).places, (f p).places ]) (f x).growing
+      go (Word.Bin c _) = of-parts (led [ c ]) never never
+      go (Word.Find d _) = of-parts (led [ d ]) never never
+      go (Word.In d _) = of-parts (led [ d ]) never never
+      go (Word.Ids _ _) = of-parts never never always
+      go (Word.OfSize x (Size.Items c)) = of-parts never never (but-not n always (all-of n [ (f x).places, led [ c ] ]))
+      go (Word.OfSize _ (Size.Number _)) = of-parts never never always
+      go (Word.Keys _ g) = fold g
+      go (Word.Count g) = fold g
+      go (Word.Sum _ g) = fold g
+      go (Word.Min _ g) = fold g
+      go (Word.Max _ g) = fold g
+      go _ = of-parts never never never
+
+  -- `now'` is the table of the pass that the lines stand in.
+  lets : Option Text → List Let → Seen → List Fault × Seen
+  lets now' [] s = ([], s)
+  lets now' (l ∷ ls) s =
       let x = l.name in
       let (faults, h) = condition s.chosen x l.when in
       let unmade = missing (not-there x) s.made h (reads l.word) in
       let again = cond (is-never (all-of n [ h, there s.made (Name x) ])) [] [ twice x ] in
-      let (more, s) = lets ls (record s { made = (Name x, h) ∷ s.made }) in (faults ++ unmade ++ again ++ more, s)
+      let ts = each-once same (elim now' [ | some t ↦ [ t ] | none ↦ [] ] ++ map (λ (t, _). t) s.read) in
+      let news = map (λ t. ((Name x, t), goes-on (goes-of now' s.goes t) h l.word)) ts in
+      let (more, s') = lets now' ls (record s { made = (Name x, h) ∷ s.made; goes = news ++ s.goes }) in
+      (faults ++ unmade ++ again ++ behind-pass now' s.goes h x l.word ++ more, s')
+    where
+      behind-pass : Option Text → List ((Of × Text) × Goes) → Guard → Text → Word → List Fault
+      behind-pass none goes h x (Word.At (Of.Col t c) p) =
+          cond (is-never (all-of n [ h, (goes-of none goes t p).places ])) [] [ read-behind x (Of.Col t c) ]
+      behind-pass _ goes h x w = []
 
   -- An ask is put after a yes to those before it.
   asks : Text → List (Of × Guard) → Guard → List Ask → List Fault × Guard
@@ -96,7 +171,7 @@ mod _ (n : ℕ) (as' : List Ask) where
   -- Behind a pass only what it gives is there.
   steps : List Step → Seen → List Fault × Seen
   steps [] s = ([], s)
-  steps (One l ∷ rest) s = let (faults, s) = lets [ l ] s in let (more, s) = steps rest s in (faults ++ more, s)
+  steps (One l ∷ rest) s = let (faults, s) = lets none [ l ] s in let (more, s) = steps rest s in (faults ++ more, s)
   steps (Choice when c some' ∷ rest) s =
       let (faults, g) = condition s.chosen c when in
       let (early, h) = asks c s.made g some'.now in
@@ -104,10 +179,10 @@ mod _ (n : ℕ) (as' : List Ask) where
       let (more, s) = steps rest (record s { chosen = record { name = c; made = g; says-yes = h } ∷ s.chosen }) in
       (faults ++ early ++ again ++ more, s)
   steps (Pass xs t body out ∷ rest) s =
-      let (inner, u) = lets body.now s in
+      let (inner, u) = lets (some t) body.now s in
       let g = passed u.made body.now in
       let old = again g s.read in
-      let (more, s) = steps rest (record s { made = given u.made xs.now out.now ++ s.made; read = (t, g) ∷ s.read }) in
+      let (more, s) = steps rest (record s { made = given u.made xs.now out.now ++ s.made; goes = given-goes u.goes xs.now out.now ++ s.goes; read = (t, g) ∷ s.read }) in
       (inner ++ old ++ more, s)
     where
       -- A pass is read where a line of it stands; one that only gives stored columns always.
@@ -120,6 +195,10 @@ mod _ (n : ℕ) (as' : List Ask) where
       given : List (Of × Guard) → List Text → List Of → List (Of × Guard)
       given made (x ∷ xs) (c ∷ cs) = (Name x, there made c) ∷ given made xs cs
       given made _ _ = []
+      given-goes : List ((Of × Text) × Goes) → List Text → List Of → List ((Of × Text) × Goes)
+      given-goes made (x ∷ xs) (c ∷ cs) =
+          map (λ u. ((Name x, u), goes-of (some t) made u c)) (each-once same (t ∷ map (λ (u, _). u) s.read)) ++ given-goes made xs cs
+      given-goes made _ _ = []
 
 -- 2. Sets of rows by name: those of a table, those that a line makes, or so many cells.
 
@@ -227,5 +306,5 @@ pub faults : Steps → List Fault
 faults p =
     let as' = all-asks p in
     let n = length as' in
-    let (fs, s) = steps n as' p.steps.now record { made = []; chosen = []; read = [] } in
+    let (fs, s) = steps n as' p.steps.now record { made = []; goes = []; chosen = []; read = [] } in
     fs ++ missing n as' (not-there (text "give")) s.made always p.give.now ++ sides p
