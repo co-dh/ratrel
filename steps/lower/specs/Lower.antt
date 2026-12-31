@@ -1,0 +1,1092 @@
+-- The rules. Each takes one step of a term, or the condition or the sort that it begins with, and gives lines; beside it stands the law
+-- that makes them the step. No rule knows what comes after its step or what the whole term is. They follow the constructors of a term in
+-- normal form: scratch/grammar.zh.md has the table.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌
+from Prim.Native.String use String
+from Rattle.rel.specs.Parts use is
+from Rattle.rel.specs.Run.Core use Obj, atom, one as point
+from Rattle.rel.specs.Untyped use Tm, run
+use Rattle.rel.specs.Untyped as raw
+from Rattle.rel.specs.Values use int, one, pair
+from Rattle.steps_lower.specs.Names use Stored
+use Rattle.steps_lower.specs.Terms as terms
+from Rattle.steps_lower.specs.Terms use
+    Fold, added, all-closed, among, as-fold, fold-by, glue, begins, is-function, last-of, least, most, only-tests, owner, size
+from Rattle.steps_lower.specs.Values use
+    From, Got, State, Value, back, begun, beside, both, cells, column, const, cut, cut-all, cut-by, emit, emit-like, emit-either, emit-if, emit-read, got, groups-of, head, is-text, known, memo, of-texts, shared, Shared,
+    noted, nothing, of-groups, passed-already, read-before, recall, remember, row, scattered, still-asked, stopped, turned, witness, unit, ◌>>=◌
+use Rattle.steps_lower.specs.Words as words
+from Rattle.steps_lower.specs.Work use by-pass, by-set, place-first
+from Rattle.steps_meaning.specs.Plans use Text, alike, long, ref, text, ◌||◌
+from Rattle.steps_meaning.specs.Values use Item, item-of
+from Rattle.steps_meaning.specs.Types use Arg, Ask, Name, Of, Size, Val, Word
+from RattleIntegers.Integer use eqb_ℤ, negsuc, pos, ℤ
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+pub data Job : Type 0 where
+  -- Where the steps lead from each row at hand; rows that they lead nowhere are cut.
+  from-here : Value → List Tm → Job
+  -- Whether they lead anywhere: a column of truths, no row is cut.
+  test : Value → List Tm → Job
+  -- Every value that they lead from, once each, and where to.
+  every : List Tm → Job
+
+pub record Out : Type 0 where
+  pub out : Value
+  -- The rows at hand, cut as `out` is, with what is known of them now.
+  pub here : Value
+  -- Which rows passed each cut, the first one first.
+  pub cuts : List Of
+  -- For a test: nothing where every row passes.
+  pub passes : Option Of
+
+abbrev Rec : Type 0
+Rec = Job → State → Got Out
+abbrev Rule : Type 0
+Rule = Rec → Value → Tm → List Tm → State → Option (Got Out)
+
+plain : Value → Value → Out
+plain a v = record { out = a; here = v; cuts = []; passes = none }
+
+passing : Option Of → Value → Out
+passing p v = record { out = nothing; here = v; cuts = []; passes = p }
+
+-- On from `a`, to which `f` led: the rows at hand are cut as those of `a` are, and `f` is known there.
+onward : Rec → Value → Tm → Value → List Tm → State → Got Out
+onward rec v f a rest s = rec (from-here a rest) s >>= λ o s.
+    let (v, s) = cut-all o.cuts v s in
+    got (record o { here = remember f o.here v }) s
+
+-- On from a part of what is at hand, which stays.
+from-part : Rec → Value → Value → List Tm → State → Got Out
+from-part rec v a rest s = rec (from-here a rest) s >>= λ o s. let (v, s) = cut-all o.cuts v s in got (record o { here = v }) s
+
+-- The rows at hand that pass, and what is made from them there.
+cut-where : Value → Option Of → State → (Value → State → Got Out) → Got Out
+cut-where v p s f = go (still-asked p s)
+  where
+    go : Option Of → Got Out
+    go none = f v s
+    go (some p) = let (v, s) = cut-by p v s in f v s >>= λ o s. got (record o { cuts = p ∷ o.cuts }) s
+
+and-also : Option Of → Option Of → State → Option Of × State
+and-also none q s = (q, s)
+and-also p none s = (p, s)
+and-also (some p) (some q) s = let (r, s) = emit "and" (Word.And p q) s in (some r, s)
+
+-- Nothing is a pass of every row, so one of two that is nothing passes all.
+or-else : Option Of → Option Of → State → Option Of × State
+or-else (some p) (some q) s =
+    let (p, s) = emit "not" (Word.Not p) s in
+    let (q, s) = emit "not" (Word.Not q) s in
+    let (r, s) = emit "and" (Word.And p q) s in
+    let (r, s) = emit "or" (Word.Not r) s in
+    (some r, s)
+or-else _ _ s = (none, s)
+
+first-of : List (Option (Got Out)) → Got Out → Got Out
+first-of [] last = last
+first-of (some o ∷ _) last = o
+first-of (none ∷ rest) last = first-of rest last
+
+unknown : From
+unknown = record { origin = none; rises = none }
+
+plain-column : Of → Value
+plain-column x = column x unknown
+
+at-cells : Of → Option Of → State → Of × State
+at-cells x none s = (x, s)
+at-cells x (some p) s = emit-like x (Word.At x p) s
+
+same-names : List Of → List Of → Bool
+same-names [] _ = true
+same-names (x ∷ xs) ys = has ys && same-names xs ys
+  where
+    has : List Of → Bool
+    has [] = false
+    has (y ∷ rest) = cond (alike x y) true (has rest)
+
+minus-one : Val
+minus-one = Val.Long (negsuc 0)
+
+-- For how many keys a pass has room at first; the runner makes more where they don't suffice.
+room : ℤ
+room = pos 1024
+
+constant : Item → Option Value
+constant one = some unit
+constant (pair a b) = go (constant a) (constant b)
+  where
+    go : Option Value → Option Value → Option Value
+    go (some x) (some y) = some (both x y)
+    go _ _ = none
+constant c = elim (words.value-of c) [ | some v ↦ some (const v) | none ↦ none ]
+
+mod _ (stored : List Stored) (keys : List Tm) where
+  path : Tm → List Tm
+  path = terms.path stored
+
+  -- 0. A value as columns
+
+  -- A column of the table of this mark.
+  column-of : Tm → Option Of
+  column-of t = in-list stored
+    where
+      in-list : List Stored → Option Of
+      in-list [] = none
+      in-list (c ∷ rest) = cond (is (owner c.term) t) (some c.name) (in-list rest)
+
+  -- Whether a stored column holds texts, by the type that the schema gives it.
+  stored-text : Of → Bool
+  stored-text x = go stored
+    where
+      no-atom : Obj → Bool
+      no-atom (atom _) = false
+      no-atom _ = true
+      go : List Stored → Bool
+      go [] = false
+      go (c ∷ rest) = cond (alike c.name x) (no-atom c.type) (go rest)
+
+  -- A constant for each of the rows of `here`.
+  spread : Val → Value → State → Of × State
+  spread c here s = let (w, s) = witness column-of here s in emit "all" (all w) s
+    where
+      all : Option Of → Word
+      all none = Word.Items (ref [ c ])
+      all (some x) = Word.Take c x
+
+  -- The columns of a value side by side; constants only where they are asked for.
+  columns : Bool → Value → Value → State → List Of × State
+  columns all here (column x _) s = ([ x ], s)
+  columns all here (row t (some p)) s = ([ p ], s)
+  columns all here (row t none) s =
+      let (a, s) = spread (Val.Long (pos 1)) here s in
+      let (p, s) = emit "row" (Word.Where a) s in ([ p ], s)
+  columns all here (both a b) s =
+      let (xs, s) = columns all here a s in
+      let (ys, s) = columns all here b s in (xs ++ ys, s)
+  columns true here (const c) s = let (x, s) = spread c here s in ([ x ], s)
+  columns false here (const c) s = ([], s)
+  columns all here (turned a) s = let (xs, s) = columns true here a s in turn xs s
+    where
+      turn : List Of → State → List Of × State
+      turn [] s = ([], s)
+      turn (x ∷ rest) s = let (y, s) = emit "down" (Word.Minus (Arg.The minus-one) (Arg.Col x)) s in ([ y ], s)
+  columns all here (noted v _) s = columns all here v s
+  columns all here _ s = ([], s)
+
+  -- The value again, from the keys of the groups that its columns made.
+  record Rest : Type 0 where
+    value : Value
+    next : ℕ
+    state : State
+
+  from-keys : Of → ℕ → Value → State → Rest
+  from-keys g i (column _ f) s = let (x, s) = emit "key" (Word.Keys (pos i) g) s in record { value = column x f; next = suc i; state = s }
+  from-keys g i (row t _) s = let (x, s) = emit "key" (Word.Keys (pos i) g) s in record { value = row t (some x); next = suc i; state = s }
+  from-keys g i (both a b) s =
+      let l = from-keys g i a s in
+      let r = from-keys g l.next b l.state in
+      record { value = both l.value r.value; next = r.next; state = r.state }
+  from-keys g i (turned a) s = let r = from-keys g i a s in record r { value = turned r.value }
+  from-keys g i (noted v _) s = from-keys g i v s
+  from-keys g i v s = record { value = v; next = i; state = s }
+
+  -- 1. A step from the rows at hand
+
+  -- Equal steps lead to equal values, so what is there is not made again. (`refl`; and `dom f ≫ f = f` where f has cut rows)
+  recalled : Rule
+  recalled rec v f rest s = elim (recall f v) [ | some a ↦ some (onward rec v f a rest s) | none ↦ none ]
+
+  -- `dom q ≫ r` is r on the rows that pass. (Plan/Normal.antt `passes`, `meets`)
+  filtered : Rule
+  filtered rec v f rest s = cond (only-tests [ f ])
+      (some (rec (test v [ f ]) s >>= λ o s. cut-where o.here o.passes s λ v s. rec (from-here v rest) s)) none
+
+  single : Value → State → Option Arg × State
+  single (column x _) s = (some (Arg.Col x), s)
+  single (const c) s = (some (Arg.The c), s)
+  single (turned a) s = let (xs, s) = columns true a (turned a) s in (only xs, s)
+    where
+      only : List Of → Option Arg
+      only [ x ] = some (Arg.Col x)
+      only _ = none
+  single (noted v _) s = single v s
+  single _ s = (none, s)
+
+  arguments : Value → State → Option (List Arg) × State
+  arguments (both a b) s =
+      let (x, s) = single a s in
+      let (y, s) = single b s in (two x y, s)
+    where
+      two : Option Arg → Option Arg → Option (List Arg)
+      two (some x) (some y) = some [ x, y ]
+      two _ _ = none
+  arguments v s = let (x, s) = single v s in (alone x, s)
+    where
+      alone : Option Arg → Option (List Arg)
+      alone (some x) = some [ x ]
+      alone none = none
+
+  constants : List Arg → Option Item
+  constants [ Arg.The c ] = some (item-of c)
+  constants [ Arg.The c, Arg.The d ] = some (pair (item-of c) (item-of d))
+  constants _ = none
+
+  -- A pair, its sides, a constant, and `-1 - x`, which turned twice is x. (Plan/Normal.antt; Arith)
+  side-by-side : Rule
+  side-by-side rec v (raw.pair a b) rest s = some (
+      rec (from-here v (path a)) s >>= λ o s.
+      rec (from-here o.here (path b)) s >>= λ p s.
+        let (a, s) = cut-all p.cuts o.out s in
+        rec (from-here (both a p.out) rest) s >>= λ q s.
+          let (v, s) = cut-all q.cuts p.here s in
+          got (record q { here = v; cuts = o.cuts ++ (p.cuts ++ q.cuts) }) s)
+  side-by-side rec v f rest s = go (head v) f
+    where
+      go : Value → Tm → Option (Got Out)
+      go (both a b) raw.outl = some (from-part rec v a rest s)
+      go (both a b) raw.outr = some (from-part rec v b rest s)
+      go _ (raw.lit c) = elim (constant c) [ | some a ↦ some (from-part rec v (noted a (beside v nothing)) rest s) | none ↦ none ]
+      -- A list of nothing folds to what the fold starts with.
+      go (const (Val.Text w)) (raw.foldr (raw.lit c) _) = elim w.now [
+        | [] ↦ elim (constant c) [ | some a ↦ some (from-part rec v (noted a (beside v nothing)) rest s) | none ↦ none ]
+        | _ ∷ _ ↦ none ]
+      go (both a b) raw.minus = turn (head a) (head b)
+        where
+          turn : Value → Value → Option (Got Out)
+          turn (const (Val.Long (negsuc zero))) (turned x) = some (from-part rec v x rest s)
+          turn (const (Val.Long (negsuc zero))) (const _) = none
+          turn (const (Val.Long (negsuc zero))) _ = some (from-part rec v (turned b) rest s)
+          turn _ _ = none
+      go _ _ = none
+
+  -- A step that reads no table is a function of the value at hand, which one word says. Where it may give nothing, that is asked first.
+  function-of : Rule
+  function-of rec v f rest s = cond (is-function f) (some (let (as', s) = arguments (head v) s in given as' s)) none
+    where
+      made : Value → State → Got Out
+      made v s = let (as', s) = arguments (head v) s in line as' s
+        where
+          line : Option (List Arg) → State → Got Out
+          line none s = stopped "a function of something else than one column or two" f s
+          line (some as') s = go (words.said f as') s
+            where
+              go : words.Said → State → Got Out
+              go (words.itself (Arg.Col x)) s = onward rec v f (plain-column x) rest s
+              go (words.by w) s = let (x, s) = emit "value" w s in onward rec v f (plain-column x) rest s
+              go _ s = stopped "a step that no word on rows says" f s
+      asked : words.Needs → State → Got Out
+      asked words.nothing s = made v s
+      asked (words.not-nought y) s =
+          let (p, s) = emit "nought" (Word.Same (Arg.Col y) (long (pos 0))) s in
+          let (q, s) = emit "not" (Word.Not p) s in cut-where v (some q) s made
+      asked (words.above-nought y) s = let (p, s) = emit "above" (Word.Less (long (pos 0)) (Arg.Col y)) s in cut-where v (some p) s made
+      asked (words.longer n x) s =
+          let (l, s) = emit "length" (Word.Length x) s in
+          let (p, s) = emit "longer" (Word.Less (long (pos n)) (Arg.Col l)) s in cut-where v (some p) s made
+      given : Option (List Arg) → State → Got Out
+      given none s = stopped "a function of something else than one column or two" f s
+      given (some as') s = elim (constants as') [
+        | none ↦ asked (words.needs f as') s
+        | some c ↦ elim (run f c) [
+          | some [ d ] ↦ elim (constant d) [
+            | some a ↦ from-part rec v (noted a (beside v nothing)) rest s
+            | none ↦ stopped "a constant that no column holds" f s ]
+          | _ ↦ stopped "a function that has no one value at a constant" f s ] ]
+
+  -- Core's `year` is one word, though it is a term of twenty steps.
+  the-year : Rule
+  the-year rec v f rest s = cond (begins (f ∷ rest) steps) (go (head v)) none
+    where
+      steps : List Tm
+      steps = path words.year-of
+      behind : List Tm → List Tm → List Tm
+      behind (_ ∷ ts) (_ ∷ us) = behind ts us
+      behind ts _ = ts
+      go : Value → Option (Got Out)
+      go (column x _) = some (let (y, s) = emit "year" (Word.Year x) s in onward rec v words.year-of (plain-column y) (behind (f ∷ rest) steps) s)
+      go _ = none
+
+  -- A stored column on rows of its table, read at their places. (`(x @ i) @ j = x @ (i @ j)`, comp_assoc) A symbol is the row of its word.
+  -- The table itself leads from each of its rows to that row.
+  read : Rule
+  read rec v f rest s = elim (terms.name-of stored f) [ | none ↦ cond (terms.is-mark stored f) (itself (head v)) none | some c ↦ go c (head v) ]
+    where
+      itself : Value → Option (Got Out)
+      itself (row t _) = cond (is f t) (some (rec (from-here v rest) s)) none
+      itself _ = none
+      at-row : Of → Of → Got Out
+      at-row c p = let (x, s) = emit-like c (Word.At c p) s in onward rec v f (column x (record { origin = some f; rises = none })) rest s
+      go : Of → Value → Option (Got Out)
+      go c (row t none) = cond (is (owner f) t) (some (onward rec v f (column c (record { origin = some f; rises = some c })) rest s)) none
+      go c (row t (some p)) = cond (is (owner f) t) (some (at-row c p)) none
+      go c (column x _) = cond (is (owner f) f) (some (at-row c x)) none
+      go c _ = none
+
+  -- `(r ≫ k °) ° = k ≫ r °`, and so `Λ ((r ≫ k °) °) = k ≫ Λ (r °)` (conv_comp; Foreign.antt `read-by-key`): the key is asked, not its row.
+  -- For a fold only where the groups by the key are at hand; else its cells are the rows of k's table.
+  turned-round : Value → List Tm → Option (List Tm)
+  turned-round v (raw.conv A r ∷ rest) = go (head v) (last-of (path r))
+    where
+      go : Value → Option (List Tm × Tm) → Option (List Tm)
+      go (row _ _) (some ([], raw.conv _ k)) = some (k ∷ rest)
+      go (row _ _) (some (r, raw.conv _ k)) = some (k ∷ (raw.conv A (glue r) ∷ rest))
+      go _ _ = none
+  turned-round v (f ∷ rest) = elim (as-fold f) [ | none ↦ none | some F ↦ go F (last-of (path F.to-group)) ]
+    where
+      go : Fold → Option (List Tm × Tm) → Option (List Tm)
+      go F (some (r, raw.conv _ k)) = elim (recall k v) [
+        | some x ↦ elim (groups-of (glue r) x) [ | some _ ↦ some (k ∷ (fold-by F (glue r) ∷ rest)) | none ↦ none ]
+        | none ↦ none ]
+      go _ _ = none
+  turned-round _ _ = none
+
+  asked-the-key : Rule
+  asked-the-key rec v f rest s = elim (turned-round v (f ∷ rest)) [ | some p ↦ some (rec (from-here v p) s) | none ↦ none ]
+
+  -- Whether the value is a foreign key to k, so that some row has it.
+  refers : Obj → Tm → Value → Bool
+  refers A k (noted v _) = refers A k v
+  refers A k (column _ f) = go f.origin
+    where
+      go : Option Tm → Bool
+      go (some c) = among (raw.asof (raw.comp c (raw.conv A k))) keys
+      go none = false
+  refers A k _ = false
+
+  -- The row of a key's value: the place is there where a foreign key says so, else that is asked; and there is one.
+  -- (Lang/Laws/Foreign.antt `partner-kept`; Plan/Implied.antt:63) What stands behind the key is asked of the row: `(p ≫ k) ° = k ° ≫ p`.
+  -- Which way finds it the header says, as `bin` needs a key that rises; for the few values of groups the price does too.
+  partner : Rule
+  partner rec v (raw.conv A r) rest s = elim (last-of (path r)) [
+      | some (qs, k) ↦ cond (among k keys && only-tests qs) (some (look k (raw.conv A k) (qs ++ rest) s)) none
+      | none ↦ none ]
+    where
+      -- A hash of the values, the rows of the table that have one of them, and their places among those.
+      few : Of → Of → Text → List (Text × Word)
+      few c x y =
+          let n = λ (t : String). ref ((text t).now ++ ((text " of ").now ++ y.now)) in [
+            (n "keys", Word.Hash (ref [ x ])), (n "in", Word.In (Name (n "keys")) (ref [ c ])), (n "at", Word.Where (Name (n "in"))),
+            (n "found", Word.At c (Name (n "at"))), (n "hash", Word.Hash (ref [ Name (n "found") ])),
+            (n "place", Word.Find (Name (n "hash")) (ref [ x ])), (y, Word.At (Name (n "at")) (Name (n "place"))) ]
+      whole : Of → Of → Text → List (Text × Word)
+      whole c x y = let d = ref ((text "table of ").now ++ y.now) in [ (d, Word.Hash (ref [ c ])), (y, Word.Find (Name d) (ref [ x ])) ]
+      looked-up-here : List (Of × Of) → Of → Of → Bool
+      looked-up-here [] c x = false
+      looked-up-here ((d, y) ∷ rest) c x = (alike c d && alike x y) || looked-up-here rest c x
+      emit-found : Of → Of → List Ask → Word → (Text → List (Text × Word)) → State → Of × State
+      emit-found c x asks w other s = elim (read-before c x s) [
+        | some r ↦ emit-read r x asks "row" w other s
+        | none ↦ emit-if asks "row" w other s ]
+      -- Only a stored column has a header.
+      way : List Of → List Of → State → Of × State
+      way [ Of.Col t c ] [ x ] s = cond (looked-up-here s.by-place (Of.Col t c) x) (emit "row" (Word.Bin (Of.Col t c) x) s) (cond (of-groups s.names x)
+          (let (p, s) = emit-found (Of.Col t c) x (place-first by-pass (Of.Col t c) x) (Word.Bin (Of.Col t c) x) (few (Of.Col t c) x) s in
+            (p, record s { costs = "a few keys: look each up, or read the key's column once" ∷ s.costs }))
+          (emit-found (Of.Col t c) x [ Ask.Strict (Of.Col t c) ] (Word.Bin (Of.Col t c) x) (whole (Of.Col t c) x) s))
+      way cs xs s = let (d, s) = emit "table" (Word.Hash (ref cs)) s in emit "row" (Word.Find d (ref xs)) s
+      placed : List Of → Tm → Tm → List Tm → Value → State → Got Out
+      placed cs k f rest v s =
+          let (xs, s) = columns true v v s in
+          let (p, s) = way cs xs s in onward rec v f (noted (row (owner k) (some p)) (known k v nothing)) rest s
+      present : List Of → Tm → Tm → List Tm → State → Got Out
+      present cs k f rest s =
+          let (xs, s) = columns true v v s in
+          let (d, s) = emit "table" (Word.Hash (ref cs)) s in
+          let (q, s) = emit "in" (Word.In d (ref xs)) s in
+          cut-where v (some q) s (placed cs k f rest)
+      look : Tm → Tm → List Tm → State → Got Out
+      look k f rest s =
+          rec (from-here (row (owner k) none) (path k)) s >>= λ o s.
+          let (cs, s) = columns true o.out o.out s in
+          cond (refers A k v) (placed cs k f rest v s) (present cs k f rest s)
+  partner _ _ _ _ _ = none
+
+  -- One of two ways: `a ⊔ ¬q ≫ b` is a where q holds, b elsewhere, as a begins with q. (Plan/Branches.antt)
+  branch : Rule
+  branch rec v (raw.join a b) rest s = either-way (path a) (path b)
+    where
+      -- The way that a value takes where q holds, at every row: 0 at the others, where the other way's value is added.
+      adds : Of → Value → Value → State → List Of × State
+      adds q here (const (Val.Long (pos zero))) s = ([], s)
+      adds q here (const (Val.Long (pos (suc zero)))) s = ([ q ], s)
+      adds q here (const (Val.Long c)) s = let (x, s) = emit "value" (Word.Times (Arg.Col q) (long c)) s in ([ x ], s)
+      adds q here v s = let (xs, s) = columns true here v s in all xs s
+        where
+          all : List Of → State → List Of × State
+          all [] s = ([], s)
+          all (x ∷ xs) s = let (y, s) = back q x s in let (ys, s) = all xs s in (y ∷ ys, s)
+      has-text : Value → State → Bool
+      has-text (column x _) s = of-texts stored-text s.names 0 x
+      has-text (both a b) s = has-text a s || has-text b s
+      has-text (const c) s = is-text c
+      has-text (noted v _) s = has-text v s
+      has-text _ s = false
+      sides : Of → Of → Value → Value → Value → Value → State → Option Value × State
+      sides q n va vb a b s = go a b s
+        where
+          sum : List Of → State → Option Of × State
+          sum [ x ] s = (some x, s)
+          sum [ x, y ] s = let (z, s) = emit "either" (Word.Plus (Arg.Col x) (Arg.Col y)) s in (some z, s)
+          sum _ s = (none, s)
+          as-value : (Of → Value) → Option Of → Option Value
+          as-value f (some x) = some (f x)
+          as-value _ none = none
+          one-of : (Of → Value) → Value → Value → State → Option Value × State
+          one-of f a b s =
+              let (xs, s) = adds q va a s in
+              let (ys, s) = adds n vb b s in
+              let (z, s) = sum (xs ++ ys) s in (as-value f z, s)
+          two : Option Value → Option Value → Option Value
+          two (some x) (some y) = some (both x y)
+          two _ _ = none
+          go : Value → Value → State → Option Value × State
+          go (noted a _) b s = go a b s
+          go a (noted b _) s = go a b s
+          go (both a b) (both c d) s = let (x, s) = go a c s in let (y, s) = go b d s in (two x y, s)
+          go (row t p) (row u q) s = cond (is t u) (one-of (λ z. row t (some z)) (row t p) (row u q) s) (none, s)
+          go (both _ _) _ s = (none, s)
+          go _ (both _ _) s = (none, s)
+          go a b s = one-of plain-column a b s
+      -- Which rows either way leads on, where one of them cuts rows: those of q that pass its cuts, and those of n that pass the others.
+      left : Of → Of → List Of → List Of → State → Option Of × State
+      left q n [] [] s = (none, s)
+      left q n as' bs s =
+          let (a, s) = scattered (q ∷ as') none s in
+          let (b, s) = scattered (n ∷ bs) none s in sum a b s
+        where
+          sum : Option Of → Option Of → State → Option Of × State
+          sum (some a) (some b) s = let (t, s) = emit "passes" (Word.Plus (Arg.Col a) (Arg.Col b)) s in (some t, s)
+          sum _ _ s = (none, s)
+      joined : Of → Value → List Tm → List Tm → State → Got Out
+      joined q v as' bs s =
+          let (n, s) = emit "not" (Word.Not q) s in
+          let (va, s) = cut-by q v s in
+          let (vb, s) = cut-by n v s in
+          rec (from-here va as') s >>= λ a s.
+          rec (from-here vb bs) s >>= λ b s.
+          let (t, s) = left q n a.cuts b.cuts s in
+          let (va, s) = cut-all a.cuts va s in
+          let (vb, s) = cut-all b.cuts vb s in
+          addable (has-text a.out s || has-text b.out s) s (
+          cut-where (noted v (beside (both (plain-column q) (plain-column n)) (memo v))) t s λ v s.
+            let (q, n) = tests-of q n v in summed v (sides q n va vb a.out b.out s))
+        where
+          tests-of : Of → Of → Value → Of × Of
+          tests-of q n (noted _ (beside (both (column p _) (column m _)) _)) = (p, m)
+          tests-of q n _ = (q, n)
+          addable : Bool → State → Got Out → Got Out
+          addable true s _ = stopped "a choice between texts, which can't be added" (raw.join a b) s
+          addable false _ o = o
+          summed : Value → Option Value × State → Got Out
+          summed v (some x, s) = onward rec v (raw.join a b) x rest s
+          summed v (none, s) = stopped "two ways to different things" (raw.join a b) s
+      by-test : List Tm → List Tm → List Tm → Got Out
+      by-test q as' bs = rec (test v q) s >>= λ o s. go (still-asked o.passes s) o.here s
+        where
+          go : Option Of → Value → State → Got Out
+          go none v s = rec (from-here v (as' ++ rest)) s
+          go (some p) v s = joined p v as' bs s
+      -- `a ⊔ ¬dom q ≫ b` where a begins with the test q: a leads nowhere without it, so no row is in both. Two ways of which that
+      -- can't be seen may share a row, whose values a sum would add. (Tests.antt `overlaps`)
+      split : List Tm → List Tm → Option (Got Out)
+      split as' (raw.diff raw.id q ∷ bs) = cond (only-tests (path q) && (begins as' (path q) || begins as' (inside q))) (some (by-test (path q) as' bs)) none
+        where
+          inside : Tm → List Tm
+          inside (raw.dom p) = path p
+          inside q = path q
+      split _ _ = none
+      either-way : List Tm → List Tm → Option (Got Out)
+      either-way as' bs = first-of-two (split as' bs) (split bs as')
+        where
+          first-of-two : Option (Got Out) → Option (Got Out) → Option (Got Out)
+          first-of-two (some o) _ = some o
+          first-of-two none (some o) = some o
+          first-of-two none none = some (stopped "two ways that may lead on from one row" (raw.join a b) s)
+  branch _ _ _ _ _ = none
+
+  -- 2. Two values against each other
+
+  data Relates : Type 0 where
+    equal below above : Relates
+
+  -- Whether the first value is equal to, below or above the second, for each row of `here`.
+  -- What stands under a date, a symbol or a sum is a number. (relcol/src/flow.rt has the words' meanings)
+  compared : Value → Relates → Value → Value → State → Option (Option Of) × State
+  compared here equal (both a b) (both c d) s =
+      let (p, s) = compared here equal a c s in
+      let (q, s) = compared here equal b d s in two p q s
+    where
+      two : Option (Option Of) → Option (Option Of) → State → Option (Option Of) × State
+      two (some p) (some q) s = let (r, s) = and-also p q s in (some r, s)
+      two _ _ s = (none, s)
+  compared here r (noted a _) b s = compared here r a b s
+  compared here r a (noted b _) s = compared here r a b s
+  compared here r a b s = go (arg a) (arg b) s
+    where
+      -- A constant stands in the word itself.
+      arg : Value → Option Arg
+      arg (const c) = some (Arg.The c)
+      arg (column x _) = some (Arg.Col x)
+      arg _ = none
+      word : Relates → Arg → Arg → State → Option (Option Of) × State
+      word equal a b s = let (p, s) = emit "same" (Word.Same a b) s in (some (some p), s)
+      word below a b s = let (p, s) = emit "less" (Word.Less a b) s in (some (some p), s)
+      word above a b s = let (p, s) = emit "less" (Word.Less b a) s in (some (some p), s)
+      word-on : List Of → List Of → State → Option (Option Of) × State
+      word-on [ x ] [ y ] s = word r (Arg.Col x) (Arg.Col y) s
+      word-on _ _ s = (none, s)
+      two-columns : State → Option (Option Of) × State
+      two-columns s = let (xs, s) = columns true here a s in let (ys, s) = columns true here b s in word-on xs ys s
+      go : Option Arg → Option Arg → State → Option (Option Of) × State
+      go (some (Arg.The c)) (some (Arg.The d)) s = two-columns s
+      go (some (Arg.The c)) (some (Arg.Col y)) s = word (turn r) (Arg.Col y) (Arg.The c) s
+        where
+          turn : Relates → Relates
+          turn equal = equal
+          turn below = above
+          turn above = below
+      go (some a) (some b) s = word r a b s
+      go _ _ s = two-columns s
+
+  relation : Tm → Option Relates
+  relation (raw.less _) = some below
+  relation (raw.conv _ (raw.less _)) = some above
+  relation _ = none
+
+  against : Tm → Value → Relates → Value → Value → State → Got (Option Of)
+  against f here r a b s = let (p, s) = compared here r a b s in go p s
+    where
+      go : Option (Option Of) → State → Got (Option Of)
+      go (some p) s = got p s
+      go none s = stopped "a comparison of something else than columns" f s
+
+  -- `a ⊓ (b ≫ R)` is a where b's value is to a's as R says: both are functions. (Plan/Compared.antt)
+  record Met : Type 0 where
+    value : Value
+    here : Value
+    cuts : List Of
+    passes : Option Of
+
+  meet : Rec → Value → Tm → Tm → State → Got Met
+  meet rec v a b s = go (last-of (path b))
+    where
+      related : Relates → List Tm → Got Met
+      related r bs =
+          rec (from-here v (path a)) s >>= λ o s.
+          rec (from-here o.here bs) s >>= λ p s.
+          let (x, s) = cut-all p.cuts o.out s in
+          against (raw.meet a b) p.here r p.out x s >>= λ q s.
+          got (record { value = x; here = p.here; cuts = o.cuts ++ p.cuts; passes = q }) s
+      go : Option (List Tm × Tm) → Got Met
+      go (some (bs, l)) = elim (relation l) [ | some r ↦ related r bs | none ↦ related equal (path b) ]
+      go none = related equal (path b)
+
+  both-ways : Rule
+  both-ways rec v (raw.meet a b) rest s = some (meet rec v a b s >>= λ m s. passed m (still-asked m.passes s) s)
+    where
+      passed : Met → Option Of → State → Got Out
+      passed m none s = from-part rec m.here m.value rest s >>= λ o s. got (record o { cuts = m.cuts ++ o.cuts }) s
+      passed m (some p) s =
+          let (x, s) = cut-by p m.value s in
+          let (v, s) = cut-by p m.here s in
+          from-part rec v x rest s >>= λ o s. got (record o { cuts = m.cuts ++ (p ∷ o.cuts) }) s
+  both-ways _ _ _ _ _ = none
+
+  -- 3. Folds
+
+  risen : Value → Option Of
+  risen (column _ f) = f.rises
+  risen _ = none
+
+  -- The groups of equal rows of these columns; where the header says that they rise, equal ones stand side by side.
+  numbers : Option Of → List Of → State → Of × State
+  numbers (some c) xs s = emit-if [ Ask.Rises c ] "group" (Word.Runs (ref xs)) (λ y. [ (y, Word.Ids (ref xs) room) ]) s
+  numbers none xs s = emit "group" (Word.Ids (ref xs) room) s
+
+  -- The groups of the rows, and where the value at hand finds its own: at each row's place, or at the row's own.
+  record Numbered : Type 0 where
+    group : Of
+    at : Option Of
+    rows : Value
+    here : Value
+    -- Whether each has a row.
+    full : Bool
+
+  -- The rows of each group fold into its cell. The number of the groups comes from what is known:
+  numbering : Rec → Value → Fold → State → Got Numbered
+  numbering rec v F s = elim (groups-of F.to-group v) [
+      -- the value at hand is the key of these groups; (Lang/Laws/Groups.antt `agg_lam`; Plan/Tallies.antt:30, OneFold.antt:79)
+      | some G ↦ got (record { group = G.name; at = G.at; rows = G.rows; here = v; full = true }) s
+      | none ↦ rec (every (path F.to-group)) s >>= λ o s. by-key (last-of (path F.to-group)) (head v) o s ]
+    where
+      -- it is not, so its values are numbered, each once, and the rows of others go; (Tests.antt `ByNumber`)
+      all-keys : Of → ℕ → List Of → State → List Of × State
+      all-keys g i [] s = ([], s)
+      all-keys g i (_ ∷ xs) s = let (k, s) = emit "key" (Word.Keys (pos i) g) s in let (ks, s) = all-keys g (suc i) xs s in (k ∷ ks, s)
+      all-at : Of → List Of → State → List Of × State
+      all-at w [] s = ([], s)
+      all-at w (y ∷ ys) s = let (y, s) = emit-like y (Word.At y w) s in let (ys, s) = all-at w ys s in (y ∷ ys, s)
+      -- Both are rows of the same columns, so these are numbered, and each row finds its number at its own place: `ids (x @ p)` groups the
+      -- rows as `(ids x) @ p` does. No key is looked up, and the columns are read once. (Tests.antt `SharedNumber`)
+      at-own-places : Shared → Out → State → Got Numbered
+      at-own-places r o s =
+          let (g, s) = numbers (header-of r.columns) r.columns s in
+          let (h, s) = at-each g r.to-second s in
+          let (a, s) = at-each g r.to-first s in
+          got (record { group = h; at = some a; rows = o.here; here = v; full = false }) s
+        where
+          header-of : List Of → Option Of
+          header-of [ Of.Col t c ] = some (Of.Col t c)
+          header-of _ = risen (head v)
+          at-each : Of → List Of → State → Of × State
+          at-each g [] s = (g, s)
+          at-each g (p ∷ ps) s = let (g, s) = emit-like g (Word.At g p) s in at-each g ps s
+      looked-up : Of → List Of → Of → List Of → Out → State → Got Numbered
+      looked-up x xs y ys o s =
+          let (g, s) = emit "number" (Word.Ids (ref (x ∷ xs)) room) s in
+          let (k, s) = emit "key" (Word.Keys (pos 0) g) s in
+          let (ks, s) = all-keys g 1 xs s in
+          let (d, s) = emit "keys" (Word.Hash (ref (k ∷ ks))) s in
+          let (q, s) = emit "in" (Word.In d (ref (y ∷ ys))) s in
+          let (w, s) = emit "at" (Word.Where q) s in
+          let (ys, s) = all-at w (y ∷ ys) s in
+          let (rows, s) = cut true w o.here s in
+          let (p, s) = emit "place" (Word.Find d (ref ys)) s in
+          let (h, s) = emit "group" (Word.OfSize p (Size.Items k)) s in
+          got (record { group = h; at = some g; rows = rows; here = v; full = false }) s
+      hashed : List Of → List Of → Out → State → Got Numbered
+      -- All are one group, as the key is a constant.
+      hashed [] [] o s =
+          let (p, s) = spread (Val.Long (pos 0)) o.here s in
+          let (h, s) = emit "group" (Word.OfSize p (Size.Number (pos 1))) s in
+          let (z, s) = spread (Val.Long (pos 0)) v s in
+          got (record { group = h; at = some z; rows = o.here; here = v; full = false }) s
+      hashed (x ∷ xs) (y ∷ ys) o s = elim (shared s.names (x ∷ xs) (y ∷ ys)) [ | some r ↦ at-own-places r o s | none ↦ looked-up x xs y ys o s ]
+      hashed _ _ o s = stopped "a group by a constant asked for by a column" F.to-group s
+      by-value : Out → State → Got Numbered
+      by-value o s =
+          let (xs, s) = columns false v v s in
+          let (ys, s) = columns false o.here o.out s in hashed xs ys o s
+      -- its rows are those of a table, and so are the groups; (Banana.antt `fold-or-start`)
+      by-row : Option Of → Option Of → Option Of → Out → State → Got Numbered
+      by-row (some c) (some p) at o s =
+          let (h, s) = emit "group" (Word.OfSize p (Size.Items c)) s in
+          got (record { group = h; at = at; rows = o.here; here = v; full = false }) s
+      by-row _ _ _ o s = by-value o s
+      place : Value → Option Of
+      place (row _ p) = p
+      place _ = none
+      by-key : Option (List Tm × Tm) → Value → Out → State → Got Numbered
+      by-key (some (_, raw.conv _ k)) (row t at) o s =
+          cond (is (owner k) t && among k keys) (by-row (column-of t) (place (head o.out)) at o s) (by-value o s)
+      by-key _ _ o s = by-value o s
+
+  folded : Rule
+  folded rec v f rest s = elim (as-fold f) [ | none ↦ none | some F ↦ some (numbering rec v F s >>= λ N s.
+      rec (from-here N.rows (path F.value)) s >>= λ o s.
+      let (g, s) = cut-group o.cuts N.group s in
+      cell F.how g (head o.out) o.here s >>= λ x s.
+      given F.how N (N.full && uncut o.cuts) g x s) ]
+    where
+      uncut : List Of → Bool
+      uncut [] = true
+      uncut _ = false
+      cut-group : List Of → Of → State → Of × State
+      cut-group [] g s = (g, s)
+      cut-group (q ∷ qs) g s =
+          let (w, s) = emit "at" (Word.Where q) s in
+          let (g, s) = emit-like g (Word.At g w) s in cut-group qs g s
+      -- The sum of a constant is their count, so many times.
+      cell : terms.How → Of → Value → Value → State → Got Of
+      cell added g (const (Val.Long c)) here s =
+          let (n, s) = emit "count" (Word.Count g) s in
+          cond (eqb_ℤ c (pos 1)) (got n s)
+            (let (x, s) = emit "value" (Word.Times (Arg.Col n) (long c)) s in got x s)
+      cell how g v here s = let (xs, s) = columns true here v s in go how xs s
+        where
+          go : terms.How → List Of → State → Got Of
+          go added [ x ] s = let (y, s) = emit-like x (Word.Sum x g) s in got y s
+          go least [ x ] s = let (y, s) = emit-like x (Word.Min x g) s in got y s
+          go most [ x ] s = let (y, s) = emit-like x (Word.Max x g) s in got y s
+          go _ _ s = stopped "a fold of something else than a column" f s
+      -- No row has no least and no greatest value, but the sum 0.
+      given : terms.How → Numbered → Bool → Of → Of → State → Got Out
+      given how N full g x s = go how full s
+        where
+          gives : Value → State → Got Out
+          gives v s = let (y, s) = at-cells x N.at s in onward rec v f (plain-column y) rest s
+          some-rows : State → Got Out
+          some-rows s =
+              let (n, s) = emit "count" (Word.Count g) s in
+              let (n, s) = at-cells n N.at s in
+              let (p, s) = emit "some" (Word.Less (long (pos 0)) (Arg.Col n)) s in
+              let (y, s) = at-cells x N.at s in
+              cut-where (noted v (beside (plain-column y) (memo v))) (some p) s λ v s. onward rec v f (found v) rest s
+            where
+              found : Value → Value
+              found (noted _ (beside y _)) = y
+              found _ = nothing
+          go : terms.How → Bool → State → Got Out
+          go added _ s = gives v s
+          go _ true s = gives v s
+          go _ false s = some-rows s
+
+  -- 4. Tests
+
+  -- A condition on one value that reads no table is asked of it by the words that Core has for it; so is a comparison with a constant.
+  condition : Rec → Value → List Tm → State → Option (Got Out)
+  condition rec v [ raw.conv _ (raw.lit (int c)) ] s = some (against (raw.lit (int c)) v equal v (const (Val.Long c)) s >>= λ p s. got (passing p v) s)
+  condition rec v [ l, raw.conv _ (raw.lit c) ] s = elim (relation l) [
+    | none ↦ none
+    | some r ↦ elim (constant c) [ | some a ↦ some (against l v r v a s >>= λ p s. got (passing p v) s) | none ↦ none ] ]
+  condition rec v p s = cond (all-closed p) (asked (head v)) none
+    where
+      passes : Of → State → Option (Got Out)
+      passes q s = some (got (passing (some q) v) s)
+      is-one-of : Of → List Val → State → Option (Got Out)
+      is-one-of x [ c ] s = let (q, s) = emit "same" (Word.Same (Arg.Col x) (Arg.The c)) s in passes q s
+      is-one-of x cs s =
+          let (c, s) = emit "listed" (Word.Items (ref cs)) s in
+          let (d, s) = emit "table" (Word.Hash (ref [ c ])) s in
+          let (q, s) = emit "in" (Word.In d (ref [ x ])) s in passes q s
+      by-word : Of → words.Asked → State → Option (Got Out)
+      by-word x (words.looks ps) s = let (q, s) = emit "like" (Word.Like x (ref (map ref ps))) s in passes q s
+      by-word x (words.one-of cs) s = is-one-of x cs s
+      by-word x (words.first-of n cs) s = let (y, s) = emit "first" (Word.First (pos n) x) s in is-one-of y cs s
+      by-word x words.no-word s = some (stopped "a condition that no word on rows says" (glue p) s)
+      asked : Value → Option (Got Out)
+      asked (column x _) = by-word x (words.asked-by p) s
+      asked _ = none
+
+  -- What is asked of a symbol's word is asked of each word once, and read at the symbol. (comp_assoc)
+  of-the-word : Rec → Value → List Tm → State → Option (Got Out)
+  of-the-word rec v (f ∷ (g ∷ rest)) s = cond (terms.is-stored stored f && is (owner f) f) (go (head v)) none
+    where
+      go : Value → Option (Got Out)
+      go (column x _) = some (rec (test (row f none) (f ∷ (g ∷ rest))) s >>= λ o s. at-symbol o.passes s)
+        where
+          at-symbol : Option Of → State → Got Out
+          at-symbol none s = got (passing none v) s
+          at-symbol (some p) s = let (q, s) = emit "word" (Word.At p x) s in got (passing (some q) v) s
+      go _ = none
+  of-the-word _ _ _ _ = none
+
+  -- A key of a group has a row that leads to it, so `dom (r °)` was asked already. (Groups.antt `agg_lam`)
+  of-a-group : Value → List Tm → State → Option (Got Out)
+  of-a-group v [ raw.conv A r ] s = elim (groups-of r v) [
+    | some _ ↦ some (got (passing none v) s)
+    | none ↦ elim (recall (raw.conv A r) v) [ | some _ ↦ some (got (passing none v) s) | none ↦ none ] ]
+  of-a-group _ _ _ = none
+
+  -- `dom (r ° ≫ p)`: the value is one of those that r leads to from the rows where p holds. (Lang/Laws/Semi; Plan/Under.antt:103)
+  -- By a hash of them; where r is a key, its row may be looked up instead: both ways have a price, as in `partner`.
+  leads-on : Rec → Value → List Tm → State → Option (Got Out)
+  leads-on rec v (raw.conv A r ∷ rest) s = elim (column-of v) [
+      | some x ↦ elim (passed-already (glue (raw.conv A r ∷ rest)) x s) [
+        | some (p, s) ↦ some (got (passing (some p) v) s)
+        | none ↦ elim (go (last-of (path r))) [ | some o ↦ some (o >>= λ o s. noted-on x o o.passes s) | none ↦ none ] ]
+      | none ↦ go (last-of (path r)) ]
+    where
+      column-of : Value → Option Of
+      column-of (column x _) = some x
+      column-of (noted v _) = column-of v
+      column-of _ = none
+      noted-on : Of → Out → Option Of → State → Got Out
+      noted-on x o (some p) s = got o (record s { conditions = (glue (raw.conv A r ∷ rest), x, p) ∷ s.conditions })
+      noted-on x o none s = got o s
+      asked : List Tm → List Tm
+      asked [] = []
+      asked (p ∷ ps) = [ raw.dom (glue (p ∷ ps)) ]
+      any-row : Out → State → Got Out
+      any-row o s =
+          let (z, s) = spread (Val.Long (pos 0)) o.here s in
+          let (g, s) = emit "group" (Word.OfSize z (Size.Number (pos 1))) s in
+          let (n, s) = emit "count" (Word.Count g) s in
+          let (z, s) = spread (Val.Long (pos 0)) v s in
+          let (n, s) = emit "count" (Word.At n z) s in
+          let (p, s) = emit "some" (Word.Less (long (pos 0)) (Arg.Col n)) s in got (passing (some p) v) s
+      member : Out → State → Got Out
+      member o s =
+          let (ys, s) = columns false o.here o.out s in
+          let (xs, s) = columns (some-of ys) v v s in
+          let (ys, s) = columns (some-of xs) o.here o.out s in go xs ys s
+        where
+          some-of : List Of → Bool
+          some-of [] = false
+          some-of _ = true
+          go : List Of → List Of → State → Got Out
+          go [] _ s = any-row o s
+          -- What was cut from a column is in it.
+          go xs ys s = elim (shared s.names ys xs) [
+            | some r ↦ of-shared r.to-first
+            | none ↦ asked-of-set ]
+           where
+            asked-of-set : Got Out
+            asked-of-set =
+              let (d, s) = emit "keys" (Word.Hash (ref ys)) s in
+              let (p, s) = emit "in" (Word.In d (ref xs)) s in got (passing (some p) v) s
+            of-shared : List Of → Got Out
+            of-shared [] = got (passing none v) s
+            of-shared _ = asked-of-set
+      in-set : State → Got Out
+      in-set s = rec (every (asked rest ++ path r)) s >>= member
+      -- As truths, also where every row passes.
+      truths : Option Of → State → Got Of
+      truths (some p) s = got p s
+      truths none s = let (z, s) = spread (Val.Long (pos 1)) v s in got z s
+      -- The row of each key by its place, or the keys of all rows that pass. The price needs both as one column, and the key a header.
+      priced : Tm → List Tm → List Of → List Of → State → Got Out
+      priced k ps [ Of.Col t c ] [ x ] s =
+          emit-either (place-first by-set (Of.Col t c) x) "in"
+            (λ s.
+              rec (from-here v [ raw.conv A k ]) (record s { by-place = (Of.Col t c, x) ∷ s.by-place }) >>= λ o s.
+              rec (test o.out ps) s >>= λ p s. truths p.passes s)
+            (λ s. in-set s >>= λ p s. truths p.passes s) s >>= λ p s.
+          got (passing (some p) v) (record s { costs = "a key's row: look each up, or make a set of all keys that pass" ∷ s.costs })
+      priced k ps _ _ s = in-set s
+      go : Option (List Tm × Tm) → Option (Got Out)
+      go (some (qs, k)) = cond (among k keys && only-tests qs && refers A k v) (there (qs ++ rest)) (some (in-set s))
+        where
+          there : List Tm → Option (Got Out)
+          there [] = some (got (passing none v) s)
+          -- What every row of the table passes, the row of this value passes.
+          there ps = some (rec (test (row (owner k) none) ps) s >>= λ o _. asked-there ps o.passes)
+            where
+              asked-there : List Tm → Option Of → Got Out
+              asked-there ps none = got (passing none v) s
+              asked-there ps (some _) =
+                  rec (from-here (row (owner k) none) (path k)) s >>= λ o s.
+                  let (cs, s) = columns true o.out o.out s in
+                  let (xs, s) = columns true v v s in priced k ps cs xs s
+      go none = none
+  leads-on _ _ _ _ = none
+
+  -- `dom (dom q ≫ r)` asks both, `dom ((p ⊔ q) ≫ r)` one of the two, `dom (f ≫ r)` asks r where f leads. (`dom_comp`, `dom_join`)
+  asks : Rec → Value → List Tm → State → Got Out
+  asks rec v [] s = got (passing none v) s
+  asks rec v (raw.dom q ∷ rest) s =
+      rec (test v (path q)) s >>= λ o s.
+      rec (test o.here rest) s >>= λ p s.
+      let (r, s) = and-also o.passes p.passes s in got (passing r p.here) s
+  asks rec v (raw.diff raw.id q ∷ rest) s =
+      cond (only-tests (path q)) (
+        rec (test v (path q)) s >>= λ o s.
+        let (n, s) = negated o.passes s in
+        rec (test o.here rest) s >>= λ p s.
+        let (r, s) = and-also n p.passes s in got (passing r p.here) s) (stopped "what is left without something else than a test" q s)
+    where
+      negated : Option Of → State → Option Of × State
+      negated (some p) s = let (q, s) = emit "not" (Word.Not p) s in (some q, s)
+      negated none s = let (z, s) = spread (Val.Long (pos 0)) v s in let (q, s) = emit "none" (Word.Same (Arg.Col z) (long (pos 1))) s in (some q, s)
+  asks rec v (raw.join a b ∷ rest) s =
+      rec (test v (path a ++ rest)) s >>= λ o s.
+      rec (test o.here (path b ++ rest)) s >>= λ p s.
+      let (r, s) = or-else o.passes p.passes s in got (passing r p.here) s
+  asks rec v (raw.meet a b ∷ rest) s = meet rec v a b s >>= λ m s. uncut m.cuts m s
+    where
+      uncut : List Of → Met → State → Got Out
+      uncut [] m s =
+          rec (test m.value rest) s >>= λ p s.
+          let (r, s) = and-also m.passes p.passes s in got (passing r m.here) s
+      uncut cs m s =
+          rec (test m.value rest) s >>= λ p s.
+          let (r, s) = and-also m.passes p.passes s in
+          let (r, s) = scattered cs r s in got (passing r v) s
+  asks rec v (f ∷ rest) s = elim (turned-round v (f ∷ rest)) [
+      | some p ↦ rec (test v p) s
+      | none ↦ first-of [ of-a-group v (f ∷ rest) s, condition rec v (f ∷ rest) s, of-the-word rec v (f ∷ rest) s, leads-on rec v (f ∷ rest) s ] (
+          rec (from-here v [ f ]) s >>= λ o s. reached o.cuts o s) ]
+    where
+      reached : List Of → Out → State → Got Out
+      reached [] o s = rec (test o.out rest) s >>= λ p s. got (passing p.passes (remember f p.here o.here)) s
+      reached cs o s = rec (test o.out rest) s >>= λ p s. let (r, s) = scattered cs p.passes s in got (passing r v) s
+
+  -- 5. All that a term leads from
+
+  -- Whether two rows at hand can't give equal values: what tells the rows apart, themselves or a key of theirs, is among the columns.
+  tells-apart : Value → Value → Bool
+  tells-apart here out = own (head here) || by-a-key (memo here)
+    where
+      -- A row of a whole table has no place; its table is its name.
+      of-row : Tm → Option Of → List Of
+      of-row t (some p) = [ p ]
+      of-row t none = elim (column-of t) [ | some (Of.Col t _) ↦ [ Of.Col t (text "") ] | _ ↦ [] ]
+      parts : Value → List Of
+      parts (column x _) = [ x ]
+      parts (row t p) = of-row t p
+      parts (both a b) = parts a ++ parts b
+      parts (turned a) = parts a
+      parts (noted v m) = parts v
+      parts _ = []
+      -- With what they lead to: equal values lead to equal values.
+      names : Value → List Of
+      names (column x _) = [ x ]
+      names (row t p) = of-row t p
+      names (both a b) = names a ++ names b
+      names (turned a) = names a
+      names (noted v m) = names v ++ names m
+      names (known _ a m) = names a ++ names m
+      names (cells _ _ _ _ m) = names m
+      names (beside _ m) = names m
+      names _ = []
+      own : Value → Bool
+      own v = go (parts v)
+        where
+          go : List Of → Bool
+          go [] = false
+          go xs = same-names xs (names out)
+      by-a-key : Value → Bool
+      by-a-key (known f a m) = (among f keys && own a) || by-a-key m
+      by-a-key (cells _ _ _ _ m) = by-a-key m
+      by-a-key (beside _ m) = by-a-key m
+      by-a-key _ = false
+
+  -- The values that r leads to, each once: as they stand where no two rows have the same, else the keys of its groups.
+  -- (Groups.antt `agg_lam`; Plan/Through.antt:23, :35; Tests.antt `KeyOfRuns`: a run's key is that of any row)
+  range : Rec → Obj → Tm → State → Got Out
+  range rec A r s = rec (every (path r)) s >>= λ o s.
+      cond (tells-apart o.here o.out)
+        (let v = remember (raw.conv A r) o.here o.out in got (plain v v) s)
+        (let (xs, s) = columns false o.here o.out s in numbered xs (head o.out) o.here s)
+    where
+      numbered : List Of → Value → Value → State → Got Out
+      -- A constant is there once if there is a row.
+      numbered [] out rows s =
+          let (z, s) = spread (Val.Long (pos 0)) rows s in
+          let (g, s) = emit "group" (Word.OfSize z (Size.Number (pos 1))) s in
+          let (n, s) = emit "count" (Word.Count g) s in
+          let (p, s) = emit "some" (Word.Less (long (pos 0)) (Arg.Col n)) s in
+          let (w, s) = emit "at" (Word.Where p) s in
+          let (v, s) = cut true w (noted out (cells r g none rows (beside (plain-column n) nothing))) s in
+          got (plain v v) s
+      numbered xs out rows s =
+          let (n, s) = numbers (risen (head out)) xs s in
+          let u = from-keys n 0 out s in
+          let v = noted u.value (cells r n none rows nothing) in
+          got (plain v v) u.state
+
+  -- The columns to sort by, in turn; one that is turned falls. (Plan/Orders.antt:84)
+  sort-keys : Value → State → Option (List Of) × State
+  sort-keys (column x _) s = (some [ x ], s)
+  sort-keys (row _ (some p)) s = (some [ p ], s)
+  sort-keys (row _ none) s = (some [], s)
+  sort-keys (turned a) s = go (head a)
+    where
+      go : Value → Option (List Of) × State
+      go (column x _) = let (y, s) = emit "down" (Word.Minus (long (pos 0)) (Arg.Col x)) s in (some [ y ], s)
+      go _ = (none, s)
+  sort-keys (const _) s = (some [], s)
+  sort-keys (both a b) s = let (xs, s) = sort-keys a s in let (ys, s) = sort-keys b s in (joined xs ys, s)
+    where
+      joined : Option (List Of) → Option (List Of) → Option (List Of)
+      joined (some xs) (some ys) = some (xs ++ ys)
+      joined _ _ = none
+  sort-keys (noted v _) s = sort-keys v s
+  sort-keys _ s = (none, s)
+
+  -- The list of the values in their order, of as many places as are asked for, and on from them. (Lang/Laws/Iasc.antt:493, :593; Ties.antt:271)
+  sorted : Rec → Tm → Option ℕ → List Tm → State → Got Out
+  sorted rec q few rest s = rec (every (path q)) s >>= λ o s.
+      let (ks, s) = sort-keys o.out s in listed ks o s
+    where
+      up-to : Option ℕ → Of → State → Of × State
+      up-to none up s = (up, s)
+      up-to (some n) up s = emit "up" (Word.Sublist (pos n) up) s
+      listed : Option (List Of) → Out → State → Got Out
+      listed none o s = stopped "a sort by something else than columns" q s
+      listed (some ks) o s =
+          let (up, s) = emit "up" (Word.Iasc (ref ks)) s in
+          let (up, s) = up-to few up s in
+          let (v, s) = cut false up o.out s in
+          rec (from-here v rest) s
+
+  data Lead : Type 0 where
+    table : Tm → Lead
+    values : Obj → Tm → Lead
+    nowhere : Lead
+
+  or-lead : Lead → Lead → Lead
+  or-lead nowhere b = b
+  or-lead a _ = a
+
+  -- What a term leads from is among the rows of this table, or the values of this relation. A pair, a meet and a test begin as a side does.
+  leader : Tm → Lead
+  leader (raw.comp a b) = cond (terms.is-stored stored (raw.comp a b)) (table (owner (raw.comp a b))) (leader a)
+  leader (raw.pair a b) = or-lead (leader a) (leader b)
+  leader (raw.meet a b) = or-lead (leader a) (leader b)
+  leader (raw.join a b) = both-lead (leader a) (leader b)
+    where
+      -- Each side has rows of its own, so both must be of one table.
+      both-lead : Lead → Lead → Lead
+      both-lead (table t) (table u) = cond (is t u) (table t) nowhere
+      both-lead _ _ = nowhere
+  leader (raw.dom q) = leader q
+  leader (raw.conv A r) = values A r
+  leader t = cond (terms.is-mark stored t) (table t) nowhere
+
+  led-by : List Tm → Lead
+  led-by [] = nowhere
+  led-by (raw.dom q ∷ rest) = or-lead (leader q) (led-by rest)
+  led-by (raw.diff raw.id q ∷ rest) = led-by rest
+  led-by (f ∷ _) = leader f
+
+  -- `f ≫ g = dom f ≫ (f ≫ g)`: what f leads from is asked for first. (`dom_comp`)
+  all-of : Rec → List Tm → State → Got Out
+  all-of rec (raw.dom (raw.comp (raw.less _) (raw.conv _ (raw.lit (int (pos n))))) ∷ (raw.asc _ q ∷ rest)) s = sorted rec q (some n) rest s
+  all-of rec (raw.asc _ q ∷ rest) s = sorted rec q none rest s
+  all-of rec p s = go (led-by p)
+    where
+      go : Lead → Got Out
+      go (table t) = rec (from-here (row t none) p) s
+      go (values A r) = range rec A r s >>= λ o s. rec (from-here o.here p) s
+      go nowhere = stopped "every value that this step leads from" (glue p) s
+
+  -- 6. A term
+
+  step : Rec → Job → State → Got Out
+  step rec (from-here v []) s = got (plain v v) s
+  step rec (from-here v (f ∷ rest)) s = first-of [
+      recalled rec v f rest s, filtered rec v f rest s, the-year rec v f rest s, side-by-side rec v f rest s, function-of rec v f rest s, read rec v f rest s,
+      asked-the-key rec v f rest s, partner rec v f rest s, branch rec v f rest s, both-ways rec v f rest s, folded rec v f rest s ]
+      (stopped "no rule takes this step" f s)
+  step rec (test v p) s = asks rec v p s
+  step rec (every p) s = all-of rec p s
+
+  -- `n` bounds how deep the steps of a term lie in each other.
+  go : ℕ → Job → State → Got Out
+  go zero j s = stopped "steps that lie deeper in each other than the term has parts" (step-of j) s
+    where
+      step-of : Job → Tm
+      step-of (from-here _ ts) = glue ts
+      step-of (test _ ts) = glue ts
+      step-of (every ts) = glue ts
+  go (suc n) j s = step (go n) j s
+
+  in-order : List Tm → Bool
+  in-order (raw.dom _ ∷ rest) = in-order rest
+  in-order (raw.asc _ _ ∷ _) = true
+  in-order _ = false
+
+  -- The query leads from `A`: from every value that it can, or from the one point, which is one row.
+  pub lower : Obj → Tm → Got (List Of)
+  lower A t = from-object A begun >>= λ o s.
+      let (xs, s) = columns true o.here o.out s in
+      cond (cond (alone A) true (cond (in-order (path t)) true (tells-apart o.here o.out))) (got xs s) (stopped "a list of rows that may be equal" t s)
+    where
+      alone : Obj → Bool
+      alone point = true
+      alone _ = false
+      -- A part of the term is a path, a test or all that it leads from.
+      deep : Job → State → Got Out
+      deep = go (3 * size t)
+      from-object : Obj → State → Got Out
+      from-object point s =
+          let (o, s) = emit "point" (Word.Items (ref [ Val.Long (pos 0) ])) s in
+          deep (from-here (noted unit (beside (plain-column o) nothing)) (path t)) s
+      from-object _ s = deep (every (path t)) s

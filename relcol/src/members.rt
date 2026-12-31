@@ -2,7 +2,7 @@
 
 use crate::calc::repeated;
 use crate::col::Col;
-use crate::cost::{hashed, marked};
+use crate::cost::{read, Counts, Form, Place};
 use crate::failed::Failed;
 use crate::grid::{column, Grid, Key, Mask, Side};
 use crate::hashed::Hashed;
@@ -10,6 +10,7 @@ use crate::kept::Kept;
 use crate::nums::{Due, Nums};
 use crate::picks::{compared, widened, Picks};
 use crate::ranks::noted;
+use crate::rare::{price, rare};
 use crate::tables::set;
 use crate::words::ranged;
 use std::sync::Arc;
@@ -32,16 +33,18 @@ pub enum Members {
     Bits { least: i64, set: Arc<Picks>, ghost inside: { least +ℤ pos set.n ≤ℤ pos (2 ^ 63) } },
     /// Those that lie too far apart for that.
     Hash(Hashed),
+    /// Few, rising, which are sought in the blocks of the column that asks.
+    Few(Arc<Vec<i64>>),
 }
 
 impl Members {
-    /// Of the pairs that `h` lists, for `asks` rows that ask first. The form is the one that costs less for so many keys and rows.
+    /// Of the pairs that `h` lists, for `asks` rows that ask first.
     pub fn of(h: &Grid, asks: usize, threads: u32) -> Result<Members, Failed>
         ensures { (s : _) → result ≡ Ok s → sets.Lefts (specs.lines h.now.keep h.now.xs) s }
         total_if { 2 < this-call.lock_limit }
     {
         if h.bare() {
-            return Members::made(&repeated(0, 0, 1)?, asks, threads);
+            return Members::made(&repeated(0, 0, 1)?, None, false, asks, threads);
         }
         let Side::Pair(l, _) = &h.xs else { return Err(Failed::Missing { operator: "a set of keys", case: "rows that hold no pairs, as the plan has it" }) };
         let Some(Key::One(d)) = l.key() else { return Err(Failed::Missing { operator: "a set of keys", case: "keys that are no column of numbers, as the plan has it" }) };
@@ -51,22 +54,46 @@ impl Members {
         d.fits();
         let k = Nums::of(d.share()).stored(threads)?;
         let keys = if let Kept::All(_) = of { Nums::Stored(k.share()) } else { Nums::At { xs: k.share(), p: of.picks(threads)? } };
-        Members::made(&keys, asks, threads)
+        Members::made(&keys, None, false, asks, threads)
     }
 
-    fn made(keys: &Nums, asks: usize, threads: u32) -> Result<Members, Failed>
+    /// In the form that `cost::Counts::form` names for `asks` rows, which are those of `a` where the column that asks is known. They are sought
+    /// only where `scarce`: `How::Scarce`, which a plan names behind `Ask::Skips`.
+    pub(crate) fn made(keys: &Nums, a: Option<&Due>, scarce: bool, asks: usize, threads: u32) -> Result<Members, Failed>
         requires { length keys.now < 4611686018427387904 }
         ensures { (s : _) → result ≡ Ok s → (x : ℤ) → fits x ≡ true → sets.holds s x ≡ specs.any (specs.has-key keys.now x) 0 (length keys.now) }
         total_if { 2 < this-call.lock_limit }
     {
         keys.fits();
-        let hash = hashed(keys.len(), asks, threads);
-        if let Some((l, least, bits)) = ranged(keys, usize::MAX, threads)? {
-            if marked(keys.len(), 1 << bits, bits as usize, asks, threads) <= hash {
+        let close = ranged(keys, usize::MAX, threads)?;
+        let (span, wide) = if let Some((_, _, bits)) = &close { (1 << *bits, *bits as usize) } else { (usize::MAX, 64) };
+        let place = Place::Bit(if let Some(a) = a { a.bits() } else { wide });
+        let counts = Counts { keys: keys.len(), span, place, asking: asks, threads };
+        // Keys are written down for a search only where the least that it may cost is no more than another form.
+        let mut few = None;
+        if let Some(Due::Leaf(xs)) = a {
+            if scarce && read(keys.len()) <= counts.least() {
+                let ks = keys.whole(threads)?;
+                few = Some((price(&ks, &Nums::Stored(xs.share()), counts.least(), 0), ks));
+            }
+        }
+        match counts.form(if let Some((cost, _)) = &few { *cost } else { usize::MAX }) {
+            Form::Search => {
+                let Some((_, ks)) = few else {
+                    return Err(Failed::Missing { operator: "a set of keys", case: "a search for keys that weren't written down" });
+                };
+                told::ran!("a set of keys, sought in the blocks that may hold one", ks.len(), asks);
+                return Ok(Members::Few(ks));
+            }
+            Form::Places => {
+                let Some((l, least, bits)) = close else {
+                    return Err(Failed::Missing { operator: "a set of keys", case: "a bit for each number of keys that lie too far apart" });
+                };
                 let r = noted(keys, &l, least, bits, threads)?;
                 told::ran!("a set of keys, a bit for each number", keys.len(), r.p.n);
                 return Ok(Members::Bits { least: r.least, set: r.p });
             }
+            Form::Hash => {}
         }
         // The pass leaves out those that are the same, so the hash has room for each.
         let Col::Long(once) = &set(&Col::Long(keys.share()), None, threads)? else {
@@ -84,7 +111,7 @@ impl Members {
     }
 
     /// The rows whose number it has.
-    fn asked(&self, a: Due, threads: u32) -> Result<Kept, Failed>
+    pub(crate) fn asked(&self, a: Due, threads: u32) -> Result<Kept, Failed>
         ensures rows { (k : _) → result ≡ Ok k → specs.tested k ≡ length (specs.evaluated a) }
         ensures keys {
             (k : _) → result ≡ Ok k → (i : ℕ) → i < length (specs.evaluated a)
@@ -101,6 +128,15 @@ impl Members {
                 };
                 let at = Nums::Stored(at);
                 Ok(Kept::Picked(Arc::new(compared(true, &at, Some(of.keys.len() as i64), &at, &Picks::all(at.len()), threads)?)))
+            }
+            Members::Few(ks) => {
+                let Due::Leaf(xs) = a else {
+                    return Err(Failed::Missing { operator: "a set of keys", case: "few keys sought in numbers that no column holds" });
+                };
+                let Some(p) = rare(ks, &Nums::Stored(xs))? else {
+                    return Err(Failed::Missing { operator: "a set of keys", case: "few keys sought in blocks that don't tell their ends" });
+                };
+                Ok(Kept::Picked(Arc::new(p)))
             }
         }
     }

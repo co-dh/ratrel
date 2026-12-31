@@ -3,7 +3,7 @@
 
 use crate::calc::{between, repeated, sure, works};
 use crate::col::{copy, picks_of, size, ungathered, Col};
-use crate::cost::{self, asked, less, read, span};
+use crate::cost::{self, less, span};
 use crate::direct::Direct;
 use crate::failed::Failed;
 use crate::grade::{rising, strict};
@@ -14,12 +14,12 @@ use crate::kept::{Kept, Lent};
 use crate::left::left;
 use crate::look::seekable;
 use crate::maker::rises;
+use crate::members::Members;
 use crate::nodes::some_of;
 use crate::nums::{lined, Due, Nums, Stored};
 use crate::offers::Offers;
 use crate::picks::{compared, widened, Picks};
 use crate::ranks::{near, ranked, Ranks};
-use crate::rare::rare;
 use crate::fan::fanned;
 use crate::runs::Runs;
 use crate::texts::texted;
@@ -92,6 +92,24 @@ pub enum Key {
     Two(Due, Due),
 }
 
+/// What a plan has beside the way that finds the row of a key, each behind a question that only the pass can answer.
+#[derive(Clone, Copy)]
+pub struct Beside {
+    /// Whether a plan names the ways. In a program without names a way that has no answer has another one behind it.
+    pub named: bool,
+    /// `How::Sieved`, behind `Ask::Sieves`.
+    pub sieved: bool,
+    /// `How::Scarce` in place of the set, behind `Ask::Skips`.
+    pub scarce: bool,
+    /// `How::Held`, behind `Ask::Holds`.
+    pub held: bool,
+}
+
+impl Beside {
+    /// That of a program without names.
+    pub(crate) fn any() -> Beside { Beside { named: false, sieved: true, scarce: true, held: true } }
+}
+
 /// Rows of a source that look for a row of a table by a key.
 #[derive(Drop)]
 #[total]
@@ -106,6 +124,7 @@ pub struct Found {
     pub abreast: bool,
     /// Of rows with the same number in this column, a later one is seen to find a later row.
     pub within: Option<Stored>,
+    pub beside: Beside,
     pub ghost laddered: { (own : List ℤ) → within ≡ Some own → specs.Laddered (record { xs = xs; ks = ks; of = of }) own },
     pub ghost fit: { specs.Stood of ks },
     pub ghost few: { specs.tested of < 2 ^ 62 },
@@ -183,7 +202,7 @@ impl Model for Key {
 
 impl Model for Found {
     ghost Value = { specs.Finder };
-    ghost Found = { λ xs ks of table abreast within. record { xs = xs; ks = ks; of = of } };
+    ghost Found = { λ xs ks of table abreast within beside. record { xs = xs; ks = ks; of = of } };
 }
 
 impl Model for Side {
@@ -881,6 +900,20 @@ fn offers(k: &Stored, y: &Stored, of: &Kept, threads: u32) -> Result<Option<Made
     Ok(Some(Made::Offers { set: Arc::new(r), t: Arc::new(t) }))
 }
 
+/// The way that finds the row of a key, and what a plan names in front of it, in this order: `Ask::Sieves`, then `Ask::Holds`.
+fn behind(how: &How) -> (&How, Beside) {
+    let (how, sieved, scarce) = match how {
+        How::When(Ask::Sieves, a, rest) if matches!(**a, How::Sieved) => (&**rest, true, false),
+        How::When(Ask::Sieves, a, rest) if matches!(&**a, How::When(Ask::Skips, b, c) if matches!((&**b, &**c), (How::Scarce, How::Sieved))) => (&**rest, true, true),
+        _ => (how, false, false),
+    };
+    let (how, held) = match how {
+        How::When(Ask::Holds, a, rest) if matches!(**a, How::Held) => (&**rest, true),
+        _ => (how, false),
+    };
+    (how, Beside { named: true, sieved, scarce, held })
+}
+
 /// What gives the row of a key, by the one way that a plan names for `asking` rows.
 fn by_way(how: &How, ks: &Key, of: &Kept, asking: usize, threads: u32) -> Result<Made, Failed>
     requires { specs.Stood of.now ks.now × (specs.tested of.now < 2 ^ 62) }
@@ -1171,9 +1204,17 @@ impl Found {
         ensures { (f : _) → result ≡ Ok f → (f ≡ record { xs = xs; ks = ks; of = of }) × specs.Lone f }
         total_if { 2 < this-call.lock_limit }
     {
+        let (how, beside) = behind(how);
         let table = by_way(how, &ks, &of, xs.len().max(of.len()), threads)?;
-        Ok(Found { xs, ks, of, table, abreast: false, within: None })
+        Ok(Found { xs, ks, of, table, abreast: false, within: None, beside })
     }
+
+    /// `by` where a plan names the way, and else `of`.
+    fn either(how: Option<&How>, xs: Key, ks: Key, of: Kept, threads: u32) -> Result<Option<Found>, Failed>
+        requires { specs.Stood of ks × (specs.tested of < 2 ^ 62) }
+        ensures { (f : _) → result ≡ Ok (Some f) → (f ≡ record { xs = xs; ks = ks; of = of }) × specs.Lone f }
+        total_if { 2 < this-call.lock_limit }
+    { if let Some(how) = how { Ok(Some(Found::by(how, xs, ks, of, threads)?)) } else { Found::of(xs, ks, of, threads) } }
 
     /// The same, made as for `asking` rows.
     pub(crate) fn asked(xs: Key, ks: Key, of: Kept, asking: usize, threads: u32) -> Result<Option<Found>, Failed>
@@ -1182,7 +1223,17 @@ impl Found {
         total_if { 2 < this-call.lock_limit }
     {
         let Some(table) = made(&ks, &of, asking, threads)? else { return Ok(None) };
-        Ok(Some(Found { xs, ks, of, table, abreast: false, within: None }))
+        Ok(Some(Found { xs, ks, of, table, abreast: false, within: None, beside: Beside::any() }))
+    }
+
+    /// The way that it went, for the same look-up among fewer rows of the table.
+    fn way(&self) -> Result<How, Failed> {
+        Ok(match &self.table {
+            Made::Rising => How::Sought,
+            Made::Direct(_) => How::Placed,
+            Made::Offers { .. } => How::Paired,
+            Made::Unknown => return Err(Failed::Missing { operator: "°", case: "rows that were found by no table" }),
+        })
     }
 
     /// The same table for other rows.
@@ -1195,7 +1246,7 @@ impl Found {
             Made::Direct(t) => Made::Direct(t.clone()),
             Made::Offers { set, t } => Made::Offers { set: set.clone(), t: t.clone() },
         };
-        Found { xs, ks: self.ks.share(), of: share(&self.of), table, abreast: false, within: None }
+        Found { xs, ks: self.ks.share(), of: share(&self.of), table, abreast: false, within: None, beside: self.beside }
     }
 
     /// What gives the row of a key.
@@ -1246,8 +1297,11 @@ impl Found {
     { self.xs.stands() }
 
     /// Whether a table of what stands in `y` by the key pays, where `n` rows would be passed twice without it: once to ask whether each
-    /// finds one. No answer rests on it.
+    /// finds one: `Ask::Holds`, which a plan names. No answer rests on it.
     pub fn tells(&self, y: &Side, n: usize, threads: u32) -> bool {
+        if !self.beside.held {
+            return false;
+        }
         let here = match (&self.table, &self.ks) {
             (Made::Offers { .. }, _) => {
                 return matches!(y, Side::Due(Due::Leaf(_))) && matches!(y.span(), Some((lo, hi)) if hi.abs_diff(lo) < 1 << 32);
@@ -1260,7 +1314,7 @@ impl Found {
         };
         let Key::One(Due::Leaf(ks)) = &self.ks else { return false };
         let Some((lo, hi)) = Due::Leaf(ks.share()).span() else { return false };
-        let table = cost::tabled(self.of.len(), span(Some((lo, hi))), 4, n, threads);
+        let table = crate::maker::answers(self.of.len(), ks, n, threads);
         near(lo, hi, ks.len()) && y.writes() && less!("price of a table of its answers, of the lookup in two passes", table, here.saturating_mul(2))
     }
 
@@ -1293,9 +1347,9 @@ impl Found {
         Some(Kept::Within { a: a.share(), lo: *from, hi, bits: None })
     }
 
-    /// Which of `n` rows find one, as a test of a column's numbers: the keys are made a set. None where they are none of a stored column,
-    /// or lie too far apart for a set. Without `few` it is a set also where few keys are.
-    pub fn members(&self, n: usize, few: bool, threads: u32) -> Result<Option<Kept>, Failed>
+    /// Which of `n` rows find one, as a test of a column's numbers: the keys are made a set, in `any` form or else as the bits that `firsts`
+    /// reads. None where they are none of a stored column, or lie too far apart for these bits.
+    pub fn members(&self, n: usize, any: bool, threads: u32) -> Result<Option<Kept>, Failed>
         requires { specs.Stood (specs.every n) self.now.xs × (n < 2 ^ 62) }
         ensures {
             (k : _) → result ≡ Ok (Some k) → (specs.tested k ≡ n) × ((i : ℕ) → i < n → specs.keeps k i ≡ specs.finds self.now i)
@@ -1308,18 +1362,8 @@ impl Found {
         d.fits();
         let k = Nums::of(d.share()).stored(threads)?;
         let keys = if let Kept::All(_) = self.of { Nums::Stored(k.share()) } else { Nums::At { xs: k.share(), p: self.of.picks(threads)? } };
-        // Of few keys only the blocks that may hold one are read, and no set is made, whose bits go from the least key to the most.
-        if let Due::Leaf(xs) = a {
-            // Where the keys lie too far apart for a set, a hash is what else tells the rows.
-            let ends = Due::Leaf(k.share()).span();
-            let wide = if matches!(ends, Some((lo, hi)) if near(lo, hi, n)) { span(ends) } else { usize::MAX };
-            let most = asked(keys.len(), wide, a.bits(), n, threads);
-            told::ran!("price of a set or hash of the keys, of a search for few at least", most, read(keys.len()));
-            if few && read(keys.len()) <= most {
-                if let Some(p) = rare(&keys.whole(threads)?, &Nums::Stored(xs.share()), most, 0)? {
-                    return Ok(Some(Kept::Picked(Arc::new(p))));
-                }
-            }
+        if any {
+            return Ok(Some(Members::made(&keys, Some(a), self.beside.scarce, n, threads)?.asked(a.share(), threads)?));
         }
         let Some(r) = ranked(&keys, n, threads)? else { return Ok(None) };
         Ok(Some(Kept::member(a.share(), r.least, r.p)))
@@ -1603,8 +1647,8 @@ impl Mask {
         total_if { 2 < this-call.lock_limit }
     { self.tests(true, threads) }
 
-    /// The same. Without `few` the keys of a lookup are a set also where they are few, which is what `firsts` reads.
-    pub(crate) fn tests(&self, few: bool, threads: u32) -> Result<Option<Kept>, Failed>
+    /// The same. Without `any` the keys of a lookup are a set of bits, whatever their form would be by `Counts::form`: `firsts` reads these.
+    pub(crate) fn tests(&self, any: bool, threads: u32) -> Result<Option<Kept>, Failed>
         requires { specs.tested self.now < 2 ^ 62 }
         ensures {
             (k : _) → result ≡ Ok (Some k) → (specs.tested k ≡ specs.tested self.now) × ((i : ℕ) → specs.keeps k i ≡ specs.keeps self.now i)
@@ -1619,8 +1663,8 @@ impl Mask {
         f.fits();
         // Every lookup is asked before the first set is made.
         let (Key::One(_), Key::One(_)) = (&f.xs, &f.ks) else { return Ok(None) };
-        let Some(p) = p.tests(few, threads)? else { return Ok(None) };
-        let Some(q) = f.members(self.len(), few, threads)? else { return Ok(None) };
+        let Some(p) = p.tests(any, threads)? else { return Ok(None) };
+        let Some(q) = f.members(self.len(), any, threads)? else { return Ok(None) };
         Ok(Some(met(p, q)))
     }
 
@@ -2128,7 +2172,7 @@ impl Grid {
         if !p.is(keep) || !f.is(g) || !a.is(d) || d.span()?.0 < *v || lo.checked_sub(1)? > *v {
             return None;
         }
-        let all = Found { xs: f.xs.share(), ks: f.ks.share(), of: Kept::All(f.of.len()), table: Made::Rising, abreast: false, within: None };
+        let all = Found { xs: f.xs.share(), ks: f.ks.share(), of: Kept::All(f.of.len()), table: Made::Rising, abreast: false, within: None, beside: f.beside };
         if !all.always() {
             return None;
         }
@@ -2314,7 +2358,17 @@ impl Grid {
               → specs.Leads (λ x. some (raw.spread (raw.look x) (specs.lines h.keep h.xs))) self.keep self.xs k.keep k.xs
         }
         total_if { 2 < this-call.lock_limit }
-    { self.columned(threads)?.traced(h, threads) }
+    { self.columned(threads)?.traced(None, h, threads) }
+
+    /// The same where the left ends of `h` are the numbers of its rows, as in a table of the program: a row lies at its number, so nothing
+    /// is asked, and left ends that don't rise are an error.
+    pub fn numbered(self, h: Grid, threads: u32) -> Result<Option<Grid>, Failed>
+        ensures {
+            (k : _) → result ≡ Ok (Some k)
+              → specs.Leads (λ x. some (raw.spread (raw.look x) (specs.lines h.keep h.xs))) self.keep self.xs k.keep k.xs
+        }
+        total_if { 2 < this-call.lock_limit }
+    { self.columned(threads)?.traced(Some(&How::Sought), h, threads) }
 
     /// The same by the way that a plan names, with no other one behind it.
     pub fn by_key(self, how: &How, h: Grid, threads: u32) -> Result<Grid, Failed>
@@ -2325,7 +2379,8 @@ impl Grid {
         total_if { 2 < this-call.lock_limit }
     { self.columned(threads)?.traced_by(how, h, threads) }
 
-    fn traced(self, h: Grid, threads: u32) -> Result<Option<Grid>, Failed>
+    /// `looked`, by the way `how` where there is one.
+    fn traced(self, how: Option<&How>, h: Grid, threads: u32) -> Result<Option<Grid>, Failed>
         ensures {
             (k : _) → result ≡ Ok (Some k)
               → specs.Leads (λ x. some (raw.spread (raw.look x) (specs.lines h.keep h.xs))) self.keep self.xs k.keep k.xs
@@ -2340,7 +2395,7 @@ impl Grid {
         if let Side::At { f, y } = &self.xs {
             f.fits();
             let table = Grid { xs: y.share(), keep: Mask::Own(share(&f.of)) };
-            let Some(k) = table.traced(h, threads)? else { return Ok(None) };
+            let Some(k) = table.traced(how, h, threads)? else { return Ok(None) };
             if let Mask::Own(of) = &k.keep {
                 if same(of, &f.of) {
                     return Ok(Some(Grid { xs: over(k.xs, f), keep: self.keep }));
@@ -2348,9 +2403,9 @@ impl Grid {
             }
             // Where some are lost, the rows of `self` look for theirs among the others.
             let Some(of) = k.keep.settled(threads)? else { return Ok(None) };
-            let Some(g) = Found::of(f.xs.share(), f.ks.share(), of, threads)? else { return Ok(None) };
+            let way = f.way()?;
             // Fewer rows of the table are found in the same order.
-            let g = Arc::new(Found { abreast: f.abreast, ..g });
+            let g = Arc::new(Found { abreast: f.abreast, beside: f.beside, ..Found::by(&way, f.xs.share(), f.ks.share(), of, threads)? });
             let keep = self.keep.has(&g);
             return Ok(Some(Grid { xs: over(k.xs, &g), keep }));
         }
@@ -2382,7 +2437,7 @@ impl Grid {
             return Ok(None);
         }
         let Some(of) = h.keep.settled(threads)? else { return Ok(None) };
-        let Some(f) = Found::of(xs, ks, of, threads)? else { gave_up!("looked: a key names several rows, or a table of them does not pay"); return Ok(None) };
+        let Some(f) = Found::either(how, xs, ks, of, threads)? else { gave_up!("looked: a key names several rows, or a table of them does not pay"); return Ok(None) };
         let f = Arc::new(f);
         let keep = self.keep.has(&f);
         Ok(Some(Grid { xs: over(*r, &f), keep }))
@@ -2412,14 +2467,9 @@ impl Grid {
             let Some(of) = k.keep.settled(threads)? else {
                 return Err(Failed::Missing { operator: "°", case: "rows left of a table that no set has, as the plan has it" });
             };
-            let way = match &f.table {
-                Made::Rising => How::Sought,
-                Made::Direct(_) => How::Placed,
-                Made::Offers { .. } => How::Paired,
-                Made::Unknown => return Err(Failed::Missing { operator: "°", case: "rows that were found by no table, as the plan has it" }),
-            };
+            let way = f.way()?;
             // Fewer rows of the table are found in the same order.
-            let g = Arc::new(Found { abreast: f.abreast, ..Found::by(&way, f.xs.share(), f.ks.share(), of, threads)? });
+            let g = Arc::new(Found { abreast: f.abreast, beside: f.beside, ..Found::by(&way, f.xs.share(), f.ks.share(), of, threads)? });
             let keep = self.keep.has(&g);
             return Ok(Grid { xs: over(k.xs, &g), keep });
         }
@@ -2452,7 +2502,7 @@ impl Grid {
         }
         let Some(of) = self.keep.settled(threads)? else { return Ok(None) };
         let (xs, ks) = (Key::One(Due::Leaf(xs)), Key::One(Due::Leaf(ks)));
-        let f = Arc::new(Found { xs, ks, of, table: Made::Rising, abreast: true, within: None });
+        let f = Arc::new(Found { xs, ks, of, table: Made::Rising, abreast: true, within: None, beside: Beside::any() });
         let keep = k.keep.has(&f);
         Ok(Some(Grid { xs: pair(over(*l, &f), *y), keep }))
     }
@@ -2555,7 +2605,7 @@ impl Grid {
             return Ok(None);
         }
         let Some(of) = h.keep.marked(Kept::All(h.keep.len()), threads)? else { return Ok(None) };
-        let f = Arc::new(Found { xs, ks, of, table: Made::Unknown, abreast: false, within: None });
+        let f = Arc::new(Found { xs, ks, of, table: Made::Unknown, abreast: false, within: None, beside: Beside::any() });
         Ok(Some(Grid { xs: self.xs, keep: self.keep.has(&f) }))
     }
 }

@@ -1,0 +1,405 @@
+-- Which lines one pass over a table makes together, block by block, and which stand before and behind it.
+-- Several folds over the same rows are one fold of all their cells. (Lang/Laws/Banana.antt `one-fold`)
+-- A line has one place in the plan, whatever the choices say: it waits for every line that makes what it reads after any answers.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.steps_lower.specs.Lines use Asking, Line, asked-of, askings, choices-of, guard, live, same-asks, same-choices, settled
+from Rattle.steps_lower.specs.Values use Made, onto
+from Rattle.steps_lower.specs.Worlds use
+    Choice, Guard, Laid, all, always, any, asks-in, concat, each-once, endless, laid, ways, ◌>>=◌
+from Rattle.steps_meaning.specs.Plans use Price, Text, When, among, ask-reads, reads, ref, same, text
+from Rattle.steps_meaning.specs.Types use Ask, Let, Name, Of, Size, Step, Steps, Word
+from native.Bool use eqb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+infixl 50 ◌||◌
+◌||◌ : Bool → Bool → Bool
+a || b = cond a true b
+
+-- What a name is to a pass.
+data Kind : Type 0 where
+  -- A value for each row of the block, or for each run that ends in it.
+  value : Kind
+  -- Places in the block.
+  place : Kind
+  -- Groups of which all but the last are full when the block ends, or all, where they are its rows.
+  runs : Kind
+  -- Groups that are full when the pass ends, and their cells.
+  growing : Kind
+  cell : Kind
+  -- Made without the pass; or from what it gives.
+  free : Kind
+  behind : Kind
+
+number-of : Kind → ℕ
+number-of value = 0
+number-of place = 1
+number-of runs = 2
+number-of growing = 3
+number-of cell = 4
+number-of free = 5
+number-of behind = 6
+
+is : Kind → Kind → Bool
+is a b = eqb (number-of a) (number-of b)
+
+-- 1. What the lines are to a pass over `t`
+
+kind : (Of → Kind) → Word → Kind
+kind k w = go w
+  where
+    outside : List Of → Kind
+    outside [] = free
+    outside (x ∷ xs) = cond (is free (k x)) (outside xs) behind
+    all-values : List Of → Bool
+    all-values [] = true
+    all-values (x ∷ xs) = is value (k x) && all-values xs
+    -- `r` if every one of `xs` is a value here and every one of `ds` stands whole.
+    of-values : List Of → List Of → Kind → Kind
+    of-values xs ds r = cond (all-values xs) (elim (outside ds) [ | free ↦ r | _ ↦ outside (xs ++ ds) ]) (outside (xs ++ ds))
+    folded : List Of → Of → Kind
+    folded xs g = elim (k g) [ | runs ↦ of-values xs [] value | growing ↦ of-values xs [] cell | _ ↦ outside (g ∷ xs) ]
+    at-place : Of → Of → Kind
+    -- What stands on the rows of the block is at places among them what it was: groups are groups still, and places are places.
+    at-place x p = elim (k p) [ | place ↦ on-rows x (k x) | value ↦ of-values [ p ] [ x ] value | _ ↦ outside [ x, p ] ]
+      where
+        on-rows : Of → Kind → Kind
+        on-rows x cell = behind
+        on-rows x free = behind
+        on-rows x j = j
+    -- A value for every item: only how many there are is read.
+    as-many : Kind → Kind
+    as-many cell = cell
+    as-many free = free
+    as-many behind = behind
+    as-many _ = value
+    go : Word → Kind
+    go (Word.Where x) = of-values [ x ] [] place
+    go (Word.At x p) = at-place x p
+    go (Word.Take _ x) = as-many (k x)
+    go (Word.Bin c x) = of-values [ x ] [ c ] value
+    go (Word.Find d xs) = of-values xs.now [ d ] value
+    go (Word.In d xs) = of-values xs.now [ d ] value
+    go (Word.Runs xs) = of-values xs.now [] runs
+    go (Word.Ids xs _) = of-values xs.now [] growing
+    go (Word.OfSize x (Size.Items c)) = elim (k x) [ | place ↦ of-values [ c ] [] runs | _ ↦ of-values [ x ] [ c ] growing ]
+    go (Word.OfSize x (Size.Number _)) = of-values [ x ] [] growing
+    go (Word.Items _) = free
+    go (Word.Keys _ g) = folded [] g
+    go (Word.Count g) = folded [] g
+    go (Word.Sum x g) = folded [ x ] g
+    go (Word.Min x g) = folded [ x ] g
+    go (Word.Max x g) = folded [ x ] g
+    go (Word.Hash xs) = outside xs.now
+    go (Word.Iasc xs) = outside xs.now
+    go (Word.Sublist _ x) = outside [ x ]
+    go w = of-values (reads w) [] value
+
+-- The columns of which a word reads every value in turn.
+pub scanned : Word → List Of
+-- `x @ y` reads y whole and x at places.
+scanned (Word.At _ y) = [ y ]
+scanned (Word.Bin _ x) = [ x ]
+scanned (Word.Hash _) = []
+scanned (Word.Iasc _) = []
+scanned (Word.OfSize x _) = [ x ]
+scanned (Word.In _ xs) = xs.now
+scanned (Word.Find _ xs) = xs.now
+scanned w = reads w
+
+scans : Word → Option Text
+scans w = go (scanned w)
+  where
+    go : List Of → Option Text
+    go [] = none
+    go (Of.Col t _ ∷ _) = some t
+    go (_ ∷ rest) = go rest
+
+scans-of : Text → Word → Bool
+scans-of t w = elim (scans w) [ | some u ↦ same t u | none ↦ false ]
+
+is-inside : Kind → Bool
+is-inside free = false
+is-inside behind = false
+is-inside _ = true
+
+abbrev Kinds : Type 0
+Kinds = List (Text × Kind)
+
+-- By the first thing asked: "strict order.id" is about the places of its values, "rises line.orderId" about its runs.
+choice-names : List Asking → List Text
+choice-names cs = go cs []
+  where
+    of-name : Of → List ℕ
+    of-name (Name x) = x.now
+    of-name (Of.Col t c) = t.now ++ (text ".").now ++ c.now
+    said : Choice → List ℕ
+    said [] = (text "always").now
+    said (Ask.Rises x ∷ _) = (text "rises ").now ++ of-name x
+    said (Ask.Strict x ∷ _) = (text "strict ").now ++ of-name x
+    said (Ask.Cheaper _ _ ∷ _) = (text "cheaper").now
+    fresh : List Text → List Text → List ℕ → Text
+    fresh all [] x = ref x
+    fresh all (_ ∷ rest) x = cond (any (same (ref x)) all) (fresh all rest (x ++ (text "'").now)) (ref x)
+    go : List Asking → List Text → List Text
+    go [] seen = seen
+    go (c ∷ rest) seen = go rest (seen ++ [ fresh seen seen (said c.asks) ])
+
+mod _ (n : ℕ) where
+
+  kind-in : Text → Kinds → Of → Kind
+  kind-in t ks (Of.Col u _) = cond (same t u) value free
+  kind-in t [] (Name _) = free
+  kind-in t ((x, k) ∷ ks) (Name y) = cond (same x y) k (kind-in t ks (Name y))
+
+  -- What the line is as if the passes over the other tables were done. With `asks` a line whose choice counts what stands behind does so too.
+  -- A count of rows that the pass cuts is known before by its bound. (`bounded`)
+  kind-of : Bool → Text → List Asking → Kinds → Line → Kind
+  kind-of asks t cs ks l = cond (asks && any (λ x. is behind (kind-in t ks x)) (asked-of cs l.when)) behind (kind (kind-in t ks) l.word)
+
+  -- The lines of one name, one for each side of a choice, must be the same to the pass, or they stand behind it. Groups by runs and by keys
+  -- are, and so are their cells: those by keys are full in the pass's last turn, and the lines that read them do all their work there.
+  both : Kind → Kind → Kind
+  both runs growing = runs
+  both growing runs = runs
+  both value cell = value
+  both cell value = value
+  both j k = cond (is j k) k behind
+
+  kinds : Bool → Text → List Asking → List Line → Kinds → Kinds
+  kinds asks t cs [] ks = ks
+  kinds asks t cs (l ∷ rest) ks = kinds asks t cs rest ((l.name, with-others ks (kind-of asks t cs ks l)) ∷ ks)
+    where
+      with-others : Kinds → Kind → Kind
+      with-others [] k = k
+      with-others ((x, j) ∷ ks) k = cond (same x l.name) (both j k) (with-others ks k)
+
+  record Placed : Type 0 where
+    line : Line
+    in-pass : Bool
+    before : Bool
+
+  -- A line whose operands are rows of the pass stands in it: a pass ends only where a word needs all of its rows. So what it gives is as short
+  -- as its tests and folds make it, and no column of the table is read again at places that the pass has found. Before it stands what it needs.
+  placed : Text → Kinds → List Asking → List Of → List Line → List Placed × List Of
+  placed t ks cs ns [] = ([], ns)
+  placed t ks cs ns (l ∷ ls) =
+      let (ps, ns) = placed t ks cs ns ls in
+      let wanted = among (Name l.name) ns in
+      let k = kind-in t ks (Name l.name) in
+      let ins = is-inside k in
+      let before = is free k && wanted in
+      (record { line = l; in-pass = ins; before = before } ∷ ps, cond (ins || before) (Name l.name ∷ (reads l.word ++ asked-of cs l.when ++ ns)) ns)
+
+  names-of : (Placed → Bool) → List Placed → List Of
+  names-of f [] = []
+  names-of f (p ∷ ps) = cond (f p) (Name p.line.name ∷ names-of f ps) (names-of f ps)
+
+  -- Once more with the names that are in, as the lines of one name stand together.
+  placed-in : Bool → Text → List Asking → List Line → List Placed
+  placed-in asks t cs ls =
+      let ks = kinds asks t cs ls [] in
+      let (ps, _) = placed t ks cs [] ls in
+      let (ps, _) = placed t ks cs (names-of (λ p. p.in-pass || p.before) ps) ls in ps
+
+  tables : List Line → List Text
+  tables [] = []
+  tables (l ∷ ls) = elim (scans l.word) [ | none ↦ tables ls | some t ↦ t ∷ without t (tables ls) ]
+    where
+      without : Text → List Text → List Text
+      without t [] = []
+      without t (u ∷ us) = cond (same t u) (without t us) (u ∷ without t us)
+
+  record Chosen : Type 0 where
+    table : Text
+    lines : List Placed
+
+  each-table : Bool → List Asking → List Line → List Chosen
+  each-table asks cs ls = map (λ t. record { table = t; lines = placed-in asks t cs ls }) (tables ls)
+
+  -- The tables whose passes this one waits for: those that a line before it reads whole.
+  waits-for : Chosen → List Text
+  waits-for c = tables (map (λ p. p.line) (concat (map (λ p. cond p.before [ p ] []) c.lines)))
+
+  -- Whether the pass over u waits for that over t, itself or by others. `more` bounds the way, which goes over each table once.
+  leads-to : List Chosen → Text → Text → Bool
+  leads-to cs t u = go cs [ u ]
+    where
+      waited : List Text → List Text
+      waited us = us ++ concat (map (λ c. cond (any (same c.table) us) (waits-for c) []) cs)
+      go : List Chosen → List Text → Bool
+      go [] us = any (same t) us
+      go (_ ∷ more) us = any (same t) us || go more (waited us)
+
+  -- First a table that waits for none and of which one pass does all that is asked of every row; else one that only waits for none, as what is
+  -- left of it needs what this pass leads to.
+  chosen : List Asking → List Line → Option Chosen
+  chosen qs ls = first-that (λ c. ready c && does-all c) cs (first-that ready cs none)
+    where
+      cs : List Chosen
+      cs = each-table true qs ls
+      ready : Chosen → Bool
+      ready c = elim (waits-for c) [ | [] ↦ any (λ p. p.in-pass) c.lines | _ ∷ _ ↦ false ]
+      does-all : Chosen → Bool
+      does-all c = all (λ p. p.in-pass || not (scans-of c.table p.line.word)) c.lines
+      first-that : (Chosen → Bool) → List Chosen → Option Chosen → Option Chosen
+      first-that f [] other = other
+      first-that f (c ∷ rest) other = cond (f c) (some c) (first-that f rest other)
+
+  -- 2. The choices of a pass
+
+  column-in : Text → List Of → Option Of
+  column-in t [] = none
+  column-in t (Of.Col u c ∷ rest) = cond (same t u) (some (Of.Col u c)) (column-in t rest)
+  column-in t (_ ∷ rest) = column-in t rest
+
+  -- A stored column with a value for each row of the table from which the rows of x are cut; the last line first.
+  origin : List Line → Of → Option Of
+  origin ls (Of.Col t c) = some (Of.Col t c)
+  origin [] (Name x) = none
+  origin (l ∷ before) (Name x) = cond (same x l.name) (elim (scanned l.word) [ | [] ↦ none | y ∷ _ ↦ origin before y ]) (origin before (Name x))
+
+  -- A question about rows that this pass cuts stands before it, as large tables are filtered while they are read: so it is asked of the rows
+  -- that enter. So is one about rows that this pass leads to, or that a pass gives which itself waits for this one: else a table would be read
+  -- once for each choice.
+  bounded : List Choice → List Line → List Choice
+  bounded as' ls = foldl of-table as' cs
+    where
+      qs : List Asking
+      qs = askings as' ls
+      cs : List Chosen
+      cs = each-table false qs ls
+      foldl : (List Choice → Chosen → List Choice) → List Choice → List Chosen → List Choice
+      foldl f a [] = a
+      foldl f a (c ∷ cs) = foldl f (f a c) cs
+      of-table : List Choice → Chosen → List Choice
+      of-table bs c = go 0 bs
+        where
+          ks : Kinds
+          ks = kinds true c.table qs ls []
+          put : List ℕ
+          put = concat (map (λ p. cond p.in-pass (asks-in p.line.when) []) c.lines)
+          -- The tables of the passes that lead to x.
+          from-tables : Of → List Text
+          from-tables x = let (ps, _) = placed (ref []) (kinds false (ref []) qs ls []) qs [ x ] ls in waits-for record { table = ref []; lines = ps }
+          too-late : Of → Bool
+          too-late x = not (is free (kind-in c.table ks x)) || any (leads-to cs c.table) (from-tables x)
+          by-table : Of → Of
+          by-table x = cond (too-late x) (elim (origin (onto ls []) x) [
+            | some (Of.Col t col) ↦ elim (column-in t (concat (map ask-reads (concat as')))) [ | some y ↦ y | none ↦ Of.Col t col ]
+            | _ ↦ x ]) x
+          ask-by-table : Ask → Ask
+          ask-by-table (Ask.Cheaper p q) = Ask.Cheaper (price p) (price q)
+            where
+              price : Price → Price
+              price p = ref (map (λ (m, x). (m, elim x [ | Name y ↦ by-table (Name y) | Of.Col t col ↦ Of.Col t col ])) p.now)
+          ask-by-table a = a
+          go : ℕ → List Choice → List Choice
+          go i [] = []
+          go i (a ∷ rest) = cond (any (eqb i) put) (map ask-by-table a) a ∷ go (suc i) rest
+
+  -- 3. The plan
+
+  choice-name : List Asking → ℕ → Text
+  choice-name cs i = elim (get_elem? (choice-names cs) i) [ | some x ↦ x | none ↦ ref [] ]
+
+  condition : List Asking → Guard → When
+  condition cs g = ref (map (λ w. ref (map (λ (i, yes'). (choice-name cs i, yes')) w)) (ways n g))
+
+  line : List Asking → Line → Let
+  line cs l = record { when = condition cs l.when; name = l.name; word = l.word }
+
+  -- The choices that a condition needs and that aren't made yet.
+  choices : List Asking → List ℕ → Guard → List Step × List ℕ
+  choices cs made g = go (choices-of cs g) made []
+    where
+      go : List ℕ → List ℕ → List Step → List Step × List ℕ
+      go [] made steps = (steps, made)
+      go (i ∷ is) made steps = cond (any (eqb i) made) (go is made steps) (elim (get_elem? cs i) [
+        | some c ↦ go is (i ∷ made) (steps ++ [ Step.Choice (condition cs c.when) (choice-name cs i) (ref c.asks) ])
+        | none ↦ go is made steps ])
+      name-of : ℕ → Text
+      name-of i = elim (get_elem? (choice-names cs) i) [ | some x ↦ x | none ↦ ref [] ]
+
+
+  -- Lines in their order, and before each the choices that no line before it needed.
+  one-by-one : List Asking → List ℕ → List Line → List Step × List ℕ
+  one-by-one cs made ls = go made ls []
+    where
+      go : List ℕ → List Line → List Step → List Step × List ℕ
+      go made [] steps = (steps, made)
+      go made (l ∷ rest) steps = let (more, made) = choices cs made l.when in go made rest (steps ++ more ++ [ Step.One (line cs l) ])
+
+  lines-that : (Placed → Bool) → List Placed → List Line
+  lines-that f [] = []
+  lines-that f (p ∷ ps) = cond (f p) (p.line ∷ lines-that f ps) (lines-that f ps)
+
+  rest-of : Chosen → List Line
+  rest-of c = lines-that (λ p. not (p.in-pass || p.before)) c.lines
+
+  -- The pass and what stands before it.
+  cut : List Of → List Asking → List ℕ → Chosen → List Step × List ℕ
+  cut give cs made c =
+      let (before, made) = one-by-one cs made (lines-that (λ p. p.before) c.lines) in
+      let (asks, made) = for-all made inside [] in
+      let gives = names [] inside in
+      (before ++ asks ++ [ Step.Pass (ref gives) c.table (ref (map (line cs) inside)) (ref (map Name gives)) ], made)
+    where
+      inside : List Line
+      inside = lines-that (λ p. p.in-pass) c.lines
+      for-all : List ℕ → List Line → List Step → List Step × List ℕ
+      for-all made [] steps = (steps, made)
+      for-all made (l ∷ ls) steps = let (more, made) = choices cs made l.when in for-all made ls (steps ++ more)
+      wanted : List Of
+      wanted = give ++ concat (map (λ l. reads l.word ++ asked-of cs l.when) (rest-of c))
+      names : List Text → List Line → List Text
+      names seen [] = []
+      names seen (l ∷ ls) = cond (any (same l.name) seen || not (among (Name l.name) wanted)) (names seen ls) (l.name ∷ names (l.name ∷ seen) ls)
+
+  -- What stands behind the last pass stands one by one, as no line of it reads a whole table.
+  passes : ℕ → List Of → List Asking → List ℕ → List Line → Laid (List Step)
+  passes zero give cs made ls = endless "passes, more than lines"
+  passes (suc fuel) give cs made ls = elim (tables ls) [
+      | [] ↦ let (steps, _) = one-by-one cs made ls in laid steps
+      | _ ∷ _ ↦ elim (chosen cs ls) [
+        | none ↦ endless "passes over the tables that are left, each of which waits for another"
+        | some c ↦ let (steps, made) = cut give cs made c in passes fuel give cs made (rest-of c) >>= λ more. laid (steps ++ more) ] ]
+
+  -- Every choice where one pass over a table can have its answer. A round but the last takes a name out of an ask.
+  bounded-all : ℕ → List Of → List Choice → List Line → Laid (List Choice × List Line)
+  bounded-all zero give as' ls = endless "choices by the rows of tables, more rounds than names in them"
+  bounded-all (suc fuel) give as' ls =
+      settled n give as' ls >>= λ (as', ls).
+      let (ls, _) = live n as' (map (λ x. (x, always)) give) ls in
+      let bs = bounded as' ls in cond (same-choices n as' bs) (laid (as', ls)) (bounded-all fuel give bs ls)
+
+-- A price counts the rows of a table by one column for all asks, so that two asks about the same rows are one.
+pub by-rows : List Choice → List Choice
+by-rows cs = map (map counted) cs
+  where
+    first : Text → List Of → Option Of
+    first t [] = none
+    first t (Of.Col u c ∷ rest) = cond (same t u) (some (Of.Col u c)) (first t rest)
+    first t (_ ∷ rest) = first t rest
+    of-table : Of → Of
+    of-table (Of.Col t c) = elim (first t (concat (map ask-reads (concat cs)))) [ | some x ↦ x | none ↦ Of.Col t c ]
+    of-table x = x
+    price : Price → Price
+    price p = ref (map (λ (m, x). (m, of-table x)) p.now)
+    counted : Ask → Ask
+    counted (Ask.Cheaper p q) = Ask.Cheaper (price p) (price q)
+    counted a = a
+
+-- The plan of the lines, the last one first, that lead to what is given.
+pub plan : List Of → List Made → Laid Steps
+plan give made =
+    let ls = onto made [] in
+    let as' = each-once same-asks (concat (map (λ l. map (λ (_, c). c) l.within) ls)) in
+    let n = length as' in
+    let (ls, _) = live n as' (map (λ x. (x, always)) give) (map (λ l. record { name = l.name; word = l.word; when = guard n as' l.within }) ls) in
+    let as' = by-rows as' in
+    bounded-all n (suc (length (concat (map ask-reads (concat as'))))) give as' ls >>= λ (as', ls).
+    passes n (suc (length ls)) give (askings as' ls) [] ls >>= λ steps. laid record { steps = ref steps; give = ref give }
