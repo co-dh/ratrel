@@ -1,0 +1,162 @@
+-- The lines of a plan that go by the rows of a table outside its pass. Outside there should be as many rows as groups or keys, or rows that
+-- wait for a value which is finished only when the pass ends. For now the test lists the lines; with the laws that take them away it is a fault.
+
+from Prim.Native.Nat use ℕ, suc
+from Rattle.steps_lower.specs.Checks use all-asks
+from Rattle.steps_meaning.specs.Plans use Text, When, alike, reads, same, ◌||◌
+from Rattle.steps_meaning.specs.Types use Ask, Choice, Let, Name, Of, One, Pass, Size, Step, Steps, Word
+from Rattle.steps_meaning.specs.Whole use Chosen, all-yes, stands
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use none, some
+
+pub made : Chosen → When → Bool
+made cs when = elim (stands when cs) [ | some yes' ↦ yes' | none ↦ false ]
+
+-- Every header rises, as our files do, and no look-up costs less.
+pub by-price : Ask → Bool
+by-price (Ask.Cheaper _ _) = false
+by-price _ = true
+
+pub choose : (Ask → Bool) → Chosen → When → Text → List Ask → Chosen
+choose says cs when c asks = cond (made cs when) (elim (all-yes (λ a. some (says a)) asks) [ | some yes' ↦ (c, yes') ∷ cs | none ↦ cs ]) cs
+
+-- What the items of a name go by. The number is that of the pass, counted from 1; a stored column that no pass reads has 0.
+data Kind : Type 0 where
+  -- Something that is there: a constant, what an earlier step made, or the cells of runs, which are full in the block where they end.
+  here : Kind
+  by-rows : ℕ → Kind
+  runs : ℕ → Kind
+  -- Groups that are full when the pass ends, and what needs them or all rows.
+  grows : ℕ → Kind
+  waits : ℕ → Kind
+
+-- What a line goes by that reads both. A row waits for what its own pass or a later step finished, and not for what was there before it.
+both : Kind → Kind → Kind
+both k l = go (plain k) (plain l)
+  where
+    plain : Kind → Kind
+    plain (runs i) = by-rows i
+    plain (grows i) = by-rows i
+    plain k = k
+    go : Kind → Kind → Kind
+    go (by-rows i) (by-rows j) = by-rows (cond (ltb i j) j i)
+    go (waits i) (waits j) = waits (cond (ltb i j) j i)
+    go (by-rows i) (waits j) = cond (ltb j i) (by-rows i) (waits j)
+    go (waits j) (by-rows i) = cond (ltb j i) (by-rows i) (waits j)
+    go here l = l
+    go k _ = k
+
+all-of : List Kind → Kind
+all-of [] = here
+all-of (k ∷ ks) = both k (all-of ks)
+
+mod _ (kind : Of → Kind) where
+
+  -- What a line goes by. A stored column at some places is as long as the places.
+  goes-by : Word → Kind
+  goes-by (Word.At (Of.Col _ _) p) = all-of [ kind p ]
+  goes-by (Word.Bin _ x) = all-of [ kind x ]
+  goes-by (Word.OfSize x _) = all-of [ kind x ]
+  goes-by (Word.Keys _ g) = of-cells (all-of [ kind g ])
+    where
+      of-cells : Kind → Kind
+      of-cells (by-rows _) = here
+      of-cells k = k
+  goes-by w = all-of (map kind (reads w))
+
+  -- What it makes, in or behind pass i.
+  makes : ℕ → Word → Kind
+  makes i w = go w
+    where
+      fold : Kind → Kind
+      fold (runs _) = here
+      fold (grows _) = waits i
+      -- A group for each row.
+      fold _ = goes-by w
+      grouped : Kind → Kind → Kind
+      grouped new (waits j) = waits j
+      grouped new _ = new
+      at-rows : Kind → Kind → Kind
+      at-rows (runs _) (by-rows j) = runs j
+      at-rows (grows _) (by-rows j) = grows j
+      at-rows _ k = k
+      -- As many cells as items of a name that goes by the rows brings a value back to each row.
+      sized : Kind → Kind → Kind
+      sized here k = grouped (grows i) k
+      sized c k = both c k
+      go : Word → Kind
+      go (Word.At x p) = at-rows (kind x) (goes-by w)
+      go (Word.Hash _) = waits i
+      go (Word.Iasc _) = waits i
+      go (Word.Sublist _ _) = waits i
+      go (Word.Runs _) = grouped (runs i) (goes-by w)
+      go (Word.Ids _ _) = grouped (grows i) (goes-by w)
+      go (Word.OfSize x (Size.Items c)) = sized (kind c) (goes-by w)
+      go (Word.OfSize x (Size.Number _)) = grouped (grows i) (goes-by w)
+      go (Word.Keys _ g) = fold (kind g)
+      go (Word.Count g) = fold (kind g)
+      go (Word.Sum _ g) = fold (kind g)
+      go (Word.Min _ g) = fold (kind g)
+      go (Word.Max _ g) = fold (kind g)
+      go _ = goes-by w
+
+record Known : Type 0 where
+  name : Of
+  kind : Kind
+  -- The column that its items are picked from, or the name itself.
+  from-column : Of
+
+find : List Known → Of → Known
+find [] x = record { name = x; kind = here; from-column = x }
+find (k ∷ ks) x = cond (alike k.name x) k (find ks x)
+
+in-pass : ℕ → Text → List Known → Of → Kind
+in-pass i t ks (Of.Col u _) = cond (same t u) (by-rows i) here
+in-pass i t ks x = (find ks x).kind
+
+behind : List Known → Of → Kind
+behind ks (Of.Col _ _) = by-rows 0
+behind ks x = (find ks x).kind
+
+known : (List Known → Of → Kind) → ℕ → List Known → Let → Known
+known kind i ks l = record { name = Name l.name; kind = makes (kind ks) i l.word; from-column = picked l.word }
+  where
+    picked : Word → Of
+    picked (Word.At x _) = (find ks x).from-column
+    picked _ = Name l.name
+
+pub outside : Steps → List Text
+outside p = go 0 [] [] p.steps.now
+  where
+    -- A column that the plan asks whether it rises strictly is a key: its hash has as many items as keys.
+    is-key : Of → List Ask → Bool
+    is-key x [] = false
+    is-key x (Ask.Strict c ∷ rest) = alike x c || is-key x rest
+    is-key x (_ ∷ rest) = is-key x rest
+    of-keys : List Known → Word → Bool
+    of-keys ks (Word.Hash xs) = one xs.now
+      where
+        one : List Of → Bool
+        one [ x ] = is-key (find ks x).from-column (all-asks p)
+        one _ = false
+    -- An order needs all rows, and what follows it waits for it.
+    of-keys ks (Word.Iasc _) = true
+    of-keys ks _ = false
+    by-row : Kind → Bool
+    by-row (by-rows _) = true
+    by-row _ = false
+    pass : ℕ → Text → Chosen → List Known → List Let → List Known
+    pass i t cs ks [] = ks
+    pass i t cs ks (l ∷ ls) = pass i t cs (cond (made cs l.when) (known (in-pass i t) i ks l ∷ ks) ks) ls
+    given : ℕ → Text → List Known → List Text → List Of → List Known
+    given i t ks (x ∷ xs) (c ∷ cs) = record { name = Name x; kind = in-pass i t ks c; from-column = (find ks c).from-column } ∷ given i t ks xs cs
+    given i t ks _ _ = []
+    go : ℕ → Chosen → List Known → List Step → List Text
+    go i cs ks [] = []
+    go i cs ks (One l ∷ rest) = cond (made cs l.when)
+        (cond (by-row (goes-by (behind ks) l.word) && cond (of-keys ks l.word) false true) [ l.name ] [] ++ go i cs (known behind i ks l ∷ ks) rest)
+        (go i cs ks rest)
+    go i cs ks (Choice when c asks ∷ rest) = go i (choose by-price cs when c asks.now) ks rest
+    go i cs ks (Pass xs t ls out ∷ rest) = go (suc i) cs (given (suc i) t (pass (suc i) t cs [] ls.now) xs.now out.now ++ ks) rest
