@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # usage: load.sh DB DIR LOAD..
-# Makes the column files DIR/TABLE and the dictionaries DIR/COLUMN from DuckDB's TPC-H database DB. `LOAD.. CSV DIR/NAME` makes the
+# Makes the column files DIR/TABLE and the words DIR/symbols of all Symbol columns from DuckDB's TPC-H database DB. `LOAD.. CSV DIR/NAME` makes the
 # folder of one file: `engine_run load` does. DIR must be new, so that no folder mixes the files of two runs.
 set -euo pipefail
 [ $# -ge 3 ] || { sed -n '2,4s/^# \{0,1\}//p' "$0" >&2; exit 2; }

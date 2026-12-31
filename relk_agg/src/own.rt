@@ -6,7 +6,7 @@
 //! the part count; bytes 12..16 zero; bytes 16..24 the u64 element count; then 16 bytes a part (u64 offset, u64 length), each part after zeros up to an offset that
 //! is a multiple of 64 and leaves `OWN_ROOM` zero bytes before it; then `OWN_ROOM` zero bytes. The parts are the foR's
 //! metadata, its pack, the step of each block, 8 bytes, and what is known of the whole column (stats.rt), empty where nothing is.
-//! A file of version 11 lacks the last, and one of version 12 doesn't say whether the rows rise. The metadata: base, maxv, off and bsum of 8 bytes a block, sumnul, sumn and lg, a width
+//! The metadata: base, maxv, off and bsum of 8 bytes a block, sumnul, sumn and lg, a width
 //! byte a block, the step of block 0.
 //!
 //! The file is mapped, and each part of a column is a view of it: no byte is read before a kernel needs it. The registry of
@@ -44,20 +44,19 @@ ghost { from std.List use List, map };
 pub const OWN_MAXPARTS: usize = 4;
 pub const OWN_ROOM: u64 = 32;
 pub const OWN_HEAD: usize = 24;
-pub const OWN_VERSION: u8 = 13;
-pub const OWN_OLDEST: u8 = 11;
+pub const OWN_VERSION: u8 = 14;
 /// The constructor index of the type of `long` columns.
 pub const QT_I64: u8 = 4;
 /// The zeros before a part, at most `OWN_ROOM` and 63 for its alignment, and after the last.
 static ZEROS: [u8; 96] = [0; 96];
 
-/// The part count of `kind` in a file of `version`, None when `kind` is no kind: the one test the writer and the reader make of it.
-pub fn nparts(version: u8, kind: u8) -> Option<usize>
+/// The part count of `kind`, None when `kind` is no kind: the one test the writer and the reader make of it.
+pub fn nparts(kind: u8) -> Option<usize>
     ensures few { (np : _) → result ≡ Some np → (np ≤ 4) × (¬ (kind ≡ 5) → 3 ≤ np) }
 {
     match kind {
         5 => Some(0),
-        6 | 7 => Some(if version < 12 { 3 } else { 4 }),
+        6 | 7 => Some(OWN_MAXPARTS),
         _ => None,
     }
 }
@@ -81,9 +80,9 @@ pub enum Fail {
     Short { size: usize },
     /// Byte 0 is not `qleancol`.
     Magic,
-    /// Byte 8: a format version this reader does not read.
+    /// Byte 8: another format version than the one that this reader reads.
     Version { found: u8 },
-    /// Byte 10: no constructor kind with this part count (`5:0`, `6:4` or `7:4`; 3 parts in version 11), in a file.
+    /// Byte 10: no constructor kind with this part count (`5:0`, `6:4` or `7:4`), in a file.
     Kinds { kind: u8, np: usize },
     /// The same of what a writer was given.
     Given { kind: u8, np: usize },
@@ -125,7 +124,7 @@ pub enum Fail {
     Sumnul { want: i64, width: usize, found: i64 },
     /// A column in unsigned order, which a file's `base` and `maxv` are not in.
     Unsigned,
-    /// A column whose blocks' greatest rows and sums nothing proves, such as one of a file older than version 13.
+    /// A column whose blocks' greatest rows and sums nothing proves, such as a cut table's.
     Unsure,
     /// More bytes than an offset holds.
     Big { len: usize },
@@ -196,11 +195,11 @@ impl fmt::Display for Fail {
             Fail::Magic => write!(f, "byte 0: the magic `qleancol`"),
             Fail::Version { found } => write!(
                 f,
-                "byte 8: format version {} to {}, found {}; a file before version {} is rewritten by `set` from the data it was made from: version 11 put each part at a multiple of 64 and removed the one step of a column (kind 2), 10 added the column step, 9 removed the patch list, 8 made null residual 0, 7 removed the attribute byte and the domain name, and 5 removed the dense `bytes` (kind 0) and `alp` (kind 3) forms",
-                OWN_OLDEST, OWN_VERSION, *found, OWN_OLDEST
+                "byte 8: format version {}, found {}; a file of another version is written anew from the data it was made from: version 14 says of numbers whether none is below the one before it, 13 whether each is greater, and that a block's ends and sum are its rows', 12 added what is known of the whole column, and 11 put each part at a multiple of 64",
+                OWN_VERSION, *found
             ),
             Fail::Kinds { kind, np } => {
-                write!(f, "byte 10: a constructor kind and part count 5:0, 6:4 or 7:4 (3 parts in version 11), found kind {} with {} parts; write the file anew from the data it was made from", *kind, *np)
+                write!(f, "byte 10: a constructor kind and part count 5:0, 6:4 or 7:4, found kind {} with {} parts; write the file anew from the data it was made from", *kind, *np)
             }
             Fail::Given { kind, np } => {
                 write!(f, "a column of kind and part count 5:0, 6:4 or 7:4, given kind {} with {} parts", *kind, *np)
@@ -282,7 +281,7 @@ pub fn write_head(code: u8, kind: u8, count: u64, len: &[usize], off: &mut [usiz
     }
 {
     let np = len.len();
-    if nparts(OWN_VERSION, kind) != Some(np) {
+    if nparts(kind) != Some(np) {
         return Err(Fail::Given { kind, np });
     }
     let mut head = Vec::new();
@@ -311,7 +310,7 @@ pub fn segments<'a>(
     ensures fits { (v : List _) → result ≡ Ok v → length (specs.ownJoined (map (λ s. s.now) v)) < 2 ^ 64 + 32 }
 {
     let np = parts.len();
-    if nparts(OWN_VERSION, kind) != Some(np) {
+    if nparts(kind) != Some(np) {
         return Err(Fail::Given { kind, np });
     }
     let mut len = Vec::new();
@@ -342,8 +341,7 @@ pub struct OwnHead {
     pub len: [usize; OWN_MAXPARTS],
     pub code: u8,
     pub kind: u8,
-    /// Each block's base, greatest row and sum are its rows': the writer of a file older than version 13 didn't ask it of a column,
-    /// and the sums of a cut table leave out the slots that are no row.
+    /// Each block's base, greatest row and sum are its rows', but for a cut table, whose sums leave out the slots that are no row.
     pub exact: bool,
 }
 
@@ -376,19 +374,19 @@ pub fn head(m: &[u8], size: usize) -> Result<OwnHead, Fail>
     if m[0] != b'q' || m[1] != b'l' || m[2] != b'e' || m[3] != b'a' || m[4] != b'n' || m[5] != b'c' || m[6] != b'o' || m[7] != b'l' {
         return Err(Fail::Magic);
     }
-    if m[8] < OWN_OLDEST || m[8] > OWN_VERSION {
+    if m[8] != OWN_VERSION {
         return Err(Fail::Version { found: m[8] });
     }
     let kind = m[10];
     let np = m[11] as usize;
-    if nparts(m[8], kind) != Some(np) {
+    if nparts(kind) != Some(np) {
         return Err(Fail::Kinds { kind, np });
     }
     let hdr = OWN_HEAD + 16 * np;
     if hdr > got {
         return Err(Fail::PartTable { end: hdr, size });
     }
-    let mut h = OwnHead { n: u64::load(m, 16), np, off: [0; OWN_MAXPARTS], len: [0; OWN_MAXPARTS], code: m[9], kind, exact: m[8] >= 13 && kind == 6 };
+    let mut h = OwnHead { n: u64::load(m, 16), np, off: [0; OWN_MAXPARTS], len: [0; OWN_MAXPARTS], code: m[9], kind, exact: kind == 6 };
     let mut end = hdr as u64;
     for k in 0..np {
         let at = OWN_HEAD + 16 * k;
@@ -813,7 +811,7 @@ pub fn write(target: &str, code: u8, kind: u8, count: u64, parts: &[&[u8]]) -> R
 pub fn image<'a>(
     t: u8, e: &'a Enc, cut: bool, told: &'a [u8], meta: &'a mut Vec<u8>, steps: &'a mut Vec<u8>, head: &'a mut Vec<u8>,
 ) -> Result<Vec<&'a [u8]>, Fail>
-    requires rises { specs.risesTold told.now ≡ true → specs.Rises (relk.ofEnc e.now) }
+    requires rises { (strict : _) → specs.risesTold strict told.now ≡ true → specs.Rises strict (relk.ofEnc e.now) }
     ensures trusted { (v : List _) → result ≡ Ok v → specs.written.holds (specs.ownJoined (map (λ s. s.now) v)) ≡ true }
     ensures made { (v : List _) → result ≡ Ok v → (code : ℕ) × specs.OwnFile (specs.ownJoined (map (λ s. s.now) v)) code cut (relk.ofEnc e.now) }
 {
@@ -852,7 +850,7 @@ pub fn own_write(path: &str, t: u8, e: &Enc) -> Result<(), Fail> {
 #[partial]
 #[unconfined]
 pub fn write_column(path: &str, t: u8, e: &Enc, cut: bool, told: Option<&Stats>) -> Result<(), Fail>
-    requires rises { (s : _) → told ≡ Some s → specs.SaysRises s.now → specs.Rises (relk.ofEnc e.now) }
+    requires rises { (s : _) → told ≡ Some s → (strict : _) → specs.SaysRises strict s.now → specs.Rises strict (relk.ofEnc e.now) }
 {
     let told = match told {
         Some(s) => s.bytes(),
@@ -929,7 +927,8 @@ pub fn mapped(all: &Arc<MappedFile>, t: u8, nul: bool, cut: bool) -> Result<Mapp
 /// What the column file `all` says of its whole column, None where it says nothing.
 pub fn stats(all: &Arc<MappedFile>) -> Result<Option<Stats>, Fail>
     ensures rises {
-        (s : types.stats-Stats) → result ≡ Ok (Some s) → specs.SaysRises s → specs.Rises (specs.fileCol (cast.bytes (mapping.words_in all.now.mapping)))
+        (s : types.stats-Stats) → result ≡ Ok (Some s) → (strict : _) → specs.SaysRises strict s
+          → specs.Rises strict (specs.fileCol (cast.bytes (mapping.words_in all.now.mapping)))
     }
 {
     let m = Part::whole(all)?;

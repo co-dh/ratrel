@@ -1,4 +1,4 @@
--- Synthetic market data in schema tick matching tpch/specs/TickSchema.antt and load.sql dictionaries.
+-- Synthetic market data in schema tick matching tpch/specs/TickSchema.antt.
 -- Caller may set variable trades before running; otherwise default to 1,000,000 trades.
 set variable trades = coalesce(getvariable('trades'), 1000000)::bigint;
 
@@ -10,7 +10,7 @@ create temp macro u01(h) as ((h >> 11)::double / 9007199254740992.0);
 -- Inverse CDF maps a uniform value to a rank in 1..n with a power law of exponent about 1.
 create temp macro zipf(h, n) as least(n::bigint, floor(pow(n + 1.0, u01(h)))::bigint);
 
--- Ascending dictionaries so sym and sector codes match load.sql (0-based row in sorted distinct text).
+-- Ascending dictionaries so sym and sector codes are the 0-based row in sorted distinct text.
 create table tick.sym as
 select printf('S%03d', i) as text
 from range(500) r(i)
