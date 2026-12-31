@@ -26,7 +26,7 @@ case $machine in
 # A static's proof computes the word that it keeps. The proofs of columns open a word at a time.
 code) kernels=⊥ known=plain opacity=abbrev general=generals ;;
 # Columns have one type.
-codecol) kernels=Kernel known=known opacity=unfoldable general=steps-of-plan ;;
+codecol) kernels=Kernel known=known opacity=unfoldable general="steps-of-plan $([[ -n $ways ]] && echo true || echo false)" ;;
 *) echo "$machine: compiled programs run on code or codecol" >&2; exit 1 ;;
 esac
 work=$(mktemp -d "$PWD/work.XXXXXX")
@@ -265,12 +265,12 @@ piece_codecol() { # N ENTRY
         grid="grid(&held.g$1, &held.k$1, &$rows, &$made, by)"
     fi
     # The way that the plan names, and no other one behind it. One that keeps its pairs answers all others from these.
-    local go="$rows.go(g, by)"
+    local go="gone(&$rows, g, by)"
     [[ -z ${ways_of[$1]:-} ]] || go="${looked_up[$1]%%$'\n'*}(${itself[$1]:-&$rows}, &how!(${ways_of[$1]}), g, by)"
     [[ -z ${goes[$1]:-} || -n ${kept[$1]:-} ]] || chains=true chain="Ok(Some($go?))"
     [[ ! -v halts[$1] ]] || chain='Ok(None)' chains=false
     [[ -z ${tabular[$1]:-} ]] || grid='Ok(None)'
-    [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" grid="Ok(Some($rows.lie(by)?))"
+    [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" lefts="$bound Ok(Some(lain_lefts(&$rows, by)?))" grid="Ok(Some($rows.lie(by)?))"
     ! stands "$1" "$2" || pairs="Ok(Some(stand(&$rows, by)?))"
     if [[ -n ${TOLD:-} ]]; then
         local asked="Some(relcol::col::size(xs))" kept="told::of(g.keep.counted(), g.keep.len())"
@@ -483,7 +483,7 @@ opened_codecol() { # N ENTRY
         opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
         opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
     fi
-    local goer=${looked_up[$1]:-go}
+    local goer=${looked_up[$1]:-gone}
     goer=${goer%%$'\n'*}
     [[ -z ${goes[$1]:-} ]] || opened "$name$tail-impl-Goes-for-W$1-a-go-returns" "λ h is. ${whole}let said = known.$goer.ensures.value h is in first_of (assumption, $close)"
     opened "$at-core-returns" "λ is. ${whole}let said = known.core.ensures.value is in first_of (assumption, $close)"
@@ -514,7 +514,11 @@ opened_codecol() { # N ENTRY
         opened "$listed-grid-returns" "λ h is. ${whole}let said = known.grid.ensures.value h is in first_of (assumption, $close)"
     fi
     opened "$listed-table-returns" "λ c is. ${whole}let said = known.$table.ensures.value c is in first_of (assumption, $close)"
-    [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lefts.ensures.value x is in first_of (assumption, $close)"
+    if [[ $table == lain ]]; then
+        opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lain_lefts.ensures.value known.in_ok-lain_lefts.field-0 known.in_ok-lain_lefts.is in ${close/whole/whole, is}"
+    else
+        [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lefts.ensures.value x is in first_of (assumption, $close)"
+    fi
     [[ -n ${kept[$1]:-} ]] || opened "$listed-rights-returns" "λ x is. ${whole}let said = known.rights.ensures.value x is in first_of (assumption, $close)"
 }
 
@@ -718,6 +722,12 @@ for word in "${programs[@]}"; do
         kind[n]=$is letters[n]=$table
         [[ $has_conses == false ]] || conses[n]=1
         [[ $tab == false ]] || tabs[n]=1
+        # A plan's sum by key that no pass can have: `lone` of codecol/specs/Kept.antt.
+        [[ $entry != *'(Own (Refused Single))'* ]] || { echo "$specs.$name: piece W$n is a sum of all rows whose sums are tested, which has no pass" >&2; exit 1; }
+        [[ ! $entry =~ \(Own\ \(Refused\ \(Apart\ ([0-9]+)\)\)\) ]] || {
+            echo "$specs.$name: piece W$n is a sum by key that no pass adds up: its relation W${BASH_REMATCH[1]} neither stands on the rows of a table nor is written out" >&2
+            exit 1
+        }
         [[ $machine == code || $caps == false ]] || capped[n]=1
         [[ $machine == code || $on != through ]] || goes[n]=1
         [[ $machine == code || $on != never ]] || halts[n]=
