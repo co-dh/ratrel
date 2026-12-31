@@ -325,8 +325,8 @@ opened() { # GOAL PROOF [WORDS]
     printf '\npub %s {𝓁} : needs.%s-goal {𝓁}\n\nunfolding%s\n%s known = %s\n' "$1" "$1" "${3:- words.$name-w$n}" "$1" "$2"
 }
 
-# What CALLS ask, each call with its goals, by the records of Jobs.antt: by `claims` the calls of `rows!` that make a piece. A kernel that has
-# no record yet is named there, and its answers stand here. A second call of one name has a number, in `calls`.
+# What CALLS ask, each call with its goals, by the records of Jobs.antt: by `claims` the calls of `rows!` that make a piece. A second
+# call of one name has a number, in `calls`.
 opened_calls() { # AT CALLS [TIMES [MACRO]]
     local time line goal opens proof at= before= macro=${4-rows!}
     declare -gA calls=()
@@ -338,19 +338,6 @@ opened_calls() { # AT CALLS [TIMES [MACRO]]
                 [[ $opens == alone ]] && opens= || opens=$words_are
                 opened "$1-$at-$goal" "${proof//@/$before}" "$opens"
                 ;;
-            Common)
-                called of
-                opened "$1-$at-requires-clause-same" grind_qf "$words_are"
-                opened "$1-$at-requires-clause-tabled" tt "$words_are"
-                ;;
-            # Its keys are what a pass finds.
-            Forked)
-                called of
-                opened "$1-$at-requires-clause-same" "first_of (grind_qf only, grind_qf)" "$words_are"
-                opened "$1-$at-requires-clause-keyed" grind_qf "$words_are"
-                ;;
-            Having) called from_array && called of && opened "$1-$at-requires" "(_, known.$before.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are" ;;
-            Either | Firsts | Matches | Products | Rolled | Totals | Cases) called of && opened "$1-$at-requires" grind_qf "$words_are" ;;
             *) called "$line" ;;
             esac
         done < <(printf '%s' "$2")
@@ -458,7 +445,7 @@ opened_codecol() { # N ENTRY
         [[ -z ${laid[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
         # and with those of a shared sum or `Forked` the tactic breaks off at its limit.
-        if [[ -n ${kept[$1]:-} && ( -n ${valued[$1]:-} || $2 == *'(Own (Forked'* ) ]]; then
+        if [[ -n ${kept[$1]:-} && -n ${valued[$1]:-} ]]; then
             local takes=("$at-run" "$at-hull" "$listed-table" "$listed-grid")
             [[ $2 != Shared* ]] || takes+=("$at-reads")
             [[ $chain != share_* ]] || takes+=("$at-chain")
