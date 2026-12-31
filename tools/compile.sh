@@ -88,14 +88,14 @@ from Rattle.rel.specs.Kernel.Exact use correlation, covariance, sample
 from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos, fexp, ffloor, flog, fneg, fround, fsin, fsqrt, ftan, greater, idiv, imod, lesser, mul, sub
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
-# The kernels that only columns have.
+# The kernels that only columns have. Those of a refusal are only in a plan, as no program has them.
 columns='Added, AddedReal, Alone, Among, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Totals, When, Whole, Within, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Item, Listing, Named, Ref, Tabled, blank, ends, item, listing, mark, named, pieces, plain, shared, tabled, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use Step, anew, apart, kept, laid, lie, may, never, ranked, step, steps-of-plan, tabular, through\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Apart, Kernel, Refused, Single, way-of, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use Step, anew, apart, kept, laid, lie, may, never, ranked, step, steps-of-plan, tabular, through\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Apart, Kernel, Loose, Refused, Shut, Single, Unlisted, way-of, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
@@ -231,7 +231,7 @@ piece_code() { # N ENTRY
 stands() { [[ -n ${lies[$1]:-} && ${sure[$1]:-} == true && ( -z ${kept[$1]:-} || ${kind[$1]} != listing ) ]]; } # N ENTRY
 
 # Whether rows go on through piece N by the way that the plan names for the piece itself. A list goes on by its pairs.
-strides() { [[ -n ${goes[$1]:-} && ( -z ${kept[$1]:-} || ${kind[$1]} != listing ) ]]; } # N
+strides() { [[ ${onward[$1]%%$'\n'*} == gone && ( -z ${kept[$1]:-} || ${kind[$1]} != listing ) ]]; } # N
 
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
 # The body of a method of piece N, which reports the rows that it is asked and those left. Only for tools/told.bzl.
@@ -276,12 +276,12 @@ piece_codecol() { # N ENTRY
     [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" lefts="$bound Ok(Some(lain_lefts(&$rows, by)?))" grid="Ok(Some($rows.lie(by)?))"
     ! stands "$1" "$2" || pairs="Ok(Some(stand(&$rows, by)?))"
     if [[ -n ${TOLD:-} ]]; then
-        local asked="Some(relcol::col::size(xs))" kept="told::of(g.keep.counted(), g.keep.len())"
+        local asked="Some(relcol::col::size(xs))" stay="told::of(g.keep.counted(), g.keep.len())"
         telling "$1" run "$asked" "Ok(at)" 'format!("{}", relcol::col::size(&at.1))'
         telling "$1" any "$asked" "Ok(Some(ends))" 'format!("{}", if ends.rows() == 0 { 0 } else { ends.run(ends.rows() - 1).1 })'
-        telling "$1" chain "Some(g.keep.len())" "Ok(Some(g))" "$kept"
+        telling "$1" chain "Some(g.keep.len())" "Ok(Some(g))" "$stay"
         for listed in table:"Ok(c)" lefts:"Ok(Some(c))" rights:"Ok(Some(c))"; do telling "$1" "${listed%%:*}" None "${listed#*:}" 'format!("{}", relcol::col::size(c))'; done
-        for listed in grid pairs; do telling "$1" "$listed" None "Ok(Some(g))" "$kept"; done
+        for listed in grid pairs; do telling "$1" "$listed" None "Ok(Some(g))" "$stay"; done
         telling "$1" asks "Some(g.keep.len())" "Ok(Some(q))" 'format!("{}, asked of a table of {}", q.keys.keep.len(), q.table.keep.len())'
     fi
     if [[ -n ${capped[$1]:-} ]]; then
@@ -723,15 +723,22 @@ for word in "${programs[@]}"; do
         entry=${entry%% ∷*} entry=${entry%)}
         [[ $machine == code ]] || entry=${entry%)}
         n=${entry#* } n=${n%% *}
-        # A plan's sum by key that no pass can have: `lone` of codecol/specs/Kept.antt.
-        [[ $entry != *'(Own (Refused Single))'* ]] || { echo "$specs.$name: piece W$n is a sum of all rows whose sums are tested, which has no pass" >&2; exit 1; }
-        [[ ! $entry =~ \(Own\ \(Refused\ \(Apart\ ([0-9]+)\)\)\) ]] || {
-            echo "$specs.$name: piece W$n is a sum by key that no pass adds up: its relation W${BASH_REMATCH[1]} neither stands on the rows of a table nor is written out" >&2
-            exit 1
-        }
         kind[n]=$is letters[n]=$table
         [[ $has_conses == false ]] || conses[n]=1
         [[ $tab == false ]] || tabs[n]=1
+        # A step of a plan that has no way, with what the plan says of it: `Why` of codecol/specs/Pieces.antt.
+        if [[ $entry =~ \(Own\ \(Refused\ \(?([A-Za-z]+)\ ?([0-9]*) ]]; then
+            case ${BASH_REMATCH[1]} in
+            Apart) why="no pass adds up this sum by key: its relation W${BASH_REMATCH[2]} neither stands on the rows of a table nor is written out" ;;
+            Single) why='no pass has a sum of all rows whose sums are tested' ;;
+            Shut) why='rows are to go on through it, and the plan names no way for that' ;;
+            Loose) why='its pairs are asked for, and the plan names no rows on which they stand' ;;
+            Unlisted) why='it is to be listed by what the files store of its blocks, and its kind has no such listing' ;;
+            *) why=${BASH_REMATCH[1]} ;;
+            esac
+            echo "$specs.$name: the ${is} W$n is refused: $why: $entry" >&2
+            exit 1
+        fi
         [[ $machine == code || $caps == false ]] || capped[n]=1
         [[ $machine == code || $on != through ]] || goes[n]=1
         [[ $machine == code || $on != never ]] || halts[n]=
