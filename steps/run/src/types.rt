@@ -3,7 +3,7 @@
 
 #![dialect(Rust)]
 
-use crate::{shown, texted, File, Line};
+use crate::{file, shown, texted, File, Line};
 use steps_plan::{refers, Of, Word};
 
 /// A row set, and in a pass the part of it that belongs to the block.
@@ -17,6 +17,8 @@ struct Set {
 enum Kind {
     /// With the stored column that its numbers are taken from.
     Long(Option<Of>),
+    /// One number for all rows
+    One,
     Bool,
     Text,
     /// A place in the set. False where it may be the one behind the last row: a miss.
@@ -58,13 +60,16 @@ impl Types<'_> {
         self.sets.len() - 1
     }
 
-    fn rows(&mut self, table: &'static str) -> usize {
-        let what = format!("the rows of {}", table);
+    fn rows(&mut self, table: &'static str) -> usize { self.named(format!("the rows of {}", table)) }
+
+    fn named(&mut self, what: String) -> usize {
         match self.sets.iter().position(|s| *s == what) {
             Some(id) => id,
             None => self.made(what),
         }
     }
+
+    fn one(&mut self) -> Type { at_one(Set { id: self.named(String::from("one number")), block: false }, Kind::One) }
 
     fn said(&self, s: Set) -> String {
         let what = self.sets[s.id].as_str();
@@ -73,7 +78,7 @@ impl Types<'_> {
 
     fn of(&mut self, x: Of) -> Result<Type, String> {
         match x {
-            Of::Long(k) => Err(format!("{}: only the runner on block values takes a number for a column", k)),
+            Of::Long(_) => Ok(self.one()),
             Of::Name(name) => match self.scope.iter().rev().find(|v| v.0 == name) {
                 Some((_, t)) => Ok(*t),
                 None => Err(format!("{}: no such value", name)),
@@ -150,6 +155,27 @@ impl Types<'_> {
         Ok((t.set, at_one(Set { id: cells, block: t.set.block }, Kind::Long(of))))
     }
 
+    /// Two operands of rows, or one of them a number for all.
+    fn pair(&mut self, x: Of, y: Of) -> Result<Type, String> {
+        let (a, b) = (self.at_hand(x)?, self.at_hand(y)?);
+        match (a.kind, b.kind) {
+            (Kind::One, Kind::One) => return Ok(a),
+            (Kind::One, _) => return Ok(at_one(self.longs(y, b)?.0, Kind::Long(None))),
+            (_, Kind::One) => return Ok(at_one(self.longs(x, a)?.0, Kind::Long(None))),
+            _ => {}
+        }
+        let (on, to) = (self.longs(x, a)?.0, self.longs(y, b)?.0);
+        self.same(x, on, y, to)?;
+        Ok(at_one(on, Kind::Long(None)))
+    }
+
+    /// The cells 0 to n - 1, which stand in no row: the last block gives them all.
+    fn numbered(&mut self, on: Set, n: Of) -> Result<Type, String> {
+        let Kind::One = self.of(n)?.kind else { return Err(format!("{} is no number", shown(n))) };
+        let id = self.named(format!("the {} cells", shown(n)));
+        Ok(at_one(Set { id, block: on.block }, Kind::Long(None)))
+    }
+
     /// A fold of `x` by `g`
     fn fold(&mut self, x: Of, g: Of) -> Result<Type, String> {
         let ((a, _), (b, cell)) = (self.long(x)?, self.groups(g)?);
@@ -163,15 +189,24 @@ impl Types<'_> {
 
     fn word(&mut self, w: &Word) -> Result<Type, String> {
         Ok(match *w {
-            Word::Neg(x) => at_one(self.long(x)?.0, Kind::Long(None)),
+            Word::Neg(x) => self.pair(Of::Long(0), x)?,
             Word::Above(x, _) | Word::Below(x, _) | Word::Within(x, _, _) => at_one(self.long(x)?.0, Kind::Bool),
-            Word::Times(x, y) => {
-                let ((a, _), (b, _)) = (self.long(x)?, self.long(y)?);
-                self.same(x, a, y, b)?;
-                at_one(a, Kind::Long(None))
+            Word::Plus(x, y) | Word::Minus(x, y) | Word::Times(x, y) => self.pair(x, y)?,
+            Word::Least(x) | Word::Most(x) => {
+                let f = file(self.files, x)?;
+                if f.xs.stats().and_then(|s| s.spread.as_ref()).is_none() {
+                    return Err(format!("the file of {} doesn't say its least and greatest", shown(x)));
+                }
+                self.one()
             }
-            Word::Plus(..) | Word::Minus(..) | Word::Least(_) | Word::Most(_) | Word::SumOf(..) | Word::CountOf(..) => {
-                return Err(String::from("only the runner on block values has a loop for it"));
+            Word::SumOf(x, g, n) => {
+                let ((a, _), (b, _)) = (self.long(x)?, self.long(g)?);
+                self.same(x, a, g, b)?;
+                self.numbered(b, n)?
+            }
+            Word::CountOf(g, n) => {
+                let set = self.long(g)?.0;
+                self.numbered(set, n)?
             }
             // One row, which the last block gives.
             Word::Total(x) => {
@@ -203,15 +238,8 @@ impl Types<'_> {
             }
             Word::At(x, p) => {
                 let t = self.at(x, p)?;
-                if matches!(t.kind, Kind::Text | Kind::Dict(..)) {
-                    return Err(format!("{} is no column of numbers", shown(x)));
-                }
-                t
-            }
-            Word::AtText(x, p, _) => {
-                let t = self.at(x, p)?;
-                if !matches!(t.kind, Kind::Text) {
-                    return Err(format!("{} has no texts", shown(x)));
+                if matches!(t.kind, Kind::One | Kind::Dict(..)) {
+                    return Err(format!("{} is no column", shown(x)));
                 }
                 t
             }
@@ -297,12 +325,20 @@ impl Types<'_> {
         Ok(at_one(Set { id: t.set.id, block: false }, t.kind))
     }
 
+    fn bound(&mut self, name: &'static str, t: Type) -> Result<(), String> {
+        if self.scope.iter().any(|v| v.0 == name) {
+            return Err(format!("the plan binds {} twice", name));
+        }
+        self.scope.push((name, t));
+        Ok(())
+    }
+
     fn lines(&mut self, lines: &[Line]) -> Result<(), String> {
         for l in lines {
             match l {
                 Line::Let { name, word, .. } => {
-                    let t = self.word(word).and_then(|t| self.on_blocks(t)).map_err(|why| format!("let {} = {}: {}", name, texted(word), why))?;
-                    self.scope.push((*name, t));
+                    let t = self.word(word).and_then(|t| self.on_blocks(t)).map_err(|why| format!("let {} = {}: {}", name, texted(word, None), why))?;
+                    self.bound(*name, t)?;
                 }
                 Line::Pass { names, table, lines, give } => {
                     if self.pass.is_some() {
@@ -321,7 +357,7 @@ impl Types<'_> {
                         return Err(format!("let {} = pass {}: it gives {} values", names.join(", "), table, out.len()));
                     }
                     for (name, t) in names.iter().zip(out) {
-                        self.scope.push((*name, t));
+                        self.bound(*name, t)?;
                     }
                 }
             }
@@ -336,10 +372,13 @@ pub fn typed(lines: &[Line], give: &[Of], files: &[File]) -> Result<(), String> 
     types.lines(lines)?;
     let mut first = None;
     for x in give {
-        let set = types.of(*x).map_err(|why| format!("give {}: {}", shown(*x), why))?.set;
-        match first {
-            None => first = Some((*x, set)),
-            Some((y, on)) => types.same(y, on, *x, set).map_err(|why| format!("give: {}", why))?,
+        let t = types.of(*x).map_err(|why| format!("give {}: {}", shown(*x), why))?;
+        match (t.kind, first) {
+            (Kind::Dict(..), _) => return Err(format!("give {}: it is no column", shown(*x))),
+            // It stands beside every row.
+            (Kind::One, _) => {}
+            (_, None) => first = Some((*x, t.set)),
+            (_, Some((y, on))) => types.same(y, on, *x, t.set).map_err(|why| format!("give: {}", why))?,
         }
     }
     Ok(())

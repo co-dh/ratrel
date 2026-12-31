@@ -1,0 +1,115 @@
+//! What a word reads and makes, on the rows of one block or of a finished column. A set of rows is a mask, so `where` and `@` inside a block move
+//! no numbers; how the numbers lie is the form, which the runner alone sees. Every form can be read as longs, side by side.
+
+#![dialect(Rust)]
+
+use std::sync::Arc;
+
+/// The rows left of a block or of a column. A block's mask has 16 words however few its rows are, since the loops on lanes take whole blocks.
+pub struct Set {
+    pub mask: Vec<u64>,
+    pub z: usize,
+}
+
+/// All of `n` rows
+pub fn all(n: usize) -> Arc<Set> {
+    let words = n.div_ceil(64).max(16);
+    let mask = (0..words).map(|i| match n.saturating_sub(64 * i) {
+        0 => 0,
+        rows => !0 >> (64 - rows.min(64)),
+    });
+    Arc::new(Set { mask: mask.collect(), z: n })
+}
+
+/// Where the residuals are, a room for each row of the block.
+#[derive(Clone)]
+pub enum Lane<'a> {
+    /// As the file has them, of so many bits: which column of the pass, for the ledger.
+    Packed(usize, &'a [u8], u32),
+    Bytes(Arc<Vec<u8>>),
+    Words(Arc<Vec<u32>>),
+    /// The products of words and bytes, which no loop has made yet.
+    Dot(Arc<Vec<u32>>, Arc<Vec<u8>>),
+}
+
+#[derive(Clone)]
+pub enum Form<'a> {
+    /// `b + s * r`, no residual r above `most`.
+    In { b: i64, s: i64, most: u64, lane: Lane<'a> },
+    /// The numbers of the rows left, side by side.
+    Longs(Arc<Vec<i64>>),
+    One(i64),
+    /// The rows left are the places themselves, among the rows of that set.
+    Rows(Arc<Set>),
+    /// The rows that hold
+    Truth(Arc<Set>),
+    /// The ends of the texts, and their characters.
+    Texts(Arc<Vec<i64>>, Arc<Vec<i64>>),
+    /// Slots with a key and one more than its place, and the place of a key that isn't there.
+    Table { key: Arc<Vec<i64>>, at: Arc<Vec<u32>>, none: i64 },
+}
+
+/// The groups that a column of numbers counts: `n` cells are at hand, from number `from` on. The first of them are finished, and have `keys`.
+#[derive(Clone)]
+pub struct Cells {
+    pub from: i64,
+    pub n: usize,
+    pub keys: Arc<Vec<i64>>,
+}
+
+/// More cells than this are added up a row at a time.
+pub const FEW: usize = 8;
+
+/// The rows of each cell of a group column, for the cells that have any in the block.
+pub struct Parts {
+    pub n: usize,
+    pub masks: [[u64; 16]; FEW],
+    pub many: [u64; FEW],
+    pub cell: [u64; FEW],
+}
+
+#[derive(Clone)]
+pub struct Value<'a> {
+    pub on: Arc<Set>,
+    pub form: Form<'a>,
+    pub cells: Option<Cells>,
+    /// Made when a sum first asks for them.
+    pub parts: Option<Arc<Parts>>,
+}
+
+pub fn value<'a>(on: Arc<Set>, form: Form<'a>) -> Value<'a> { Value { on, form, cells: None, parts: None } }
+
+/// A column of its own, all rows left.
+pub fn whole<'a>(xs: Vec<i64>) -> Value<'a> { value(all(xs.len()), Form::Longs(Arc::new(xs))) }
+
+pub fn one<'a>(k: i64) -> Value<'a> { value(all(1), Form::One(k)) }
+
+/// The least and the greatest of `b + s * r`
+pub fn ends(b: i64, s: i64, most: u64) -> (i64, i64) {
+    let e = b.wrapping_add(s.wrapping_mul(most.cast_signed()));
+    (b.min(e), b.max(e))
+}
+
+/// The residuals of the numbers in `lo ..= hi`, where a block has any.
+pub fn residuals(b: i64, s: i64, most: u64, lo: i64, hi: i64) -> Option<(u64, u64)> {
+    if hi < b {
+        return None;
+    }
+    let from = if lo <= b { 0 } else { lo.wrapping_sub(b).cast_unsigned().div_ceil(s as u64) };
+    let to = (hi.wrapping_sub(b).cast_unsigned() / s as u64).min(most);
+    if from <= to { Some((from, to)) } else { None }
+}
+
+/// Whether there is a loop that makes a lane of bytes, or of words, of these numbers: said by the header, before any loop runs.
+pub fn fits(v: &Value, byte: bool) -> bool {
+    let Form::In { b, s, most, lane } = &v.form else { return false };
+    let (lo, hi) = ends(*b, *s, *most);
+    let own = *b == 0 && *s == 1;
+    lo >= 0
+        && hi < if byte { 1 << 8 } else { 1 << 32 }
+        && match lane {
+            Lane::Packed(_, _, w) => !byte || *w <= 8,
+            Lane::Bytes(_) => byte && own,
+            Lane::Words(_) | Lane::Dot(..) => !byte && own,
+        }
+}
