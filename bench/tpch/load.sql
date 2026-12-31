@@ -1,6 +1,6 @@
 -- The tables of TPC-H as files for `engine_run load`, a file for each table and one for each dictionary. load.sh runs it.
--- Money and rates are in cents and hundredths, and a date is its days since 1970-01-01. The rows ascend by the
--- columns that tpch/specs/Schema.antt calls `ascending`, those of one value in dbgen's order.
+-- Money and rates are in cents and hundredths, and a date is its days since 1970-01-01. The rows of a file
+-- ascend by the first column of its key, those of one value in dbgen's order: each `order by` below says it, and no schema does.
 -- A String column of tpch/specs/Schema.antt is its text. A Symbol column is a number for each row: the row of its string in the
 -- column's dictionary, a table of one text column with each string once, ascending. This file alone makes both promises: `distinct`
 -- and `order by` make the type whose numbers the rows get and the dictionary itself. So a prefix is a range of the numbers.
