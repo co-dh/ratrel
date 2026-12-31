@@ -23,6 +23,14 @@ static ONES: [u8; BLK] = [1; BLK];
 /// The characters that a column of texts has room for at first.
 const ROOM: usize = 1024;
 
+/// What the words of a pass asked a block of a column: nothing, only its header, or its rows.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Asked {
+    Nothing,
+    Header,
+    Rows,
+}
+
 /// What a line of a pass carries from one block to the next.
 pub enum Kept {
     Nothing,
@@ -40,8 +48,8 @@ pub struct Worker<'a, 'b> {
     outer: &'b [(Of, Value<'a>)],
     /// The block of each column of the pass, then what its lines made.
     pub vals: Vec<(Of, Value<'a>)>,
-    /// For each column of the pass its file, and whether a loop has read this block.
-    pub seen: Vec<(usize, bool)>,
+    /// For each column of the pass its file, and what this block was asked.
+    pub seen: Vec<(usize, Asked)>,
     pub read: Vec<Read>,
     pub rows: Vec<usize>,
     pub doubled: Vec<usize>,
@@ -125,6 +133,8 @@ impl loops::Stored for Made<'_> {
 
     fn first(&self, b: usize) -> i64 { self.0[b * BLK] }
 
+    fn max(&self, b: usize) -> i64 { loops::ends(&self.0[b * BLK..self.0.len().min((b + 1) * BLK)]).1 }
+
     fn unpack(&mut self, b: usize, out: &mut [i64; BLK]) -> usize {
         let xs = &self.0[b * BLK..self.0.len().min((b + 1) * BLK)];
         out[..xs.len()].copy_from_slice(xs);
@@ -172,7 +182,7 @@ impl<'a, 'b> Worker<'a, 'b> {
             outer,
             vals: Vec::new(),
             seen: Vec::new(),
-            read: vec![Read { blocks: 0, chars: 0 }; files.len()],
+            read: vec![Read { blocks: 0, headers: 0, chars: 0 }; files.len()],
             rows: vec![0; lines + 1],
             doubled: vec![0; lines + 1],
             kept: (0..lines + 1).map(|_| Kept::Nothing).collect(),
@@ -186,8 +196,7 @@ impl<'a, 'b> Worker<'a, 'b> {
     /// Takes over what another thread has carried so far: only cells are carried by two.
     pub fn join(&mut self, w: Worker<'a, 'b>, lines: &[Line]) -> Result<(), String> {
         for (r, more) in self.read.iter_mut().zip(w.read) {
-            r.blocks += more.blocks;
-            r.chars += more.chars;
+            r.add(more);
         }
         for (k, kept) in w.kept.into_iter().enumerate() {
             self.rows[k] += w.rows[k];
@@ -215,10 +224,11 @@ impl<'a, 'b> Worker<'a, 'b> {
         Ok(())
     }
 
-    /// Adds this block to the ledger, for the columns that a loop has read.
+    /// Adds this block to the ledger.
     pub fn count(&mut self) {
         for (f, seen) in &self.seen {
-            self.read[*f].blocks += *seen as usize;
+            self.read[*f].blocks += (*seen == Asked::Rows) as usize;
+            self.read[*f].headers += (*seen == Asked::Header) as usize;
         }
     }
 
@@ -374,7 +384,7 @@ impl<'a, 'b> Worker<'a, 'b> {
                 let ps = &ps[..z];
                 match lane {
                     Lane::Packed(i, c, at) => {
-                        self.seen[*i].1 = true;
+                        self.seen[*i].1 = Asked::Rows;
                         packed::gather(c, *at, *b, *s, ps, &mut out);
                     }
                     Lane::Bytes(xs) => loops::picked(xs.as_slice(), *b, *s, ps, &mut out),
@@ -404,7 +414,7 @@ impl<'a, 'b> Worker<'a, 'b> {
         let Form::In { b, s, most, lane } = &v.form else { return Err(format!("{}: it has no lane", shown(x))) };
         let made = match lane {
             Lane::Packed(i, c, at) => {
-                self.seen[*i].1 = true;
+                self.seen[*i].1 = Asked::Rows;
                 let (base, step) = (b.cast_unsigned(), s.cast_unsigned());
                 if byte {
                     let mut out = [0u8; BLK];
@@ -538,12 +548,15 @@ impl<'a, 'b> Worker<'a, 'b> {
         if let Form::In { b, s, most, lane: Lane::Packed(i, c, at) } = &v.form {
             if *s > 0 {
                 let mut mask = vec![0; 16];
+                if self.seen[*i].1 == Asked::Nothing {
+                    self.seen[*i].1 = Asked::Header;
+                }
                 let z = match residuals(*b, *s, *most, lo, hi) {
                     // The block's header answers for all its rows.
                     None => 0,
                     Some((0, to)) if to == *most => return Ok(truth(on.clone())),
                     Some((from, to)) => {
-                        self.seen[*i].1 = true;
+                        self.seen[*i].1 = Asked::Rows;
                         let (p, w) = c.packed(*at, BLK);
                         packed::within(p, w, from, to, &on.mask, &mut mask)
                     }

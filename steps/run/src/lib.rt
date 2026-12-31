@@ -17,24 +17,34 @@ mod value;
 mod words;
 pub use types::typed;
 use value::{all, items, value, whole, Form, Grown, Lane, Value};
-use words::Worker;
+use words::{Asked, Worker};
 
 /// A column of a table. A text has its ends and its characters.
 pub struct File {
     pub table: &'static str,
     pub name: &'static str,
     pub xs: Stored,
-    /// The characters, where `xs` are the ends of texts.
+    /// The characters, where `xs` are the ends of texts. The ends climb, and `Runner::new` refuses a file that doesn't say so.
     pub chars: Option<Stored>,
     /// The file says nothing of its order, or is taken to say nothing.
     pub unmarked: bool,
 }
 
-/// The blocks that a run read of a file, and those of its characters. Of a pass's own table a block counts where a loop reads its rows.
+/// The blocks that a run read of a file, those whose headers answered without their rows, and the blocks of its characters. Of a pass's own table
+/// a block is read where a loop reads its rows.
 #[derive(Clone, Copy)]
 pub struct Read {
     pub blocks: usize,
+    pub headers: usize,
     pub chars: usize,
+}
+
+impl Read {
+    fn add(&mut self, more: Read) {
+        self.blocks += more.blocks;
+        self.headers += more.headers;
+        self.chars += more.chars;
+    }
 }
 
 /// A step of the straight plan.
@@ -89,6 +99,14 @@ impl steps_words::Stored for Reader<'_> {
         match self.of {
             Stored::For { c, .. } => c.coc().meta.base[b],
             Stored::Pos { .. } => self.of.get(b * BLK),
+        }
+    }
+
+    fn max(&self, b: usize) -> i64 {
+        match self.of {
+            Stored::For { c, .. } => c.coc().meta.maxv[b],
+            // Such numbers go up or down by one, so the greatest is at an end of the block.
+            Stored::Pos { .. } => self.of.get(b * BLK).max(self.of.get(self.n.min((b + 1) * BLK) - 1)),
         }
     }
 
@@ -252,7 +270,7 @@ fn at(files: &[File], x: Of) -> Result<usize, String> {
 
 fn file<'a>(files: &'a [File], x: Of) -> Result<&'a File, String> { Ok(&files[at(files, x)?]) }
 
-/// What the headers say to the asks of a plan, where they say anything.
+/// What the headers say to the asks of a plan, where they say anything. An answer to a price stands here only where a test sets it.
 pub type Answers = Vec<(Ask, Option<bool>)>;
 
 /// The choices made so far.
@@ -326,20 +344,33 @@ fn straight(steps: &[Step], yes: &[Ask], chosen: &mut Chosen) -> Result<Vec<Line
     Ok(lines)
 }
 
-/// Refuses a plan that may fail for what it says: whatever the asks answer, each name that a line reads, of a value or a choice, has to be bound
-/// by one line that stands, and every let to have a type. What the headers answer comes out, and which of the columns that the plan gives are
-/// reals. No row is read.
-pub fn settled(plan: &'static Steps, files: &[File]) -> Result<(Answers, Vec<bool>), String> {
-    let mut asks: Vec<Ask> = Vec::new();
+/// The asks of a plan, each once.
+pub fn asks(plan: &Steps) -> Vec<Ask> {
+    let mut out: Vec<Ask> = Vec::new();
     for s in plan.steps {
         if let Step::Choice(_, _, some) = s {
             for a in *some {
-                if !asks.contains(a) {
-                    asks.push(*a);
+                if !out.contains(a) {
+                    out.push(*a);
                 }
             }
         }
     }
+    out
+}
+
+/// The choices that a plan makes where these asks say yes and all others no.
+pub fn choices(plan: &Steps, yes: &[Ask]) -> Result<Vec<(&'static str, bool)>, String> {
+    let mut chosen = Chosen::new();
+    straight(plan.steps, yes, &mut chosen)?;
+    Ok(chosen)
+}
+
+/// Refuses a plan that may fail for what it says: whatever the asks answer, each name that a line reads, of a value or a choice, has to be bound
+/// by one line that stands, and every let to have a type. What the headers answer comes out, and which of the columns that the plan gives are
+/// reals. No row is read.
+pub fn settled(plan: &'static Steps, files: &[File]) -> Result<(Answers, Vec<bool>), String> {
+    let asks = asks(plan);
     let mut reals = None;
     for i in 0..1usize << asks.len() {
         let yes: Vec<Ask> = asks.iter().enumerate().filter(|a| i >> a.0 & 1 == 1).map(|a| *a.1).collect();
@@ -409,7 +440,7 @@ impl<'a> Pass<'a, '_> {
                 }
             };
             w.vals.push((*c, value(on.clone(), form)));
-            w.seen.push((*f, false));
+            w.seen.push((*f, Asked::Nothing));
         }
         for (k, l) in self.lines.iter().enumerate() {
             let Line::Let { name, word, .. } = l else { return Err(String::from("a pass inside a pass")) };
@@ -556,8 +587,7 @@ fn passed<'a>(table: &'static str, lines: &mut [Line], give: &[Of], files: &'a [
     }
     let Worker { rows, doubled, read: more, .. } = worker;
     for (r, more) in read.iter_mut().zip(more) {
-        r.blocks += more.blocks;
-        r.chars += more.chars;
+        r.add(more);
     }
     for (k, l) in lines.iter_mut().enumerate() {
         if let Line::Let { rows: sum, doubled: twice, .. } = l {
@@ -577,12 +607,23 @@ pub struct Runner<'a> {
 }
 
 impl<'a> Runner<'a> {
-    pub fn new(files: &'a [File], threads: usize) -> Runner<'a> { Runner { files, threads, env: Vec::new(), read: vec![Read { blocks: 0, chars: 0 }; files.len()] } }
+    /// Refuses a file of texts that doesn't say that their ends climb: `max` would begin a text at a wrong character, and no word would see it.
+    pub fn new(files: &'a [File], threads: usize) -> Result<Runner<'a>, String> {
+        for f in files {
+            let climbs = match f.xs {
+                Stored::Pos { down, .. } => !down,
+                _ => f.xs.rises(false) == Some(true),
+            };
+            if f.chars.is_some() && f.xs.len() > 0 && !climbs {
+                return Err(format!("{}.{}: the file of the ends of its texts doesn't say that they climb, which our writer has to say", f.table, f.name));
+            }
+        }
+        Ok(Runner { files, threads, env: Vec::new(), read: vec![Read { blocks: 0, headers: 0, chars: 0 }; files.len()] })
+    }
 
     fn add(&mut self, read: &[Read]) {
         for (r, more) in self.read.iter_mut().zip(read) {
-            r.blocks += more.blocks;
-            r.chars += more.chars;
+            r.add(*more);
         }
     }
 
@@ -623,7 +664,8 @@ impl<'a> Runner<'a> {
             counts.push(items(self.files, &self.env, *x)?);
         }
         let (a, b) = counts.split_at(p.len());
-        let yes = total(p, a) < total(q, b);
+        let set = answers.iter().find(|a| a.0 == ask).and_then(|a| a.1);
+        let yes = set.unwrap_or(total(p, a) < total(q, b));
         Ok(Put { ask, counts, answer: Some(yes) })
     }
 
@@ -642,7 +684,7 @@ impl<'a> Runner<'a> {
 
 /// The columns that the plan gives, and the blocks read of each file. `lines` gets each line as it runs.
 pub fn run(plan: &Steps, answers: Answers, files: &[File], threads: usize, lines: &mut Vec<Line>) -> Result<(Vec<Column>, Vec<Read>), String> {
-    let (mut runner, mut chosen) = (Runner::new(files, threads), Chosen::new());
+    let (mut runner, mut chosen) = (Runner::new(files, threads)?, Chosen::new());
     for s in plan.steps {
         if let Some(mut l) = line(s, &mut chosen, &mut |ask| runner.put(ask, &answers))? {
             let done = runner.line(&mut l);
