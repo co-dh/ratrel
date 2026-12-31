@@ -1,13 +1,14 @@
 -- What `lower` holds while it goes through a term: the lines made so far, and what each row at hand leads to.
 
-from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌
 from Prim.Native.String use String, [] as []ˢ, ◌∷◌ as ◌∷ˢ◌
 from Rattle.rel.specs.Parts use is
 from Rattle.rel.specs.Untyped use Tm
 from Rattle.rel.specs.Values use Val, cons, nil
 from Rattle.steps_lower.specs.Steps use
-    Ask, At, Count, First, Ids, Items, Keys, Let, Max, Min, OfSize, Runs, Sum, Take, Where, Word, items, reads, same-word
+    And, Ask, At, Bin, Count, First, Ids, Items, Keys, Let, Max, Min, OfSize, Runs, Sum, Take, Where, Word, items, reads, same-word
 from Rattle.steps_meaning.specs.Plan use Col, Name, Of, alike
+from native.List use length, take
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
@@ -38,9 +39,23 @@ pub data Value : Type 0 where
   beside : Value → Value → Value
 
 -- A line of the plan, or one of two groups of lines that end in the same name.
-pub data Made : Type 0 where
-  one : Let → Made
-  two : Ask → List Let → List Let → Made
+mutual
+  pub data Made : Type 0 where
+    one : Let → Made
+    two : Ask → Side → Side → Made
+
+  -- The lines of one group: a list, as AnTT takes no type that stands in a list of its own.
+  pub data Side : Type 0 where
+    end : Side
+    next : Made → Side → Side
+
+pub side-of : List Made → Side
+side-of [] = end
+side-of (m ∷ ms) = next m (side-of ms)
+
+pub lines-of : Side → List Made
+lines-of end = []
+lines-of (next m ms) = m ∷ lines-of ms
 
 pub record State : Type 0 where
   -- The last one first.
@@ -48,6 +63,15 @@ pub record State : Type 0 where
   pub names : List (Word × Of)
   -- The choices that cost made.
   pub costs : List String
+  -- The names inside the groups of lines of a choice: no line outside may have or read one.
+  pub hidden : List (Word × Of)
+  -- Each stored key with the column whose values the lines here look up in it, as the choice around them says.
+  pub by-place : List (Of × Of)
+  -- Which rows pass a condition on a column.
+  pub conditions : List (Tm × Of × Of)
+
+pub begun : State
+begun = record { made = []; names = []; costs = []; hidden = []; by-place = []; conditions = [] }
 
 pub data Got (A : Type 0) : Type 0 where
   got : A → State → Got A
@@ -77,6 +101,9 @@ fresh : List (Word × Of) → List (Word × Of) → String → String
 fresh all [] x = x
 fresh all (_ ∷ rest) x = cond (taken x all) (fresh all rest (x +ˢ "'")) x
 
+new-name : State → String → String
+new-name s hint = let all = s.hidden ++ s.names in fresh all all hint
+
 made-as : Word → List (Word × Of) → Option Of
 made-as w [] = none
 made-as w ((v, x) ∷ rest) = cond (same-word v w) (some x) (made-as w rest)
@@ -86,15 +113,67 @@ emit-by : (String → Made) → String → Word → State → Of × State
 emit-by line hint w s = elim (made-as w s.names) [
   | some x ↦ (x, s)
   | none ↦
-      let x = fresh s.names s.names hint in
+      let x = new-name s hint in
       (Name x, record s { made = line x ∷ s.made; names = (w, Name x) ∷ s.names }) ]
 
 pub emit : String → Word → State → Of × State
 emit hint w = emit-by (λ x. one (x, w)) hint w
 
+pub ones : List Let → List Made
+ones [] = []
+ones (l ∷ rest) = one l ∷ ones rest
+
+word-of : List (Word × Of) → Of → Option Word
+word-of [] x = none
+word-of ((w, y) ∷ rest) x = cond (alike x y) (some w) (word-of rest x)
+
 -- `w` where the header says yes, else the other lines; both give the same.
 pub emit-if : Ask → String → Word → (String → List Let) → State → Of × State
-emit-if ask hint w other = emit-by (λ x. two ask [ (x, w) ] (other x)) hint w
+emit-if ask hint w other = emit-by (λ x. two ask (next (one (x, w)) end) (side-of (ones (other x)))) hint w
+
+pub onto : {A : Type 0} → List A → List A → List A
+onto [] ms = ms
+onto (m ∷ rest) ms = onto rest (m ∷ ms)
+
+-- What stands before `old`, which only grew at its head.
+since : {A : Type 0} → List A → List A → List A
+since new old = take (length new - length old) new
+
+-- The lines, the last one first, so that they end in `x` with what `p` holds.
+ending : String → Of → List Made → List Made
+ending x p (one (y, w) ∷ ms) = cond (alike p (Name y)) (one (x, w) ∷ ms) (one (x, And p p) ∷ (one (y, w) ∷ ms))
+ending x p ms = one (x, And p p) ∷ ms
+
+-- The truths that `f` or `g` makes, by what `ask` says: both make the same. Neither sees the other's lines, nor does what follows.
+pub emit-either : Ask → String → (State → Got Of) → (State → Got Of) → State → Got Of
+emit-either ask hint f g s =
+    f s >>= λ p t.
+    g (record s { costs = t.costs; hidden = t.hidden ++ since t.names s.names }) >>= λ q u.
+    let hidden = u.hidden ++ since u.names s.names in
+    let x = new-name (record s { hidden = hidden }) hint in
+    let side = λ (r : Of) (t : State). side-of (onto (ending x r (since t.made s.made)) []) in
+    let names : List (Word × Of) = elim (word-of u.names q) [ | some w ↦ (w, Name x) ∷ s.names | none ↦ s.names ] in
+    got (Name x) (record s { made = two ask (side p t) (side q u) ∷ s.made; names = names; costs = u.costs; hidden = hidden })
+
+-- The first column with as many items as `x`, so that a price can be told as soon as there is one.
+pub counted : List (Word × Of) → Of → Of
+counted [] x = x
+counted ((w, y) ∷ rest) x = cond (alike x y) (elim w [ | At _ p ↦ counted rest p | Bin _ z ↦ counted rest z | _ ↦ x ]) (counted rest x)
+
+-- A condition asks each row alone, so it is known at the rows of a cut: `dom (p ≫ x ≫ q) = dom (p ≫ dom (x ≫ q))`. (`dom_comp`)
+pub passed-already : Tm → Of → State → Option (Of × State)
+passed-already q x s = go s.names x
+  where
+    find : List (Tm × Of × Of) → Of → Option Of
+    find [] x = none
+    find ((r, y, z) ∷ rest) x = cond (alike x y && is q r) (some z) (find rest x)
+    go : List (Word × Of) → Of → Option (Of × State)
+    go [] x = elim (find s.conditions x) [ | some z ↦ some (z, s) | none ↦ none ]
+    go (_ ∷ fuel) x = elim (find s.conditions x) [
+      | some z ↦ some (z, s)
+      | none ↦ elim (word-of s.names x) [
+        | some (At y p) ↦ elim (go fuel y) [ | some (z, s) ↦ some (emit (base z) (At z p) s) | none ↦ none ]
+        | _ ↦ none ] ]
 
 at-places : Option Of → Of → State → Of × State
 at-places none w s = (w, s)
@@ -164,10 +243,6 @@ gives-texts of i w = go w
 pub of-texts : (Of → Bool) → List (Word × Of) → ℕ → Of → Bool
 of-texts stored [] i x = stored x
 of-texts stored ((w, y) ∷ rest) i x = cond (alike x y) (gives-texts (of-texts stored rest) i w) (of-texts stored rest i x)
-
-word-of : List (Word × Of) → Of → Option Word
-word-of [] x = none
-word-of ((w, y) ∷ rest) x = cond (alike x y) (some w) (word-of rest x)
 
 -- The columns of which these are the rows at some places, the same for all of them.
 uncut : List (Word × Of) → List Of → Option (List Of × Of)
