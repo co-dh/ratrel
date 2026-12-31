@@ -184,7 +184,7 @@ def rel_plans(name, queries, of = "lower"):
 def plan_test(name, module, names, of = "lower", elaborated = None, seconds = None):
     """A test that each of `names` passes, as steps/meaning's Judged has it. The module is steps/lower's, steps/meaning's or steps/graph's.
 
-    With `seconds` it prints what antt takes for each name, and fails where one takes longer.
+    With `seconds` it prints what antt takes for each name, and marks where one takes longer: a clock fails no test.
     """
     _plan_test(name = name, step = "test=%d" % seconds if seconds else "test", names = names, elaborated = elaborated or _OF[of][1], **_lowered(module, _OF[of][0]))
 
