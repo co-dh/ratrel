@@ -89,7 +89,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Alone, Among, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Total, Totals, When, Whole, Written'
+columns='Added, AddedReal, Alone, Among, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Totals, When, Whole, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
@@ -350,7 +350,7 @@ opened_calls() { # AT CALLS [TIMES [MACRO]]
                 opened "$1-$at-requires-clause-keyed" grind_qf "$words_are"
                 ;;
             Having) called from_array && called of && opened "$1-$at-requires" "(_, known.$before.ensures.value, _, (_, refl, search only (passes), grind_qf), grind_qf)" "$words_are" ;;
-            Total | Covered | Either | Firsts | Matches | Products | Rolled | Totals | Cases) called of && opened "$1-$at-requires" grind_qf "$words_are" ;;
+            Either | Firsts | Matches | Products | Rolled | Totals | Cases) called of && opened "$1-$at-requires" grind_qf "$words_are" ;;
             *) called "$line" ;;
             esac
         done < <(printf '%s' "$2")
