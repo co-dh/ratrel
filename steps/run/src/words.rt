@@ -4,8 +4,11 @@
 #![dialect(Rust)]
 
 use crate::value::{all, ends, fits, items, key, keys, residuals, value, whole, Cells, Form, Grown, Lane, Names, Parts, Set, Value, FEW};
-use crate::{at, nothing, packed, reader, shown, unpacked, Column, File, Held, Line, Read};
+use crate::{at, packed, shown, unpacked, Column, File, Line, Read};
 use rel::{said, Op, Verb};
+use relcol::climb::Near;
+use relcol::fetch::numbers;
+use relcol::nums::Stored;
 use relcol::regs::times_32;
 use relcol::squeeze512::places;
 use relk::dots::{add_dots_32, add_dots_8};
@@ -19,9 +22,6 @@ const THIN: usize = 64;
 
 /// The sum of x is that of x * 1.
 static ONES: [u8; BLK] = [1; BLK];
-
-/// The characters that a column of texts has room for at first.
-const ROOM: usize = 1024;
 
 /// What the words of a pass asked a block of a column: nothing, only its header, or its rows.
 #[derive(Clone, Copy, PartialEq)]
@@ -54,8 +54,8 @@ pub struct Worker<'a, 'b> {
     pub rows: Vec<usize>,
     pub doubled: Vec<usize>,
     kept: Vec<Kept>,
-    /// The blocks that a line read last of a stored column and of its characters.
-    held: Vec<Blocks>,
+    /// Where `bin` stands in the column that it searches, for each line.
+    near: Vec<Option<Near<'a>>>,
     /// The line whose word runs.
     k: usize,
     /// Whether these are the blocks of a pass.
@@ -96,22 +96,6 @@ fn both(a: &Set, b: &Set, without: bool) -> Arc<Set> {
     Arc::new(Set { mask, z })
 }
 
-/// The blocks that a line holds of a stored column, and of its characters.
-struct Blocks {
-    file: usize,
-    held: [Held; 2],
-}
-
-impl Blocks {
-    /// Those of file i. A key of two texts reads two files.
-    fn of(&mut self, i: usize) -> &mut [Held; 2] {
-        if self.file != i {
-            *self = Blocks { file: i, held: [nothing(), nothing()] };
-        }
-        &mut self.held
-    }
-}
-
 /// Whether two columns have the same rows left. The types have settled it by the names of the sets: a no is a fault of a word here.
 fn beside(x: Of, a: &Set, y: Of, b: &Set) -> Result<(), String> {
     if a.z == b.z && a.mask == b.mask {
@@ -136,41 +120,47 @@ fn table(ks: &[loops::Key], n: usize, room: usize) -> Vec<u32> {
     at
 }
 
-/// A column in memory, for a word that reads by blocks.
-struct Made<'a>(&'a [i64]);
-
-impl loops::Stored for Made<'_> {
-    fn rows(&self) -> usize { self.0.len() }
-
-    fn blocks(&self) -> usize { self.0.len().div_ceil(BLK) }
-
-    fn first(&self, b: usize) -> i64 { self.0[b * BLK] }
-
-    fn max(&self, b: usize) -> i64 { loops::ends(&self.0[b * BLK..self.0.len().min((b + 1) * BLK)]).1 }
-
-    fn unpack(&mut self, b: usize, out: &mut [i64; BLK]) -> usize {
-        let xs = &self.0[b * BLK..self.0.len().min((b + 1) * BLK)];
-        out[..xs.len()].copy_from_slice(xs);
-        xs.len()
+/// The items of a column at places, one number of a file at a time: how many places lie inside, all of them or those before the first that doesn't.
+fn picked(xs: Source, ps: &[i64], out: &mut [i64]) -> usize {
+    match xs {
+        Source::Made(xs) => loops::at(xs, ps, out),
+        Source::Filed(Stored::For { c, .. }, singles) => {
+            *singles += ps.len();
+            numbers(&c.coc(), ps, &mut out[..ps.len()])
+        }
+        Source::Filed(Stored::Pos { from, down, n }, _) => loops::at_til(*from, if *down { -1 } else { 1 }, *n, ps, out),
     }
 }
 
-/// Texts at places. The word finishes as many as find room, and goes on with twice the room.
-pub fn texts<C: loops::Stored, D: loops::Stored>(ends: &mut C, chars: &mut D, ps: &[i64], x: Of, doubled: &mut usize) -> Result<Column, String> {
-    let (mut out, mut text, mut i) = (vec![0; ps.len()], vec![0; ROOM], 0);
-    loop {
-        let full = if i > 0 { out[i - 1] as usize } else { 0 };
-        i += loops::at_text(ends, chars, &ps[i..], full, &mut out[i..], &mut text);
-        if i == ps.len() {
-            text.truncate(if i > 0 { out[i - 1] as usize } else { 0 });
-            return Ok(Column::Texts(Arc::new(out), Arc::new(text)));
-        }
-        if ps[i] as u64 >= ends.rows() as u64 {
-            return Err(outside(x, ps, i, ends.rows()));
-        }
-        text.resize(2 * text.len(), 0);
-        *doubled += 1;
+/// A finished column, or a file's with the count of the numbers read alone.
+enum Source<'a> {
+    Made(&'a [i64]),
+    Filed(&'a Stored, &'a mut usize),
+}
+
+/// Texts at places: where each begins and ends, then their characters.
+fn texts(ends: [Source; 2], chars: Source, n: usize, ps: &[i64], x: Of) -> Result<Column, String> {
+    let ([a, b], z) = (ends, ps.len());
+    let (mut from, mut to) = (vec![0; z], vec![0; z]);
+    let done = picked(a, ps, &mut to);
+    if done < z {
+        return Err(outside(x, ps, done, n));
     }
+    // The first text begins at 0, and each other where the one before it ends.
+    let before: Vec<i64> = ps.iter().map(|p| (*p - 1).max(0)).collect();
+    picked(b, &before, &mut from);
+    let (mut at, mut full) = (Vec::new(), 0);
+    for i in 0..z {
+        let first = if ps[i] == 0 { 0 } else { from[i] };
+        at.extend(first..to[i]);
+        full += to[i] - first;
+        to[i] = full;
+    }
+    let mut out = vec![0; at.len()];
+    if picked(chars, &at, &mut out) < at.len() {
+        return Err(format!("{}: a text ends behind the characters", shown(x)));
+    }
+    Ok(Column::Texts(Arc::new(to), Arc::new(out)))
 }
 
 /// Cells to go on with, of which `xs`, z rows, are added to some: none may pass a long. The bounds are seen again from the cells only where
@@ -195,11 +185,11 @@ impl<'a, 'b> Worker<'a, 'b> {
             outer,
             vals: Vec::new(),
             seen: Vec::new(),
-            read: vec![Read { blocks: 0, headers: 0, chars: 0 }; files.len()],
+            read: vec![Read { blocks: 0, headers: 0, chars: 0, singles: 0 }; files.len()],
             rows: vec![0; lines + 1],
             doubled: vec![0; lines + 1],
             kept: (0..lines + 1).map(|_| Kept::Nothing).collect(),
-            held: (0..lines + 1).map(|_| Blocks { file: 0, held: [nothing(), nothing()] }).collect(),
+            near: (0..lines + 1).map(|_| None).collect(),
             k: 0,
             block,
             ends: !block,
@@ -282,7 +272,7 @@ impl<'a, 'b> Worker<'a, 'b> {
     fn read_whole(&mut self, x: Of) -> Result<Value<'a>, String> {
         let i = at(self.files, x)?;
         let (f, r) = (&self.files[i], &mut self.read[i]);
-        let all = |xs: &relcol::nums::Stored, blocks: &mut usize| {
+        let all = |xs: &Stored, blocks: &mut usize| {
             let (n, blk) = (xs.len(), xs.blocks());
             let mut out = vec![0; n];
             for b in 0..n.div_ceil(BLK) {
@@ -305,7 +295,7 @@ impl<'a, 'b> Worker<'a, 'b> {
                 let mut ps = self.longs(&value(v.on.clone(), Form::Rows(all(BLK))))?.to_vec();
                 ps.iter_mut().for_each(|p| *p += *first as i64);
                 let (f, first) = (*f, *first);
-                let c = self.filed(f, &ps)?;
+                let c = self.own(f, first, &ps)?;
                 // The words behind this one find the texts at hand, so a pass reads them once.
                 if let Column::Texts(ends, chars) = &c {
                     for (_, w) in self.vals.iter_mut() {
@@ -360,25 +350,95 @@ impl<'a, 'b> Worker<'a, 'b> {
         }
     }
 
+    /// The row of each key in column i, which rises strictly, and the number of its rows where there is none. The search goes on from the block of
+    /// the key before: keys in no order would unpack a block each, which the ledger tells.
+    fn bin(&mut self, k: usize, i: usize, ks: &[i64], out: &mut [i64]) -> Result<(), String> {
+        let f = &self.files[i];
+        let (n, e) = (f.xs.len() as i64, match &f.xs {
+            Stored::Pos { from, down, n } => {
+                loops::bin_til(*from, if *down { -1 } else { 1 }, *n, ks, out);
+                return Ok(());
+            }
+            e => e,
+        });
+        let no = || format!("{}.{}: its blocks don't rise strictly", f.table, f.name);
+        if self.near[k].is_none() {
+            self.near[k] = Some(Near::of(e).ok_or_else(no)?);
+        }
+        let Some(near) = &mut self.near[k] else { return Err(no()) };
+        let had = near.at.reads;
+        let mut at = 0;
+        while at < ks.len() {
+            let some = &ks[at..ks.len().min(at + BLK)];
+            let (mut on, mut rows) = ([u64::MAX; BLK / 64], [0; BLK]);
+            if !near.climb(some, &mut on, &mut rows) {
+                return Err(no());
+            }
+            for (j, r) in out[at..at + some.len()].iter_mut().enumerate() {
+                *r = if on[j / 64] >> (j % 64) & 1 == 1 { rows[j] } else { n };
+            }
+            at += some.len();
+        }
+        self.read[i].blocks += near.at.reads - had;
+        Ok(())
+    }
+
     /// The items of a stored column at places.
     fn filed(&mut self, i: usize, ps: &[i64]) -> Result<Column, String> {
         let (f, r) = (&self.files[i], &mut self.read[i]);
-        let ([held, heldChars], x) = (self.held[self.k].of(i), Of::Col(f.table, f.name));
+        let x = Of::Col(f.table, f.name);
         if let Some(chars) = &f.chars {
-            return texts(&mut reader(&f.xs, &mut r.blocks, held), &mut reader(chars, &mut r.chars, heldChars), ps, x, &mut self.doubled[self.k]);
+            let (mut one, mut two, mut three) = (0, 0, 0);
+            let out = texts([Source::Filed(&f.xs, &mut one), Source::Filed(&f.xs, &mut two)], Source::Filed(chars, &mut three), f.xs.len(), ps, x);
+            r.singles += one + two + three;
+            return out;
         }
         let mut out = vec![0; ps.len()];
-        let done = loops::at_stored(&mut reader(&f.xs, &mut r.blocks, held), ps, &mut out);
+        let done = picked(Source::Filed(&f.xs, &mut r.singles), ps, &mut out);
         if done < ps.len() {
             return Err(outside(x, ps, done, f.xs.len()));
         }
         Ok(Column::Longs(Arc::new(out)))
     }
 
+    /// The texts of the rows ps, which climb, of the block that begins at row `first`: a pass reads the blocks of its own table whole.
+    fn own(&mut self, i: usize, first: usize, ps: &[i64]) -> Result<Column, String> {
+        let (f, r) = (&self.files[i], &mut self.read[i]);
+        let Some(chars) = &f.chars else { return Err(format!("{}.{}: it has no texts", f.table, f.name)) };
+        let (mut ends, mut text) = (vec![0; BLK + 1], [0; BLK]);
+        // Behind the last block there is none to read.
+        if ps.is_empty() {
+            return Ok(Column::Texts(Arc::new(Vec::new()), Arc::new(Vec::new())));
+        }
+        if first > 0 {
+            ends[0] = f.xs.get(first - 1);
+        }
+        unpacked(&f.xs.blocks(), first / BLK, f.xs.len(), &mut ends[1..]);
+        r.blocks += 1;
+        let (xs, n, mut held) = (chars.blocks(), chars.len(), usize::MAX);
+        let (mut to, mut out) = (Vec::new(), Vec::new());
+        for p in ps {
+            let j = *p as usize - first;
+            let (mut at, end) = (ends[j] as usize, ends[j + 1] as usize);
+            while at < end {
+                if at / BLK != held {
+                    held = at / BLK;
+                    unpacked(&xs, held, n, &mut text);
+                    r.chars += 1;
+                }
+                let some = end.min((held + 1) * BLK);
+                out.extend_from_slice(&text[at % BLK..some - held * BLK]);
+                at = some;
+            }
+            to.push(out.len() as i64);
+        }
+        Ok(Column::Texts(Arc::new(to), Arc::new(out)))
+    }
+
     /// The items of a finished column at places.
     fn picked(&mut self, c: &Column, ps: &[i64], x: Of) -> Result<Column, String> {
         match c {
-            Column::Texts(ends, chars) => texts(&mut Made(ends), &mut Made(chars), ps, x, &mut self.doubled[self.k]),
+            Column::Texts(ends, chars) => texts([Source::Made(ends), Source::Made(ends)], Source::Made(chars), ends.len(), ps, x),
             Column::Longs(xs) => {
                 let mut out = vec![0; ps.len()];
                 let done = loops::at(xs, ps, &mut out);
@@ -965,7 +1025,7 @@ impl<'a, 'b> Worker<'a, 'b> {
                 let v = self.get(x)?;
                 let (ks, i) = (self.longs(&v)?, at(self.files, c)?);
                 let mut out = vec![0; ks.len()];
-                loops::bin(&mut reader(&self.files[i].xs, &mut self.read[i].blocks, &mut self.held[k].of(i)[0]), &ks, &mut out);
+                self.bin(k, i, &ks, &mut out)?;
                 longs(&v.on, out)
             }
             Word::Hash(ks) => {
