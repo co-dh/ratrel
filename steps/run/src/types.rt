@@ -37,14 +37,16 @@ pub struct Type {
 
 pub struct Types<'a> {
     files: &'a [File],
-    /// What each row set is, and the number of the let that makes it: 0 for one that is known by its text.
-    sets: Vec<(usize, String)>,
+    /// What each row set is, the number of the let that makes it, 0 for one that is known by its text, and whether it has rows of a table.
+    sets: Vec<(usize, String, bool)>,
     /// The kinds of the columns of keys, and none for cells that have a number alone.
     shapes: Vec<Vec<Kind>>,
     /// The values bound so far.
     pub scope: Vec<(&'static str, Type)>,
     /// The table of the pass that is read.
     pub pass: Option<&'static str>,
+    /// Whether it is dealt in pieces.
+    pub pieces: bool,
     /// How many lets have been seen. A let that is seen again under other answers makes the set that it made before.
     pub lets: usize,
 }
@@ -70,12 +72,12 @@ fn place<T: PartialEq>(xs: &mut Vec<T>, x: T) -> usize {
 }
 
 impl<'a> Types<'a> {
-    pub fn new(files: &'a [File]) -> Types<'a> { Types { files, sets: Vec::new(), shapes: Vec::new(), scope: Vec::new(), pass: None, lets: 0 } }
+    pub fn new(files: &'a [File]) -> Types<'a> { Types { files, sets: Vec::new(), shapes: Vec::new(), scope: Vec::new(), pass: None, pieces: false, lets: 0 } }
 
     /// The set that this let makes.
-    fn made(&mut self, what: String) -> Set { Set { id: place(&mut self.sets, (self.lets, what)), block: false } }
+    fn made(&mut self, what: String, rows: bool) -> Set { Set { id: place(&mut self.sets, (self.lets, what, rows)), block: false } }
 
-    fn named(&mut self, what: String) -> Set { Set { id: place(&mut self.sets, (0, what)), block: false } }
+    fn named(&mut self, what: String, rows: bool) -> Set { Set { id: place(&mut self.sets, (0, what, rows)), block: false } }
 
     fn shape(&mut self, kinds: Vec<Kind>) -> usize { place(&mut self.shapes, kinds) }
 
@@ -92,7 +94,7 @@ impl<'a> Types<'a> {
             },
             Of::Col(table, _) => {
                 let kind = if file(self.files, x)?.chars.is_some() { Kind::Text } else { Kind::Long };
-                let rows = self.named(format!("the rows of {}", table));
+                let rows = self.named(format!("the rows of {}", table), true);
                 Ok(on(Set { block: self.pass == Some(table), ..rows }, kind))
             }
         }
@@ -104,6 +106,10 @@ impl<'a> Types<'a> {
         match t.kind {
             Kind::Text | Kind::Real | Kind::Dict { .. } => Err(format!("{} is no column of longs", shown(x))),
             k if !lasts(k) => Err(format!("{} has places in one block, which are no numbers to reckon with", shown(x))),
+            // Those of `runs` and `ids`, which have keys. Those that a plan gives itself are the same in every piece.
+            Kind::Groups { keys, .. } if self.pieces && t.set.block && !self.shapes[keys].is_empty() => {
+                Err(format!("{} has the numbers that a piece of the pass counts for itself, which are no numbers to reckon with", shown(x)))
+            }
             _ => Ok(t.set),
         }
     }
@@ -231,11 +237,11 @@ impl<'a> Types<'a> {
                 if texts != 0 && texts != cs.len() {
                     return Err(String::from("numbers and texts are no column"));
                 }
-                on(self.made(texted(w)?), if texts > 0 { Kind::Text } else { Kind::Long })
+                on(self.made(texted(w)?, false), if texts > 0 { Kind::Text } else { Kind::Long })
             }
             Word::Where(x) => {
                 let set = self.truth(x)?;
-                let rows = self.made(format!("the rows where {}", shown(x)));
+                let rows = self.made(format!("the rows where {}", shown(x)), self.sets[set.id].2);
                 on(Set { block: set.block, ..rows }, Kind::Place(set))
             }
             Word::At(x, p) => self.at(x, p)?,
@@ -263,7 +269,10 @@ impl<'a> Types<'a> {
                     }
                 }
                 let (set, kinds) = self.keys(ks, false)?;
-                let cells = self.made(format!("the cells of {}", texted(w)?));
+                if self.pieces && matches!(w, Word::Runs(_)) && !self.sets[set.id].2 {
+                    return Err(format!("a piece of a pass ends with a run of the table's rows, and these are {}", self.said(set)));
+                }
+                let cells = self.made(format!("the cells of {}", texted(w)?), false);
                 on(set, Kind::Groups { cells, keys: self.shape(kinds) })
             }
             Word::OfSize(x, size) => {
@@ -271,7 +280,7 @@ impl<'a> Types<'a> {
                 let cells = match size {
                     Size::Items(c) => self.of(c)?.set,
                     Size::Number(n) if n < 0 => return Err(String::from("so many cells there are not")),
-                    Size::Number(n) => self.named(format!("{} cells", n)),
+                    Size::Number(n) => self.named(format!("{} cells", n), false),
                 };
                 match t.kind {
                     Kind::Place(to) if to == cells => {}
@@ -304,7 +313,7 @@ impl<'a> Types<'a> {
                 if n < 0 || matches!(t.kind, Kind::Dict { .. }) {
                     return Err(format!("{} has no first {}", shown(x), n));
                 }
-                on(self.made(format!("the first {} of {}", n, shown(x))), t.kind)
+                on(self.made(format!("the first {} of {}", n, shown(x)), false), t.kind)
             }
         })
     }
@@ -361,7 +370,7 @@ impl<'a> Types<'a> {
                                 file(self.files, x)?;
                             }
                             Ask::Cheaper(p, q) => {
-                                for (_, x) in p.iter().chain(q.iter()) {
+                                for (_, x, _) in p.iter().chain(q.iter()) {
                                     self.of(*x).map_err(|why| format!("choice {}: {}", name, why))?;
                                 }
                             }
@@ -373,18 +382,18 @@ impl<'a> Types<'a> {
                     let t = self.word(word).and_then(|t| self.on_blocks(t)).map_err(|why| failed(name, word, why))?;
                     self.bound(*name, t)?;
                 }
-                Line::Pass { names, table, lines, give } => {
+                Line::Pass { names, table, pieces, lines, give, .. } => {
                     if self.pass.is_some() {
                         return Err(format!("let {} = pass {}: it stands in a pass", names.join(", "), table));
                     }
                     let before = self.scope.len();
-                    self.pass = Some(*table);
+                    (self.pass, self.pieces) = (Some(*table), *pieces);
                     self.lines(lines)?;
                     let mut out = Vec::new();
                     for x in give {
                         out.push(self.given(*x).map_err(|why| format!("let {} = pass {}: give {}: {}", names.join(", "), table, shown(*x), why))?);
                     }
-                    self.pass = None;
+                    (self.pass, self.pieces) = (None, false);
                     self.scope.truncate(before);
                     if out.len() != names.len() {
                         return Err(format!("let {} = pass {}: it gives {} values", names.join(", "), table, out.len()));

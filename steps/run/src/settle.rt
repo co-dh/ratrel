@@ -4,8 +4,8 @@
 #![dialect(Rust)]
 
 use crate::types::{Type, Types};
-use crate::{line, reads, shown, stands, Chosen, File, Line, Put};
-use steps_plan::{Ask, Let, Of, Step, Steps, When};
+use crate::{in_pieces, line, reads, shown, stands, told, Chosen, File, Line};
+use steps_plan::{Ask, Deal, Let, Of, Step, Steps, When};
 
 /// A line that depends on more asks than this is refused: it would be looked at too often.
 const MOST: usize = 20;
@@ -51,7 +51,7 @@ impl<T: Copy + PartialEq> Ways<T> {
 }
 
 /// Why a line fails, behind the choices that these answers settle.
-fn told(choices: &Known<bool>, asks: &[Ask], yes: &[Ask], why: String) -> String {
+fn behind(choices: &Known<bool>, asks: &[Ask], yes: &[Ask], why: String) -> String {
     let settled = choices.iter().filter(|c| c.1.asks.iter().all(|a| asks.contains(a)));
     let mut when: Vec<String> = settled.filter_map(|c| c.1.at(yes).map(|y| format!("{}: {}", c.0, if y { "yes" } else { "no" }))).collect();
     when.push(why);
@@ -68,13 +68,15 @@ fn joined<T: Copy + PartialEq>(choices: &Known<bool>, known: &Known<T>, name: &'
     let old = &known[i].1;
     let all: Vec<Ask> = old.asks.iter().chain(new.asks.iter()).copied().collect();
     out[i].1 = Ways::new(&all, &mut |yes| match (old.at(yes), new.at(yes)) {
-        (Some(_), Some(_)) => Err(told(choices, &all, yes, format!("{} {} twice", twice, name))),
+        (Some(_), Some(_)) => Err(behind(choices, &all, yes, format!("{} {} twice", twice, name))),
         (a, b) => Ok(a.or(b)),
     })?;
     Ok(out)
 }
 
 fn names(when: When) -> Vec<&'static str> { when.iter().flat_map(|all| all.iter().map(|c| c.0)).collect() }
+
+fn dealt(deal: Deal) -> Vec<&'static str> { if let Deal::PiecesIf(name) = deal { vec![name] } else { Vec::new() } }
 
 struct Settling<'a> {
     types: Types<'a>,
@@ -102,7 +104,7 @@ impl Settling<'_> {
         Ways::new(&all, &mut |yes| {
             types.scope = scope.iter().filter_map(|v| v.1.at(yes).map(|t| (v.0, t))).collect();
             let mut chosen: Chosen = made.iter().filter_map(|c| c.1.at(yes).map(|y| (c.0, y))).collect();
-            f(types, &mut chosen, yes).map_err(|why| told(&self.choices, &all, yes, why))
+            f(types, &mut chosen, yes).map_err(|why| behind(&self.choices, &all, yes, why))
         })
     }
 
@@ -111,14 +113,14 @@ impl Settling<'_> {
         Ok(())
     }
 
-    fn bound(&mut self, l: &Let) -> Result<(), String> {
+    fn bound(&mut self, l: &Let, deal: Deal) -> Result<(), String> {
         let k = self.lets;
         self.lets += 1;
-        let t = self.seen(&reads(&l.word), &names(l.when), &[], &|types, chosen, _| {
+        let t = self.seen(&reads(&l.word), &[names(l.when), dealt(deal)].concat(), &[], &|types, chosen, _| {
             if !stands(l.when, chosen)? {
                 return Ok(None);
             }
-            types.lets = k;
+            (types.lets, types.pieces) = (k, in_pieces(deal, chosen)?);
             types.lines(&[Line::Let { name: l.name, word: l.word, rows: 0, doubled: 0 }])?;
             Ok(types.scope.last().map(|v| v.1))
         })?;
@@ -127,7 +129,7 @@ impl Settling<'_> {
 
     fn step(&mut self, s: &'static Step) -> Result<(), String> {
         match s {
-            Step::One(l) => self.bound(l),
+            Step::One(l) => self.bound(l, Deal::Whole),
             Step::Choice(when, name, asks) => {
                 let mut values = Vec::new();
                 for a in *asks {
@@ -136,7 +138,7 @@ impl Settling<'_> {
                     }
                 }
                 let made = self.seen(&values, &names(*when), *asks, &|types, chosen, yes| {
-                    let put = line(s, chosen, &mut |ask| Ok(Put { ask, counts: Vec::new(), answer: Some(yes.contains(&ask)) }))?;
+                    let put = line(s, chosen, &mut |ask| Ok(told(ask, Some(yes.contains(&ask)))))?;
                     let Some(l) = put else { return Ok(None) };
                     let made = if let Line::Choice { yes, .. } = &l { Some(*yes) } else { None };
                     types.lines(&[l])?;
@@ -145,7 +147,7 @@ impl Settling<'_> {
                 self.choices = joined(&self.choices, &self.choices, *name, made, "the plan makes the choice")?;
                 Ok(())
             }
-            Step::Pass(out, table, lets, give) => {
+            Step::Pass(out, table, deal, lets, give) => {
                 let what = format!("let {} = pass {}", out.join(", "), table);
                 if out.len() != give.len() {
                     return Err(format!("{}: it gives {} values", what, give.len()));
@@ -153,14 +155,14 @@ impl Settling<'_> {
                 let before = self.scope.clone();
                 self.types.pass = Some(*table);
                 for l in *lets {
-                    self.bound(l)?;
+                    self.bound(l, *deal)?;
                 }
                 let mut given = Vec::new();
                 for x in *give {
                     // A name goes with the let that would have made it, and a stored column with all lets of the pass.
                     let own = lets.iter().any(|l| Of::Name(l.name) == *x);
                     let of: Vec<When> = lets.iter().filter(|l| !own || Of::Name(l.name) == *x).map(|l| l.when).collect();
-                    let choices: Vec<&'static str> = of.iter().flat_map(|w| names(*w)).collect();
+                    let choices: Vec<&'static str> = of.iter().flat_map(|w| names(*w)).chain(dealt(*deal)).collect();
                     given.push(self.seen(&[*x], &choices, &[], &|types, chosen, _| {
                         let mut read = of.is_empty();
                         for w in &of {
@@ -169,6 +171,7 @@ impl Settling<'_> {
                         if !read {
                             return Ok(None);
                         }
+                        in_pieces(*deal, chosen)?;
                         types.given(*x).map(Some).map_err(|why| format!("{}: give {}: {}", what, shown(*x), why))
                     })?);
                 }
