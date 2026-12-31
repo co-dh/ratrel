@@ -161,9 +161,9 @@ run_test = rule(
     },
 )
 
-def plans_elaborated(name, of = "lower"):
-    """What antt has checked of steps/lower or steps/graph, once for all plans."""
-    _elaborated(name = name, visibility = ["//visibility:public"], **_lowered("Queries", _OF[of][0]))
+def plans_elaborated(name, of = "lower", module = "Queries"):
+    """What antt has checked of a module of steps/lower or steps/graph and of all that it imports, once for all that reads it."""
+    _elaborated(name = name, visibility = ["//visibility:public"], **_lowered(module, _OF[of][0]))
 
 def rel_plans(name, queries, of = "lower"):
     """A crate with the plan `pN` of each query N, and `all` of them. NAME.source is its text.
@@ -181,9 +181,12 @@ def rel_plans(name, queries, of = "lower"):
         deps = ["//steps/plan:steps_plan"],
     )
 
-def plan_test(name, module, names, of = "lower"):
-    """A test that each of `names` passes, as steps/meaning's Judged has it. The module is steps/lower's, steps/meaning's or steps/graph's."""
-    _plan_test(name = name, names = names, elaborated = _OF[of][1], **_lowered(module, _OF[of][0]))
+def plan_test(name, module, names, of = "lower", elaborated = None, seconds = None):
+    """A test that each of `names` passes, as steps/meaning's Judged has it. The module is steps/lower's, steps/meaning's or steps/graph's.
+
+    With `seconds` it prints what antt takes for each name, and fails where one takes longer.
+    """
+    _plan_test(name = name, step = "test=%d" % seconds if seconds else "test", names = names, elaborated = elaborated or _OF[of][1], **_lowered(module, _OF[of][0]))
 
 def proof_test(name, modules, of):
     """A test that antt admits every declaration of these modules, at the step limit of tools/plans.sh, not a crate's own."""
