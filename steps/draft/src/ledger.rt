@@ -1,0 +1,142 @@
+//! What a plan says of its reads for the answers that a run printed, beside what the run counted. It goes by the plan's own steps and shares
+//! nothing with the runner's choice of lines.
+
+#![dialect(Rust)]
+
+use steps_plan::{Arg, Let, Of, Size, Step, Steps, When, Word};
+use steps_run::{File, Line, Read};
+
+const BLK: usize = 1024;
+
+/// Whether a word reads all rows of a column, is told by the ends of many a block what it asks, or reads at places.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    Whole,
+    Ends,
+    At,
+}
+
+/// The columns that a word reads. A size is known without reading.
+fn used(w: &Word) -> Vec<(Of, How)> {
+    let whole = |xs: &[Of]| xs.iter().map(|x| (*x, How::Whole)).collect::<Vec<(Of, How)>>();
+    let two = |a: Arg, b: Arg, how: How| [a, b].into_iter().filter_map(|a| if let Arg::Col(x) = a { Some((x, how)) } else { None }).collect();
+    match *w {
+        Word::Plus(a, b) | Word::Minus(a, b) | Word::Times(a, b) | Word::Div(a, b) | Word::Ratio(a, b) => two(a, b, How::Whole),
+        Word::Less(a, b) | Word::Same(a, b) => two(a, b, How::Ends),
+        Word::Year(x) | Word::First(_, x) | Word::Length(x) | Word::Like(x, _) | Word::Not(x) | Word::Where(x) => whole(&[x]),
+        Word::Take(_, _) | Word::Items(_) => Vec::new(),
+        Word::And(x, y) | Word::Sum(x, y) | Word::Min(x, y) | Word::Max(x, y) => whole(&[x, y]),
+        Word::At(x, y) | Word::Bin(x, y) => vec![(x, How::At), (y, How::Whole)],
+        Word::OfSize(x, Size::Items(_)) | Word::OfSize(x, Size::Number(_)) | Word::Keys(_, x) | Word::Count(x) | Word::Sublist(_, x) => whole(&[x]),
+        Word::Hash(ks) | Word::Runs(ks) | Word::Ids(ks, _) | Word::Iasc(ks) => whole(ks),
+        Word::Find(d, ks) | Word::In(d, ks) => std::iter::once((d, How::Whole)).chain(ks.iter().map(|k| (*k, How::Whole))).collect(),
+    }
+}
+
+/// The names that the run gave an answer, or None where the plan asks for one that it didn't print.
+fn stands(when: When, made: &[(&'static str, bool)]) -> Result<bool, String> {
+    let mut any = false;
+    for all in when {
+        let mut yes = true;
+        for (name, want) in *all {
+            match made.iter().find(|m| m.0 == *name) {
+                Some(m) => yes = yes && m.1 == *want,
+                // Of an alternative that is a no already the rest isn't asked.
+                None if !yes => {}
+                None => return Err(format!("the run printed no answer of {}", name)),
+            }
+        }
+        any = any || yes;
+        if any {
+            return Ok(true);
+        }
+    }
+    Ok(any)
+}
+
+/// A reading that the plan says: of what, by which step, how, and whether in a pass over the column's own table.
+struct Reading {
+    of: Of,
+    step: usize,
+    how: How,
+    own: bool,
+}
+
+/// What the plan says and the run counted, a line for each table that a pass reads and each column, and the differences.
+pub fn ledger(plan: &Steps, lines: &[Line], files: &[File], read: &[Read]) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut made = Vec::new();
+    for l in lines {
+        if let Line::Choice { name, yes, .. } = l {
+            made.push((*name, *yes));
+        }
+    }
+    let (mut passes, mut all) = (Vec::new(), Vec::new());
+    for (step, s) in plan.steps.iter().enumerate() {
+        match s {
+            Step::Choice(when, name, _) => {
+                if stands(*when, &made)? != made.iter().any(|m| m.0 == *name) {
+                    return Err(format!("the choice {} is printed, or it stands, but not both", name));
+                }
+            }
+            Step::One(l) => {
+                if stands(l.when, &made)? {
+                    all.extend(used(&l.word).into_iter().map(|u| Reading { of: u.0, step, how: u.1, own: false }));
+                }
+            }
+            Step::Pass(_, table, lets, give) => {
+                let mut on: Vec<&Let> = Vec::new();
+                for l in *lets {
+                    if stands(l.when, &made)? {
+                        on.push(l);
+                    }
+                }
+                if on.is_empty() && !lets.is_empty() {
+                    continue;
+                }
+                passes.push(*table);
+                let gone = |x: Of| lets.iter().any(|l| Of::Name(l.name) == x) && !on.iter().any(|l| Of::Name(l.name) == x);
+                let mut now: Vec<(Of, How)> = on.iter().flat_map(|l| used(&l.word)).collect();
+                now.extend(give.iter().filter(|x| !gone(**x)).map(|x| (*x, How::Whole)));
+                all.extend(now.into_iter().map(|u| Reading { of: u.0, step, how: u.1, own: matches!(u.0, Of::Col(t, _) if t == *table) }));
+            }
+        }
+    }
+    all.extend(plan.give.iter().map(|x| Reading { of: *x, step: plan.steps.len(), how: How::Whole, own: false }));
+
+    let ran: Vec<&'static str> = lines.iter().filter_map(|l| if let Line::Pass { table, .. } = l { Some(*table) } else { None }).collect();
+    let (mut out, mut unlike) = (vec![format!("passes: {} in the plan, {} ran", passes.join(" "), ran.join(" "))], Vec::new());
+    if ran != passes {
+        unlike.push(String::from("the passes"));
+    }
+    for (f, r) in files.iter().zip(read) {
+        let of = Of::Col(f.table, f.name);
+        // Within a pass over its own table a column is read once, whatever words read it.
+        let mut own: Vec<(usize, bool)> = Vec::new();
+        let (mut whole, mut places) = (0, 0);
+        for x in all.iter().filter(|x| x.of == of) {
+            if x.own {
+                match own.iter_mut().find(|o| o.0 == x.step) {
+                    Some(o) => o.1 = o.1 || x.how == How::Whole,
+                    None => own.push((x.step, x.how == How::Whole)),
+                }
+            } else if x.how != How::At {
+                whole += 1;
+            } else {
+                places += 1;
+            }
+        }
+        whole += own.iter().filter(|o| o.1).count();
+        let part = own.iter().filter(|o| !o.1).count();
+        let size = f.xs.len().div_ceil(BLK);
+        if whole + part + places + r.blocks == 0 {
+            continue;
+        }
+        let line = format!("{}.{}: by the plan whole in {} steps, at most once in {} passes, at places in {} lines; {} blocks counted of {}", f.table, f.name, whole, part, places, r.blocks, size);
+        // Places from elsewhere can come back to a block, so with them only the least is known.
+        if r.blocks < whole * size || (places == 0 && r.blocks > (whole + part) * size) {
+            unlike.push(line.clone());
+        }
+        out.push(line);
+    }
+    Ok((out, unlike))
+}
