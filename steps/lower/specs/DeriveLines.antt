@@ -1,0 +1,157 @@
+-- The lines of a plan, read off the term that the laws have made, and the term that lines stand for.
+-- The reader need not be trusted: `checked` gives its lines only where they stand for the very term that they were read from.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Prim.Native.String use String
+from Rattle.q3spec_programs.specs.Plan.Objects use is
+from Rattle.rel.specs.Run.Core use Obj, one
+from Rattle.rel.specs.Typed use long
+use Rattle.rel.specs.Untyped as raw
+from Rattle.rel.specs.Untyped use Tm
+from Rattle.rel.specs.Kernel.Value use QAtomicType
+from Rattle.rel.specs.Values use Val, nil
+use Rattle.rel.specs.Words as words
+from Rattle.steps_lower.specs.Steps use At, Keys, Less, Let, Plan, Runs, Sum, Where, Word, col, done, line, the
+from Rattle.steps_meaning.specs.Plan use Name, Of, alike
+from std.Bool use Bool, cond, false
+from std.List use List, [], ◌++◌, ◌∷◌
+use std.Option as opt
+from std.Option use Option, none, some
+
+-- 1. What a line stands for
+
+-- A column as a term from places to values of `to`; a grouping has the list of its keys beside it.
+pub record Column : Type 0 where
+  pub to : Obj
+  pub tm : Tm
+  pub keys : Tm
+
+abbrev pub stored : Obj → Tm → Column
+stored K t = record { to = K; tm = t; keys = raw.id }
+
+abbrev pub Columns : Type 0
+Columns = List (Of × Column)
+
+abbrev column : Columns → Of → Option Column
+column [] _ = none
+column ((y, c) ∷ rest) x = cond (alike y x) (some c) (column rest x)
+
+abbrev with-two : {A B C : Type 0} → (A → B → C) → Option A → Option B → Option C
+with-two f (some a) (some b) = some (f a b)
+with-two _ _ _ = none
+
+-- `r ≫ s` with every chain to the right, as the laws leave it.
+abbrev into : Tm → Tm → Tm
+into (raw.comp a b) c = raw.comp a (into b c)
+into a c = raw.comp a c
+
+abbrev key-list : Column → Tm
+key-list k = raw.asc k.to (raw.dom (raw.conv long k.tm))
+
+abbrev runs-of : Column → Column
+runs-of k = record { to = k.to; tm = into k.tm (raw.conv long (key-list k)); keys = key-list k }
+
+abbrev sum-of : Column → Column → Tm
+sum-of x g = raw.comp (raw.dom (raw.conv long g.tm)) (raw.comp (raw.lam (raw.conv long g.tm))
+    (raw.comp raw.id (raw.comp (raw.foldr (raw.lit nil) (raw.comp (raw.pair (raw.comp raw.outl x.tm) raw.outr) raw.cons)) (raw.op words.Op.sum))))
+
+abbrev above : Val → Tm → Tm
+above v t = into t (raw.comp (raw.conv long (raw.less QAtomicType.i64)) (raw.conv one (raw.lit v)))
+
+abbrev meant : Columns → Word → Option Column
+meant e (Runs [ x ]) = opt.map runs-of (column e x)
+meant e (Keys zero g) = opt.map (λ g. stored g.to g.keys) (column e g)
+meant e (Sum x g) = with-two (λ x g. stored long (sum-of x g)) (column e x) (column e g)
+meant e (Less (the v) (col x)) = opt.map (λ x. stored one (above v x.tm)) (column e x)
+meant e (Where c) = opt.map (λ c. stored long (raw.asc long (raw.dom c.tm))) (column e c)
+meant e (At x p) = with-two (λ x p. stored x.to (into p.tm x.tm)) (column e x) (column e p)
+meant _ _ = none
+
+abbrev side-by-side : Columns → List Of → Option Tm
+side-by-side e [] = none
+side-by-side e [ x ] = opt.map (λ c. c.tm) (column e x)
+side-by-side e (x ∷ xs) = with-two (λ c t. raw.pair c.tm t) (column e x) (side-by-side e xs)
+
+abbrev pub term-of : Columns → Plan → List Of → Option Tm
+term-of e done give = side-by-side e give
+term-of e (line x w p) give = elim (meant e w) [ | some c ↦ term-of ((Name x, c) ∷ e) p give | none ↦ none ]
+term-of _ _ _ = none
+
+-- 2. The lines of a term
+
+-- The columns that have a name, the lines so far, and the names that are still free.
+pub record State : Type 0 where
+  pub columns : Columns
+  pub lets : List Let
+  pub free : List String
+
+abbrev Read : Type 0
+Read = Option (Of × State)
+
+abbrev and-then : Read → (Of → State → Read) → Read
+and-then (some (x, s)) f = f x s
+and-then none _ = none
+
+abbrev stands : Columns → Tm → Option Of
+stands [] _ = none
+stands ((x, c) ∷ rest) t = cond (is c.tm t) (some x) (stands rest t)
+
+-- What a word gives may stand already under a name: what two columns share is worked out once.
+abbrev named : Word → State → Read
+named w s = elim (meant s.columns w) [ | some c ↦ again c (stands s.columns c.tm) s.free | none ↦ none ]
+  where
+    again : Column → Option Of → List String → Read
+    again _ (some x) _ = some (x, s)
+    again _ none [] = none
+    again c none (x ∷ xs) = some (Name x, record { columns = (Name x, c) ∷ s.columns; lets = s.lets ++ [ (x, w) ]; free = xs })
+
+-- The key at the end of `k ≫ asc (dom (k °)) °`.
+abbrev run-key : Tm → Option Tm
+run-key (raw.comp _ r) = run-key r
+run-key (raw.conv _ (raw.asc _ (raw.dom (raw.conv _ k)))) = some k
+run-key _ = none
+
+abbrev tested : Tm → Option (Tm × Val)
+tested (raw.comp a (raw.comp (raw.conv _ (raw.less _)) (raw.conv _ (raw.lit v)))) = some (a, v)
+tested (raw.comp a r) = opt.map (λ (t, v). (raw.comp a t, v)) (tested r)
+tested _ = none
+
+-- One word on the outside of a term; `go` reads what stands in it.
+mod _ (go : Tm → State → Read) where
+  abbrev grouped : Option Tm → State → Read
+  grouped none _ = none
+  grouped (some k) s = and-then (go k s) λ k. named (Runs [ k ])
+
+  abbrev places : Option (Tm × Val) → State → Read
+  places none _ = none
+  places (some (a, v)) s = and-then (go a s) λ x s. and-then (named (Less (the v) (col x)) s) λ l. named (Where l)
+
+  abbrev word : Tm → State → Read
+  word (raw.asc _ (raw.dom (raw.conv _ k))) s = and-then (grouped (some k) s) λ g. named (Keys 0 g)
+  word (raw.comp (raw.asc _ (raw.dom c)) r) s = and-then (places (tested c) s) λ p s. and-then (go r s) λ x. named (At x p)
+  word (raw.comp (raw.dom (raw.conv _ g)) (raw.comp _ (raw.comp _ (raw.comp (raw.foldr _ (raw.comp (raw.pair (raw.comp raw.outl x) _) _)) (raw.op words.Op.sum))))) s =
+      and-then (grouped (run-key g) s) λ g s. and-then (go x s) λ x. named (Sum x g)
+  word _ _ = none
+
+-- `n` bounds how deep the words stand in each other.
+abbrev read : ℕ → Tm → State → Read
+read zero _ _ = none
+read (suc n) t s = elim (stands s.columns t) [ | some x ↦ some (x, s) | none ↦ word (read n) t s ]
+
+mod _ (known : Columns) where
+  abbrev read-all : ℕ → Tm → State → Option (List Of × State)
+  read-all n (raw.pair a b) s = elim (read n a s) [ | none ↦ none
+    | some (x, s) ↦ opt.map (λ (xs, s). (x ∷ xs, s)) (read-all n b s) ]
+  read-all n t s = opt.map (λ (x, s). ([ x ], s)) (read n t s)
+
+  abbrev plan-of : List Let → Plan
+  plan-of [] = done
+  plan-of ((x, w) ∷ rest) = line x w (plan-of rest)
+
+  abbrev the-same : Tm → Option Tm → Bool
+  the-same t (some u) = is t u
+  the-same _ none = false
+
+  abbrev pub checked : List String → Tm → Option (Plan × List Of)
+  checked free t = elim (read-all 9 t (record { columns = known; lets = []; free = free })) [ | none ↦ none
+    | some (give, s) ↦ let p = plan-of s.lets in cond (the-same t (term-of known p give)) (some (p, give)) none ]
