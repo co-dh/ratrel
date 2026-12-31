@@ -2132,10 +2132,10 @@ table, one thread, proved builds, unless a line says otherwise.
   now, and it goes on through a shared piece. In 8 of the 22 queries a step's price falls, most in Q7's customers,
   1,098,524 to 348,524 cycles, and none rises; no plan changes.
 - **A key without an image keeps its row by its own law** — `dom K ≫ Λ(K ≫ s) ≫ f` groups `K ≫ s` and has to know which keys of `K` it
-  lost. Q16 did this with a second pass: its 1,186,602 rows were read once for the counts and once more for the keys. The planner
-  gives the condition and the fold to one step now (the last pass of `plan`), and the kernel `Covered` does both in
-  one pass where the step loses no row: as many rows after the step as before means the same rows, so the same keys. Two counts of marks
-  decide it, no row is read for it. Where a row is lost, the program as it is written runs. Scale 10, in memory, least of 36 runs in turn: 8
+  lost. Q16 did this with a second pass: its 1,186,602 rows were read once for the counts and once more for the keys. One
+  pass does both where the step loses no row. A kernel of its own, `Covered`, first counted the marks for that at run time; since the step is a
+  foreign key, the schema says it, and the last rule of `plan` makes the condition that of the groups: a plain `Chained`, and `Covered` is
+  gone. Before a kernel gets a test of the data, ask whether the schema or a law already answers it. Scale 10, in memory, least of 36 runs in turn: 8
   threads 21.6 -> 15.0 ms (old program 17.2), one thread 43.5 -> 27.6 (old 32.0).
 - **A rule is idle only if every generated text stays the same without it** — the plan tests compare loops over tables and prices, and
   both leave steps out. `tests-rule` seemed idle by them and was deleted: Q21 asked its two conditions on an order's other lines apart,
@@ -2224,3 +2224,5 @@ table, one thread, proved builds, unless a line says otherwise.
   every part again. In Q1, whose sum has six columns, one goal that a value ends was 3.1 million characters long; 30 goals stayed open, and nobody saw it for half an hour, as Q18 with one column had passed.
   With `Lone<R, F, G>` and `LoneBoxed<R, F, G, H>` none is open. So before a second query gets a new type, run `.dev -- --only` on the largest piece that will have it (Q1's W173 for a sum) and look at the
   longest goal: if it is more than twice as long as before, change the type, and don't give the prover more time, threads or memory.
+- **What the price and the compiler ask of a plan has to be asked with the same terms** — the compiler numbers the tables of the schema's keys and of the program alike, but the price numbered those of the
+  program only. So no key was known there, no look-up by one had its way, and nobody saw it while a kernel could fall back. Q16's pass was in the program and not in its price: 140.8 M cycles for 45.9 M.
