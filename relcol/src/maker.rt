@@ -5,7 +5,7 @@ use crate::arrived::arrived;
 use crate::band::Lead;
 use crate::calc::word;
 use crate::climb::Near;
-use crate::cost::{climbed, landed, less, looked, marked, over, probed, span, tabled, turned};
+use crate::cost::{climbed, landed, less, looked, over, probed, span, turned, Counts, Place};
 use crate::direct::Direct;
 use crate::failed::Failed;
 use crate::flow::{Flow, Step, Table};
@@ -19,6 +19,7 @@ use crate::rule::Rule;
 use relk::pod::NoRoom;
 use relk::BLK;
 use std::sync::Arc;
+use told::ran;
 ghost { from Prim.Native.Nat use ℕ, ◌<◌ };
 ghost { from Rattle.rel.specs.Values use int };
 ghost { from RattleIntegers.Integer use pos, ℤ };
@@ -77,6 +78,12 @@ pub fn rises(d: &Due) -> bool {
     true
 }
 
+/// The price of a table of what stands at `keys` rows by their keys in `ks`, for `asking` rows, in the form that `Direct::of` then takes. How
+/// wide the answers are isn't known before they are read: a place is taken for 4 bytes, as is the number of a row.
+fn answers(keys: usize, ks: &Stored, asking: usize, threads: u32) -> usize {
+    Counts { keys, span: span(Due::Leaf(ks.share()).span()), place: Place::Bytes(4), asking, threads }.least()
+}
+
 /// What it takes to seek `n` numbers of `d` in the block of `ks` that may have each. None where the keys don't rise as far as the metadata
 /// tells, because a step that can't climb them ends the pass, or where a table of all keys costs less. `turn`: the numbers are read in turn.
 /// Those that don't rise ask for a block each, so this has to pay for the `most` that may ask: of TPC-H's query 7 the guess `n` is 1,672,
@@ -85,7 +92,7 @@ fn climbing(d: &Due, ks: &Stored, turn: bool, (n, most): (usize, usize), threads
     let here = if turn && rises(d) {
         climbed(n, threads)
     } else {
-        let (each, all) = (turned(most, usize::MAX, threads), tabled(ks.len(), span(Due::Leaf(ks.share()).span()), 4, most, threads));
+        let (each, all) = (turned(most, usize::MAX, threads), answers(ks.len(), ks, most, threads));
         if !less!("price of a block read for each number, of a table of all keys", each, all) {
             return None;
         }
@@ -347,7 +354,7 @@ impl Asked {
     {
         let w = &self.looks[i];
         let (Key::One(a), Key::One(Due::Leaf(ks))) = (&w.f.xs, &w.f.ks) else { return None };
-        if w.row.is_some() {
+        if w.row.is_some() || !w.f.beside.held {
             return None;
         }
         let (n, threads) = (self.rows.0, self.threads);
@@ -359,8 +366,7 @@ impl Asked {
             },
             _ => return None,
         };
-        // How wide the answers are isn't known before they are read: a place is taken for 4 bytes.
-        if less!("price of the lookup as it stands, of a table of its answers", here, tabled(w.f.of.len(), span(Due::Leaf(ks.share()).span()), 4, n, threads)) { None } else { Some(ks.share()) }
+        if less!("price of the lookup as it stands, of a table of its answers", here, answers(w.f.of.len(), ks, n, threads)) { None } else { Some(ks.share()) }
     }
 
     /// What stands in `y` at each row of a lookup's table, by the row's key in `ks`, from a pass over that table.
@@ -379,7 +385,7 @@ impl Asked {
     /// Whether a set of the keys tells which of the `n` rows find one in `f` for less than a step does that finds the row of each. The
     /// tests of `f`'s table are then made once for each of its rows, and not where a row was found. No answer rests on it.
     fn sets(&self, f: &Arc<Found>, n: usize) -> bool {
-        let (Key::One(a), Key::One(Due::Leaf(ks))) = (&f.xs, &f.ks) else { return false };
+        let (Key::One(a), Key::One(Due::Leaf(ks)), true) = (&f.xs, &f.ks, f.beside.sieved) else { return false };
         // A lookup that a side has asked for tells it already.
         let mut i = 0;
         while i < self.looks.len() {
@@ -393,17 +399,16 @@ impl Asked {
             return true;
         }
         let left = self.rows.0;
-        let wide = span(Due::Leaf(ks.share()).span());
         let here = match f.made() {
             Made::Direct(t) => over(probed(t.bytes(), left), self.threads),
             Made::Rising => match (ks, &f.of) {
                 (Stored::Pos { down: false, .. }, _) => landed(left, self.threads),
-                // The number of a row takes 4 bytes at most in most tables.
-                _ => climbing(a, ks, true, self.rows, self.threads).unwrap_or(tabled(f.of.len(), wide, 4, left, self.threads)),
+                _ => climbing(a, ks, true, self.rows, self.threads).unwrap_or(answers(f.of.len(), ks, left, self.threads)),
             },
             _ => return false,
         };
-        less!("price of a set of the keys, of the lookups by the rows that other tests leave", marked(f.of.len(), wide, a.bits(), n, self.threads), here)
+        let set = Counts { keys: f.of.len(), span: span(Due::Leaf(ks.share()).span()), place: Place::Bit(a.bits()), asking: n, threads: self.threads };
+        less!("price of a set of the keys, of the lookups by the rows that other tests leave", set.least(), here)
     }
 
     /// The first lookup that seeks rising keys among those of a big table whose own tests drop rows, for a chain over `n` rows.
@@ -510,9 +515,12 @@ impl Asked {
                     let mut made = None;
                     if let (Some(ks), Key::One(a)) = (self.small(i), &f.xs) {
                         if let Some(t) = self.table(f, ks, y)? {
+                            ran!("looked up: the answers by their keys, in a table", f.of.len(), self.rows.0);
                             let k = self.due(a, at);
                             self.looks[i].asked = true;
                             made = Some(self.step(Step::Direct(Arc::new(t), k)));
+                        } else if f.beside.named {
+                            return Err(Failed::Missing { operator: "°", case: "answers that no pass makes a table of, where it costs less than the look-up, as the plan has it" });
                         }
                     }
                     match made {
@@ -670,10 +678,16 @@ impl Asked {
                         None => f.members(n, true, self.threads)?,
                     };
                     match found {
-                        Some(k) => return Ok(Some(met(own, k))),
+                        Some(k) => {
+                            ran!("tested: the rows that find one, by a set of the keys", f.of.len(), n);
+                            return Ok(Some(met(own, k)));
+                        }
                         None => {
                             if unknown {
                                 return Ok(None);
+                            }
+                            if f.beside.named {
+                                return Err(Failed::Missing { operator: "°", case: "keys that no set is made of, where it costs less than the look-ups, as the plan has it" });
                             }
                         }
                     }
