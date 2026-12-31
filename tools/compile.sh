@@ -89,7 +89,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Alone, Among, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Totals, When, Whole, Written'
+columns='Added, AddedReal, Alone, Among, Apart, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Loose, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Refused, Repeats, Reverse, Rises, Rolled, Runs, Shut, Sifted, Single, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Totals, Unlisted, When, Whole, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Item, Listing, Named, Ref, Tabled, blank, ends, item, listing, mark, named, pieces, plain, shared, tabled, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
@@ -722,12 +722,19 @@ for word in "${programs[@]}"; do
         kind[n]=$is letters[n]=$table
         [[ $has_conses == false ]] || conses[n]=1
         [[ $tab == false ]] || tabs[n]=1
-        # A plan's sum by key that no pass can have: `lone` of codecol/specs/Kept.antt.
-        [[ $entry != *'(Own (Refused Single))'* ]] || { echo "$specs.$name: piece W$n is a sum of all rows whose sums are tested, which has no pass" >&2; exit 1; }
-        [[ ! $entry =~ \(Own\ \(Refused\ \(Apart\ ([0-9]+)\)\)\) ]] || {
-            echo "$specs.$name: piece W$n is a sum by key that no pass adds up: its relation W${BASH_REMATCH[1]} neither stands on the rows of a table nor is written out" >&2
+        # A step of a plan that has no way, with what the plan says of it: `Why` of codecol/specs/Pieces.antt.
+        if [[ $entry =~ \(Own\ \(Refused\ \(?([A-Za-z]+)\ ?([0-9]*) ]]; then
+            case ${BASH_REMATCH[1]} in
+            Apart) why="no pass adds up this sum by key: its relation W${BASH_REMATCH[2]} neither stands on the rows of a table nor is written out" ;;
+            Single) why='no pass has a sum of all rows whose sums are tested' ;;
+            Shut) why='rows are to go on through it, and the plan names no way for that' ;;
+            Loose) why='its pairs are asked for, and the plan names no rows on which they stand' ;;
+            Unlisted) why='it is to be listed by what the files store of its blocks, and its kind has no such listing' ;;
+            *) why=${BASH_REMATCH[1]} ;;
+            esac
+            echo "$specs.$name: the ${is} W$n is refused: $why: $entry" >&2
             exit 1
-        }
+        fi
         [[ $machine == code || $caps == false ]] || capped[n]=1
         [[ $machine == code || $on != through ]] || goes[n]=1
         [[ $machine == code || $on != never ]] || halts[n]=
