@@ -10,8 +10,8 @@ use relcol::nums::Stored;
 use relk_agg::stats::Stats;
 use std::sync::Arc;
 use steps_plan::Of::{Col, Name};
-use steps_plan::{Arg, Ask, Deal, Let, Letters, Of, Paid, Size, Step, Steps, Val, When, Word};
-use steps_run::{columns, every, headers, run, typed, Column, File, Line, Runner};
+use steps_plan::{Arg, Ask, Deal, Let, Letters, Look, Of, Paid, Size, Step, Steps, Val, When, Word};
+use steps_run::{columns, every, headers, run, typed, Column, File, Line, Runner, Turn};
 
 const fn the(k: i64) -> Arg { Arg::The(Val::Long(k)) }
 
@@ -44,7 +44,7 @@ fn wide(rows: usize, w: u32, b: i64, s: i64, d: &mut Dice) -> Vec<i64> {
     (0..rows).map(|i| b.wrapping_add(s.wrapping_mul(r(i, d) as i64))).collect()
 }
 
-fn lines(lets: Lets) -> Vec<Line> { lets.into_iter().map(|(name, word)| Line::Let { name, word, rows: 0, doubled: 0, cost: None }).collect() }
+fn lines(lets: Lets) -> Vec<Line> { lets.into_iter().map(|(name, word)| Line::Let { name, word, turns: Vec::new(), rows: 0, doubled: 0, cost: None }).collect() }
 
 fn numbers(c: &Column) -> Result<Vec<i64>, String> {
     match c {
@@ -678,6 +678,130 @@ fn ifs(r: &Round, what: &str, many: &mut usize) -> Result<(), String> {
     Ok(())
 }
 
+/// Tables of so many rows that a look-up in list place i has the share of this rank.
+const SHARES: [[&str; 4]; 4] = [["o00", "o01", "o02", "o03"], ["o10", "o11", "o12", "o13"], ["o20", "o21", "o22", "o23"], ["o30", "o31", "o32", "o33"]];
+
+/// All orders of four.
+fn orders() -> Vec<[usize; 4]> {
+    let mut out = Vec::new();
+    for a in 0..4 {
+        for b in (0..4).filter(|b| *b != a) {
+            for c in (0..4).filter(|c| *c != a && *c != b) {
+                out.push([a, b, c, 6 - a - b - c]);
+            }
+        }
+    }
+    out
+}
+
+/// Lists of look-ups. Of the four first, one keeps every row, one goes on from place to place, and one has a key of two columns; the fifth has no
+/// keys, and the sixth is of a table of no rows. Whichever is asked first, the rows that are left and what they are given are the same.
+fn looks(r: &Round, what: &str, many: &mut usize) -> Result<(), String> {
+    let last = r.r.iter().max().copied().unwrap_or(0);
+    let vk: Vec<i64> = (0..=last / 3).map(|i| 3 * i).collect();
+    let picks: Vec<usize> = (0..r.k.len()).step_by(3).collect();
+    let (wk, ws): (Vec<i64>, Vec<Vec<i64>>) = picks.iter().map(|i| (r.k[*i], r.s[*i].clone())).unzip();
+    let zk: Vec<i64> = (-60..-10).collect();
+    let mut files = vec![packed("t", "x", &r.x)?, packed("t", "y", &r.y)?, packed("t", "k", &r.k)?, packed("t", "r", &r.r)?, spelled("t", "s", &r.s)?, spelled("t", "s2", &r.s2)?];
+    files.extend([packed("u", "k", &r.uk)?, packed("u", "x", &r.ux)?, packed("v", "k", &vk)?, packed("w", "k", &wk)?, spelled("w", "s", &ws)?]);
+    files.extend([packed("w", "x", &(0..wk.len() as i64).collect::<Vec<i64>>())?, packed("z", "k", &zk)?, packed("e", "k", &[])?]);
+    for (names, keys) in SHARES.iter().zip([r.uk.len(), vk.len(), wk.len(), zk.len()]) {
+        for (rank, table) in names.iter().enumerate() {
+            files.push(packed(*table, "k", &vec![1; keys * (8 - 2 * rank)])?);
+        }
+    }
+    let tab = Tables { files: &files, names: NAMES, all: ALL };
+    let before = vec![
+        ("d0", Word::Hash(&[Col("u", "k")])),
+        ("d1", Word::Climb(Col("v", "k"))),
+        ("d2", Word::Hash(&[Col("w", "k"), Col("w", "s")])),
+        ("d3", Word::Hash(&[Col("z", "k")])),
+        ("none", Word::Sublist(0, Col("u", "k"))),
+        ("d4", Word::Hash(&[Name("none")])),
+        ("d5", Word::Hash(&[Col("e", "k")])),
+    ];
+    let look = |b: bool, i: usize, of: Of| {
+        let (keys, by, gives): (Of, [&'static [Of]; 2], &'static [(&'static str, Of)]) = match i {
+            0 => (Name("d0"), K, &[("g0", Col("u", "x"))]),
+            1 => (Name("d1"), R, &[("g1", Col("v", "k"))]),
+            2 => (Name("d2"), KS, &[("g2", Col("w", "x")), ("g2s", Col("w", "s"))]),
+            3 => (Name("d3"), [&[Name("y")], &[Col("t", "y")]], &[]),
+            4 => (Name("d4"), K, &[("g4", Name("none"))]),
+            _ => (Name("d5"), K, &[("g5", Col("e", "k"))]),
+        };
+        Look { keys, by: by[b as usize], of, gives }
+    };
+    let own = [Col("u", "k"), Col("v", "k"), Col("w", "k"), Col("z", "k"), Col("u", "k"), Col("e", "k")];
+    let mut lists: Vec<Vec<(usize, Of)>> = (0..6).map(|i| vec![(i, own[i])]).collect();
+    for i in 0..6 {
+        lists.extend((0..6).filter(|j| *j != i).map(|j| vec![(i, own[i]), (j, own[j])]));
+    }
+    // Each order of the list with another order of the shares.
+    let all = orders();
+    for (i, list) in all.iter().enumerate() {
+        let ranks = all[(5 * i + r.k.len()) % 24];
+        lists.push(list.iter().map(|l| (*l, Col(SHARES[*l][ranks[*l]], "k"))).collect());
+    }
+    for list in lists {
+        let what = format!("{}: look-ups {:?}", what, list.iter().map(|l| l.0).collect::<Vec<usize>>());
+        let word = |b: bool| Word::InAll(Vec::leak(list.iter().map(|(i, of)| look(b, *i, *of)).collect()));
+        let place = |of: Option<usize>| of.map(|p| p as i64);
+        let found = |i: usize, row: usize| match i {
+            0 => place(r.uk.iter().position(|k| *k == r.k[row])),
+            1 => place(vk.iter().position(|k| *k == r.r[row])),
+            2 => place((0..wk.len()).find(|j| wk[*j] == r.k[row] && ws[*j] == r.s[row])),
+            3 => place(zk.iter().position(|k| *k == r.y[row])),
+            _ => None,
+        };
+        let on: Vec<usize> = (0..r.k.len()).filter(|row| list.iter().all(|l| found(l.0, *row).is_some())).collect();
+        let (mut names, mut want) = (vec!["rows"], vec![wrap(on.iter().map(|i| *i as i64))]);
+        for (i, _) in &list {
+            let at = |xs: &[i64]| wrap(on.iter().filter_map(|row| found(*i, *row)).map(|p| xs[p as usize]));
+            match *i {
+                0 => want.push(at(&r.ux)),
+                1 => want.push(at(&vk)),
+                2 => {
+                    want.push(at(&(0..wk.len() as i64).collect::<Vec<i64>>()));
+                    want.push(on.iter().map(|row| r.s[*row].clone()).collect());
+                }
+                3 => {}
+                _ => want.push(Vec::new()),
+            }
+            names.extend(look(true, *i, own[*i]).gives.iter().map(|g| g.0));
+        }
+        want.push(wrap(on.iter().map(|i| r.x[*i])));
+        let outs: &'static [&'static str] = Vec::leak(names);
+        let give: &'static [Of] = Vec::leak(outs.iter().map(|n| Name(*n)).collect());
+        let mut then = give.to_vec();
+        then.push(Name("again"));
+        let got = both(&what, &tab, before.clone(), &|b| vec![("rows", word(b))], outs, give, vec![("again", Word::At(Col("t", "x"), Name("rows")))], &[&then])?;
+        are(&what, &then, &got[0], &want)?;
+        *many += 1;
+
+        // The order that ran is that of the shares.
+        let (mut run, mut runner) = (before.clone(), Runner::new(&files, 1, None)?);
+        run.push(("rows", word(true)));
+        let mut run = lines(run);
+        for l in run.iter_mut() {
+            runner.line(l)?;
+        }
+        let Some(Line::Let { turns, .. }) = run.last() else { return Err(format!("{}: no line", what)) };
+        let share = |t: &Turn| if t.rows == 0 { -1.0 } else { t.keys as f64 / t.rows as f64 };
+        if turns.len() != list.len() || turns.windows(2).any(|w| share(&w[0]) > share(&w[1]) || share(&w[0]) == share(&w[1]) && w[0].look > w[1].look) {
+            return Err(format!("{}: they ran in the order {:?}", what, turns.iter().map(|t| t.look).collect::<Vec<usize>>()));
+        }
+    }
+    // Keys in no order don't climb.
+    if r.uk.len() > 2 {
+        let mut climb = lines(vec![("d", Word::Climb(Col("u", "k")))]);
+        let why = Runner::new(&files, 1, None)?.line(&mut climb[0]).err();
+        if !why.as_ref().is_some_and(|why| why.contains("u.k doesn't climb strictly")) {
+            return Err(format!("{}: climb u.k: {}", what, why.unwrap_or(String::from("it ran"))));
+        }
+    }
+    Ok(())
+}
+
 /// How many plans agreed.
 pub fn tried() -> Result<usize, String> {
     let (mut d, mut many) = (Dice(2), 0);
@@ -686,6 +810,7 @@ pub fn tried() -> Result<usize, String> {
             let (r, what) = (round(rows, few, &mut d), format!("{} rows, {} keys", rows, few));
             words(&r, &what, &mut many)?;
             ifs(&r, &what, &mut many)?;
+            looks(&r, &what, &mut many)?;
         }
     }
     unsaid(&mut many)?;
