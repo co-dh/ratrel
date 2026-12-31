@@ -3,11 +3,13 @@
 #   elaborate  writes to the folder CACHE what antt has checked of the modules named, and of all that they import
 #   plan       writes the text of the plan N to OUT; a fault of the plan stops it, with the fault
 #   ends       writes to OUT what stands before the plans N,.. in their file, and to OUT.end what stands behind them, as Print.antt says
-#   test       fails unless each name passes
+#   test       fails unless each name passes; test=SECONDS prints the time and the memory of each too, and fails where one takes longer
 # A plan and a test are a value of steps/meaning's Judged: `passes` with a text, or what is wrong.
 # Nothing here is trusted: a plan is a program's text, which Rattle checks against steps/plan's types when it compiles it.
 set -euo pipefail
-step=$1 antt=$PWD/$2 out=$PWD/$4 here=$PWD
+limit=
+[[ $1 != test=* ]] || limit=${1#test=}
+step=${1%%=*} antt=$PWD/$2 out=$PWD/$4 here=$PWD
 work=$(mktemp -d "${TEST_TMPDIR:-$PWD}/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 stop() { echo "tools/plans.sh $step: $1" >&2; exit 1; }
@@ -46,7 +48,7 @@ find -L "$cache" -name '*.oantt' -exec ln -st "$work/cache" {} +
 
 # What `antt nf` prints for a name of FILE, a file of the project PROJECT.
 computed() { # PROJECT FILE NAME
-    (cd "$work/$1" && "$antt" nf "${limits[@]}" --whole "$2" "$3" 2> "$work/said") || { cat "$work/said" >&2; stop "$3 isn't computed"; }
+    (cd "$work/$1" && ${limit:+/usr/bin/time -o "$work/took" -f '%e %M'} "$antt" nf "${limits[@]}" --whole "$2" "$3" 2> "$work/said") || { cat "$work/said" >&2; stop "$3 isn't computed"; }
 }
 # The text of a string that antt printed, which JSON writes in the same way.
 text() { jq -ers 'if length == 1 and (.[0] | type) == "string" then .[0] else error("not one text") end' || stop "$1 is no text"; }
@@ -68,6 +70,12 @@ ends)
 test)
     for name in "${names[@]}"; do
         said=$(passed "$name")
+        if [[ $limit ]]; then
+            read -r seconds kib < "$work/took"
+            echo "$name $seconds s $((kib / 1024)) MB: $said"
+            awk "BEGIN { exit !($seconds <= $limit) }" || stop "$name takes more than $limit seconds"
+            continue
+        fi
         echo "$name passes${said:+, but outside a pass these lines go by the rows of a table: $said}"
     done
     ;;

@@ -44,7 +44,7 @@ def _run(ctx, step, output, others, names, message):
 
 def _elaborated_impl(ctx):
     cache = ctx.actions.declare_directory(ctx.label.name)
-    _run(ctx, "elaborate", cache, [], [ctx.attr.module], "Elaborating what lowers %{label}")
+    _run(ctx, "elaborate", cache, [], [ctx.attr.module], "Elaborating %{label}")
     return [DefaultInfo(files = depset([cache]))]
 
 _elaborated = rule(implementation = _elaborated_impl, attrs = _LOWERED)
@@ -73,7 +73,7 @@ _plans = rule(
 )
 
 def _plan_test_impl(ctx):
-    it = _step(ctx, "test", "-", ctx.attr.names, lambda file: file.short_path)
+    it = _step(ctx, "test=%d" % ctx.attr.seconds if ctx.attr.seconds else "test", "-", ctx.attr.names, lambda file: file.short_path)
     script = ctx.actions.declare_file(ctx.label.name)
     words = [ctx.executable._script.short_path] + it.arguments
     ctx.actions.write(script, "#!/bin/sh\nexec %s\n" % " ".join(["'%s'" % word for word in words]), is_executable = True)
@@ -85,6 +85,7 @@ _plan_test = rule(
     test = True,
     attrs = _LOWERED | {
         "names": attr.string_list(mandatory = True, allow_empty = False),
+        "seconds": attr.int(doc = "What antt may take for one name. 0 is no limit."),
     },
 )
 
@@ -94,9 +95,9 @@ def _lowered(module, crates):
 _MEANING = {"//tpch:q3spec_programs_files": "q3spec_programs", "//steps/meaning:steps_meaning_files": "steps_meaning"}
 _LOWER = _MEANING | {"//steps/lower:steps_lower_files": "steps_lower"}
 
-def plans_elaborated(name):
-    """What antt has checked of steps/lower, once for all plans."""
-    _elaborated(name = name, visibility = ["//visibility:public"], **_lowered("Queries", _LOWER))
+def plans_elaborated(name, module = "Queries"):
+    """What antt has checked of a module of steps/lower and of all that it imports, once for all that reads it."""
+    _elaborated(name = name, visibility = ["//visibility:public"], **_lowered(module, _LOWER))
 
 def rel_plans(name, queries):
     """A crate with the plan `pN` of each query N, and `all` of them. NAME.source is its text.
@@ -114,6 +115,9 @@ def rel_plans(name, queries):
         deps = ["//steps/plan:steps_plan"],
     )
 
-def plan_test(name, module, names, meaning = False):
-    """A test that each of `names` passes, as steps/meaning's Judged has it. The module is steps/lower's or steps/meaning's."""
-    _plan_test(name = name, names = names, elaborated = "//steps/lower:elaborated", **_lowered(module, _MEANING if meaning else _LOWER))
+def plan_test(name, module, names, meaning = False, elaborated = "//steps/lower:elaborated", seconds = 0):
+    """A test that each of `names` passes, as steps/meaning's Judged has it. The module is steps/lower's or steps/meaning's.
+
+    With `seconds` it prints what antt takes for each name, and fails where one takes longer.
+    """
+    _plan_test(name = name, names = names, elaborated = elaborated, seconds = seconds, **_lowered(module, _MEANING if meaning else _LOWER))
