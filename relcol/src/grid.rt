@@ -1,7 +1,7 @@
 //! A relation on the rows of a stored table: what a chain of pieces is before a fold reads it. Its columns are read a block at a time
 //! by the fold, and the rows that a test drops are a mask, so nothing between two pieces is stored or counted.
 
-use crate::calc::{between, sure, works};
+use crate::calc::{between, repeated, sure, works};
 use crate::col::{copy, picks_of, size, ungathered, Col};
 use crate::cost::{self, asked, less, read, span};
 use crate::direct::Direct;
@@ -2283,8 +2283,38 @@ impl Grid {
         Some(Grid { xs: pair(Side::Rank(Arc::new(self.keep.share())), *x), keep: self.keep })
     }
 
+    /// The same rows, with a constant as a column that has it at every row: a table is asked by columns.
+    fn columned(self, threads: u32) -> Result<Grid, Failed>
+        ensures {
+            (k : _) → result ≡ Ok k
+              → (k.keep ≡ self.keep) × ((i : ℕ) → specs.keeps self.keep i ≡ true → specs.stood-at k.xs i ≡ specs.stood-at self.xs i)
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
+        let Side::Same(v) = self.xs else { return Ok(self) };
+        let Nums::Stored(xs) = repeated(v, self.keep.len(), threads)? else { return Ok(self) };
+        Ok(Grid { xs: Side::Due(Due::Leaf(xs)), keep: self.keep })
+    }
+
     /// The images of what stands at each row of `self` in the table `h`. None where one may have more than one.
     pub fn looked(self, h: Grid, threads: u32) -> Result<Option<Grid>, Failed>
+        ensures {
+            (k : _) → result ≡ Ok (Some k)
+              → specs.Leads (λ x. some (raw.spread (raw.look x) (specs.lines h.keep h.xs))) self.keep self.xs k.keep k.xs
+        }
+        total_if { 2 < this-call.lock_limit }
+    { self.columned(threads)?.traced(h, threads) }
+
+    /// The same by the way that a plan names, with no other one behind it.
+    pub fn by_key(self, how: &How, h: Grid, threads: u32) -> Result<Grid, Failed>
+        ensures {
+            (k : _) → result ≡ Ok k
+              → specs.Leads (λ x. some (raw.spread (raw.look x) (specs.lines h.keep h.xs))) self.keep self.xs k.keep k.xs
+        }
+        total_if { 2 < this-call.lock_limit }
+    { self.columned(threads)?.traced_by(how, h, threads) }
+
+    fn traced(self, h: Grid, threads: u32) -> Result<Option<Grid>, Failed>
         ensures {
             (k : _) → result ≡ Ok (Some k)
               → specs.Leads (λ x. some (raw.spread (raw.look x) (specs.lines h.keep h.xs))) self.keep self.xs k.keep k.xs
@@ -2299,7 +2329,7 @@ impl Grid {
         if let Side::At { f, y } = &self.xs {
             f.fits();
             let table = Grid { xs: y.share(), keep: Mask::Own(share(&f.of)) };
-            let Some(k) = table.looked(h, threads)? else { return Ok(None) };
+            let Some(k) = table.traced(h, threads)? else { return Ok(None) };
             if let Mask::Own(of) = &k.keep {
                 if same(of, &f.of) {
                     return Ok(Some(Grid { xs: over(k.xs, f), keep: self.keep }));
@@ -2317,15 +2347,17 @@ impl Grid {
         // A table of one row gives its right end wherever its left one stands.
         if let Mask::Own(Kept::All(1)) = &h.keep {
             let keep = match (&*l, &self.xs) {
-                (Side::One, Side::One) => self.keep,
+                (Side::One, Side::One) => Some(self.keep.share()),
                 (Side::Due(d), Side::Due(x)) => {
                     let v = d.get(0);
-                    self.keep.with(Kept::Within { a: x.share(), lo: v, hi: v, bits: None })
+                    Some(self.keep.share().with(Kept::Within { a: x.share(), lo: v, hi: v, bits: None }))
                 }
-                _ => return Ok(None),
+                _ => None,
             };
-            let Some(xs) = r.at(0) else { return Ok(None) };
-            return Ok(Some(Grid { xs, keep }));
+            // Other shapes are looked up as in a table of many rows.
+            if let (Some(keep), Some(xs)) = (keep, r.at(0)) {
+                return Ok(Some(Grid { xs, keep }));
+            }
         }
         // A column that is looked up in the relation that it came from finds its own row.
         if h.keep.len() == self.keep.len() && l.climbs() && l.is(&self.xs) {
@@ -2345,8 +2377,7 @@ impl Grid {
         Ok(Some(Grid { xs: over(*r, &f), keep }))
     }
 
-    /// The same by the way that a plan names, with no other one behind it.
-    pub fn by_key(self, how: &How, h: Grid, threads: u32) -> Result<Grid, Failed>
+    fn traced_by(self, how: &How, h: Grid, threads: u32) -> Result<Grid, Failed>
         ensures {
             (k : _) → result ≡ Ok k
               → specs.Leads (λ x. some (raw.spread (raw.look x) (specs.lines h.keep h.xs))) self.keep self.xs k.keep k.xs
@@ -2360,7 +2391,7 @@ impl Grid {
         // What stands at a found row is looked up at all rows of its table.
         if let Side::At { f, y } = &self.xs {
             f.fits();
-            let k = Grid { xs: y.share(), keep: Mask::Own(share(&f.of)) }.by_key(how, h, threads)?;
+            let k = Grid { xs: y.share(), keep: Mask::Own(share(&f.of)) }.traced_by(how, h, threads)?;
             if let Mask::Own(of) = &k.keep {
                 if same(of, &f.of) {
                     return Ok(Grid { xs: over(k.xs, f), keep: self.keep });
@@ -2445,7 +2476,7 @@ impl Grid {
         }
         total_if { 2 < this-call.lock_limit }
     {
-        let (Side::Pair(x, y), Side::Pair(k, l)) = (&self.xs, l) else { return Ok(None) };
+        let (Side::Pair(x, y), Side::Pair(k, l)) = (&self.xs, l) else { gave_up!("looked: what is asked is no key", self.keep.len()); return Ok(None) };
         let (Some(xs), Some(ks)) = (x.key(), k.key()) else { gave_up!("looked: a side is no key", self.keep.len()); return Ok(None) };
         let (Some(y), Some(_)) = (y.told(), l.told()) else { return Ok(None) };
         if !of.leads(&ks) {
