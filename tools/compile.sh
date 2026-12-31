@@ -89,13 +89,13 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Alone, Among, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Packs, Paired, Passed, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Staged, Strewn, Strews, Tallied, Tallies, Tally, Totals, When, Whole, Within, Written'
+columns='Added, AddedReal, Alone, Among, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Marked, Masked, Matches, Null, Packs, Paired, Passed, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Staged, Strewn, Strews, Tallied, Tallies, Tally, Totals, When, Whole, Within, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Item, Listing, Named, Ref, Tabled, blank, ends, item, listing, mark, named, pieces, plain, shared, tabled, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use ByParts, Fans, FromPairs, InTable, MayList, MayLook, OnRows, Step, Tried, anew, apart, kept, laid, lie, may, never, ranked, step, steps-of-plan, tabular, through\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use ByParts, Fans, FromPairs, InTable, MayList, MayLook, OnRows, Step, Tried, anew, apart, kept, laid, lie, may, never, ranked, step, steps-of-plan, tabular, tabular-by-files, through\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
@@ -262,6 +262,7 @@ piece_codecol() { # N ENTRY
             run="share(&sharing!(${shared_by[$1]}), &held.g$1, &held.k$1, &Whole($rows), ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
             [[ ${sure[$1]} == false ]] || chains=true chain="Ok(Some($on(${drawing[$1]}, &held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)?))"
+            [[ $on != share_by ]] || chain="Ok(Some($on(&how!(${ways_of[$1]}), &held.g$1, &held.k$1, &Whole($rows), g, by)?))"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
         esac
@@ -443,7 +444,7 @@ opened_codecol() { # N ENTRY
         for it in any core ${halts[$1]-chain} pairs asks; do opened "$at-$it-returns" grind_qf; done
         # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
         [[ -z ${kept[$1]:-} ]] || grids=2
-        [[ ${kind[$1]} != listing && $chain == chain ]] || chains=$grids
+        [[ ${kind[$1]} != listing && $chain == @(chain|share_by) ]] || chains=$grids
         for it in run reads hull any core; do opened_calls "$at-$it" "${claims[$1]}"; done
         [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; [[ -n ${itself[$1]:-} ]] || opened_calls "$name$tail-impl-Goes-for-W$1-a-go" "${claims[$1]}"; }
         [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_calls "$name$tail-impl-Lies-for-W$1-a-lie" "${claims[$1]}"; }
@@ -615,7 +616,8 @@ takes_codecol() { # N I
 program_codecol() { # N ENTRY
     local i
     for i in "${!frames[@]}"; do takes_codecol "$1" "$i"; done
-    local rows="W$1(&held)" asked=run given_out=out trusted= call=
+    local rows="W$1(&held)" asked=run given_out=out trusted= call= by_files=${capped[$1]:-}
+    [[ -z ${whole_list[$1]:-} ]] || by_files=
     local made= it made_parts
     for it in "${frames[@]}"; do made+="${made:+ && }$it.has(&takes_$it())"; done
     [[ -z $made ]] || made="if !($made) { return Err(Failed::Missing { operator: \"$name\", case: \"a table that was opened without a column that it takes\" }); } "
@@ -632,7 +634,7 @@ program_codecol() { # N ENTRY
         for ((it = ${calls[of]:-0}; it > 0; it--)); do made_parts+="known.asof!of$( ((it == 1)) || echo "-$it").ensures.value, "; done
         copies=$made_parts$copies
     fi >> "$proofs"
-    if [[ -n ${capped[$1]:-} ]]; then
+    if [[ -n $by_files ]]; then
         trusted=' trusted' within=" → cols.Trusted by.now.files$within" asked=trusted_$asked
     fi
     call=${call:-"$asked(&$rows, by)"}
@@ -644,7 +646,7 @@ program_codecol() { # N ENTRY
     else
         asked=batch given_out=at promise="cols.Answers (raw.run (typed.erase $typed)) xs.now at.0 at.1"
         [[ -z $settles ]] || promise="((f : Val → Option (List Val)) × (meant.Finds $typed f) × (cols.Answers f xs.now at.0 at.1))"
-        [[ -z ${capped[$1]:-} ]] || asked=trusted
+        [[ -z $by_files ]] || asked=trusted
         printf '\n    /// The images of every row under `%s`, whose pairs have no end.\n    pub fn program(%sxs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n        requires { cols.Fine xs.now }\n        ensures { (at : List ℕ × cols.Col) → result ≡ Ok at%s → %s }\n        total_if { 2 < this-call.lock_limit }\n    { %s %s(&%s, xs, by) }\n' \
             "$name" "$taken" "$within" "$promise" "$made" "$asked" "$rows"
     fi
@@ -710,7 +712,7 @@ for word in "${programs[@]}"; do
     unset 'entries[0]'
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
-    root= quotes= kind=() conses=() tabs=() letters=() text=() kept=() sure=() shared_by=() drawing=() capped=() goes=() halts=() tabular=() lies=() keyed=() laid=() ranked=() ways_of=() looked_up=() itself=() valued=() onward=() allowed=() claims=()
+    root= quotes= kind=() conses=() tabs=() letters=() text=() kept=() sure=() shared_by=() drawing=() capped=() goes=() halts=() tabular=() whole_list=() lies=() keyed=() laid=() ranked=() ways_of=() looked_up=() itself=() valued=() onward=() allowed=() claims=()
     words_are=${unfolds[*]/#/ programs.}
     for entry in "${entries[@]}"; do
         of=${entry%%, *} entry=${entry#*, }
@@ -719,7 +721,7 @@ for word in "${programs[@]}"; do
         [[ ${BASH_REMATCH[4]} == false ]] || quotes=1
         # On columns the plan says before each piece how it answers.
         if [[ $machine == codecol ]]; then
-            [[ $entry =~ ^step\ \((anew\ (true|false)|kept\ (true|false)\ (.*)\ [A-Za-z]+)\)\ (true|false)\ (through|may|never)\ (apart|lie|laid|ranked|tabular)\ (true|false)\ (none|\(some\ \(looks-by\ (.*)\ (true|false)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"\ (none|\(some\ \"([^\"]*)\"\))\ \((.*)$ ]] || { echo "$specs.$name: no piece of a plan: $entry" >&2; exit 1; }
+            [[ $entry =~ ^step\ \((anew\ (true|false)|kept\ (true|false)\ (.*)\ [A-Za-z]+)\)\ (true|false)\ (through|may|never)\ (apart|lie|laid|ranked|tabular|tabular-by-files)\ (true|false)\ (none|\(some\ \(looks-by\ (.*)\ (true|false)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"\ (none|\(some\ \"([^\"]*)\"\))\ \((.*)$ ]] || { echo "$specs.$name: no piece of a plan: $entry" >&2; exit 1; }
             form=${BASH_REMATCH[1]%% *} drawn_by=${BASH_REMATCH[1]##* } holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} shares=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]} asks_itself=${BASH_REMATCH[11]} looks=${BASH_REMATCH[12]} holds_value=${BASH_REMATCH[13]} on_by=${BASH_REMATCH[14]} may=${BASH_REMATCH[15]} asks_of=${BASH_REMATCH[16]} why=${BASH_REMATCH[18]} entry=${BASH_REMATCH[19]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
@@ -734,7 +736,9 @@ for word in "${programs[@]}"; do
         [[ $machine == code || $caps == false ]] || capped[n]=1
         [[ $machine == code || $on != through ]] || goes[n]=1
         [[ $machine == code || $on != never ]] || halts[n]=
-        [[ $machine == code || $under != tabular ]] || tabular[n]=1
+        [[ $machine == code || $under != tabular* ]] || tabular[n]=1
+        # A table that the files save nothing for is read whole, whatever a rank of its parts would go by.
+        [[ $machine == code || $under != tabular ]] || whole_list[n]=1
         [[ $machine == code || $under != lie ]] || lies[n]=1
         [[ $machine == code || $under != laid ]] || laid[n]=1
         # Whose ranks are asked lies on the rows of an order, or is one.
