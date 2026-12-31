@@ -94,6 +94,22 @@ def _lowered(module, crates):
 _MEANING = {"//tpch:q3spec_programs_files": "q3spec_programs", "//steps/meaning:steps_meaning_files": "steps_meaning"}
 _LOWER = _MEANING | {"//steps/lower:steps_lower_files": "steps_lower"}
 
+def _run_test_impl(ctx):
+    script = ctx.actions.declare_file(ctx.label.name)
+    words = [ctx.executable.program.short_path] + ctx.attr.arguments
+    ctx.actions.write(script, "#!/bin/sh\nexec %s\n" % " ".join(["'%s'" % word for word in words]), is_executable = True)
+    return [DefaultInfo(executable = script, runfiles = ctx.runfiles([ctx.executable.program]))]
+
+run_test = rule(
+    implementation = _run_test_impl,
+    test = True,
+    doc = "A test that this program ends without a fault on these arguments.",
+    attrs = {
+        "arguments": attr.string_list(),
+        "program": attr.label(mandatory = True, executable = True, cfg = "target"),
+    },
+)
+
 def plans_elaborated(name):
     """What antt has checked of steps/lower, once for all plans."""
     _elaborated(name = name, visibility = ["//visibility:public"], **_lowered("Queries", _LOWER))
