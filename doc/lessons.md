@@ -647,8 +647,8 @@ table, one thread, proved builds, unless a line says otherwise.
   writer sorts a copy of the column: 121 files of scale 10, 4.7 GB, in under 22 s with 4 processes.
 - **A cost may rest on a number that no proof has seen, an answer may not** — so no contract speaks of the numbers in `Stats`, and a kernel must never
   take a row's place, a size of memory or an answer from it. The bytes of a text column (`.e`) carry the counts of its texts.
-- **Turn old files over by a program that reads each back and compares** — `own_demo told PATH OUT` makes a file of version 12 from one of
-  version 11. Its counts for `l_orderkey` are 1,500,000 distinct and as many runs, which the table's own size confirms.
+- **Write files of a new version from the data, then compare them with the old ones byte for byte** — no reader takes two versions. For
+  version 14 only the version and the marks of rising columns differed, in 121 files of TPC-H at scale 1.
 - **`bench/decode`, `bench/engines` and their like pull in the frame programs, whose theorems take minutes** — build a bench's own `.dev`
   to see whether it still holds, never `//bench/...:all`.
 - **Give what only the writer knows of a file to `main` as a trust, not to the opening as a loop** — `check_coc` read 9 bytes a block and
