@@ -1,28 +1,26 @@
-//! steps_draft PLAN DIR [TABLE.COLUMN ..] runs a plan on the tables in DIR, and takes the marks of the named columns as absent. PLAN is q18, q21, q6,
-//! texts, or bad0, bad1, .. for a plan that has to be refused.
+//! steps_draft PLAN DIR THREADS [TABLE.COLUMN ..] runs a plan on the column files DIR/TABLE/COLUMN, and takes the marks of the named columns as absent. PLAN is p1 to p22
+//! for the plans that the build derives, q18, q21 or q6 for one written by hand, texts, or bad0, bad1, .. for a plan that has to be refused.
+//! `steps_draft both PLAN DIR THREADS [TABLE.COLUMN ..]` runs it with both answers of each choice, whatever the prices say, and compares the rows.
+//! `steps_draft small` runs every word on small made-up columns, by blocks and on whole columns.
 //! The rows go to the standard output; the straight plan and the counts to the standard error.
 
 #![dialect(Rust)]
 
 use relcol::col::Col;
-use relcol::nums::{Nums, Stored};
+use relcol::nums::Nums;
 use relcol::runs::Runs;
-use relcol::schema::Schema;
-use relcol::table::{readSchema, readSide};
-use steps_plan::{q18, q21, q6, Of, Step, Steps, Word};
+use relcol::table::readColumn;
+use rel::{number, Format};
+use steps_plan::{q18, q21, q6, Arg, Deal, Let, Of, Step, Steps, Val, When, Word};
+use steps_tpch::all;
+mod ledger;
 mod refused;
+mod small;
+mod ways;
 use refused::bad;
-use steps_run::{printed, run, settled, File, Val};
+use steps_run::{columns, printed, run, settled, spelled, Column, File};
 
-/// Each table of the plan with its directory, and its columns with their files.
-const names: &[(&str, &str, &[(&str, &str)])] = &[
-    ("line", "lineitem", &[("orderId", "l_orderkey"), ("quantity", "l_quantity"), ("supplierId", "l_suppkey"), ("commit", "l_commitdate"), ("receipt", "l_receiptdate"), ("ship", "l_shipdate"), ("discount", "l_discount"), ("price", "l_extendedprice")]),
-    ("order", "orders", &[("id", "o_orderkey"), ("customerId", "o_custkey"), ("total", "o_totalprice"), ("placed", "o_orderdate"), ("status", "o_orderstatus")]),
-    ("customer", "customer", &[("id", "c_custkey"), ("name", "c_name")]),
-    ("supplier", "supplier", &[("id", "s_suppkey"), ("nationId", "s_nationkey"), ("name", "s_name")]),
-    ("nation", "nation", &[("id", "n_nationkey"), ("name", "n_name")]),
-    ("symbol", "symbols", &[("text", "text")]),
-];
+const always: When = &[&[]];
 
 /// The five dearest orders with their customers' names: a pass gives texts, and a column that none of its words reads.
 static texts: Steps = Steps {
@@ -30,19 +28,18 @@ static texts: Steps = Steps {
         Step::Pass(
             &["name", "total"],
             "order",
-            Steps {
-                steps: &[
-                    Step::Let("who", Word::Bin(Of::Col("customer", "id"), Of::Col("order", "customerId"))),
-                    Step::Let("name", Word::AtText(Of::Col("customer", "name"), Of::Name("who"), 1024)),
-                ],
-                give: &[Of::Name("name"), Of::Col("order", "total")],
-            },
+            Deal::Pieces,
+            &[
+                Let { when: always, name: "who", word: Word::Bin(Of::Col("customer", "id"), Of::Col("order", "customerId")) },
+                Let { when: always, name: "name", word: Word::At(Of::Col("customer", "name"), Of::Name("who")) },
+            ],
+            &[Of::Name("name"), Of::Col("order", "total")],
         ),
-        Step::Let("down", Word::Neg(Of::Name("total"))),
-        Step::Let("all", Word::Iasc(&[Of::Name("down"), Of::Name("name")])),
-        Step::Let("up", Word::Sublist(5, Of::Name("all"))),
-        Step::Let("nameUp", Word::AtText(Of::Name("name"), Of::Name("up"), 1024)),
-        Step::Let("totalUp", Word::At(Of::Name("total"), Of::Name("up"))),
+        Step::One(Let { when: always, name: "down", word: Word::Minus(Arg::The(Val::Long(0)), Arg::Col(Of::Name("total"))) }),
+        Step::One(Let { when: always, name: "all", word: Word::Iasc(&[Of::Name("down"), Of::Name("name")]) }),
+        Step::One(Let { when: always, name: "up", word: Word::Sublist(5, Of::Name("all")) }),
+        Step::One(Let { when: always, name: "nameUp", word: Word::At(Of::Name("name"), Of::Name("up")) }),
+        Step::One(Let { when: always, name: "totalUp", word: Word::At(Of::Name("total"), Of::Name("up")) }),
     ],
     give: &[Of::Name("nameUp"), Of::Name("totalUp")],
 };
@@ -60,74 +57,90 @@ fn plan(name: &str) -> &'static Steps {
         "texts" => return &texts,
         _ => {}
     }
-    match name.strip_prefix("bad").and_then(|i| i.parse::<usize>().ok()).and_then(|i| bad.get(i)) {
+    let numbered = |kind: &str| name.strip_prefix(kind).and_then(|i| i.parse::<usize>().ok());
+    if let Some(p) = numbered("p").and_then(|i| all.get(i.wrapping_sub(1))) {
+        return p;
+    }
+    match numbered("bad").and_then(|i| bad.get(i)) {
         Some(p) => p,
         None => fail(format!("{}: no such plan", name)),
     }
 }
 
-fn stored(x: &Col) -> Option<Stored> { if let Col::Long(Nums::Stored(xs)) = x { Some(xs.share()) } else { None } }
-
-/// The column `name` of a side: its numbers, or the ends of its texts with their characters.
-fn column(S: &Schema, side: &Col, name: &str) -> Option<(Stored, Option<Stored>)> {
-    let (mut c, mut i) = (side, S.0.len());
-    while i > 0 {
-        i -= 1;
-        let here = match c {
-            Col::Pair(a, b) if i > 0 => {
-                c = &**a;
-                &**b
-            }
-            _ => c,
-        };
-        if S.0[i].0.as_str() == name {
-            return match here {
-                Col::List(Runs::Stored(ends), chars) => Some((ends.share(), Some(stored(chars)?))),
-                _ => Some((stored(here)?, None)),
-            };
-        }
-    }
-    None
+/// The file of a column: its numbers, or the ends of its texts with their characters.
+fn opened(dir: &str, table: &'static str, name: &'static str, unmarked: bool) -> Result<File, String> {
+    let at = format!("{}/{}", dir, table);
+    let (xs, chars) = match readColumn(at.as_str(), name, 1).map_err(|why| why.to_string())? {
+        Col::Long(Nums::Stored(xs)) => (Some(xs), None),
+        Col::List(Runs::Stored(ends), chars) => match *chars {
+            Col::Long(Nums::Stored(chars)) => (Some(ends), Some(chars)),
+            _ => (None, None),
+        },
+        _ => (None, None),
+    };
+    let xs = xs.ok_or_else(|| format!("{}/{}: no packed column of longs or texts", at, name))?;
+    Ok(File { table, name, xs, chars, unmarked })
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let (Some(name), Some(dir)) = (args.get(1), args.get(2)) else { fail(String::from("usage: steps_draft PLAN DIR [TABLE.COLUMN ..]")) };
-    let plan = plan(name.as_str());
-    let mut files = Vec::new();
-    for (table, at, columns) in names {
-        let dir = format!("{}/{}", dir, at);
-        let S = readSchema(dir.as_str(), 1).unwrap_or_else(|why| fail(format!("{}", why)));
-        let side = readSide(&S, dir.as_str(), 1).unwrap_or_else(|why| fail(format!("{}", why)));
-        for (name, file) in *columns {
-            let Some((xs, chars)) = column(&S, &side, file) else { fail(format!("{}/{}: no packed column of longs or texts", dir, file)) };
-            let unmarked = args[3..].contains(&format!("{}.{}", table, name));
-            files.push(File { table: *table, name: *name, xs, chars, unmarked, blocks: 0, charBlocks: 0 });
-        }
+    let mut args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "small") {
+        println!("{} plans say the same by blocks and on whole columns", small::tried().unwrap_or_else(|why| fail(why)));
+        return;
     }
-    let mut said = String::new();
-    let mut lines = settled(plan, &mut files, &mut said).unwrap_or_else(|why| fail(why));
-    printed(&lines, false, "", &mut said);
-    eprintln!("{}", said);
-    let answer = run(&mut lines, plan.give, &mut files).unwrap_or_else(|why| fail(why));
-    let mut counts = String::new();
-    printed(&lines, true, "", &mut counts);
-    eprintln!("{}", counts);
-    for f in &files {
-        eprintln!("{}.{}: {} blocks unpacked, {} of characters", f.table, f.name, f.blocks, f.charBlocks);
+    let both = args.get(1).is_some_and(|a| a == "both");
+    if both {
+        args.remove(1);
+    }
+    let (Some(name), Some(dir), Some(Ok(threads))) = (args.get(1), args.get(2), args.get(3).map(|n| n.parse::<usize>())) else {
+        fail(String::from("usage: steps_draft [both] PLAN DIR THREADS [TABLE.COLUMN ..]"))
+    };
+    let plan = plan(name.as_str());
+    let (columns, unmarked) = (columns(plan), &args[4..]);
+    if let Some(x) = unmarked.iter().find(|x| !columns.iter().any(|(table, name)| **x == format!("{}.{}", table, name))) {
+        fail(format!("{}: the plan names no such column", x));
+    }
+    let files: Vec<File> = columns
+        .into_iter()
+        .map(|(table, name)| opened(dir.as_str(), table, name, unmarked.contains(&format!("{}.{}", table, name))).unwrap_or_else(|why| fail(why)))
+        .collect();
+    if both {
+        let (runs, never) = ways::both(plan, &files, threads).unwrap_or_else(|why| fail(why));
+        println!("{} runs with other answers give the same rows", runs);
+        for x in never {
+            println!("no run on these files answers {}", x);
+        }
+        return;
+    }
+    let (answers, reals) = settled(plan, &files).unwrap_or_else(|why| fail(why));
+    let mut lines = Vec::new();
+    let answer = run(plan, answers, &files, threads, &mut lines);
+    // What ran is told also where it stopped.
+    let mut told = String::new();
+    let shown = printed(&lines, "", &mut told);
+    eprintln!("{}", told);
+    let (answer, read) = answer.unwrap_or_else(|why| fail(why));
+    shown.unwrap_or_else(|why| fail(why));
+    for (f, r) in files.iter().zip(&read).filter(|r| r.1.blocks + r.1.chars + r.1.singles > 0) {
+        eprintln!("{}.{}: {} blocks unpacked, {} of characters, {} numbers read alone", f.table, f.name, r.blocks, r.chars, r.singles);
+    }
+    let (said, unlike) = ledger::ledger(plan, &lines, &files, &read).unwrap_or_else(|why| fail(why));
+    eprintln!("\n{}", said.join("\n"));
+    for x in unlike {
+        eprintln!("unlike the plan: {}", x);
     }
     let rows = match answer.first() {
-        Some(Val::Longs(xs)) => xs.len(),
-        Some(Val::Texts(ends, _)) => ends.len(),
-        _ => fail(String::from("the answer has no column")),
+        Some(Column::Longs(xs)) => xs.len(),
+        Some(Column::Texts(ends, _)) => ends.len(),
+        None => 0,
     };
     for i in 0..rows {
         let mut row = vec![i.to_string()];
-        for c in &answer {
+        for (c, real) in answer.iter().zip(&reals) {
             row.push(match c {
-                Val::Longs(xs) => xs[i].to_string(),
-                Val::Texts(ends, chars) => chars[if i > 0 { ends[i - 1] as usize } else { 0 }..ends[i] as usize].iter().map(|c| char::from_u32(*c as u32).unwrap_or_else(|| fail(format!("{} is no character", c)))).collect(),
-                _ => fail(String::from("a column of the answer is neither longs nor texts")),
+                Column::Longs(xs) if *real => number(Format::Binary64, xs[i]).to_string(),
+                Column::Longs(xs) => xs[i].to_string(),
+                Column::Texts(ends, chars) => spelled(&chars[if i > 0 { ends[i - 1] as usize } else { 0 }..ends[i] as usize]).unwrap_or_else(|why| fail(why)),
             });
         }
         println!("{}", row.join("\t"));

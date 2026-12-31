@@ -1,0 +1,261 @@
+//! What a word reads and makes, on the rows of one block or of a finished column. A set of rows is a mask, so `where` and `@` inside a block move
+//! no numbers; how the numbers lie is the form, which the runner alone sees. Every form can be read as longs, side by side.
+
+#![dialect(Rust)]
+
+use crate::{shown, Column};
+use relk::coc::Coc;
+use relk_sort::join::Table;
+use relk::BLK;
+use std::sync::Arc;
+use steps_plan::Of;
+use steps_words::Key;
+
+/// The rows left of a block or of a column. A block's mask has 16 words however few its rows are, since the loops on lanes take whole blocks.
+pub struct Set {
+    pub mask: Vec<u64>,
+    pub z: usize,
+}
+
+/// All of `n` rows
+pub fn all(n: usize) -> Arc<Set> { between(0, n) }
+
+/// The rows `from .. to`
+pub fn between(from: usize, to: usize) -> Arc<Set> {
+    let below = |n: usize, i: usize| match n.saturating_sub(64 * i) {
+        0 => 0,
+        rows => !0 >> (64 - rows.min(64)),
+    };
+    Arc::new(Set { mask: (0..to.div_ceil(64).max(16)).map(|i| below(to, i) & !below(from, i)).collect(), z: to - from })
+}
+
+/// Where the residuals are, a room for each row of the block.
+#[derive(Clone)]
+pub enum Lane<'a> {
+    /// As the file has them, in that block: which column of the pass, for the ledger.
+    Packed(usize, Coc<'a>, usize),
+    Bytes(Arc<[u8; BLK]>),
+    Words(Arc<[u32; BLK]>),
+    /// The products of words and bytes, which no loop has made yet.
+    Dot(Arc<[u32; BLK]>, Arc<[u8; BLK]>),
+}
+
+#[derive(Clone)]
+pub enum Form<'a> {
+    /// `b + s * r`, no residual r above `most`.
+    In { b: i64, s: i64, most: u64, lane: Lane<'a> },
+    /// The numbers of the rows left, side by side.
+    Longs(Arc<Vec<i64>>),
+    /// One number for each.
+    One(i64),
+    /// The texts of these rows are still in the file, whose number is the first one: the block begins at the row that is the second.
+    Filed(usize, usize),
+    /// The rows left are the places themselves, among the rows of that set.
+    Rows(Arc<Set>),
+    /// The rows that hold
+    Truth(Arc<Set>),
+    /// The ends of the texts, and their characters.
+    Texts(Arc<Vec<i64>>, Arc<Vec<i64>>),
+    /// The keys, how they are found, and the place of a key that isn't there.
+    Table { keys: Arc<Vec<Column>>, by: Arc<Seats>, none: i64 },
+}
+
+/// A table of keys. The types say which: a key that is one number stands in its slot, and any other is compared where its column is.
+pub enum Seats {
+    One(Table),
+    /// Slots with one more than the place of a key.
+    Any(Vec<u32>),
+}
+
+/// The groups that a column of numbers counts: `n` cells are at hand, from number `from` on. The first `done` of them are finished, and
+/// `keys` has the columns of their keys, if they have any.
+#[derive(Clone)]
+pub struct Cells {
+    pub from: i64,
+    pub n: usize,
+    pub done: usize,
+    pub keys: Vec<Column>,
+    /// The rows of this block that the cells are for, one each.
+    pub own: Option<Arc<Set>>,
+    /// The line of the pass that counts the numbers as it finds the cells. Each piece counts from 0.
+    pub by: Option<usize>,
+}
+
+/// What the numbers of a line's cells in one piece are among those of all pieces before it: as they are, so many more, or each its own.
+pub enum Names {
+    Same,
+    From(i64),
+    By(Vec<i64>),
+}
+
+/// More cells than this are added up a row at a time.
+pub const FEW: usize = 8;
+
+/// The rows of each cell of a group column, for the cells that have any in the block: their masks in fours, with none behind them.
+pub struct Parts {
+    pub n: usize,
+    pub masks: [[u64; 64]; FEW / 4],
+    pub many: [usize; FEW],
+    pub cell: [usize; FEW],
+}
+
+#[derive(Clone)]
+pub struct Value<'a> {
+    pub on: Arc<Set>,
+    pub form: Form<'a>,
+    pub cells: Option<Cells>,
+    /// Where these are places among rows of this block, or groups of them, how many such rows there are.
+    pub into: usize,
+    /// Made when a sum first asks for them.
+    pub parts: Option<Arc<Parts>>,
+}
+
+pub fn value<'a>(on: Arc<Set>, form: Form<'a>) -> Value<'a> { Value { on, form, cells: None, into: 0, parts: None } }
+
+/// A column of its own, all rows left.
+pub fn whole<'a>(c: Column) -> Value<'a> {
+    match c {
+        Column::Longs(xs) => value(all(xs.len()), Form::Longs(xs)),
+        Column::Texts(ends, chars) => value(all(ends.len()), Form::Texts(ends, chars)),
+    }
+}
+
+pub fn key(c: &Column) -> Key<'_> {
+    match c {
+        Column::Longs(xs) => Key::Longs(xs),
+        Column::Texts(ends, chars) => Key::Texts(ends, chars),
+    }
+}
+
+pub fn keys(cs: &[Column]) -> Vec<Key<'_>> { cs.iter().map(key).collect() }
+
+/// A column that is made part by part.
+pub struct Grown {
+    xs: Vec<i64>,
+    chars: Option<Vec<i64>>,
+    /// How many rows of the parts so far its places point among.
+    into: usize,
+    /// Of groups, how many cells are finished, and their keys.
+    cells: Option<(usize, Vec<Grown>)>,
+    /// The line of the pass that counted these numbers.
+    by: Option<usize>,
+}
+
+impl Grown {
+    pub fn new() -> Grown { Grown { xs: Vec::new(), chars: None, into: 0, cells: None, by: None } }
+
+    /// The numbers of a later piece as those of all.
+    pub fn rename(&mut self, names: &[Names]) {
+        match self.by.map(|k| &names[k]) {
+            None | Some(Names::Same) => {}
+            Some(Names::From(n)) => self.xs.iter_mut().for_each(|x| *x += *n),
+            Some(Names::By(to)) => self.xs.iter_mut().for_each(|x| *x = to[*x as usize]),
+        }
+    }
+
+    fn more(&mut self, xs: &[i64], chars: Option<&[i64]>, into: usize) {
+        let mut from = self.into as i64;
+        if let Some(more) = chars {
+            let have = self.chars.get_or_insert_with(Vec::new);
+            from = have.len() as i64;
+            have.extend_from_slice(more);
+        }
+        if from == 0 { self.xs.extend_from_slice(xs) } else { self.xs.extend(xs.iter().map(|x| from + x)) }
+        self.into += into;
+    }
+
+    pub fn add(&mut self, c: &Column) {
+        match c {
+            Column::Longs(xs) => self.more(xs, None, 0),
+            Column::Texts(ends, chars) => self.more(ends, Some(chars.as_slice()), 0),
+        }
+    }
+
+    /// The part `c` of a value.
+    pub fn part(&mut self, c: &Column, v: &Value<'_>) {
+        self.add(c);
+        self.into += v.into;
+        if let Some(c) = &v.cells {
+            self.by = c.by;
+            let (n, keys) = self.cells.get_or_insert_with(|| (0, Vec::new()));
+            *n += c.done;
+            // A part without finished cells may come without their columns.
+            keys.resize_with(keys.len().max(c.keys.len()), Grown::new);
+            for (k, more) in keys.iter_mut().zip(&c.keys) {
+                k.add(more);
+            }
+        }
+    }
+
+    pub fn join(&mut self, g: Grown) {
+        self.more(&g.xs, g.chars.as_deref(), g.into);
+        if let Some((n, more)) = g.cells {
+            let (have, keys) = self.cells.get_or_insert_with(|| (0, Vec::new()));
+            *have += n;
+            keys.resize_with(keys.len().max(more.len()), Grown::new);
+            for (k, more) in keys.iter_mut().zip(more) {
+                k.join(more);
+            }
+        }
+    }
+
+    pub fn key(&self) -> Key<'_> {
+        match &self.chars {
+            None => Key::Longs(&self.xs),
+            Some(chars) => Key::Texts(&self.xs, chars),
+        }
+    }
+
+    pub fn column(self) -> Column {
+        match self.chars {
+            None => Column::Longs(Arc::new(self.xs)),
+            Some(chars) => Column::Texts(Arc::new(self.xs), Arc::new(chars)),
+        }
+    }
+
+    pub fn value<'a>(mut self) -> Value<'a> {
+        let cells = self.cells.take().map(|(n, keys)| Cells { from: 0, n, done: n, keys: keys.into_iter().map(Grown::column).collect(), own: None, by: None });
+        Value { cells, ..whole(self.column()) }
+    }
+}
+
+/// How many items a column has; a file's header says it.
+pub fn items(files: &[crate::File], vals: &[(Of, Value<'_>)], x: Of) -> Result<usize, String> {
+    if let Some((_, v)) = vals.iter().find(|v| v.0 == x) {
+        return Ok(v.on.z);
+    }
+    match x {
+        Of::Col(..) => Ok(crate::file(files, x)?.xs.len()),
+        Of::Name(_) => Err(format!("{}: no such value", shown(x))),
+    }
+}
+
+/// The least and the greatest of `b + s * r`
+pub fn ends(b: i64, s: i64, most: u64) -> (i64, i64) {
+    let e = b.wrapping_add(s.wrapping_mul(most.cast_signed()));
+    (b.min(e), b.max(e))
+}
+
+/// The residuals of the numbers in `lo ..= hi`, where a block has any.
+pub fn residuals(b: i64, s: i64, most: u64, lo: i64, hi: i64) -> Option<(u64, u64)> {
+    if hi < b {
+        return None;
+    }
+    let from = if lo <= b { 0 } else { lo.wrapping_sub(b).cast_unsigned().div_ceil(s as u64) };
+    let to = (hi.wrapping_sub(b).cast_unsigned() / s as u64).min(most);
+    if from <= to { Some((from, to)) } else { None }
+}
+
+/// Whether there is a loop that makes a lane of bytes, or of words, of these numbers: said by the header, before any loop runs.
+pub fn fits(v: &Value, byte: bool) -> bool {
+    let Form::In { b, s, most, lane } = &v.form else { return false };
+    let (lo, hi) = ends(*b, *s, *most);
+    let own = *b == 0 && *s == 1;
+    lo >= 0
+        && hi < if byte { 1 << 8 } else { 1 << 32 }
+        && match lane {
+            Lane::Packed(..) => true,
+            Lane::Bytes(_) => byte && own,
+            Lane::Words(_) | Lane::Dot(..) => !byte && own,
+        }
+}

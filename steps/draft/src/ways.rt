@@ -1,0 +1,56 @@
+//! Runs a plan until each of its choices has given both answers, where some run can, and compares the rows. A price is set to what a run needs;
+//! a header's yes is only taken where the file says it, and its no anywhere, as of a file that isn't marked.
+
+#![dialect(Rust)]
+
+use crate::ledger::ledger;
+use steps_plan::{Ask, Step, Steps};
+use steps_run::{asks, choices, run, settled, Column, File};
+
+fn same(a: &[Column], b: &[Column]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|c| match c {
+            (Column::Longs(xs), Column::Longs(ys)) => xs == ys,
+            (Column::Texts(xs, x), Column::Texts(ys, y)) => xs == ys && x == y,
+            _ => false,
+        })
+}
+
+/// How many runs it took, and the answers that no run can give.
+pub fn both(plan: &'static Steps, files: &[File], threads: usize) -> Result<(usize, Vec<String>), String> {
+    let (headers, _) = settled(plan, files)?;
+    let (want, _) = run(plan, headers.clone(), files, threads, &mut Vec::new())?;
+    let all = asks(plan);
+    let can: Vec<Ask> = all.iter().copied().filter(|a| matches!(a, Ask::Cheaper(..)) || headers.iter().any(|h| h.0 == *a && h.1 == Some(true))).collect();
+    let mut left: Vec<(&'static str, bool)> = Vec::new();
+    for s in plan.steps {
+        if let Step::Choice(_, name, _) = s {
+            left.extend([(*name, true), (*name, false)]);
+        }
+    }
+    let mut runs = 0;
+    for i in 0..1usize << can.len() {
+        if left.is_empty() {
+            break;
+        }
+        let yes: Vec<Ask> = can.iter().enumerate().filter(|a| i >> a.0 & 1 == 1).map(|a| *a.1).collect();
+        let made = choices(plan, &yes)?;
+        if !made.iter().any(|m| left.contains(m)) {
+            continue;
+        }
+        let way = made.iter().map(|m| format!("{}: {}", m.0, if m.1 { "yes" } else { "no" })).collect::<Vec<String>>().join(", ");
+        let mut lines = Vec::new();
+        let answers = all.iter().map(|a| (*a, Some(yes.contains(a)))).collect();
+        let (got, read) = run(plan, answers, files, threads, &mut lines).map_err(|why| format!("{}: {}", way, why))?;
+        if !same(&got, &want) {
+            return Err(format!("{}: the rows aren't those of the answers that the files give", way));
+        }
+        let (_, unlike) = ledger(plan, &lines, files, &read)?;
+        if !unlike.is_empty() {
+            return Err(format!("{}: unlike the plan: {}", way, unlike.join("; ")));
+        }
+        left.retain(|l| !made.contains(l));
+        runs += 1;
+    }
+    Ok((runs, left.iter().map(|l| format!("{}: {}", l.0, if l.1 { "yes" } else { "no" })).collect()))
+}

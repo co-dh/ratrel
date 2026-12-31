@@ -162,7 +162,7 @@ def _joined_impl(ctx):
 
 _joined = rule(implementation = _joined_impl, attrs = {"parts": attr.string_list(mandatory = True)})
 
-def _libraries(machine):
+def libraries_of(machine):
     return {
         "@rattle//library/core:core_files": "core",
         "//pilot:pilot_files": "pilot",
@@ -174,7 +174,7 @@ def _libraries(machine):
 def rel_elaborated():
     """The libraries of each machine as antt has elaborated them, once for all crates of `rel_code`."""
     for machine in ["code", "codecol"]:
-        _elaborated(name = "elaborated_" + machine, crates = _libraries(machine), machine = machine, visibility = ["//visibility:public"])
+        _elaborated(name = "elaborated_" + machine, crates = libraries_of(machine), machine = machine, visibility = ["//visibility:public"])
 
 # The theorem of a crate holds the proofs of all its programs at once, and one on columns has about a hundred.
 _MOST = 12
@@ -213,7 +213,7 @@ def _crate(name, specs, programs, listed, machine, laws, unfolds, ways, part):
     _compiled(
         name = name + ".source",
         crate = name,
-        crates = _libraries(machine) | ({"//rel_laws:rel_laws_files": "rel_laws"} if laws else {}) | {specs + "_files": crate},
+        crates = libraries_of(machine) | ({"//rel_laws:rel_laws_files": "rel_laws"} if laws else {}) | {specs + "_files": crate},
         laws = laws,
         libraries = "//tools:elaborated_" + machine,
         listed = listed,
