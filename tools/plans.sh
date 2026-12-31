@@ -67,8 +67,8 @@ ends)
     ;;
 test)
     for name in "${names[@]}"; do
-        passed "$name" > /dev/null
-        echo "$name passes"
+        said=$(passed "$name")
+        echo "$name passes${said:+, but outside a pass these lines go by the rows of a table: $said}"
     done
     ;;
 *) stop "no such step" ;;
