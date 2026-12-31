@@ -238,8 +238,8 @@ telling() { # N VARIABLE ASKED PATTERN LEFT
 }
 
 piece_codecol() { # N ENTRY
-    local listed on=${onward[$1]%%$'\n'*} rows="rows!($2)" run= table= reads= hull= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing= lying=self
-    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" ends="$rows.ends(by)" ranks="$rows.ranks(how, xs, by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
+    local listed on=${onward[$1]%%$'\n'*} rows="rows!($2)" run= table= reads= hull= any= lefts= chain= asks= pairs= grid= made= chains= trusting= listing= lying=self
+    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" ends="$rows.ends(by)" ranks="$rows.ranks(how, xs, by)" any="$rows.any(xs, by)" lefts="$rows.lefts(by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)"
     if [[ -n ${kept[$1]:-}${keyed[$1]:-} ]]; then
         printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
@@ -247,7 +247,7 @@ piece_codecol() { # N ENTRY
     fi
     if [[ -n ${kept[$1]:-} ]]; then
         # Its pairs are asked for elsewhere too, so its ends come from the cell and aren't made a second time.
-        lefts=' Ok(None)' rights=' Ok(None)' made="Whole($rows)"
+        lefts='left_ends(self, self.table(by)?)' made="Whole($rows)"
         case ${kind[$1]} in
         listing)
             made=$rows chains=true chain="chain(&held.g$1, &held.k$1, &$rows, &$rows, g, by)" pairs="pairs(&held.g$1, &held.k$1, &$rows, &$rows, by)"
@@ -270,14 +270,14 @@ piece_codecol() { # N ENTRY
     [[ -z ${goes[$1]:-} || -n ${kept[$1]:-} ]] || chains=true chain="Ok(Some($go?))"
     [[ ! -v halts[$1] ]] || chain='Ok(None)' chains=false
     [[ -z ${tabular[$1]:-} ]] || grid='Ok(None)'
-    [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" lefts="$bound Ok(Some(lain_lefts(&$rows, by)?))" grid="Ok(Some($rows.lie(by)?))"
+    [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" lefts="lain_lefts(&$rows, by)" grid="Ok(Some($rows.lie(by)?))"
     ! stands "$1" "$2" || pairs="Ok(Some(stand(&$rows, by)?))"
     if [[ -n ${TOLD:-} ]]; then
         local asked="Some(relcol::col::size(xs))" kept="told::of(g.keep.counted(), g.keep.len())"
         telling "$1" run "$asked" "Ok(at)" 'format!("{}", relcol::col::size(&at.1))'
         telling "$1" any "$asked" "Ok(Some(ends))" 'format!("{}", if ends.rows() == 0 { 0 } else { ends.run(ends.rows() - 1).1 })'
         telling "$1" chain "Some(g.keep.len())" "Ok(Some(g))" "$kept"
-        for listed in table:"Ok(c)" lefts:"Ok(Some(c))" rights:"Ok(Some(c))"; do telling "$1" "${listed%%:*}" None "${listed#*:}" 'format!("{}", relcol::col::size(c))'; done
+        for listed in table lefts; do telling "$1" "$listed" None "Ok(c)" 'format!("{}", relcol::col::size(c))'; done
         for listed in grid pairs; do telling "$1" "$listed" None "Ok(Some(g))" "$kept"; done
         telling "$1" asks "Some(g.keep.len())" "Ok(Some(q))" 'format!("{}, asked of a table of {}", q.keys.keep.len(), q.table.keep.len())'
     fi
@@ -305,8 +305,8 @@ piece_codecol() { # N ENTRY
     [[ -n ${laid[$1]:-} ]] || lying="&$rows"
     [[ -z ${ranked[$1]:-} ]] || printf '    impl<'"'a"'> Edged for W%s<'"'a"'> {\n        fn ends(&self, by: &By) -> Result<(Col, Hull), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn ranks(&self, how: &Pick, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' "$1" "$bound" "$ends" "$bound" "$ranks"
     [[ -z ${keyed[$1]:-} ]] || printf '    impl<'"'a"'> Holds for W%s<'"'a"'> {\n        fn among(&self, g: Grid, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s among(&held.s%s, %s, &%s, g, by) }\n    }\n' "$1" "$bound" "$1" "$lying" "$rows"
-    [[ ${kind[$1]} == named ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
-        "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$lefts" "$rights" "$bound" "$grid"
+    [[ ${kind[$1]} == named ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$bound" "$lefts" "$bound" "$grid"
 }
 
 # The tables of one run, a cell for the pairs of each piece that keeps them, and one for the set of the keys that steps ask.
@@ -460,9 +460,10 @@ opened_codecol() { # N ENTRY
         opened_calls "$at-asks" "${claims[$1]}" $([[ $asks != sought ]] || echo $((grids + 1)))
         [[ -v halts[$1] || $asks == sought || $chain != chain || ( -n ${goes[$1]:-} && -z ${kept[$1]:-} ) ]] || opened_calls "$at-chains" "${claims[$1]}"
         [[ ${kind[$1]} != named ]] || return 0
-        for it in table lefts rights grid; do
-            [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] && [[ $it != grid || -z ${tabular[$1]:-} ]] || continue
+        for it in table lefts grid; do
+            [[ $it != grid || -z ${tabular[$1]:-} ]] || continue
             opened "$listed-$it-returns" grind_qf
+            [[ $it != lefts || -z ${kept[$1]:-} ]] || { opened "$listed-lefts-left_ends-requires" "known.table.ensures.value known.in_ok-table.field-0 known.in_ok-table.is"; continue; }
             opened_calls "$listed-$it" "${claims[$1]}" $([[ $it != grid ]] || echo "$grids")
         done
         return 0
@@ -514,12 +515,13 @@ opened_codecol() { # N ENTRY
         opened "$listed-grid-returns" "λ h is. ${whole}let said = known.grid.ensures.value h is in first_of (assumption, $close)"
     fi
     opened "$listed-table-returns" "λ c is. ${whole}let said = known.$table.ensures.value c is in first_of (assumption, $close)"
-    if [[ $table == lain ]]; then
-        opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lain_lefts.ensures.value known.in_ok-lain_lefts.field-0 known.in_ok-lain_lefts.is in ${close/whole/whole, is}"
-    else
-        [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lefts.ensures.value x is in first_of (assumption, $close)"
+    lefts=lefts
+    [[ $table != lain ]] || lefts=lain_lefts
+    if [[ -n ${kept[$1]:-} ]]; then
+        lefts=left_ends
+        opened "$listed-lefts-left_ends-requires" "known.table.ensures.value known.in_ok-table.field-0 known.in_ok-table.is"
     fi
-    [[ -n ${kept[$1]:-} ]] || opened "$listed-rights-returns" "λ x is. ${whole}let said = known.rights.ensures.value x is in first_of (assumption, $close)"
+    opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.$lefts.ensures.value x is in first_of (assumption, $close)"
 }
 
 # One that asks something of its parts has a proof of its own.
