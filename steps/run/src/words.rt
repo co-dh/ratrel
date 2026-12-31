@@ -6,14 +6,19 @@
 use crate::value::{all, ends, fits, items, key, keys, residuals, value, whole, Cells, Form, Grown, Lane, Parts, Set, Value, FEW};
 use crate::{at, nothing, packed, reader, shown, unpacked, Column, File, Held, Line, Read};
 use rel::{said, Op, Verb};
+use relcol::regs::times_32;
+use relcol::squeeze512::places;
+use relk::dots::{add_dots_32, add_dots_8};
 use std::sync::Arc;
 use steps_plan::{Arg, Of, Size, Val, Word};
 use steps_words as loops;
-use steps_words::lanes;
 use steps_words::BLK;
 
 /// So few rows of a block are put side by side before a word computes on them.
 const THIN: usize = 64;
+
+/// The sum of x is that of x * 1.
+static ONES: [u8; BLK] = [1; BLK];
 
 /// The characters that a column of texts has room for at first.
 const ROOM: usize = 1024;
@@ -355,20 +360,20 @@ impl<'a, 'b> Worker<'a, 'b> {
                 }
             }
             Form::In { b, s, lane, .. } => {
-                let mut ps = vec![0u16; lanes::ROOM];
-                lanes::places(&v.on.mask, &mut ps);
+                let mut ps = [0u16; BLK];
+                places(&v.on.mask, &mut ps);
                 let ps = &ps[..z];
                 match lane {
-                    Lane::Packed(c, p, w) => {
-                        self.seen[*c].1 = true;
-                        lanes::gather(p, *w, *b, *s, ps, &mut out);
+                    Lane::Packed(i, c, at) => {
+                        self.seen[*i].1 = true;
+                        packed::gather(c, *at, *b, *s, ps, &mut out);
                     }
-                    Lane::Bytes(xs) => loops::picked(xs, *b, *s, ps, &mut out),
-                    Lane::Words(xs) => loops::picked(xs, *b, *s, ps, &mut out),
+                    Lane::Bytes(xs) => loops::picked(xs.as_slice(), *b, *s, ps, &mut out),
+                    Lane::Words(xs) => loops::picked(xs.as_slice(), *b, *s, ps, &mut out),
                     Lane::Dot(xs, ys) => {
                         let (mut x, mut y, mut dot) = (vec![0; z], vec![0; z], vec![0; z]);
-                        loops::picked(xs, 0, 1, ps, &mut x);
-                        loops::picked(ys, 0, 1, ps, &mut y);
+                        loops::picked(xs.as_slice(), 0, 1, ps, &mut x);
+                        loops::picked(ys.as_slice(), 0, 1, ps, &mut y);
                         loops::times(&x, &y, &mut dot);
                         loops::moved(&dot, *b, *s, &mut out);
                     }
@@ -389,21 +394,22 @@ impl<'a, 'b> Worker<'a, 'b> {
     fn widened(&mut self, x: Of, v: &Value<'a>, byte: bool) -> Result<Lane<'a>, String> {
         let Form::In { b, s, most, lane } = &v.form else { return Err(format!("{}: it has no lane", shown(x))) };
         let made = match lane {
-            Lane::Packed(c, p, w) => {
-                self.seen[*c].1 = true;
+            Lane::Packed(i, c, at) => {
+                self.seen[*i].1 = true;
+                let (base, step) = (b.cast_unsigned(), s.cast_unsigned());
                 if byte {
-                    let mut out = vec![0; BLK];
-                    lanes::bytes(p, *w, *b as u32, *s as u32, &mut out);
+                    let mut out = [0u8; BLK];
+                    c.unpack_blk(*at, BLK, base, step, &mut out);
                     Lane::Bytes(Arc::new(out))
                 } else {
-                    let mut out = vec![0; BLK];
-                    lanes::words(p, *w, *b as u32, *s as u32, &mut out);
+                    let mut out = [0u32; BLK];
+                    c.unpack_blk(*at, BLK, base, step, &mut out);
                     Lane::Words(Arc::new(out))
                 }
             }
             Lane::Dot(xs, ys) => {
-                let mut out = vec![0; BLK];
-                lanes::times_words(xs, ys, &mut out);
+                let mut out = [0; BLK];
+                times_32(xs, ys, &mut out);
                 Lane::Words(Arc::new(out))
             }
             lane => return Ok(lane.clone()),
@@ -474,21 +480,11 @@ impl<'a, 'b> Worker<'a, 'b> {
 
     fn plus(&mut self, a: Arg, b: Arg) -> Result<Value<'a>, String> {
         let (x, y) = self.args(a, b)?;
-        match (&x.form, &y.form, a, b) {
-            (Form::One(k), ..) => return self.moved(&y, *k, 1),
-            (_, Form::One(k), ..) => return self.moved(&x, *k, 1),
-            (Form::In { b, s, most, .. }, Form::In { b: c, s: t, most: more, .. }, Arg::Col(p), Arg::Col(q)) if x.on.z > THIN && fits(&x, true) && fits(&y, true) => {
-                let most = (ends(*b, *s, *most).1 + ends(*c, *t, *more).1) as u64;
-                if most < 1 << 8 {
-                    let (Lane::Bytes(xs), Lane::Bytes(ys)) = (self.widened(p, &x, true)?, self.widened(q, &y, true)?) else { return Err(String::from("no bytes")) };
-                    let mut out = vec![0; BLK];
-                    lanes::plus(&xs, &ys, &mut out);
-                    return Ok(value(x.on.clone(), Form::In { b: 0, s: 1, most, lane: Lane::Bytes(Arc::new(out)) }));
-                }
-            }
-            _ => {}
+        match (&x.form, &y.form) {
+            (Form::One(k), _) => self.moved(&y, *k, 1),
+            (_, Form::One(k)) => self.moved(&x, *k, 1),
+            _ => self.paired(&x, &y, |x, y| (x.0 + y.0, x.1 + y.1), loops::plus),
         }
-        self.paired(&x, &y, |x, y| (x.0 + y.0, x.1 + y.1), loops::plus)
     }
 
     fn minus(&mut self, a: Arg, b: Arg) -> Result<Value<'a>, String> {
@@ -530,7 +526,7 @@ impl<'a, 'b> Worker<'a, 'b> {
         if on.z == 0 {
             return Ok(truth(on.clone()));
         }
-        if let Form::In { b, s, most, lane: Lane::Packed(c, p, w) } = &v.form {
+        if let Form::In { b, s, most, lane: Lane::Packed(i, c, at) } = &v.form {
             if *s > 0 {
                 let mut mask = vec![0; 16];
                 let z = match residuals(*b, *s, *most, lo, hi) {
@@ -538,8 +534,9 @@ impl<'a, 'b> Worker<'a, 'b> {
                     None => 0,
                     Some((0, to)) if to == *most => return Ok(truth(on.clone())),
                     Some((from, to)) => {
-                        self.seen[*c].1 = true;
-                        packed::within(p, *w as u8, from, to, &on.mask, &mut mask)
+                        self.seen[*i].1 = true;
+                        let (p, w) = c.packed(*at, BLK);
+                        packed::within(p, w, from, to, &on.mask, &mut mask)
                     }
                 };
                 return Ok(truth(Arc::new(Set { mask, z })));
@@ -657,27 +654,23 @@ impl<'a, 'b> Worker<'a, 'b> {
                 let p = self.parted(g, &of, n)?;
                 // Products keep their header, and any other lane has the numbers themselves.
                 let (lane, b, s) = if let Lane::Dot(..) = lane { (lane.clone(), *b, *s) } else { (self.widened(x, &v, fits(&v, true))?, 0, 1) };
-                let mut from = 0;
-                while from < p.n {
-                    let (on, mut at) = (&p.masks[from..from + 4], [0u64; 4]);
+                let mut at = [[0u64; 4]; FEW / 4];
+                for (on, at) in p.masks.iter().zip(at.iter_mut()).take(p.n.div_ceil(4)) {
                     match &lane {
-                        Lane::Bytes(xs) => lanes::sum_bytes(xs, on, &mut at),
-                        Lane::Words(xs) if greatest < 1 << 26 => lanes::sum_near(xs, on, &mut at),
-                        Lane::Words(xs) => lanes::sum_words(xs, on, &mut at),
-                        Lane::Dot(xs, ys) => lanes::sum_dots(xs, ys, on, &mut at),
+                        Lane::Bytes(xs) => add_dots_8(xs, &ONES, on, at),
+                        Lane::Words(xs) => add_dots_32(xs, &ONES, on, at),
+                        Lane::Dot(xs, ys) => add_dots_32(xs, ys, on, at),
                         Lane::Packed(..) => return Err(String::from("no lane")),
                     }
-                    for h in from..p.n.min(from + 4) {
-                        let more = b.wrapping_mul(p.many[h] as i64).wrapping_add(s.wrapping_mul(at[h - from] as i64));
-                        cells[p.cell[h] as usize] += more;
-                    }
-                    from += 4;
+                }
+                for h in 0..p.n {
+                    cells[p.cell[h]] += b.wrapping_mul(p.many[h] as i64).wrapping_add(s.wrapping_mul(at[h / 4][h % 4] as i64));
                 }
             }
             (Word::Count(_), _) if few => {
                 let p = self.parted(g, &of, n)?;
                 for h in 0..p.n {
-                    cells[p.cell[h] as usize] += p.many[h] as i64;
+                    cells[p.cell[h]] += p.many[h] as i64;
                 }
             }
             _ => {
@@ -700,14 +693,22 @@ impl<'a, 'b> Worker<'a, 'b> {
         if let Some(p) = &v.parts {
             return Ok(p.clone());
         }
-        let mut p = Parts { n: 0, masks: [[0; 16]; FEW], many: [0; FEW], cell: [0; FEW] };
+        let mut p = Parts { n: 0, masks: [[0; 64]; FEW / 4], many: [0; FEW], cell: [0; FEW] };
         if let Form::One(k) = v.form {
-            (p.n, p.many[0], p.cell[0]) = (1, v.on.z as u64, k as u64);
-            p.masks[0].copy_from_slice(&v.on.mask);
+            (p.n, p.many[0], p.cell[0]) = (1, v.on.z, k as usize);
+            p.masks[0][..16].copy_from_slice(&v.on.mask);
             return Ok(Arc::new(p));
         }
         let Lane::Bytes(xs) = self.widened(g, v, true)? else { return Err(String::from("no bytes")) };
-        p.n = lanes::parts(&xs, cells as u32, &v.on.mask, &mut p.masks, &mut p.many, &mut p.cell) as usize;
+        for c in 0..cells {
+            // A cell without rows leaves its mask empty, for the next one.
+            let at = 16 * (p.n % 4);
+            let z = packed::within(xs.as_slice(), 8, c as u64, c as u64, &v.on.mask, &mut p.masks[p.n / 4][at..at + 16]);
+            if z > 0 {
+                (p.many[p.n], p.cell[p.n]) = (z, c);
+                p.n += 1;
+            }
+        }
         let p = Arc::new(p);
         if let Some((_, v)) = self.vals.iter_mut().find(|v| v.0 == g) {
             v.parts = Some(p.clone());
