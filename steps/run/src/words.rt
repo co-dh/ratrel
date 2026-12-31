@@ -3,10 +3,11 @@
 
 #![dialect(Rust)]
 
-use crate::value::{all, ends, fits, one, residuals, value, whole, Cells, Form, Lane, Parts, Set, Value, FEW};
-use crate::{at, nothing, reader, shown, File, Held, Read};
+use crate::value::{all, ends, fits, items, key, keys, residuals, value, whole, Cells, Form, Grown, Lane, Parts, Set, Value, FEW};
+use crate::{at, nothing, reader, shown, unpacked, Column, File, Held, Line, Read};
+use rel::{said, Op, Verb};
 use std::sync::Arc;
-use steps_plan::{Key, Of, Word};
+use steps_plan::{Arg, Of, Size, Val, Word};
 use steps_words as loops;
 use steps_words::lanes;
 use steps_words::BLK;
@@ -20,11 +21,12 @@ const ROOM: usize = 1024;
 /// What a line of a pass carries from one block to the next.
 pub enum Kept {
     Nothing,
-    /// The key and the number of the last run.
-    Run(i64, i64),
+    /// The key of the last run, a row of each column, and its number.
+    Run(Vec<Column>, i64),
     /// With the least and the greatest that a cell can be by now.
     Cells(Vec<i64>, i128, i128),
-    Ids { key: Vec<i64>, at: Vec<u32>, id: Vec<i64>, n: usize },
+    /// The keys so far, their slots and how many there are.
+    Ids { held: Vec<Grown>, at: Vec<u32>, n: usize },
 }
 
 /// The values at hand, with what a thread carries on. A word outside a pass runs once, on finished columns, and that turn is the last.
@@ -40,7 +42,11 @@ pub struct Worker<'a, 'b> {
     pub doubled: Vec<usize>,
     kept: Vec<Kept>,
     /// The blocks that a line read last of a stored column and of its characters.
-    held: Vec<[Held; 2]>,
+    held: Vec<Blocks>,
+    /// The line whose word runs.
+    k: usize,
+    /// Whether these are the blocks of a pass.
+    block: bool,
     /// The turn that finishes what is open.
     pub last: bool,
 }
@@ -64,20 +70,44 @@ fn both(a: &Set, b: &Set, without: bool) -> Arc<Set> {
     Arc::new(Set { mask, z })
 }
 
-/// The truths that a column of 0 and 1 stands for.
-pub fn holds<'a>(v: &Value<'a>) -> Value<'a> {
-    let Form::Longs(xs) = &v.form else { return v.clone() };
-    let mut out = vec![false; xs.len()];
-    loops::within(xs, 1, 1, &mut out);
-    value(v.on.clone(), Form::Truth(set(&out, &v.on)))
+/// The blocks that a line holds of a stored column, and of its characters.
+struct Blocks {
+    file: usize,
+    held: [Held; 2],
+}
+
+impl Blocks {
+    /// Those of file i. A key of two texts reads two files.
+    fn of(&mut self, i: usize) -> &mut [Held; 2] {
+        if self.file != i {
+            *self = Blocks { file: i, held: [nothing(), nothing()] };
+        }
+        &mut self.held
+    }
+}
+
+/// Whether two columns have the same rows left: in a pass the same of the block, and else as many.
+fn beside(x: Of, a: &Set, y: Of, b: &Set) -> Result<(), String> {
+    if a.z == b.z && a.mask == b.mask {
+        return Ok(());
+    }
+    Err(format!("{} stands on {} rows, and {} on {}, which aren't the same", shown(x), a.z, shown(y), b.z))
+}
+
+/// The rows of `on` where `word` says so of its longs.
+fn holds<'a>(on: &Arc<Set>, word: &dyn Fn(&mut [bool])) -> Value<'a> {
+    let mut out = vec![false; on.z];
+    word(&mut out);
+    value(on.clone(), Form::Truth(set(&out, on)))
 }
 
 fn slots(n: usize) -> usize { (2 * n).max(2).next_power_of_two() }
 
-fn table(ks: &[i64], n: usize) -> (Vec<i64>, Vec<u32>) {
-    let (mut key, mut at) = (vec![0; slots(n)], vec![0; slots(n)]);
-    loops::hash(ks, 0, &mut key, &mut at);
-    (key, at)
+/// The slots of `n` keys, with room for as many as `room`.
+fn table(ks: &[loops::Key], n: usize, room: usize) -> Vec<u32> {
+    let mut at = vec![0; slots(room)];
+    loops::hash(ks, n, &mut at);
+    at
 }
 
 /// A column in memory, for a word that reads by blocks.
@@ -98,14 +128,14 @@ impl loops::Stored for Made<'_> {
 }
 
 /// Texts at places. The word finishes as many as find room, and goes on with twice the room.
-pub fn texts<C: loops::Stored, D: loops::Stored>(ends: &mut C, chars: &mut D, ps: &[i64], x: Of, doubled: &mut usize) -> Result<(Vec<i64>, Vec<i64>), String> {
+pub fn texts<C: loops::Stored, D: loops::Stored>(ends: &mut C, chars: &mut D, ps: &[i64], x: Of, doubled: &mut usize) -> Result<Column, String> {
     let (mut out, mut text, mut i) = (vec![0; ps.len()], vec![0; ROOM], 0);
     loop {
         let full = if i > 0 { out[i - 1] as usize } else { 0 };
         i += loops::at_text(ends, chars, &ps[i..], full, &mut out[i..], &mut text);
         if i == ps.len() {
             text.truncate(if i > 0 { out[i - 1] as usize } else { 0 });
-            return Ok((out, text));
+            return Ok(Column::Texts(Arc::new(out), Arc::new(text)));
         }
         if ps[i] as u64 >= ends.rows() as u64 {
             return Err(outside(x, ps, i, ends.rows()));
@@ -131,23 +161,25 @@ fn roomy(cells: &[i64], lo: &mut i128, hi: &mut i128, least: i64, greatest: i64,
 }
 
 impl<'a, 'b> Worker<'a, 'b> {
-    pub fn new(files: &'a [File], outer: &'b [(Of, Value<'a>)], lines: usize) -> Worker<'a, 'b> {
+    pub fn new(files: &'a [File], outer: &'b [(Of, Value<'a>)], lines: usize, block: bool) -> Worker<'a, 'b> {
         Worker {
             files,
             outer,
             vals: Vec::new(),
             seen: Vec::new(),
             read: vec![Read { blocks: 0, chars: 0 }; files.len()],
-            rows: vec![0; lines],
-            doubled: vec![0; lines],
-            kept: (0..lines).map(|_| Kept::Nothing).collect(),
-            held: (0..lines).map(|_| [nothing(), nothing()]).collect(),
-            last: false,
+            rows: vec![0; lines + 1],
+            doubled: vec![0; lines + 1],
+            kept: (0..lines + 1).map(|_| Kept::Nothing).collect(),
+            held: (0..lines + 1).map(|_| Blocks { file: 0, held: [nothing(), nothing()] }).collect(),
+            k: 0,
+            block,
+            last: !block,
         }
     }
 
-    /// Takes over what another thread has carried so far: cells are added up, and nothing else is carried by two threads.
-    pub fn join(&mut self, w: Worker<'a, 'b>) -> Result<(), String> {
+    /// Takes over what another thread has carried so far: only cells are carried by two.
+    pub fn join(&mut self, w: Worker<'a, 'b>, lines: &[Line]) -> Result<(), String> {
         for (r, more) in self.read.iter_mut().zip(w.read) {
             r.blocks += more.blocks;
             r.chars += more.chars;
@@ -158,10 +190,17 @@ impl<'a, 'b> Worker<'a, 'b> {
             match (&mut self.kept[k], kept) {
                 (_, Kept::Nothing) => {}
                 (Kept::Cells(xs, lo, hi), Kept::Cells(ys, ..)) => {
-                    let (least, greatest) = loops::ends(&ys);
-                    roomy(xs, lo, hi, least, greatest, 1)?;
+                    let Line::Let { word, .. } = &lines[k] else { return Err(String::from("a pass inside a pass")) };
+                    if let Word::Sum(..) = word {
+                        let (least, greatest) = loops::ends(&ys);
+                        roomy(xs, lo, hi, least, greatest, 1)?;
+                    }
                     for (x, y) in xs.iter_mut().zip(ys) {
-                        *x += y;
+                        *x = match word {
+                            Word::Min(..) => (*x).min(y),
+                            Word::Max(..) => (*x).max(y),
+                            _ => *x + y,
+                        };
                     }
                 }
                 (mine @ Kept::Nothing, kept) => *mine = kept,
@@ -178,18 +217,119 @@ impl<'a, 'b> Worker<'a, 'b> {
         }
     }
 
-    pub fn get(&self, x: Of) -> Result<Value<'a>, String> {
-        if let Of::Long(k) = x {
-            return Ok(one(k));
-        }
+    pub fn get(&mut self, x: Of) -> Result<Value<'a>, String> {
         match self.vals.iter().chain(self.outer.iter()).find(|v| v.0 == x) {
             Some((_, v)) => Ok(v.clone()),
+            None if self.stored(x) && !self.block => self.read_whole(x),
             None => Err(format!("{}: no such value", shown(x))),
         }
     }
 
     /// Whether `x` is a stored column that its word has to read itself.
     fn stored(&self, x: Of) -> bool { matches!(x, Of::Col(..)) && !self.vals.iter().any(|v| v.0 == x) }
+
+    /// All rows of a stored column.
+    fn read_whole(&mut self, x: Of) -> Result<Value<'a>, String> {
+        let i = at(self.files, x)?;
+        let (f, r) = (&self.files[i], &mut self.read[i]);
+        let all = |xs: &relcol::nums::Stored, blocks: &mut usize| {
+            let (n, blk) = (xs.len(), xs.blocks());
+            let mut out = vec![0; n];
+            for b in 0..n.div_ceil(BLK) {
+                unpacked(&blk, b, n, &mut out[b * BLK..n.min((b + 1) * BLK)]);
+                *blocks += 1;
+            }
+            Arc::new(out)
+        };
+        Ok(whole(match &f.chars {
+            None => Column::Longs(all(&f.xs, &mut r.blocks)),
+            Some(chars) => Column::Texts(all(&f.xs, &mut r.blocks), all(chars, &mut r.chars)),
+        }))
+    }
+
+    /// The items of the rows left, side by side.
+    pub fn column(&mut self, v: &Value<'a>) -> Result<Column, String> {
+        match &v.form {
+            Form::Texts(ends, chars) => Ok(Column::Texts(ends.clone(), chars.clone())),
+            Form::Filed(f, first) => {
+                let mut ps = self.longs(&value(v.on.clone(), Form::Rows(all(BLK))))?.to_vec();
+                ps.iter_mut().for_each(|p| *p += *first as i64);
+                let f = *f;
+                self.filed(f, &ps)
+            }
+            _ => Ok(Column::Longs(self.longs(v)?)),
+        }
+    }
+
+    /// A value that goes out, behind the last line.
+    pub fn given(&mut self, x: Of) -> Result<(Value<'a>, Column), String> {
+        self.k = self.rows.len() - 1;
+        let v = self.get(x)?;
+        let c = self.column(&v)?;
+        Ok((v, c))
+    }
+
+    /// The columns that make a key, on their rows.
+    fn columns(&mut self, xs: &[Of]) -> Result<(Arc<Set>, Vec<Column>), String> {
+        let (mut first, mut out): (Option<(Of, Arc<Set>)>, _) = (None, Vec::new());
+        for x in xs {
+            let v = self.get(*x)?;
+            let (y, on) = first.get_or_insert((*x, v.on.clone()));
+            beside(*y, on, *x, &v.on)?;
+            out.push(self.column(&v)?);
+        }
+        match first {
+            Some((_, on)) => Ok((on, out)),
+            None => Err(String::from("no key")),
+        }
+    }
+
+    /// What a let leaves behind: a column of its own, with its cells.
+    pub fn finished(&mut self, v: Value<'a>) -> Result<Value<'a>, String> {
+        if let Form::Table { .. } = v.form {
+            return Ok(v);
+        }
+        let c = self.column(&v)?;
+        Ok(Value { cells: v.cells, ..whole(c) })
+    }
+
+    fn texts(&mut self, x: Of) -> Result<(Arc<Set>, Arc<Vec<i64>>, Arc<Vec<i64>>), String> {
+        let v = self.get(x)?;
+        match self.column(&v)? {
+            Column::Texts(ends, chars) => Ok((v.on, ends, chars)),
+            Column::Longs(_) => Err(format!("{}: it has no texts", shown(x))),
+        }
+    }
+
+    /// The items of a stored column at places.
+    fn filed(&mut self, i: usize, ps: &[i64]) -> Result<Column, String> {
+        let (f, r) = (&self.files[i], &mut self.read[i]);
+        let ([held, heldChars], x) = (self.held[self.k].of(i), Of::Col(f.table, f.name));
+        if let Some(chars) = &f.chars {
+            return texts(&mut reader(&f.xs, &mut r.blocks, held), &mut reader(chars, &mut r.chars, heldChars), ps, x, &mut self.doubled[self.k]);
+        }
+        let mut out = vec![0; ps.len()];
+        let done = loops::at_stored(&mut reader(&f.xs, &mut r.blocks, held), ps, &mut out);
+        if done < ps.len() {
+            return Err(outside(x, ps, done, f.xs.len()));
+        }
+        Ok(Column::Longs(Arc::new(out)))
+    }
+
+    /// The items of a finished column at places.
+    fn picked(&mut self, c: &Column, ps: &[i64], x: Of) -> Result<Column, String> {
+        match c {
+            Column::Texts(ends, chars) => texts(&mut Made(ends), &mut Made(chars), ps, x, &mut self.doubled[self.k]),
+            Column::Longs(xs) => {
+                let mut out = vec![0; ps.len()];
+                let done = loops::at(xs, ps, &mut out);
+                if done < ps.len() {
+                    return Err(outside(x, ps, done, xs.len()));
+                }
+                Ok(Column::Longs(Arc::new(out)))
+            }
+        }
+    }
 
     /// The numbers of the rows left, side by side. Places are numbers among the rows that they point into, and a truth is 0 or 1.
     pub fn longs(&mut self, v: &Value<'a>) -> Result<Arc<Vec<i64>>, String> {
@@ -234,7 +374,7 @@ impl<'a, 'b> Worker<'a, 'b> {
                     }
                 }
             }
-            Form::Texts(..) | Form::Table { .. } => return Err(String::from("it has no numbers")),
+            Form::Texts(..) | Form::Filed(..) | Form::Table { .. } => return Err(String::from("it has no numbers")),
         }
         Ok(Arc::new(out))
     }
@@ -278,7 +418,7 @@ impl<'a, 'b> Worker<'a, 'b> {
     fn moved(&mut self, v: &Value<'a>, k: i64, m: i64) -> Result<Value<'a>, String> {
         let to = |x: i64| k as i128 + m as i128 * x as i128;
         if let Form::One(x) = v.form {
-            return if long(to(x), to(x)) { Ok(one(to(x) as i64)) } else { Err(String::from("the number passes a long")) };
+            return if long(to(x), to(x)) { Ok(value(v.on.clone(), Form::One(to(x) as i64))) } else { Err(String::from("the number passes a long")) };
         }
         if let Form::In { b, s, most, lane } = &v.form {
             let (from, step) = (to(*b), m as i128 * *s as i128);
@@ -310,12 +450,34 @@ impl<'a, 'b> Worker<'a, 'b> {
         Ok(longs(&x.on, out))
     }
 
-    fn plus(&mut self, p: Of, q: Of) -> Result<Value<'a>, String> {
-        let (x, y) = (self.get(p)?, self.get(q)?);
-        match (&x.form, &y.form) {
-            (Form::One(k), _) => return self.moved(&y, *k, 1),
-            (_, Form::One(k)) => return self.moved(&x, *k, 1),
-            (Form::In { b, s, most, .. }, Form::In { b: c, s: t, most: more, .. }) if x.on.z > THIN && fits(&x, true) && fits(&y, true) => {
+    /// The two operands of a word. One value stands on the rows of the other.
+    fn args(&mut self, a: Arg, b: Arg) -> Result<(Value<'a>, Value<'a>), String> {
+        let one = |k: i64, v: &Value<'a>| value(v.on.clone(), Form::One(k));
+        Ok(match (a, b) {
+            (Arg::Col(x), Arg::Col(y)) => {
+                let (v, w) = (self.get(x)?, self.get(y)?);
+                beside(x, &v.on, y, &w.on)?;
+                (v, w)
+            }
+            (Arg::Col(x), Arg::The(Val::Long(k))) => {
+                let v = self.get(x)?;
+                let k = one(k, &v);
+                (v, k)
+            }
+            (Arg::The(Val::Long(k)), Arg::Col(x)) => {
+                let v = self.get(x)?;
+                (one(k, &v), v)
+            }
+            _ => return Err(String::from("a word on two values that aren't numbers of rows")),
+        })
+    }
+
+    fn plus(&mut self, a: Arg, b: Arg) -> Result<Value<'a>, String> {
+        let (x, y) = self.args(a, b)?;
+        match (&x.form, &y.form, a, b) {
+            (Form::One(k), ..) => return self.moved(&y, *k, 1),
+            (_, Form::One(k), ..) => return self.moved(&x, *k, 1),
+            (Form::In { b, s, most, .. }, Form::In { b: c, s: t, most: more, .. }, Arg::Col(p), Arg::Col(q)) if x.on.z > THIN && fits(&x, true) && fits(&y, true) => {
                 let most = (ends(*b, *s, *most).1 + ends(*c, *t, *more).1) as u64;
                 if most < 1 << 8 {
                     let (Lane::Bytes(xs), Lane::Bytes(ys)) = (self.widened(p, &x, true)?, self.widened(q, &y, true)?) else { return Err(String::from("no bytes")) };
@@ -329,23 +491,22 @@ impl<'a, 'b> Worker<'a, 'b> {
         self.paired(&x, &y, |x, y| (x.0 + y.0, x.1 + y.1), loops::plus)
     }
 
-    fn minus(&mut self, p: Of, q: Of) -> Result<Value<'a>, String> {
-        let (x, y) = (self.get(p)?, self.get(q)?);
+    fn minus(&mut self, a: Arg, b: Arg) -> Result<Value<'a>, String> {
+        let (x, y) = self.args(a, b)?;
         match (&x.form, &y.form) {
             (Form::One(k), _) => return self.moved(&y, *k, -1),
             (_, Form::One(k)) if *k > i64::MIN => return self.moved(&x, -*k, 1),
             _ => {}
         }
-        let y = if let Form::One(k) = y.form { longs(&x.on, vec![k; x.on.z]) } else { y };
         self.paired(&x, &y, |x, y| (x.0 - y.1, x.1 - y.0), loops::minus)
     }
 
-    fn times(&mut self, p: Of, q: Of) -> Result<Value<'a>, String> {
-        let (x, y) = (self.get(p)?, self.get(q)?);
-        match (&x.form, &y.form) {
-            (Form::One(k), _) => return self.moved(&y, 0, *k),
-            (_, Form::One(k)) => return self.moved(&x, 0, *k),
-            (Form::In { b, s, most, .. }, Form::In { b: c, s: t, most: more, .. }) if x.on.z > THIN && fits(&x, false) && fits(&y, true) => {
+    fn times(&mut self, a: Arg, b: Arg) -> Result<Value<'a>, String> {
+        let (x, y) = self.args(a, b)?;
+        match (&x.form, &y.form, a, b) {
+            (Form::One(k), ..) => return self.moved(&y, 0, *k),
+            (_, Form::One(k), ..) => return self.moved(&x, 0, *k),
+            (Form::In { b, s, most, .. }, Form::In { b: c, s: t, most: more, .. }, Arg::Col(p), Arg::Col(q)) if x.on.z > THIN && fits(&x, false) && fits(&y, true) => {
                 // The sums of products take bytes below 2^7, and 1,024 products in a long.
                 let (a, c) = (ends(*b, *s, *most).1, ends(*c, *t, *more).1);
                 if c < 1 << 7 && (a as i128 * c as i128) < 1 << 53 {
@@ -362,9 +523,8 @@ impl<'a, 'b> Worker<'a, 'b> {
         self.paired(&x, &y, corners, loops::times)
     }
 
-    /// `x within lo hi`
-    fn within(&mut self, x: Of, lo: i64, hi: i64) -> Result<Value<'a>, String> {
-        let v = self.get(x)?;
+    /// The rows of `v` with a number in lo ..= hi.
+    fn within(&mut self, v: &Value<'a>, lo: i64, hi: i64) -> Result<Value<'a>, String> {
         let on = &v.on;
         let truth = |t: Arc<Set>| value(on.clone(), Form::Truth(t));
         if on.z == 0 {
@@ -385,53 +545,72 @@ impl<'a, 'b> Worker<'a, 'b> {
                 return Ok(truth(Arc::new(Set { mask, z })));
             }
         }
-        let xs = self.longs(&v)?;
-        let mut out = vec![false; xs.len()];
-        loops::within(&xs, lo, hi, &mut out);
-        Ok(truth(set(&out, on)))
+        let xs = self.longs(v)?;
+        Ok(holds(on, &|out| loops::within(&xs, lo, hi, out)))
     }
 
-    /// Two columns to a truth
-    fn compared(&mut self, x: Of, y: Of, word: fn(&[i64], &[i64], &mut [bool])) -> Result<Value<'a>, String> {
-        let ((v, xs), (_, ys)) = (self.at_hand(x)?, self.at_hand(y)?);
-        let mut out = vec![false; xs.len()];
-        word(&xs, &ys, &mut out);
-        Ok(value(v.on.clone(), Form::Truth(set(&out, &v.on))))
+    fn less(&mut self, a: Arg, b: Arg) -> Result<Value<'a>, String> {
+        let (x, y) = self.args(a, b)?;
+        match (&x.form, &y.form) {
+            // No long is above the greatest or below the least: 1 to 0 has none.
+            (Form::One(i64::MAX), _) => return self.within(&y, 1, 0),
+            (_, Form::One(i64::MIN)) => return self.within(&x, 1, 0),
+            (Form::One(k), _) => return self.within(&y, *k + 1, i64::MAX),
+            (_, Form::One(k)) => return self.within(&x, i64::MIN, *k - 1),
+            _ => {}
+        }
+        let (xs, ys) = (self.longs(&x)?, self.longs(&y)?);
+        Ok(holds(&x.on, &|out| loops::less(&xs, &ys, out)))
     }
 
-    fn truth(&self, x: Of) -> Result<(Arc<Set>, Arc<Set>), String> {
+    fn same(&mut self, a: Arg, b: Arg) -> Result<Value<'a>, String> {
+        let (x, y) = self.args(a, b)?;
+        match (&x.form, &y.form) {
+            (Form::One(k), _) => return self.within(&y, *k, *k),
+            (_, Form::One(k)) => return self.within(&x, *k, *k),
+            _ => {}
+        }
+        let (xs, ys) = (self.longs(&x)?, self.longs(&y)?);
+        Ok(holds(&x.on, &|out| loops::same(&xs, &ys, out)))
+    }
+
+    /// A word of rel's own on each row, which stops at a row that has no answer.
+    fn by_row(&mut self, a: Arg, b: Arg, op: Op) -> Result<Value<'a>, String> {
+        let (x, y) = self.args(a, b)?;
+        let (xs, ys) = (self.longs(&x)?, self.longs(&y)?);
+        let mut out = vec![0; xs.len()];
+        let word = |m: i64, n: i64| said(&op, m, n).filter(|x| long(*x, *x)).map(|x| x as i64);
+        let done = loops::by_row(&xs, &ys, word, &mut out);
+        if done < xs.len() {
+            return Err(format!("row {} has {} and {}, and no answer", done, xs[done], ys[done]));
+        }
+        Ok(longs(&x.on, out))
+    }
+
+    /// The rows of a column of truths, and those that hold. Of numbers 1 does.
+    fn truth(&mut self, x: Of) -> Result<(Arc<Set>, Arc<Set>), String> {
         let v = self.get(x)?;
-        match v.form {
-            Form::Truth(t) => Ok((v.on, t)),
+        let t = if let Form::Truth(_) = v.form { v } else { self.within(&v, 1, 1)? };
+        match t.form {
+            Form::Truth(some) => Ok((t.on, some)),
             _ => Err(format!("{}: not a column of truths", shown(x))),
         }
     }
 
     /// `x @ p`
-    fn at(&mut self, k: usize, x: Of, p: Of) -> Result<Value<'a>, String> {
+    fn at(&mut self, x: Of, p: Of) -> Result<Value<'a>, String> {
         let q = self.get(p)?;
         if self.stored(x) {
             let ps = self.longs(&q)?;
-            let i = at(self.files, x)?;
-            let (f, r) = (&self.files[i], &mut self.read[i]);
-            let [held, heldChars] = &mut self.held[k];
-            if let Some(chars) = &f.chars {
-                let (ends, chars) = texts(&mut reader(&f.xs, &mut r.blocks, held), &mut reader(chars, &mut r.chars, heldChars), &ps, x, &mut self.doubled[k])?;
-                return Ok(value(q.on, Form::Texts(Arc::new(ends), Arc::new(chars))));
-            }
-            let mut out = vec![0; ps.len()];
-            let done = loops::at_stored(&mut reader(&f.xs, &mut r.blocks, held), &ps, &mut out);
-            if done < ps.len() {
-                return Err(outside(x, &ps, done, f.xs.len()));
-            }
-            return Ok(longs(&q.on, out));
+            let c = self.filed(at(self.files, x)?, &ps)?;
+            return Ok(Value { on: q.on, ..whole(c) });
         }
         let v = self.get(x)?;
         // Of cells that were finished before the pass each block sees a part of the rows, so they come out in its last turn, as any cell does.
         let early = !self.last && !self.vals.iter().any(|v| v.0 == x);
-        let cells = v.cells.clone().map(|c| if early { Cells { keys: Arc::new(Vec::new()), ..c } } else { c });
+        let cells = v.cells.clone().map(|c| if early { Cells { done: 0, keys: Vec::new(), ..c } } else { c });
         let form = match (&q.form, &v.form) {
-            (Form::Rows(_), Form::In { .. } | Form::Rows(_)) => Some(v.form.clone()),
+            (Form::Rows(_), Form::In { .. } | Form::Rows(_) | Form::Filed(..) | Form::One(_)) => Some(v.form.clone()),
             (Form::Rows(_), Form::Truth(t)) => Some(Form::Truth(both(&q.on, t, false))),
             (Form::Rows(of), Form::Longs(xs)) => {
                 let mut out = vec![0; q.on.z];
@@ -440,89 +619,42 @@ impl<'a, 'b> Worker<'a, 'b> {
             }
             _ => None,
         };
-        if let Some(form) = form {
-            return Ok(Value { on: q.on, form, cells, parts: None });
-        }
-        let ps = self.longs(&q)?;
-        if let Form::Texts(ends, chars) = &v.form {
-            let (ends, chars) = texts(&mut Made(ends), &mut Made(chars), &ps, x, &mut self.doubled[k])?;
-            return Ok(value(q.on, Form::Texts(Arc::new(ends), Arc::new(chars))));
-        }
-        let xs = self.longs(&v)?;
-        let mut out = vec![0; ps.len()];
-        let done = loops::at(&xs, &ps, &mut out);
-        if done < ps.len() {
-            return Err(outside(x, &ps, done, xs.len()));
-        }
-        let out = longs(&q.on, out);
-        Ok(if let Form::Truth(_) = v.form { holds(&out) } else { Value { cells, ..out } })
+        let form = match form {
+            Some(form) => form,
+            None => {
+                let (ps, c) = (self.longs(&q)?, self.column(&v)?);
+                whole(self.picked(&c, &ps, x)?).form
+            }
+        };
+        Ok(Value { cells, into: v.into, ..value(q.on, form) })
     }
 
-    fn cells(&self, g: Of) -> Result<Cells, String> { self.get(g)?.cells.ok_or_else(|| format!("{}: no groups", shown(g))) }
+    fn cells(&mut self, g: Of) -> Result<Cells, String> { self.get(g)?.cells.ok_or_else(|| format!("{}: no groups", shown(g))) }
 
-    /// `fold` onto the cells kept so far. The finished cells come out: a run's when it has ended, those of `ids` after the last block.
-    fn folded(&mut self, k: usize, x: Of, g: Of, start: i64, adds: bool, fold: fn(&[i64], &[i64], i64, &mut [i64])) -> Result<Value<'a>, String> {
-        let ((_, xs), (_, of), Cells { from, n, keys }) = (self.at_hand(x)?, self.at_hand(g)?, self.cells(g)?);
-        let (mut cells, mut lo, mut hi) = match std::mem::replace(&mut self.kept[k], Kept::Nothing) {
+    /// `w`, a sum, a least, a greatest or a count, of `x` by `g`, onto the cells kept so far. The finished cells come out: a run's when it has
+    /// ended, those of a block's own rows with the block, and any others after the last block.
+    fn folded(&mut self, w: &Word, x: Of, g: Of) -> Result<Value<'a>, String> {
+        let (v, of, Cells { from, n, done, own, .. }) = (self.get(x)?, self.get(g)?, self.cells(g)?);
+        beside(x, &v.on, g, &of.on)?;
+        let (mut cells, mut lo, mut hi) = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
             Kept::Cells(cells, lo, hi) => (cells, lo, hi),
             _ => (Vec::new(), 0, 0),
         };
-        if adds {
-            let (least, greatest) = loops::ends(&xs);
-            roomy(&cells, &mut lo, &mut hi, least, greatest, xs.len())?;
-        }
-        cells.resize(n, start);
-        fold(&xs, &of, from, &mut cells);
-        let open = if keys.is_empty() { std::mem::replace(&mut cells, Vec::new()) } else { cells.split_off(keys.len()) };
-        self.kept[k] = Kept::Cells(open, lo, hi);
-        Ok(whole(cells))
-    }
-
-    /// The rows of each cell of `g`, made once a block. All its numbers are bytes below `cells`.
-    fn parted(&mut self, g: Of, v: &Value<'a>, cells: usize) -> Result<Arc<Parts>, String> {
-        if let Some(p) = &v.parts {
-            return Ok(p.clone());
-        }
-        let Lane::Bytes(xs) = self.widened(g, v, true)? else { return Err(String::from("no bytes")) };
-        let mut p = Parts { n: 0, masks: [[0; 16]; FEW], many: [0; FEW], cell: [0; FEW] };
-        p.n = lanes::parts(&xs, cells as u32, &v.on.mask, &mut p.masks, &mut p.many, &mut p.cell) as usize;
-        let p = Arc::new(p);
-        if let Some((_, v)) = self.vals.iter_mut().find(|v| v.0 == g) {
-            v.parts = Some(p.clone());
-        }
-        Ok(p)
-    }
-
-    /// Whether the rows of each cell can be a mask: few cells, and by its header each number of `v` is one of them.
-    fn few(&self, v: &Value<'a>, cells: usize) -> bool {
-        let Form::In { b, s, most, .. } = v.form else { return false };
-        cells <= FEW && v.on.z > THIN && fits(v, true) && ends(b, s, most).1 < cells as i64
-    }
-
-    /// `sum x`, and by `g` where there is one, whose numbers are below `n`. The last block gives the cells.
-    fn sums(&mut self, k: usize, x: Of, g: Option<Of>, n: usize) -> Result<Value<'a>, String> {
-        let v = self.get(x)?;
-        let (mut cells, mut lo, mut hi) = match std::mem::replace(&mut self.kept[k], Kept::Nothing) {
-            Kept::Cells(cells, lo, hi) => (cells, lo, hi),
-            _ => (vec![loops::SUM; n], 0, 0),
+        let (start, fold): (i64, fn(&[i64], &[i64], i64, &mut [i64])) = match w {
+            Word::Min(..) => (loops::MIN, loops::min),
+            Word::Max(..) => (loops::MAX, loops::max),
+            Word::Count(_) => (loops::SUM, |_, g, from, cells| loops::count(g, from, cells)),
+            _ => (loops::SUM, loops::sum),
         };
+        cells.resize(n, start);
         let z = v.on.z;
-        let of = if let Some(g) = g { Some((g, self.get(g)?)) } else { None };
-        let few = of.as_ref().is_none_or(|g| self.few(&g.1, n));
-        let near = z > THIN && few && (matches!(v.form, Form::In { lane: Lane::Dot(..), .. }) || fits(&v, true) || fits(&v, false));
-        match &v.form {
-            Form::In { b, s, most, lane } if near => {
+        let few = self.few(&of, n);
+        match (w, &v.form) {
+            _ if z == 0 => {}
+            (Word::Sum(..), Form::In { b, s, most, lane }) if few && (matches!(lane, Lane::Dot(..)) || fits(&v, true) || fits(&v, false)) => {
                 let (least, greatest) = ends(*b, *s, *most);
                 roomy(&cells, &mut lo, &mut hi, least, greatest, z)?;
-                let p = match &of {
-                    Some((g, of)) => self.parted(*g, of, n)?,
-                    None => {
-                        let mut p = Parts { n: 1, masks: [[0; 16]; FEW], many: [0; FEW], cell: [0; FEW] };
-                        p.masks[0].copy_from_slice(&v.on.mask);
-                        p.many[0] = z as u64;
-                        Arc::new(p)
-                    }
-                };
+                let p = self.parted(g, &of, n)?;
                 // Products keep their header, and any other lane has the numbers themselves.
                 let (lane, b, s) = if let Lane::Dot(..) = lane { (lane.clone(), *b, *s) } else { (self.widened(x, &v, fits(&v, true))?, 0, 1) };
                 let mut from = 0;
@@ -542,92 +674,204 @@ impl<'a, 'b> Worker<'a, 'b> {
                     from += 4;
                 }
             }
-            _ if z > 0 => {
-                let xs = self.longs(&v)?;
-                let (least, greatest) = loops::ends(&xs);
-                roomy(&cells, &mut lo, &mut hi, least, greatest, z)?;
-                match of {
-                    Some((g, of)) => {
-                        let of = self.numbered(g, &of, n)?;
-                        loops::sum(&xs, &of, 0, &mut cells);
-                    }
-                    None => cells[0] = loops::total(&xs, cells[0]),
+            (Word::Count(_), _) if few => {
+                let p = self.parted(g, &of, n)?;
+                for h in 0..p.n {
+                    cells[p.cell[h] as usize] += p.many[h] as i64;
                 }
             }
-            _ => {}
+            _ => {
+                let (xs, of) = (self.longs(&v)?, self.numbered(g, &of, from, n)?);
+                if let Word::Sum(..) = w {
+                    let (least, greatest) = loops::ends(&xs);
+                    roomy(&cells, &mut lo, &mut hi, least, greatest, z)?;
+                }
+                fold(&xs, &of, from, &mut cells);
+            }
         }
-        Ok(self.given(k, cells, lo, hi))
+        let open = if done == 0 { std::mem::replace(&mut cells, Vec::new()) } else { cells.split_off(done) };
+        self.kept[self.k] = Kept::Cells(open, lo, hi);
+        let c = whole(Column::Longs(Arc::new(cells)));
+        Ok(if let Some(on) = own { value(on, c.form) } else { c })
     }
 
-    /// The numbers of `g`, each below `n`.
-    fn numbered(&mut self, g: Of, v: &Value<'a>, n: usize) -> Result<Arc<Vec<i64>>, String> {
+    /// The rows of each cell of `g`, made once a block. All its numbers are bytes below `cells`.
+    fn parted(&mut self, g: Of, v: &Value<'a>, cells: usize) -> Result<Arc<Parts>, String> {
+        if let Some(p) = &v.parts {
+            return Ok(p.clone());
+        }
+        let mut p = Parts { n: 0, masks: [[0; 16]; FEW], many: [0; FEW], cell: [0; FEW] };
+        if let Form::One(k) = v.form {
+            (p.n, p.many[0], p.cell[0]) = (1, v.on.z as u64, k as u64);
+            p.masks[0].copy_from_slice(&v.on.mask);
+            return Ok(Arc::new(p));
+        }
+        let Lane::Bytes(xs) = self.widened(g, v, true)? else { return Err(String::from("no bytes")) };
+        p.n = lanes::parts(&xs, cells as u32, &v.on.mask, &mut p.masks, &mut p.many, &mut p.cell) as usize;
+        let p = Arc::new(p);
+        if let Some((_, v)) = self.vals.iter_mut().find(|v| v.0 == g) {
+            v.parts = Some(p.clone());
+        }
+        Ok(p)
+    }
+
+    /// Whether the rows of each cell can be a mask: a block, few cells, and by its header each number of `v` is one of them.
+    fn few(&self, v: &Value<'a>, cells: usize) -> bool {
+        let known = match v.form {
+            Form::One(k) => k >= 0 && k < cells as i64,
+            Form::In { b, s, most, .. } => fits(v, true) && ends(b, s, most).1 < cells as i64,
+            _ => false,
+        };
+        known && self.block && cells <= FEW && v.on.z > THIN
+    }
+
+    /// The numbers of `g`, each one of the n cells from `from` on.
+    fn numbered(&mut self, g: Of, v: &Value<'a>, from: i64, n: usize) -> Result<Arc<Vec<i64>>, String> {
         let of = self.longs(v)?;
         let (least, greatest) = loops::ends(&of);
-        if of.len() > 0 && (least < 0 || greatest >= n as i64) {
-            return Err(format!("{} has the numbers {} to {}, and there are {} cells", shown(g), least, greatest, n));
+        if of.len() > 0 && (least < from || greatest >= from + n as i64) {
+            return Err(format!("{} has the numbers {} to {}, and there are {} cells from {} on", shown(g), least, greatest, n, from));
         }
         Ok(of)
     }
 
-    /// Cells that only the last turn hands on.
-    fn given(&mut self, k: usize, cells: Vec<i64>, lo: i128, hi: i128) -> Value<'a> {
-        if self.last {
-            return whole(cells);
-        }
-        self.kept[k] = Kept::Cells(cells, lo, hi);
-        whole(Vec::new())
+    /// The place of each key of `ks` in `d`, and the one that a missing key has.
+    fn found(&mut self, d: Of, ks: &[Of]) -> Result<(Arc<Set>, Vec<i64>, i64), String> {
+        let Form::Table { keys: held, at, none } = self.get(d)?.form else { return Err(format!("{}: no table", shown(d))) };
+        let (on, cols) = self.columns(ks)?;
+        let mut out = vec![0; on.z];
+        loops::find(&keys(&held), &at, &keys(&cols), none, &mut out);
+        Ok((on, out, none))
     }
 
-    fn size(&self, n: Of) -> Result<usize, String> {
-        match self.get(n)?.form {
-            Form::One(n) if n >= 0 => Ok(n as usize),
-            _ => Err(format!("{} is no number of cells", shown(n))),
-        }
-    }
-
-    /// Word `w` of line `k`, whose `code` is the number of the name that it asks for.
-    pub fn word(&mut self, k: usize, w: &Word, code: Option<i64>) -> Result<Value<'a>, String> {
-        let handed = match *w {
-            Word::At(_, p) => p,
-            Word::Neg(x) | Word::Above(x, _) | Word::Below(x, _) | Word::Within(x, _, _) | Word::Is(x, _) | Word::Not(x) | Word::Where(x) => x,
-            Word::Less(x, _) | Word::Same(x, _) | Word::And(x, _) | Word::In(x, _) | Word::Bin(_, x) | Word::Find(_, x) | Word::Runs(x) | Word::Ids(x, _) => x,
-            Word::Sum(x, _) | Word::Min(x, _) | Word::Max(x, _) | Word::Count(x) | Word::Total(x) | Word::SumOf(x, _, _) | Word::CountOf(x, _) => x,
-            Word::Plus(x, y) | Word::Minus(x, y) | Word::Times(x, y) => if let Form::One(_) = self.get(y)?.form { x } else { y },
-            // These say below how many rows they had.
-            Word::Hash(_) | Word::Keys(_) | Word::Iasc(_) | Word::Sublist(..) | Word::Least(_) | Word::Most(_) => Of::Long(0),
+    fn runs(&mut self, ks: &[Of]) -> Result<Value<'a>, String> {
+        let (on, cols) = self.columns(ks)?;
+        let (before, g) = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
+            Kept::Run(before, g) => (Some(before), g),
+            _ => (None, -1),
         };
-        if !matches!(handed, Of::Long(_)) {
-            self.rows[k] += self.get(handed)?.on.z;
+        let (mut of, mut firsts) = (vec![0; on.z], vec![0; on.z]);
+        let held = before.as_ref().map(|b| keys(b));
+        let new = loops::runs(&keys(&cols), held.as_deref(), g, &mut of, &mut firsts);
+        let (had, last) = (before.is_some() as usize, g + new as i64);
+        // The last run may go on in the next block.
+        let done = if self.last { had + new } else { (had + new).saturating_sub(1) };
+        let mut out = Vec::new();
+        for (i, c) in cols.iter().enumerate() {
+            let mut keys = Grown::new();
+            if let (Some(b), true) = (&before, done > 0) {
+                keys.add(&b[i]);
+            }
+            keys.add(&self.picked(c, &firsts[..done.saturating_sub(had)], ks[i])?);
+            out.push(keys.column());
         }
+        let open = if new > 0 {
+            let mut row = Vec::new();
+            for (i, c) in cols.iter().enumerate() {
+                row.push(self.picked(c, &firsts[new - 1..new], ks[i])?);
+            }
+            Some(row)
+        } else {
+            before
+        };
+        if let Some(row) = open {
+            self.kept[self.k] = Kept::Run(row, last);
+        }
+        let cells = Cells { from: if had > 0 { g } else { 0 }, n: had + new, done, keys: out, own: None };
+        Ok(Value { cells: Some(cells), ..longs(&on, of) })
+    }
+
+    fn ids(&mut self, ks: &[Of], room: i64) -> Result<Value<'a>, String> {
+        let (on, cols) = self.columns(ks)?;
+        let (mut held, mut at, mut n) = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
+            Kept::Ids { held, at, n } => (held, at, n),
+            _ => (cols.iter().map(|_| Grown::new()).collect(), table(&[], 0, room as usize), 0),
+        };
+        let (mut of, mut firsts, mut i) = (vec![0; on.z], vec![0; on.z], 0);
+        loop {
+            let had: Vec<loops::Key> = held.iter().map(Grown::key).collect();
+            let (done, new) = loops::ids(&keys(&cols), i, &had, n, &mut at, &mut firsts, &mut of);
+            for (j, c) in cols.iter().enumerate() {
+                let more = self.picked(c, &firsts[..new], ks[j])?;
+                held[j].add(&more);
+            }
+            (i, n) = (done, n + new);
+            if i == on.z {
+                break;
+            }
+            let had: Vec<loops::Key> = held.iter().map(Grown::key).collect();
+            at = table(&had, n, at.len());
+            self.doubled[self.k] += 1;
+        }
+        let cells = if self.last {
+            Cells { from: 0, n, done: n, keys: held.into_iter().map(Grown::column).collect(), own: None }
+        } else {
+            self.kept[self.k] = Kept::Ids { held, at, n };
+            Cells { from: 0, n, done: 0, keys: Vec::new(), own: None }
+        };
+        Ok(Value { cells: Some(cells), ..longs(&on, of) })
+    }
+
+    /// The rows that a word goes over, for the ledger.
+    fn handed(&self, w: &Word) -> Result<usize, String> {
+        let x = match *w {
+            Word::Plus(Arg::Col(x), _) | Word::Minus(Arg::Col(x), _) | Word::Times(Arg::Col(x), _) | Word::Div(Arg::Col(x), _) => x,
+            Word::Ratio(Arg::Col(x), _) | Word::Less(Arg::Col(x), _) | Word::Same(Arg::Col(x), _) => x,
+            Word::Plus(_, Arg::Col(x)) | Word::Minus(_, Arg::Col(x)) | Word::Times(_, Arg::Col(x)) | Word::Div(_, Arg::Col(x)) => x,
+            Word::Ratio(_, Arg::Col(x)) | Word::Less(_, Arg::Col(x)) | Word::Same(_, Arg::Col(x)) => x,
+            Word::Plus(..) | Word::Minus(..) | Word::Times(..) | Word::Div(..) | Word::Ratio(..) | Word::Less(..) | Word::Same(..) => return Ok(0),
+            Word::Year(x) | Word::First(_, x) | Word::Length(x) | Word::Like(x, _) | Word::And(x, _) | Word::Not(x) | Word::Take(_, x) | Word::Where(x) => x,
+            Word::At(_, x) | Word::Bin(_, x) | Word::OfSize(x, _) | Word::Sum(x, _) | Word::Min(x, _) | Word::Max(x, _) | Word::Count(x) => x,
+            Word::Hash(ks) | Word::Find(_, ks) | Word::In(_, ks) | Word::Runs(ks) | Word::Ids(ks, _) | Word::Iasc(ks) => match ks.first() {
+                Some(x) => *x,
+                None => return Ok(0),
+            },
+            Word::Items(cs) => return Ok(cs.len()),
+            // These say how many rows they gave.
+            Word::Keys(..) | Word::Sublist(..) => return Ok(0),
+        };
+        if self.vals.iter().any(|v| v.0 == x) { items(self.files, &self.vals, x) } else { items(self.files, self.outer, x) }
+    }
+
+    /// Word `w` of line `k`.
+    pub fn word(&mut self, k: usize, w: &Word) -> Result<Value<'a>, String> {
+        self.k = k;
+        self.rows[k] += self.handed(w)?;
         Ok(match *w {
-            Word::Neg(x) => {
+            Word::Plus(a, b) => self.plus(a, b)?,
+            Word::Minus(a, b) => self.minus(a, b)?,
+            Word::Times(a, b) => self.times(a, b)?,
+            Word::Div(a, b) => self.by_row(a, b, Op::Verb(Verb::Idiv))?,
+            Word::Ratio(a, b) => self.by_row(a, b, Op::Ratio)?,
+            Word::Year(x) => {
                 let v = self.get(x)?;
-                self.moved(&v, 0, -1)?
+                let days = self.longs(&v)?;
+                let mut out = vec![0; days.len()];
+                loops::year(&days, &mut out);
+                longs(&v.on, out)
             }
-            // No long is above the greatest or below the least: 1 to 0 has none.
-            Word::Above(x, i64::MAX) | Word::Below(x, i64::MIN) => self.within(x, 1, 0)?,
-            Word::Above(x, k) => self.within(x, k + 1, i64::MAX)?,
-            Word::Below(x, k) => self.within(x, i64::MIN, k - 1)?,
-            Word::Within(x, lo, hi) => self.within(x, lo, hi)?,
-            Word::Is(x, k) => {
-                let k = match (k, code) {
-                    (Key::Long(k), _) | (Key::Code(_), Some(k)) => k,
-                    (Key::Code(name), None) => return Err(format!("\"{}\" has no number yet", name)),
-                };
-                self.within(x, k, k)?
+            Word::First(n, x) => {
+                let (on, from, chars) = self.texts(x)?;
+                let (mut ends, mut out) = (vec![0; from.len()], vec![0; chars.len()]);
+                let full = loops::first(n as usize, &from, &chars, &mut ends, &mut out);
+                out.truncate(full);
+                value(on, Form::Texts(Arc::new(ends), Arc::new(out)))
             }
-            Word::Plus(x, y) => self.plus(x, y)?,
-            Word::Minus(x, y) => self.minus(x, y)?,
-            Word::Times(x, y) => self.times(x, y)?,
-            Word::Least(x) | Word::Most(x) => {
-                let i = at(self.files, x)?;
-                let Some(s) = self.files[i].xs.stats().and_then(|s| s.spread.as_ref()) else { return Err(format!("the file of {} doesn't say it", shown(x))) };
-                one(if let Word::Least(_) = w { s.least } else { s.greatest })
+            Word::Length(x) => {
+                let (on, ends, _) = self.texts(x)?;
+                let mut out = vec![0; ends.len()];
+                loops::length(&ends, &mut out);
+                longs(&on, out)
             }
-            Word::Less(x, y) => self.compared(x, y, loops::less)?,
-            Word::Same(x, y) => self.compared(x, y, loops::same)?,
+            Word::Like(x, ps) => {
+                let (on, ends, chars) = self.texts(x)?;
+                holds(&on, &|out| loops::like(&ends, &chars, ps, out))
+            }
+            Word::Less(a, b) => self.less(a, b)?,
+            Word::Same(a, b) => self.same(a, b)?,
             Word::And(x, y) => {
-                let ((on, a), (_, b)) = (self.truth(x)?, self.truth(y)?);
+                let ((on, a), (of, b)) = (self.truth(x)?, self.truth(y)?);
+                beside(x, &on, y, &of)?;
                 value(on, Form::Truth(both(&a, &b, false)))
             }
             Word::Not(x) => {
@@ -635,142 +879,95 @@ impl<'a, 'b> Worker<'a, 'b> {
                 let not = both(&on, &a, true);
                 value(on, Form::Truth(not))
             }
+            Word::Take(c, x) => {
+                let on = self.get(x)?.on;
+                let form = match c {
+                    Val::Long(k) => Form::One(k),
+                    Val::Text(_) => whole(listed(&vec![c; on.z])).form,
+                };
+                value(on, form)
+            }
+            Word::Items(cs) => whole(listed(cs)),
             Word::Where(x) => {
                 let (of, on) = self.truth(x)?;
-                value(on, Form::Rows(of))
+                Value { into: if self.block { of.z } else { 0 }, ..value(on, Form::Rows(of)) }
             }
-            Word::In(x, d) => {
-                let Form::Table { key, at, .. } = self.get(d)?.form else { return Err(format!("in {}: no table", shown(d))) };
-                let (v, ks) = self.at_hand(x)?;
-                let mut out = vec![false; ks.len()];
-                loops::among(&ks, &key, &at, &mut out);
-                value(v.on.clone(), Form::Truth(set(&out, &v.on)))
-            }
-            Word::At(x, p) => self.at(k, x, p)?,
+            Word::At(x, p) => self.at(x, p)?,
             Word::Bin(c, x) => {
-                let (v, ks) = self.at_hand(x)?;
-                let i = at(self.files, c)?;
+                let v = self.get(x)?;
+                let (ks, i) = (self.longs(&v)?, at(self.files, c)?);
                 let mut out = vec![0; ks.len()];
-                loops::bin(&mut reader(&self.files[i].xs, &mut self.read[i].blocks, &mut self.held[k][0]), &ks, &mut out);
+                loops::bin(&mut reader(&self.files[i].xs, &mut self.read[i].blocks, &mut self.held[k].of(i)[0]), &ks, &mut out);
                 longs(&v.on, out)
             }
-            Word::Hash(c) => {
-                let (key, slot, n) = if self.stored(c) {
-                    let i = at(self.files, c)?;
-                    let mut xs = reader(&self.files[i].xs, &mut self.read[i].blocks, &mut self.held[k][0]);
-                    let n = self.files[i].xs.len();
-                    let (mut key, mut slot) = table(&[], n);
-                    let mut buf = [0; BLK];
-                    for b in 0..n.div_ceil(BLK) {
-                        let nb = loops::Stored::unpack(&mut xs, b, &mut buf);
-                        loops::hash(&buf[..nb], b * BLK, &mut key, &mut slot);
-                    }
-                    (key, slot, n)
-                } else {
-                    let (_, ks) = self.at_hand(c)?;
-                    let (key, slot) = table(&ks, ks.len());
-                    (key, slot, ks.len())
+            Word::Hash(ks) => {
+                let (on, cols) = self.columns(ks)?;
+                let at = table(&keys(&cols), on.z, on.z);
+                value(on.clone(), Form::Table { keys: Arc::new(cols), at: Arc::new(at), none: on.z as i64 })
+            }
+            Word::Find(d, ks) => {
+                let (on, out, _) = self.found(d, ks)?;
+                longs(&on, out)
+            }
+            Word::In(d, ks) => {
+                let (on, out, none) = self.found(d, ks)?;
+                holds(&on, &|t| loops::within(&out, 0, none - 1, t))
+            }
+            Word::Runs(ks) => self.runs(ks)?,
+            Word::Ids(ks, room) => self.ids(ks, room)?,
+            Word::OfSize(x, size) => {
+                let v = self.get(x)?;
+                let (n, own) = match size {
+                    Size::Number(n) => (n as usize, None),
+                    Size::Items(c) => match self.vals.iter().find(|v| v.0 == c) {
+                        Some((_, c)) => (c.on.z, Some(c.on.clone())),
+                        None => (items(self.files, self.outer, c)?, None),
+                    },
                 };
-                self.rows[k] += n;
-                value(all(0), Form::Table { key: Arc::new(key), at: Arc::new(slot), none: n as i64 })
+                let (done, into) = (if own.is_some() || self.last { n } else { 0 }, if own.is_some() { n } else { 0 });
+                Value { cells: Some(Cells { from: 0, n, done, keys: Vec::new(), own }), into, ..v }
             }
-            Word::Find(d, x) => {
-                let Form::Table { key, at, none } = self.get(d)?.form else { return Err(format!("{} ? : no table", shown(d))) };
-                let (v, ks) = self.at_hand(x)?;
-                let mut out = vec![0; ks.len()];
-                loops::find(&key, &at, &ks, none, &mut out);
-                longs(&v.on, out)
-            }
-            Word::Runs(x) => {
-                let (v, ks) = self.at_hand(x)?;
-                let before = match &self.kept[k] {
-                    Kept::Run(key, g) => Some((*key, *g)),
-                    _ => ks.first().map(|k| (*k, 0)),
-                };
-                let (mut of, mut keys) = (vec![0; ks.len()], vec![0; ks.len() + 1]);
-                let (n, from) = match before {
-                    Some((key, g)) => (loops::runs(&ks, key, g, &mut of, &mut keys), g),
-                    None => (0, 0),
-                };
-                if n > 0 {
-                    self.kept[k] = Kept::Run(keys[n - 1], from + n as i64 - 1);
+            Word::Keys(i, g) => {
+                let Cells { keys, done, .. } = self.cells(g)?;
+                self.rows[k] += done;
+                match keys.into_iter().nth(i as usize) {
+                    Some(c) => whole(c),
+                    // Groups from before the pass, whose keys come with the last block.
+                    None if done == 0 => whole(Column::Longs(Arc::new(Vec::new()))),
+                    None => return Err(format!("{}: no such column of keys", shown(g))),
                 }
-                keys.truncate(if self.last { n } else { n.saturating_sub(1) });
-                Value { cells: Some(Cells { from, n, keys: Arc::new(keys) }), ..longs(&v.on, of) }
             }
-            Word::Ids(x, room) => {
-                let (v, ks) = self.at_hand(x)?;
-                if let Kept::Nothing = self.kept[k] {
-                    let (key, at) = table(&[], room as usize);
-                    self.kept[k] = Kept::Ids { key, at, id: Vec::new(), n: 0 };
-                }
-                let Kept::Ids { key, at, id, n } = &mut self.kept[k] else { return Err(String::from("ids has lost its keys")) };
-                let (mut of, mut i) = (vec![0; ks.len()], 0);
-                loop {
-                    id.resize(at.len() / 2, 0);
-                    i += loops::ids(&ks[i..], key, at, id, n, &mut of[i..]);
-                    if i == ks.len() {
-                        break;
-                    }
-                    (*key, *at) = table(&id[..*n], at.len());
-                    self.doubled[k] += 1;
-                }
-                let keys = if self.last { id[..*n].to_vec() } else { Vec::new() };
-                Value { cells: Some(Cells { from: 0, n: *n, keys: Arc::new(keys) }), ..longs(&v.on, of) }
-            }
-            Word::Keys(g) => {
-                let keys = self.cells(g)?.keys;
-                self.rows[k] += keys.len();
-                value(all(keys.len()), Form::Longs(keys))
-            }
-            Word::Sum(x, g) => self.folded(k, x, g, loops::SUM, true, loops::sum)?,
-            Word::Min(x, g) => self.folded(k, x, g, loops::MIN, false, loops::min)?,
-            Word::Max(x, g) => self.folded(k, x, g, loops::MAX, false, loops::max)?,
-            Word::Count(g) => self.folded(k, g, g, loops::SUM, false, |_, g, from, cells| loops::count(g, from, cells))?,
-            Word::Total(x) => self.sums(k, x, None, 1)?,
-            Word::SumOf(x, g, n) => {
-                let n = self.size(n)?;
-                self.sums(k, x, Some(g), n)?
-            }
-            Word::CountOf(g, n) => {
-                let (n, v) = (self.size(n)?, self.get(g)?);
-                let mut cells = match std::mem::replace(&mut self.kept[k], Kept::Nothing) {
-                    Kept::Cells(cells, ..) => cells,
-                    _ => vec![loops::SUM; n],
-                };
-                if self.few(&v, n) {
-                    let p = self.parted(g, &v, n)?;
-                    for h in 0..p.n {
-                        cells[p.cell[h] as usize] += p.many[h] as i64;
-                    }
-                } else {
-                    let of = self.numbered(g, &v, n)?;
-                    loops::count(&of, 0, &mut cells);
-                }
-                self.given(k, cells, 0, 0)
-            }
+            Word::Sum(x, g) | Word::Min(x, g) | Word::Max(x, g) => self.folded(w, x, g)?,
+            Word::Count(g) => self.folded(w, g, g)?,
             Word::Iasc(xs) => {
-                let Some(first) = xs.first() else { return Err(String::from("no key")) };
-                let (on, mut held) = (self.get(*first)?.on, Vec::new());
-                for x in xs {
-                    let v = self.get(*x)?;
-                    held.push(match &v.form {
-                        Form::Texts(ends, chars) => (ends.clone(), Some(chars.clone())),
-                        _ => (self.longs(&v)?, None),
-                    });
-                }
-                let cols: Vec<loops::Key> = held.iter().map(|c| if let Some(chars) = &c.1 { loops::Key::Texts(&c.0, chars) } else { loops::Key::Longs(&c.0) }).collect();
+                let (on, cols) = self.columns(xs)?;
                 let mut out = vec![0; on.z];
-                loops::iasc(&cols, &mut out);
-                self.rows[k] += on.z;
+                loops::iasc(&keys(&cols), &mut out);
                 longs(&on, out)
             }
             Word::Sublist(n, x) => {
-                let (_, xs) = self.at_hand(x)?;
-                let out = xs[..xs.len().min(n as usize)].to_vec();
-                self.rows[k] += out.len();
-                whole(out)
+                let v = self.get(x)?;
+                let c = self.column(&v)?;
+                let til: Vec<i64> = (0..n.min(v.on.z as i64)).collect();
+                self.rows[k] += til.len();
+                Value { cells: v.cells, ..whole(self.picked(&c, &til, x)?) }
             }
         })
     }
+}
+
+/// Values as a column of their own.
+fn listed(cs: &[Val]) -> Column {
+    let (mut xs, mut chars, mut texts) = (Vec::new(), Vec::new(), false);
+    for c in cs {
+        match c {
+            Val::Long(k) => xs.push(*k),
+            Val::Text(t) => {
+                texts = true;
+                chars.extend_from_slice(t);
+                xs.push(chars.len() as i64);
+            }
+        }
+    }
+    if texts { Column::Texts(Arc::new(xs), Arc::new(chars)) } else { Column::Longs(Arc::new(xs)) }
 }

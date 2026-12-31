@@ -3,7 +3,10 @@
 
 #![dialect(Rust)]
 
+use crate::{shown, Column};
 use std::sync::Arc;
+use steps_plan::Of;
+use steps_words::Key;
 
 /// The rows left of a block or of a column. A block's mask has 16 words however few its rows are, since the loops on lanes take whole blocks.
 pub struct Set {
@@ -38,23 +41,30 @@ pub enum Form<'a> {
     In { b: i64, s: i64, most: u64, lane: Lane<'a> },
     /// The numbers of the rows left, side by side.
     Longs(Arc<Vec<i64>>),
+    /// One number for each.
     One(i64),
+    /// The texts of these rows are still in the file, whose number is the first one: the block begins at the row that is the second.
+    Filed(usize, usize),
     /// The rows left are the places themselves, among the rows of that set.
     Rows(Arc<Set>),
     /// The rows that hold
     Truth(Arc<Set>),
     /// The ends of the texts, and their characters.
     Texts(Arc<Vec<i64>>, Arc<Vec<i64>>),
-    /// Slots with a key and one more than its place, and the place of a key that isn't there.
-    Table { key: Arc<Vec<i64>>, at: Arc<Vec<u32>>, none: i64 },
+    /// The keys, slots with one more than the place of a key, and the place of a key that isn't there.
+    Table { keys: Arc<Vec<Column>>, at: Arc<Vec<u32>>, none: i64 },
 }
 
-/// The groups that a column of numbers counts: `n` cells are at hand, from number `from` on. The first of them are finished, and have `keys`.
+/// The groups that a column of numbers counts: `n` cells are at hand, from number `from` on. The first `done` of them are finished, and
+/// `keys` has the columns of their keys, if they have any.
 #[derive(Clone)]
 pub struct Cells {
     pub from: i64,
     pub n: usize,
-    pub keys: Arc<Vec<i64>>,
+    pub done: usize,
+    pub keys: Vec<Column>,
+    /// The rows of this block that the cells are for, one each.
+    pub own: Option<Arc<Set>>,
 }
 
 /// More cells than this are added up a row at a time.
@@ -73,16 +83,119 @@ pub struct Value<'a> {
     pub on: Arc<Set>,
     pub form: Form<'a>,
     pub cells: Option<Cells>,
+    /// Where these are places among rows of this block, or groups of them, how many such rows there are.
+    pub into: usize,
     /// Made when a sum first asks for them.
     pub parts: Option<Arc<Parts>>,
 }
 
-pub fn value<'a>(on: Arc<Set>, form: Form<'a>) -> Value<'a> { Value { on, form, cells: None, parts: None } }
+pub fn value<'a>(on: Arc<Set>, form: Form<'a>) -> Value<'a> { Value { on, form, cells: None, into: 0, parts: None } }
 
 /// A column of its own, all rows left.
-pub fn whole<'a>(xs: Vec<i64>) -> Value<'a> { value(all(xs.len()), Form::Longs(Arc::new(xs))) }
+pub fn whole<'a>(c: Column) -> Value<'a> {
+    match c {
+        Column::Longs(xs) => value(all(xs.len()), Form::Longs(xs)),
+        Column::Texts(ends, chars) => value(all(ends.len()), Form::Texts(ends, chars)),
+    }
+}
 
-pub fn one<'a>(k: i64) -> Value<'a> { value(all(1), Form::One(k)) }
+pub fn key(c: &Column) -> Key<'_> {
+    match c {
+        Column::Longs(xs) => Key::Longs(xs),
+        Column::Texts(ends, chars) => Key::Texts(ends, chars),
+    }
+}
+
+pub fn keys(cs: &[Column]) -> Vec<Key<'_>> { cs.iter().map(key).collect() }
+
+/// A column that is made part by part.
+pub struct Grown {
+    xs: Vec<i64>,
+    chars: Option<Vec<i64>>,
+    /// How many rows of the parts so far its places point among.
+    into: usize,
+    /// Of groups, how many cells are finished, and their keys.
+    cells: Option<(usize, Vec<Grown>)>,
+}
+
+impl Grown {
+    pub fn new() -> Grown { Grown { xs: Vec::new(), chars: None, into: 0, cells: None } }
+
+    fn more(&mut self, xs: &[i64], chars: Option<&[i64]>, into: usize) {
+        let mut from = self.into as i64;
+        if let Some(more) = chars {
+            let have = self.chars.get_or_insert_with(Vec::new);
+            from = have.len() as i64;
+            have.extend_from_slice(more);
+        }
+        if from == 0 { self.xs.extend_from_slice(xs) } else { self.xs.extend(xs.iter().map(|x| from + x)) }
+        self.into += into;
+    }
+
+    pub fn add(&mut self, c: &Column) {
+        match c {
+            Column::Longs(xs) => self.more(xs, None, 0),
+            Column::Texts(ends, chars) => self.more(ends, Some(chars.as_slice()), 0),
+        }
+    }
+
+    /// The part `c` of a value.
+    pub fn part(&mut self, c: &Column, v: &Value<'_>) {
+        self.add(c);
+        self.into += v.into;
+        if let Some(c) = &v.cells {
+            let (n, keys) = self.cells.get_or_insert_with(|| (0, Vec::new()));
+            *n += c.done;
+            // A part without finished cells may come without their columns.
+            keys.resize_with(keys.len().max(c.keys.len()), Grown::new);
+            for (k, more) in keys.iter_mut().zip(&c.keys) {
+                k.add(more);
+            }
+        }
+    }
+
+    pub fn join(&mut self, g: Grown) {
+        self.more(&g.xs, g.chars.as_deref(), g.into);
+        if let Some((n, more)) = g.cells {
+            let (have, keys) = self.cells.get_or_insert_with(|| (0, Vec::new()));
+            *have += n;
+            keys.resize_with(keys.len().max(more.len()), Grown::new);
+            for (k, more) in keys.iter_mut().zip(more) {
+                k.join(more);
+            }
+        }
+    }
+
+    pub fn key(&self) -> Key<'_> {
+        match &self.chars {
+            None => Key::Longs(&self.xs),
+            Some(chars) => Key::Texts(&self.xs, chars),
+        }
+    }
+
+    pub fn column(self) -> Column {
+        match self.chars {
+            None => Column::Longs(Arc::new(self.xs)),
+            Some(chars) => Column::Texts(Arc::new(self.xs), Arc::new(chars)),
+        }
+    }
+
+    pub fn value<'a>(mut self) -> Value<'a> {
+        let cells = self.cells.take().map(|(n, keys)| Cells { from: 0, n, done: n, keys: keys.into_iter().map(Grown::column).collect(), own: None });
+        Value { cells, ..whole(self.column()) }
+    }
+}
+
+/// How many items a column has; a file's header says it.
+pub fn items(files: &[crate::File], vals: &[(Of, Value<'_>)], x: Of) -> Result<usize, String> {
+    if let Some((_, v)) = vals.iter().find(|v| v.0 == x) {
+        return Ok(v.on.z);
+    }
+    match x {
+        Of::Col(..) => Ok(crate::file(files, x)?.xs.len()),
+        Of::Name(_) => Err(format!("{}: no such value", shown(x))),
+    }
+}
 
 /// The least and the greatest of `b + s * r`
 pub fn ends(b: i64, s: i64, most: u64) -> (i64, i64) {
