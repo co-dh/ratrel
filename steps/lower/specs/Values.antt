@@ -4,10 +4,11 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌-◌
 from Prim.Native.String use String
 from Rattle.rel.specs.Parts use is
 from Rattle.rel.specs.Untyped use Tm
-from Rattle.steps_lower.specs.Worlds use Choice
-from Rattle.steps_meaning.specs.Plans use Text, alike, reads, ref, same-word, text
+from Rattle.steps_lower.specs.Lines use called, renamed, same-asks
+from Rattle.steps_lower.specs.Worlds use Choice, same-bool
+from Rattle.steps_meaning.specs.Plans use Text, alike, ◌||◌, reads, ref, same-word, text
 from Rattle.steps_plan.types use Ask, Name, Of, Size, Val, Word
-from RattleIntegers.Integer use pos
+from RattleIntegers.Integer use pos, ℤ
 from native.List use length, take
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
@@ -46,6 +47,17 @@ pub record Made : Type 0 where
   pub word : Word
   pub within : List (Bool × Choice)
 
+-- The rows of a table that the no of a choice read: a hash of their keys, and the places where they stand.
+pub record Read : Type 0 where
+  pub truth : Of
+  -- The key, and the column whose values are asked for there.
+  pub key : Of
+  pub asked : Of
+  pub outer : List (Bool × Choice)
+  pub choice : Choice
+  pub hash : Of
+  pub places : Of
+
 pub record State : Type 0 where
   -- The last one first.
   pub made : List Made
@@ -60,9 +72,10 @@ pub record State : Type 0 where
   pub by-place : List (Of × Of)
   -- Which rows pass a condition on a column.
   pub conditions : List (Tm × Of × Of)
+  pub reads-so-far : List Read
 
 pub begun : State
-begun = record { made = []; within = []; names = []; costs = []; hidden = []; by-place = []; conditions = [] }
+begun = record { made = []; within = []; names = []; costs = []; hidden = []; by-place = []; conditions = []; reads-so-far = [] }
 
 pub data Got (A : Type 0) : Type 0 where
   got : A → State → Got A
@@ -124,12 +137,54 @@ pub onto : {A : Type 0} → List A → List A → List A
 onto [] ms = ms
 onto (m ∷ rest) ms = onto rest (m ∷ ms)
 
+either : List (Bool × Choice) → List Ask → Word → (Text → List (Text × Word)) → Text → List Made
+either cs asks w other x = onto (map (λ (y, v). made-in (cs ++ [ (false, asks) ]) y v) (other x)) [ made-in (cs ++ [ (true, asks) ]) x w ]
+
 -- `w` where every ask has a yes, else the other lines; both give the same.
 pub emit-if : List Ask → String → Word → (Text → List (Text × Word)) → State → Of × State
-emit-if asks hint w other s = emit-by lines (text hint) w s
+emit-if asks hint w other s = emit-by (either s.within asks w other) (text hint) w s
+
+-- The rows of these keys, all of them among the rows that were read: where those were not read, as `emit-if` finds them.
+-- `x ≫ k ° = x ≫ (dom q ≫ k) °` on rows that passed `dom (x ≫ k ° ≫ dom q)`, as k ° leads to one row. (simple)
+pub emit-read : Read → Of → List Ask → String → Word → (Text → List (Text × Word)) → State → Of × State
+emit-read r x asks hint w other s = emit-by lines (text hint) w s
   where
     lines : Text → List Made
-    lines x = onto (map (λ (y, v). made-in (s.within ++ [ (false, asks) ]) y v) (other x)) [ made-in (s.within ++ [ (true, asks) ]) x w ]
+    lines y =
+        let place = ref ((text "place of ").now ++ y.now) in
+        let no' = s.within ++ [ (false, r.choice) ] in
+        made-in no' y (Word.At r.places (Name place)) ∷ (made-in no' place (Word.Find r.hash (ref [ x ])) ∷
+          either (s.within ++ [ (true, r.choice) ]) asks w other y)
+
+same-choices : List (Bool × Choice) → List (Bool × Choice) → Bool
+same-choices [] _ = true
+same-choices ((a, c) ∷ as') ((b, d) ∷ bs) = same-bool a b && same-asks c d && same-choices as' bs
+same-choices _ _ = false
+
+-- The rows read before that have all of these keys: x comes, by cuts and as the key of groups, from rows that passed the look-up there.
+pub read-before : Of → Of → State → Option Read
+read-before k x s = first s.reads-so-far
+  where
+    asks-truth : List (Word × Of) → Of → Of → Bool
+    asks-truth [] q t = alike q t
+    asks-truth (_ ∷ fuel) q t = cond (alike q t) true (elim (word-of s.names t) [ | some (Word.And a b) ↦ asks-truth fuel q a || asks-truth fuel q b | _ ↦ false ])
+    item : ℤ → List Of → Option Of
+    item i [] = none
+    item (pos zero) (x ∷ _) = some x
+    item (pos (suc n)) (_ ∷ xs) = item (pos n) xs
+    item _ _ = none
+    grouped : ℤ → Of → Option Of
+    grouped i g = elim (word-of s.names g) [ | some (Word.Ids xs _) ↦ item i xs.now | some (Word.Runs xs) ↦ item i xs.now | _ ↦ none ]
+    comes : List (Word × Of) → Read → Of → Bool
+    comes [] r x = false
+    comes (_ ∷ fuel) r x = elim (word-of s.names x) [
+      | some (Word.At y w) ↦ cond (alike y r.asked && elim (word-of s.names w) [ | some (Word.Where t) ↦ asks-truth s.names r.truth t | _ ↦ false ])
+          true (comes fuel r y)
+      | some (Word.Keys i g) ↦ elim (grouped i g) [ | some y ↦ comes fuel r y | none ↦ false ]
+      | _ ↦ false ]
+    first : List Read → Option Read
+    first [] = none
+    first (r ∷ rest) = cond (alike r.key k && same-choices r.outer s.within && comes s.names r x) (some r) (first rest)
 
 -- What stands before `old`, which only grew at its head.
 since : {A : Type 0} → List A → List A → List A
@@ -155,7 +210,18 @@ emit-either asks hint f g s =
     let x = new-name (record s { hidden = hidden }) (text hint) in
     let lines = ending no' x q (since u.made s.made) ++ (ending yes' x p (since t.made s.made) ++ s.made) in
     let names : List (Word × Of) = elim (word-of u.names q) [ | some w ↦ (w, Name x) ∷ s.names | none ↦ s.names ] in
-    got (Name x) (record s { made = lines; names = names; costs = u.costs; hidden = hidden })
+    got (Name x) (record s { made = lines; names = names; costs = u.costs; hidden = hidden; reads-so-far = read u.names (Name x) q ++ s.reads-so-far })
+  where
+    read : List (Word × Of) → Of → Of → List Read
+    read made x q = elim (word-of made q) [ | some (Word.In d ys) ↦ hashed ys.now d | _ ↦ [] ]
+      where
+        taken : List Of → Of → List Of → List Read
+        taken [ y ] d [ z ] = elim (word-of made z) [
+          | some (Word.At (Of.Col t c) p) ↦ [ record { truth = x; key = Of.Col t c; asked = y; outer = s.within; choice = asks; hash = d; places = p } ]
+          | _ ↦ [] ]
+        taken _ _ _ = []
+        hashed : List Of → Of → List Read
+        hashed ys d = elim (word-of made d) [ | some (Word.Hash zs) ↦ taken ys d zs.now | _ ↦ [] ]
 
 -- A condition asks each row alone, so it is known at the rows of a cut: `dom (p ≫ x ≫ q) = dom (p ≫ dom (x ≫ q))`. (`dom_comp`)
 pub passed-already : Tm → Of → State → Option (Of × State)
@@ -204,6 +270,62 @@ cut up w (beside a m) s =
     let (a, s) = cut up w a s in
     let (m, s) = cut up w m s in
     (beside a m, s)
+
+-- What x is on the rows `w` of a column, if it is that column at `w` alone. `(x @ w)` under a word on rows is the word's column at `w`, and
+-- `x @ (p @ w) = (x @ p) @ w`. (comp_assoc)
+before-cut : List (Word × Of) → Of → Of → Option Of
+before-cut made w = go made
+  where
+    -- The columns that a word on rows reads row by row.
+    by-row : Word → List Of
+    by-row (Word.Where _) = []
+    by-row (Word.Hash _) = []
+    by-row (Word.Runs _) = []
+    by-row (Word.Ids _ _) = []
+    by-row (Word.OfSize _ _) = []
+    by-row (Word.Keys _ _) = []
+    by-row (Word.Sum _ _) = []
+    by-row (Word.Min _ _) = []
+    by-row (Word.Max _ _) = []
+    by-row (Word.Count _) = []
+    by-row (Word.Iasc _) = []
+    by-row (Word.Sublist _ _) = []
+    by-row (Word.At _ p) = [ p ]
+    by-row (Word.Bin _ x) = [ x ]
+    by-row (Word.Find _ xs) = xs.now
+    by-row (Word.In _ xs) = xs.now
+    by-row v = reads v
+    pairs : (Of → Option Of) → List Of → Option (List (Of × Of))
+    pairs f [] = some []
+    pairs f (x ∷ xs) = elim (f x) [ | none ↦ none | some y ↦ elim (pairs f xs) [ | none ↦ none | some ps ↦ some ((x, y) ∷ ps) ] ]
+    go : List (Word × Of) → Of → Option Of
+    go [] x = none
+    go (_ ∷ fuel) x = elim (word-of made x) [ | none ↦ none | some v ↦ at-cut v (pairs (go fuel) (by-row v)) ]
+      where
+        renamed-by : Word → Option (List (Of × Of)) → Option Of
+        renamed-by v none = none
+        -- A word on no rows of the cut.
+        renamed-by v (some []) = none
+        renamed-by v (some ps) = made-as (renamed (called ps) v) made
+        at-cut : Word → Option (List (Of × Of)) → Option Of
+        at-cut (Word.At z q) ps = cond (alike q w) (some z) (renamed-by (Word.At z q) ps)
+        at-cut v ps = renamed-by v ps
+
+-- Whether the rows were cut by what p asks: then each of them passes. (`dom q ≫ dom q = dom q`)
+passes-already : List (Word × Of) → Of → Bool
+passes-already made p = go made
+  where
+    part-of : Of → Of → Bool
+    part-of q t = cond (alike q t) true (elim (word-of made t) [ | some (Word.And a b) ↦ alike q a || alike q b | _ ↦ false ])
+    go : List (Word × Of) → Bool
+    go [] = false
+    go ((Word.Where t, w) ∷ rest) = cond (elim (before-cut made w p) [ | some q ↦ part-of q t | none ↦ false ]) true (go rest)
+    go (_ ∷ rest) = go rest
+
+-- Nothing is a pass of every row.
+pub still-asked : Option Of → State → Option Of
+still-asked none s = none
+still-asked (some p) s = cond (passes-already s.names p) none (some p)
 
 -- The rows that pass.
 pub cut-by : Of → Value → State → Value × State
