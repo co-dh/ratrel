@@ -4,11 +4,12 @@
 #   plan       writes the text of the plan N to OUT; a fault of the plan stops it, with the fault
 #   ends       writes to OUT what stands before the plans N,.. in their file, and to OUT.end what stands behind them, as steps/lower's Print.antt says
 #   test       fails unless each name passes
+#   tables     writes to OUT the module Tables that says the records of MODULE, a schema, by the names of their fields
 #   prove      fails unless antt admits each declaration of the modules named, which stand beside MODULE
 # A plan and a test are a value of steps/meaning's Judged: `passes` with a text, or what is wrong.
 # Nothing here is trusted: a plan is a program's text, which Rattle checks against steps/plan's types when it compiles it.
 set -euo pipefail
-step=$1 antt=$PWD/$2 out=$PWD/$4 here=$PWD
+step=$1 antt=$PWD/$2 out=$PWD/$4 here=$PWD tools=$(realpath "$(dirname "$0")")
 work=$(mktemp -d "${TEST_TMPDIR:-$PWD}/work.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 stop() { echo "tools/plans.sh $step: $1" >&2; exit 1; }
@@ -44,7 +45,7 @@ if [[ $step == elaborate ]]; then
     find "$work/cache" -name '*.oantt' -exec mv -t "$cache" {} +
     exit
 fi
-find -L "$cache" -name '*.oantt' -exec ln -st "$work/cache" {} +
+if [[ -d $cache ]]; then find -L "$cache" -name '*.oantt' -exec ln -st "$work/cache" {} +; fi
 
 # What `antt nf` prints for a name of FILE, a file of the project PROJECT.
 computed() { # PROJECT FILE NAME
@@ -72,6 +73,13 @@ test)
         said=$(passed "$name")
         echo "$name passes${said:+, but outside a pass these lines go by the rows of a table: $said}"
     done
+    ;;
+tables)
+    # antt keeps what it checked of a module that another one imports, not of the file that it is asked for.
+    echo "use $library.$module as schema" > "$work/listed/Lib.antt"
+    (cd "$work/listing" && "$antt" check "${limits[@]}" "$work/listed/Lib.antt" > "$work/said" 2>&1) || { cat "$work/said" >&2; stop "$module isn't checked"; }
+    "$antt" print --json "$work/cache/${library//[^a-zA-Z_]/}.$module.oantt" > "$work/schema.json"
+    jq -r --arg schema "$library.$module" -f "$tools/schema.jq" "$work/schema.json" > "$out"
     ;;
 prove)
     cd "$work/$library"

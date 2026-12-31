@@ -47,11 +47,19 @@ def rel_numbers(name, numbers):
     _source(name = name + ".source", crate = name, crates = {name + "_files": name}, natives = numbers, script = "//tools:numbers.sh")
     rattle_library(name = name, root = name + ".source", srcs = [name + ".source"], visibility = ["//visibility:public"])
 
-def rel_programs(name, natives = [], laws = False, planned = False):
+# CRATE_specs is what antt reads of a crate. That of one with a module that is written from its schema is tools/plans.bzl's `rel_schema`.
+def _specs_of(name, tables):
+    if not tables:
+        native.alias(name = name + "_specs", actual = name + "_files", visibility = ["//visibility:public"])
+        return {}
+    return {"specs": native.glob(["specs/**/*.antt", "lemmas/**/*.antt"], allow_empty = True) + [name + ".tables"]}
+
+def rel_programs(name, natives = [], laws = False, planned = False, tables = False):
     """A crate of the programs that the package's specs/Lib.antt defines, which `rel_code` compiles.
 
     Each of `natives` is a program `A ⇀ B` of specs/Native.antt, compiled to a type of the module `native`.
     With `laws` the specs may import rel's laws, and `rel_code` needs `laws = True` too. With `planned` they name the kernels of columns.
+    With `tables` the package has a `rel_schema` too.
     """
     _source(
         name = name + ".source",
@@ -71,12 +79,14 @@ def rel_programs(name, natives = [], laws = False, planned = False):
         srcs = [name + ".source"],
         # Only compiled programs need the crate of their words.
         deps = ["//pilot", "//rel", "//rel_typed", "@rattle//library/std"] + (["//compiled"] if natives else []) + (["//rel_laws"] if laws else []) + (["//code", "//codecol", "//relcol"] if planned else []),
+        **_specs_of(name, tables)
     )
 
-def rel_tied(name, programs, deps = []):
+def rel_tied(name, programs, deps = [], tables = False):
     """A crate whose specs/ proves that the programs of the crate `programs` are rel's relations.
 
     It stands apart so that no compiled program depends on rel's laws. `deps` are the crates besides rel's that its specs read.
+    With `tables` the package has a `rel_schema` too.
     """
     _source(name = name + ".source", crate = name)
     rattle_library(
@@ -84,6 +94,7 @@ def rel_tied(name, programs, deps = []):
         root = name + ".source",
         srcs = [name + ".source"],
         deps = [programs, "//pilot", "//rel", "//rel_laws", "//rel_typed", "@rattle//library/std"] + deps,
+        **_specs_of(name, tables)
     )
 
 # Runs tools/compile.sh, for the programs of `_compiled` or for what `_elaborated` keeps of the libraries.
@@ -213,7 +224,7 @@ def _crate(name, specs, programs, listed, machine, laws, unfolds, ways, part):
     _compiled(
         name = name + ".source",
         crate = name,
-        crates = libraries_of(machine) | ({"//rel_laws:rel_laws_files": "rel_laws"} if laws else {}) | {specs + "_files": crate},
+        crates = libraries_of(machine) | ({"//rel_laws:rel_laws_files": "rel_laws"} if laws else {}) | {specs + "_specs": crate},
         laws = laws,
         libraries = "//tools:elaborated_" + machine,
         listed = listed,
