@@ -1,0 +1,133 @@
+//! Checks a plan under all answers to its asks, for the tests: a run checks only the lines that it reaches, with the answers that it has.
+
+#![dialect(Rust)]
+
+use crate::types::{Type, Types};
+use crate::{line, reads, told, Chosen, File, Line};
+use steps_plan::{Ask, Deal, Let, Of, Step, Steps};
+
+/// What a run has before a step, and the answers that lead there. Of these only what a later step may ask, read or bind again is kept.
+#[derive(Clone)]
+struct Way {
+    answers: Vec<(Ask, bool)>,
+    chosen: Chosen,
+    scope: Vec<(&'static str, Type)>,
+    /// All choices on the way, for a refusal.
+    said: Chosen,
+}
+
+/// The names and the choices that some steps read or bind, and their asks.
+struct Used {
+    names: Vec<Of>,
+    choices: Vec<&'static str>,
+    asks: Vec<Ask>,
+}
+
+impl Used {
+    fn lets(&mut self, lets: &[Let]) {
+        for l in lets {
+            self.names.push(Of::Name(l.name));
+            self.names.extend(reads(&l.word));
+            self.choices.extend(l.when.iter().flat_map(|all| all.iter().map(|c| c.0)));
+        }
+    }
+
+    fn of(steps: &[Step], give: &[Of]) -> Used {
+        let mut u = Used { names: give.to_vec(), choices: Vec::new(), asks: Vec::new() };
+        for s in steps {
+            match s {
+                Step::One(l) => u.lets(std::slice::from_ref(l)),
+                Step::Choice(when, name, asks) => {
+                    u.choices.push(*name);
+                    u.choices.extend(when.iter().flat_map(|all| all.iter().map(|c| c.0)));
+                    for a in *asks {
+                        u.asks.push(*a);
+                        if let Ask::Cheaper(p, q) = a {
+                            u.names.extend(p.iter().chain(q.iter()).map(|c| c.1));
+                        }
+                    }
+                }
+                Step::Pass(names, _, deal, lets, give) => {
+                    u.names.extend(names.iter().map(|n| Of::Name(*n)));
+                    u.names.extend_from_slice(*give);
+                    u.lets(*lets);
+                    if let Deal::PiecesIf(name) = deal {
+                        u.choices.push(*name);
+                    }
+                }
+            }
+        }
+        u
+    }
+}
+
+impl Way {
+    fn refused(&self, why: String) -> String {
+        let mut all: Vec<String> = self.said.iter().map(|c| format!("{}: {}", c.0, if c.1 { "yes" } else { "no" })).collect();
+        all.push(why);
+        all.join(", ")
+    }
+
+    /// The way behind this step, where the first `yes` asks of a choice have a yes and the next a no, or none where the answers before rule that out.
+    fn step(&self, s: &Step, yes: usize, types: &mut Types) -> Result<Option<Way>, String> {
+        let (mut w, mut asked, mut can) = (self.clone(), 0, true);
+        types.scope = self.scope.clone();
+        let l = line(s, &mut w.chosen, &mut |ask| {
+            types.ask(ask)?;
+            let answer = asked < yes;
+            asked += 1;
+            match w.answers.iter().find(|a| a.0 == ask) {
+                Some(a) => can = can && a.1 == answer,
+                None => w.answers.push((ask, answer)),
+            }
+            Ok(told(ask, Some(answer)))
+        })?;
+        if !can {
+            return Ok(None);
+        }
+        if let Some(Line::Choice { name, yes, .. }) = &l {
+            w.said.push((*name, *yes));
+        }
+        types.lines(l.as_slice())?;
+        w.scope = types.scope.clone();
+        Ok(Some(w))
+    }
+
+    fn left(&mut self, later: &Used) {
+        self.answers.retain(|a| later.asks.contains(&a.0));
+        self.chosen.retain(|c| later.choices.contains(&c.0));
+        self.scope.retain(|v| later.names.contains(&Of::Name(v.0)));
+    }
+}
+
+/// Refuses a plan that some answers to its asks would stop for what it says: whatever they are, each name that a line reads, of a value or a
+/// choice, is bound by one line that stands, every let has a type, and the same columns are reals. No row is read.
+pub fn every(plan: &'static Steps, files: &[File]) -> Result<(), String> {
+    let mut types = Types::new(files);
+    let mut ways = vec![Way { answers: Vec::new(), chosen: Vec::new(), scope: Vec::new(), said: Vec::new() }];
+    for (i, s) in plan.steps.iter().enumerate() {
+        let later = Used::of(&plan.steps[i + 1..], plan.give);
+        let mut next: Vec<Way> = Vec::new();
+        for w in &ways {
+            for yes in 0..if let Step::Choice(_, _, asks) = s { asks.len() + 1 } else { 1 } {
+                types.step = i;
+                let Some(mut new) = w.step(s, yes, &mut types).map_err(|why| w.refused(why))? else { continue };
+                new.left(&later);
+                if !next.iter().any(|o| o.answers == new.answers && o.chosen == new.chosen && o.scope == new.scope) {
+                    next.push(new);
+                }
+            }
+        }
+        ways = next;
+    }
+    let mut reals: Option<Vec<bool>> = None;
+    for w in &ways {
+        types.scope = w.scope.clone();
+        let of = types.reals(plan.give).map_err(|why| w.refused(why))?;
+        if reals.as_ref().is_some_and(|r| *r != of) {
+            return Err(w.refused(String::from("give: other columns are reals than under other answers")));
+        }
+        reals = Some(of);
+    }
+    Ok(())
+}
