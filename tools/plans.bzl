@@ -143,5 +143,5 @@ def plan_test(name, module, names, of = "lower"):
     _plan_test(name = name, names = names, elaborated = _OF[of][1], **_lowered(module, _OF[of][0]))
 
 def proof_test(name, modules, of):
-    """A test that antt admits every declaration of these modules, at the step limit of tools/plans.sh, which is above a crate's own."""
+    """A test that antt admits every declaration of these modules, at the step limit of tools/plans.sh, not a crate's own."""
     _plan_test(name = name, step = "prove", names = modules, elaborated = _OF[of][1], **_lowered("Queries", _OF[of][0]))
