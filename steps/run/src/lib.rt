@@ -42,8 +42,16 @@ pub enum Line {
     /// With the rows that its word was handed, and how often its room was doubled.
     Let { name: &'static str, word: Word, rows: usize, doubled: usize },
     Pass { names: Vec<&'static str>, table: &'static str, lines: Vec<Line>, give: Vec<Of> },
-    /// An if, where it was asked. For its prices, how many items each column had.
-    Asked { ask: Ask, counts: Vec<usize>, yes: bool },
+    /// With the asks that were put, up to the first no.
+    Choice { name: &'static str, put: Vec<Put>, yes: bool },
+}
+
+/// An ask that was put. For its prices, how many items each column had.
+pub struct Put {
+    pub ask: Ask,
+    pub counts: Vec<usize>,
+    /// Where the file doesn't say, it is taken as a no.
+    pub answer: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -203,11 +211,26 @@ fn total(p: Price, counts: &[usize]) -> i128 { p.iter().zip(counts).map(|((k, _)
 pub fn printed(lines: &[Line], indent: &str, out: &mut String) -> Result<(), String> {
     for l in lines {
         let text = match l {
-            Line::Asked { ask: Ask::Cheaper(p, q), counts, yes } => {
-                let (a, b) = counts.split_at(p.len());
-                format!("cheaper {}, or {}: {}", priced(*p, a), priced(*q, b), if *yes { "yes" } else { "no" })
+            Line::Choice { name, put, yes } => {
+                let mut why = Vec::new();
+                for p in put {
+                    let what = match p.ask {
+                        Ask::Cheaper(x, y) => {
+                            let (a, b) = p.counts.split_at(x.len());
+                            format!("cheaper {}, or {}", priced(x, a), priced(y, b))
+                        }
+                        Ask::Rises(x) => format!("rises {}", shown(x)),
+                        Ask::Strict(x) => format!("strict {}", shown(x)),
+                    };
+                    let answer = match p.answer {
+                        Some(true) => "yes",
+                        Some(false) => "no",
+                        None => "the file doesn't say, taken as no",
+                    };
+                    why.push(format!("{}: {}", what, answer));
+                }
+                format!("choice {}: {}   -- {}", name, if *yes { "yes" } else { "no" }, why.join("; "))
             }
-            Line::Asked { ask, yes, .. } => format!("{}: {}", asked(*ask), if *yes { "yes" } else { "no" }),
             Line::Let { name, word, rows, doubled } => {
                 let more = if *doubled > 0 { format!(", its room doubled {} times", doubled) } else { String::new() };
                 format!("let {} = {}   -- {} rows{}", name, texted(word)?, rows, more)
@@ -229,108 +252,62 @@ fn at(files: &[File], x: Of) -> Result<usize, String> {
 
 fn file<'a>(files: &'a [File], x: Of) -> Result<&'a File, String> { Ok(&files[at(files, x)?]) }
 
-fn asked(a: Ask) -> String {
-    match a {
-        Ask::Rises(x) => format!("rises {}", shown(x)),
-        Ask::Strict(x) => format!("strict {}", shown(x)),
-        Ask::Cheaper(p, q) => {
-            let side = |p: Price| p.iter().map(|(k, x)| format!("{} * count {}", k, shown(*x))).collect::<Vec<String>>().join(" + ");
-            format!("cheaper ({}) ({})", side(p), side(q))
-        }
-    }
-}
+/// What the headers say to the asks of a plan, where they say anything.
+pub type Answers = Vec<(Ask, Option<bool>)>;
 
-/// The asks that have an answer.
-pub type Answers = Vec<(Ask, bool)>;
+/// The choices made so far.
+type Chosen = Vec<(&'static str, bool)>;
 
-/// Puts an ask that has no answer yet.
-type Asker<'x> = &'x mut dyn FnMut(Ask) -> Result<bool, String>;
-
-/// What the plan asks, each once.
-fn asks(steps: &[Step]) -> Vec<Ask> {
-    let mut out: Vec<Ask> = Vec::new();
-    let mut add = |when: &[When]| {
-        for w in when {
-            let some = match w {
-                When::Yes(a) => std::slice::from_ref(a),
-                When::NotAll(some) => *some,
-            };
-            for a in some {
-                if !out.contains(a) {
-                    out.push(*a);
-                }
+fn stands(when: When, chosen: &Chosen) -> Result<bool, String> {
+    'lists: for all in when {
+        for (name, want) in *all {
+            let Some((_, yes)) = chosen.iter().find(|c| c.0 == *name) else { return Err(format!("{}: no such choice", name)) };
+            if yes != want {
+                continue 'lists;
             }
         }
-    };
-    for s in steps {
-        match s {
-            Step::One(l) => add(l.when),
-            Step::Pass(when, _, _, lets, _) => {
-                add(*when);
-                for l in *lets {
-                    add(l.when);
-                }
-            }
-        }
+        return Ok(true);
     }
-    out
+    Ok(false)
 }
 
-/// Whether each of the asks has a yes. One is put only where the answers so far leave that open.
-fn all_yes(some: &[Ask], answers: &mut Answers, ask: Asker<'_>) -> Result<bool, String> {
-    if some.iter().any(|a| answers.contains(&(*a, false))) {
-        return Ok(false);
-    }
-    for a in some {
-        if answers.contains(&(*a, true)) {
-            continue;
-        }
-        let yes = ask(*a)?;
-        answers.push((*a, yes));
-        if !yes {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Answers that are known come first: they may rule the line out, and then what its other asks count need not be there.
-fn stands(when: &[When], answers: &mut Answers, ask: Asker<'_>) -> Result<bool, String> {
-    if when.iter().any(|w| matches!(w, When::NotAll(some) if some.iter().all(|a| answers.contains(&(*a, true))))) {
-        return Ok(false);
-    }
-    let yes: Vec<Ask> = when.iter().filter_map(|w| if let When::Yes(a) = w { Some(*a) } else { None }).collect();
-    if !all_yes(&yes, answers, ask)? {
-        return Ok(false);
-    }
-    for w in when {
-        if let When::NotAll(some) = w {
-            if all_yes(some, answers, ask)? {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
-}
-
-/// The line that a step is on these files, if it stands. A pass gives only what is made: where the sets of several choices come from one pass,
-/// the answers say which of them it has, so a name goes with the let that would have made it.
-fn line(s: &Step, answers: &mut Answers, ask: Asker<'_>) -> Result<Option<Line>, String> {
+/// The line that a step is on these files, if it stands. A pass is read where one of its lets stands, or where it has none and gives stored
+/// columns alone. It gives only what is made: a name goes with the let that would have made it.
+fn line(s: &Step, chosen: &mut Chosen, ask: &mut dyn FnMut(Ask) -> Result<Put, String>) -> Result<Option<Line>, String> {
     let of = |l: &Let| Line::Let { name: l.name, word: l.word, rows: 0, doubled: 0 };
     match s {
-        Step::One(l) => Ok(if stands(l.when, answers, ask)? { Some(of(l)) } else { None }),
-        Step::Pass(when, names, table, lets, give) => {
-            if !stands(*when, answers, ask)? {
+        Step::One(l) => Ok(if stands(l.when, chosen)? { Some(of(l)) } else { None }),
+        Step::Choice(when, name, asks) => {
+            if !stands(*when, chosen)? {
                 return Ok(None);
             }
+            if chosen.iter().any(|c| c.0 == *name) {
+                return Err(format!("the plan makes the choice {} twice", name));
+            }
+            let (mut put, mut yes) = (Vec::new(), true);
+            for a in *asks {
+                let p = ask(*a)?;
+                yes = p.answer == Some(true);
+                put.push(p);
+                if !yes {
+                    break;
+                }
+            }
+            chosen.push((*name, yes));
+            Ok(Some(Line::Choice { name: *name, put, yes }))
+        }
+        Step::Pass(names, table, lets, give) => {
             let mut lines = Vec::new();
             for l in *lets {
-                if stands(l.when, answers, ask)? {
+                if stands(l.when, chosen)? {
                     lines.push(of(l));
                 }
             }
             if names.len() != give.len() {
                 return Err(format!("let {} = pass {}: it gives {} values", names.join(", "), table, give.len()));
+            }
+            if lines.is_empty() && !lets.is_empty() {
+                return Ok(None);
             }
             let made = |x: Of| lines.iter().any(|l| matches!(l, Line::Let { name, .. } if Of::Name(name) == x));
             let gone = |x: Of| lets.iter().any(|l| Of::Name(l.name) == x) && !made(x);
@@ -340,46 +317,49 @@ fn line(s: &Step, answers: &mut Answers, ask: Asker<'_>) -> Result<Option<Line>,
     }
 }
 
-/// Refuses a plan that may fail for what it says: whatever the asks answer, each name that a line reads has to be bound by one line that
-/// stands, and every let to have a type. The answers of the headers come out, for which `said` gets a line each, and which of the columns that
-/// the plan gives are reals. No row is read.
-pub fn settled(plan: &'static Steps, files: &[File], said: &mut String) -> Result<(Answers, Vec<bool>), String> {
-    let asks = asks(plan.steps);
+/// The lines that stand where these asks say yes, and the choices that they made.
+fn straight(steps: &[Step], yes: &[Ask], chosen: &mut Chosen) -> Result<Vec<Line>, String> {
+    let mut lines = Vec::new();
+    for s in steps {
+        lines.extend(line(s, chosen, &mut |ask| Ok(Put { ask, counts: Vec::new(), answer: Some(yes.contains(&ask)) }))?);
+    }
+    Ok(lines)
+}
+
+/// Refuses a plan that may fail for what it says: whatever the asks answer, each name that a line reads, of a value or a choice, has to be bound
+/// by one line that stands, and every let to have a type. What the headers answer comes out, and which of the columns that the plan gives are
+/// reals. No row is read.
+pub fn settled(plan: &'static Steps, files: &[File]) -> Result<(Answers, Vec<bool>), String> {
+    let mut asks: Vec<Ask> = Vec::new();
+    for s in plan.steps {
+        if let Step::Choice(_, _, some) = s {
+            for a in *some {
+                if !asks.contains(a) {
+                    asks.push(*a);
+                }
+            }
+        }
+    }
     let mut reals = None;
     for i in 0..1usize << asks.len() {
         let yes: Vec<Ask> = asks.iter().enumerate().filter(|a| i >> a.0 & 1 == 1).map(|a| *a.1).collect();
-        let (mut lines, mut answers) = (Vec::new(), Answers::new());
-        for s in plan.steps {
-            let mut put = Vec::new();
-            let l = line(s, &mut answers, &mut |ask| {
-                let yes = yes.contains(&ask);
-                put.push(Line::Asked { ask, counts: Vec::new(), yes });
-                Ok(yes)
-            })?;
-            lines.extend(put);
-            lines.extend(l);
-        }
-        let real = typed(&lines, plan.give, files).and_then(|r| if *reals.get_or_insert(r.clone()) == r { Ok(()) } else { Err(String::from("the plan gives columns of other types")) });
+        let mut chosen = Chosen::new();
+        let real = straight(plan.steps, &yes, &mut chosen)
+            .and_then(|lines| typed(&lines, plan.give, files))
+            .and_then(|r| if *reals.get_or_insert(r.clone()) == r { Ok(()) } else { Err(String::from("the plan gives columns of other types")) });
         real.map_err(|why| {
-            let mut when: Vec<String> = answers.iter().map(|(a, yes)| format!("{}: {}", asked(*a), if *yes { "yes" } else { "no" })).collect();
+            let mut when: Vec<String> = chosen.iter().map(|(name, yes)| format!("{}: {}", name, if *yes { "yes" } else { "no" })).collect();
             when.push(why);
             when.join(", ")
         })?;
     }
     let mut answers = Answers::new();
     for a in asks {
-        let answer = match a {
-            Ask::Rises(x) => rises(file(files, x)?, false),
-            Ask::Strict(x) => rises(file(files, x)?, true),
-            Ask::Cheaper(..) => continue,
-        };
-        let word = match answer {
-            Some(true) => "yes",
-            Some(false) => "no",
-            None => "the file doesn't say, taken as no",
-        };
-        said.push_str(&format!("{}: {}\n", asked(a), word));
-        answers.push((a, answer == Some(true)));
+        match a {
+            Ask::Rises(x) => answers.push((a, rises(file(files, x)?, false))),
+            Ask::Strict(x) => answers.push((a, rises(file(files, x)?, true))),
+            Ask::Cheaper(..) => {}
+        }
     }
     match reals {
         Some(reals) => Ok((answers, reals)),
@@ -495,16 +475,18 @@ fn reads(w: &Word) -> Vec<Of> {
 /// The stored columns that a plan names, each once: the files that it needs.
 pub fn columns(plan: &Steps) -> Vec<(&'static str, &'static str)> {
     let mut named = plan.give.to_vec();
-    for a in asks(plan.steps) {
-        match a {
-            Ask::Rises(x) | Ask::Strict(x) => named.push(x),
-            Ask::Cheaper(p, q) => named.extend(p.iter().chain(q).map(|c| c.1)),
-        }
-    }
     for s in plan.steps {
         match s {
             Step::One(l) => named.extend(reads(&l.word)),
-            Step::Pass(_, _, _, lets, give) => {
+            Step::Choice(_, _, asks) => {
+                for a in *asks {
+                    match a {
+                        Ask::Rises(x) | Ask::Strict(x) => named.push(*x),
+                        Ask::Cheaper(p, q) => named.extend(p.iter().chain(q.iter()).map(|c| c.1)),
+                    }
+                }
+            }
+            Step::Pass(_, _, lets, give) => {
                 named.extend(lets.iter().flat_map(|l| reads(&l.word)));
                 named.extend_from_slice(*give);
             }
@@ -607,7 +589,7 @@ impl<'a> Runner<'a> {
     /// Runs a line and binds what it makes.
     pub fn line(&mut self, l: &mut Line) -> Result<(), String> {
         match l {
-            Line::Asked { .. } => {}
+            Line::Choice { .. } => {}
             Line::Let { name, word, rows, doubled } => {
                 let mut w = Worker::new(self.files, &self.env, 1, false);
                 let v = w.word(0, word).and_then(|v| w.finished(v)).map_err(|why| failed(name, word, why))?;
@@ -627,16 +609,22 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
-    /// The answer to an if on two prices, with the items that they count.
-    fn cheaper(&self, ask: Ask) -> Result<Line, String> {
-        let Ask::Cheaper(p, q) = ask else { return Err(format!("{}: no header was asked", asked(ask))) };
+    /// The answer to an ask: what the header said, or which of two prices is less, by the items that there are now.
+    fn put(&self, ask: Ask, answers: &Answers) -> Result<Put, String> {
+        let (p, q) = match ask {
+            Ask::Cheaper(p, q) => (p, q),
+            Ask::Rises(x) | Ask::Strict(x) => {
+                let Some((_, answer)) = answers.iter().find(|a| a.0 == ask) else { return Err(format!("{}: its header wasn't asked", shown(x))) };
+                return Ok(Put { ask, counts: Vec::new(), answer: *answer });
+            }
+        };
         let mut counts = Vec::new();
         for (_, x) in p.iter().chain(q.iter()) {
             counts.push(items(self.files, &self.env, *x)?);
         }
         let (a, b) = counts.split_at(p.len());
         let yes = total(p, a) < total(q, b);
-        Ok(Line::Asked { ask, counts, yes })
+        Ok(Put { ask, counts, answer: Some(yes) })
     }
 
     /// The columns that a plan gives.
@@ -652,19 +640,11 @@ impl<'a> Runner<'a> {
     }
 }
 
-/// The columns that the plan gives, and the blocks read of each file. `lines` gets each line as it runs, an if where it is asked.
-pub fn run(plan: &Steps, mut answers: Answers, files: &[File], threads: usize, lines: &mut Vec<Line>) -> Result<(Vec<Column>, Vec<Read>), String> {
-    let mut runner = Runner::new(files, threads);
+/// The columns that the plan gives, and the blocks read of each file. `lines` gets each line as it runs.
+pub fn run(plan: &Steps, answers: Answers, files: &[File], threads: usize, lines: &mut Vec<Line>) -> Result<(Vec<Column>, Vec<Read>), String> {
+    let (mut runner, mut chosen) = (Runner::new(files, threads), Chosen::new());
     for s in plan.steps {
-        let mut put = Vec::new();
-        let l = line(s, &mut answers, &mut |ask| {
-            let l = runner.cheaper(ask)?;
-            let yes = matches!(l, Line::Asked { yes: true, .. });
-            put.push(l);
-            Ok(yes)
-        })?;
-        lines.extend(put);
-        if let Some(mut l) = l {
+        if let Some(mut l) = line(s, &mut chosen, &mut |ask| runner.put(ask, &answers))? {
             let done = runner.line(&mut l);
             lines.push(l);
             done?;
