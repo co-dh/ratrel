@@ -273,12 +273,12 @@ piece_codecol() { # N ENTRY
     [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" lefts="$bound Ok(Some(lain_lefts(&$rows, by)?))" grid="Ok(Some($rows.lie(by)?))"
     ! stands "$1" "$2" || pairs="Ok(Some(stand(&$rows, by)?))"
     if [[ -n ${TOLD:-} ]]; then
-        local asked="Some(relcol::col::size(xs))" kept="told::of(g.keep.counted(), g.keep.len())"
+        local asked="Some(relcol::col::size(xs))" stay="told::of(g.keep.counted(), g.keep.len())"
         telling "$1" run "$asked" "Ok(at)" 'format!("{}", relcol::col::size(&at.1))'
         telling "$1" any "$asked" "Ok(Some(ends))" 'format!("{}", if ends.rows() == 0 { 0 } else { ends.run(ends.rows() - 1).1 })'
-        telling "$1" chain "Some(g.keep.len())" "Ok(Some(g))" "$kept"
+        telling "$1" chain "Some(g.keep.len())" "Ok(Some(g))" "$stay"
         for listed in table:"Ok(c)" lefts:"Ok(Some(c))" rights:"Ok(Some(c))"; do telling "$1" "${listed%%:*}" None "${listed#*:}" 'format!("{}", relcol::col::size(c))'; done
-        for listed in grid pairs; do telling "$1" "$listed" None "Ok(Some(g))" "$kept"; done
+        for listed in grid pairs; do telling "$1" "$listed" None "Ok(Some(g))" "$stay"; done
         telling "$1" asks "Some(g.keep.len())" "Ok(Some(q))" 'format!("{}, asked of a table of {}", q.keys.keep.len(), q.table.keep.len())'
     fi
     if [[ -n ${capped[$1]:-} ]]; then
