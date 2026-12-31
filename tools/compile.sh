@@ -26,7 +26,7 @@ case $machine in
 # A static's proof computes the word that it keeps. The proofs of columns open a word at a time.
 code) kernels=⊥ known=plain opacity=abbrev general=generals ;;
 # Columns have one type.
-codecol) kernels=Kernel known=known opacity=unfoldable general=steps-of-plan ;;
+codecol) kernels=Kernel known=known opacity=unfoldable general="steps-of-plan $([[ -n $ways ]] && echo true || echo false)" ;;
 *) echo "$machine: compiled programs run on code or codecol" >&2; exit 1 ;;
 esac
 work=$(mktemp -d "$PWD/work.XXXXXX")
@@ -95,7 +95,7 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Kept use Step, anew, apart, kept, laid, lie, ranked, step, steps-of-plan\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Kept use Step, anew, apart, kept, laid, lie, ranked, step, steps-of-plan\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Apart, Kernel, Refused, Single, way-of, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
@@ -766,6 +766,12 @@ for word in "${programs[@]}"; do
         entry=${entry%% ∷*}
         [[ $machine == code ]] || entry=${entry%)}
         n=${entry#* } n=${n%% *}
+        # A plan's sum by key that no pass can have: `lone` of codecol/specs/Kept.antt.
+        [[ $entry != *'(Own (Refused Single))'* ]] || { echo "$specs.$name: piece W$n is a sum of all rows whose sums are tested, which has no pass" >&2; exit 1; }
+        [[ ! $entry =~ \(Own\ \(Refused\ \(Apart\ ([0-9]+)\)\)\) ]] || {
+            echo "$specs.$name: piece W$n is a sum by key that no pass adds up: its relation W${BASH_REMATCH[1]} neither stands on the rows of a table nor is written out" >&2
+            exit 1
+        }
         [[ $machine == code || $caps == false ]] || capped[n]=1
         [[ $machine == code || $on == false ]] || goes[n]=1
         [[ $machine == code || $under != lie ]] || lies[n]=1
