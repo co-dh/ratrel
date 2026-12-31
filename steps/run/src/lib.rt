@@ -1,18 +1,24 @@
-//! Runs any plan of `steps_plan`: settles what is asked of headers, then hands each word its values, a table's pass by blocks.
+//! Runs any plan of `steps_plan`. The headers settle which of its lines stand, and the plan is checked before a row is read. A pass goes over its
+//! table's blocks, each as the file has it; words.rt picks a loop for each word by what is known before the loop starts.
 
 #![dialect(Rust)]
 
 use relcol::nums::Stored;
 use relk::blocks::Blocks;
-use std::fmt::Write;
-use steps_plan::{Ask, Key, Of, Step, Steps, Word};
-use steps_words as words;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread;
+use steps_plan::{Arg, Ask, Let, Of, Price, Size, Step, Steps, Val, When, Word};
 use steps_words::BLK;
 
 mod types;
-use types::typed;
+mod value;
+mod words;
+pub use types::typed;
+use value::{all, items, value, whole, Form, Grown, Lane, Value};
+use words::Worker;
 
-/// A column of a table, with the blocks that a run unpacked of it. A text has its ends and its characters.
+/// A column of a table. A text has its ends and its characters.
 pub struct File {
     pub table: &'static str,
     pub name: &'static str,
@@ -21,19 +27,13 @@ pub struct File {
     pub chars: Option<Stored>,
     /// The file says nothing of its order, or is taken to say nothing.
     pub unmarked: bool,
-    pub blocks: usize,
-    pub charBlocks: usize,
 }
 
-#[derive(Clone)]
-pub enum Val {
-    Longs(Vec<i64>),
-    Flags(Vec<bool>),
-    /// The ends of the texts, and their characters.
-    Texts(Vec<i64>, Vec<i64>),
-    /// The number of each row's group. `n` cells are at hand, from number `from` on; the first of them are finished, and have `keys`.
-    Groups { of: Vec<i64>, from: i64, n: usize, keys: Vec<i64> },
-    Table { key: Vec<i64>, at: Vec<u32>, none: i64 },
+/// The blocks that a run read of a file, and those of its characters. Of a pass's own table a block counts where a loop reads its rows.
+#[derive(Clone, Copy)]
+pub struct Read {
+    pub blocks: usize,
+    pub chars: usize,
 }
 
 /// A step of the straight plan.
@@ -41,9 +41,18 @@ pub enum Line {
     /// With the rows that its word was handed, and how often its room was doubled.
     Let { name: &'static str, word: Word, rows: usize, doubled: usize },
     Pass { names: &'static [&'static str], table: &'static str, lines: Vec<Line>, give: &'static [Of] },
+    /// An if, where it was asked. For its prices, how many items each column had.
+    Asked { ask: Ask, counts: Vec<usize>, yes: bool },
 }
 
-type Named = Vec<(&'static str, Val)>;
+#[derive(Clone)]
+pub enum Column {
+    Longs(Arc<Vec<i64>>),
+    /// The ends of the texts, and their characters.
+    Texts(Arc<Vec<i64>>, Arc<Vec<i64>>),
+}
+
+type Named<'a> = Vec<(Of, Value<'a>)>;
 
 /// The block that a let read last of a column. It outlives the call, so a pass reads a block once where its places rise.
 struct Held {
@@ -62,7 +71,7 @@ struct Reader<'a> {
     held: &'a mut Held,
 }
 
-impl words::Stored for Reader<'_> {
+impl steps_words::Stored for Reader<'_> {
     fn rows(&self) -> usize { self.n }
 
     fn blocks(&self) -> usize { self.n.div_ceil(BLK) }
@@ -110,619 +119,516 @@ fn shown(x: Of) -> String {
     match x {
         Of::Name(x) => String::from(x),
         Of::Col(t, c) => format!("{}.{}", t, c),
-        Of::Long(k) => format!("{}", k),
     }
 }
 
-fn texted(w: &Word) -> String {
-    match *w {
-        Word::Neg(x) => format!("neg {}", shown(x)),
-        Word::Above(x, k) => format!("{} > {}", shown(x), k),
-        Word::Below(x, k) => format!("{} < {}", shown(x), k),
-        Word::Within(x, lo, hi) => format!("{} within {} {}", shown(x), lo, hi),
-        Word::Times(x, y) => format!("{} * {}", shown(x), shown(y)),
-        Word::Total(x) => format!("sum {}", shown(x)),
-        Word::Plus(x, y) => format!("{} + {}", shown(x), shown(y)),
-        Word::Minus(x, y) => format!("{} - {}", shown(x), shown(y)),
-        Word::Least(x) => format!("min {}", shown(x)),
-        Word::Most(x) => format!("max {}", shown(x)),
-        Word::SumOf(x, g, n) => format!("sum {} by {} of {}", shown(x), shown(g), shown(n)),
-        Word::CountOf(g, n) => format!("count by {} of {}", shown(g), shown(n)),
-        Word::Less(x, y) => format!("{} < {}", shown(x), shown(y)),
-        Word::Same(x, y) => format!("{} = {}", shown(x), shown(y)),
-        Word::Is(x, k) => match k {
-            Key::Long(k) => format!("{} = {}", shown(x), k),
-            Key::Code(name) => format!("{} = \"{}\"", shown(x), name),
-            Key::Coded(name, k) => format!("{} = {} \"{}\"", shown(x), k, name),
-        },
+/// The text of these characters by their codes.
+pub fn spelled(xs: &[i64]) -> Result<String, String> {
+    xs.iter().map(|c| u32::try_from(*c).ok().and_then(char::from_u32).ok_or_else(|| format!("{} is no character", c))).collect()
+}
+
+fn value_text(v: Val) -> Result<String, String> {
+    match v {
+        Val::Long(k) => Ok(k.to_string()),
+        Val::Text(t) => Ok(format!("\"{}\"", spelled(t)?)),
+    }
+}
+
+fn argued(a: Arg) -> Result<String, String> {
+    match a {
+        Arg::Col(x) => Ok(shown(x)),
+        Arg::The(v) => value_text(v),
+    }
+}
+
+fn listed(ks: &[Of]) -> String {
+    let all = ks.iter().map(|k| shown(*k)).collect::<Vec<String>>().join(", ");
+    if ks.len() == 1 { all } else { format!("({})", all) }
+}
+
+fn texted(w: &Word) -> Result<String, String> {
+    Ok(match *w {
+        Word::Plus(x, y) => format!("{} + {}", argued(x)?, argued(y)?),
+        Word::Minus(x, y) => format!("{} - {}", argued(x)?, argued(y)?),
+        Word::Times(x, y) => format!("{} * {}", argued(x)?, argued(y)?),
+        Word::Div(x, y) => format!("{} div {}", argued(x)?, argued(y)?),
+        Word::Ratio(x, y) => format!("{} ratio {}", argued(x)?, argued(y)?),
+        Word::Year(x) => format!("year {}", shown(x)),
+        Word::First(n, x) => format!("{} first {}", n, shown(x)),
+        Word::Length(x) => format!("length {}", shown(x)),
+        Word::Like(x, ps) => format!("{} like \"{}\"", shown(x), ps.iter().map(|p| spelled(p)).collect::<Result<Vec<String>, String>>()?.join("*")),
+        Word::Less(x, y) => format!("{} < {}", argued(x)?, argued(y)?),
+        Word::Same(x, y) => format!("{} = {}", argued(x)?, argued(y)?),
         Word::And(x, y) => format!("{} and {}", shown(x), shown(y)),
         Word::Not(x) => format!("not {}", shown(x)),
-        Word::In(k, d) => format!("{} in {}", shown(k), shown(d)),
+        Word::Take(c, x) => format!("(count {}) take {}", shown(x), value_text(c)?),
+        Word::Items(cs) => format!("items ({})", cs.iter().map(|c| value_text(*c)).collect::<Result<Vec<String>, String>>()?.join(", ")),
         Word::Where(x) => format!("where {}", shown(x)),
         Word::At(x, p) => format!("{} @ {}", shown(x), shown(p)),
-        Word::AtText(x, p, n) => format!("{} @ {} of {}", shown(x), shown(p), n),
         Word::Bin(c, k) => format!("{} bin {}", shown(c), shown(k)),
-        Word::Hash(k) => format!("hash {}", shown(k)),
-        Word::Find(d, k) => format!("{} ? {}", shown(d), shown(k)),
-        Word::Runs(k) => format!("runs {}", shown(k)),
-        Word::Ids(k, n) => format!("ids {} of {}", shown(k), n),
-        Word::Keys(g) => format!("keys {}", shown(g)),
+        Word::Hash(ks) => format!("hash {}", listed(ks)),
+        Word::Find(d, ks) => format!("{} ? {}", shown(d), listed(ks)),
+        Word::In(d, ks) => format!("{} in {}", listed(ks), shown(d)),
+        Word::Runs(ks) => format!("runs {}", listed(ks)),
+        Word::Ids(ks, room) => format!("ids {} of {}", listed(ks), room),
+        Word::OfSize(x, Size::Items(c)) => format!("{} of count {}", shown(x), shown(c)),
+        Word::OfSize(x, Size::Number(n)) => format!("{} of {}", shown(x), n),
+        Word::Keys(i, g) => format!("keys {} {}", i, shown(g)),
         Word::Sum(x, g) => format!("sum {} by {}", shown(x), shown(g)),
         Word::Min(x, g) => format!("min {} by {}", shown(x), shown(g)),
         Word::Max(x, g) => format!("max {} by {}", shown(x), shown(g)),
         Word::Count(g) => format!("count by {}", shown(g)),
-        Word::Iasc(ks) => format!("iasc ({})", ks.iter().map(|k| shown(*k)).collect::<Vec<String>>().join(", ")),
+        Word::Iasc(ks) => format!("iasc {}", listed(ks)),
         Word::Sublist(n, x) => format!("{} sublist {}", n, shown(x)),
-    }
-}
-
-/// The straight plan, and once it has run the rows that each word was handed.
-pub fn printed(lines: &[Line], ran: bool, indent: &str, out: &mut String) {
-    for l in lines {
-        match l {
-            Line::Let { name, word, rows, doubled } => {
-                let mut said = if ran { format!("   -- {} rows", rows) } else { String::new() };
-                if *doubled > 0 {
-                    let _ = write!(said, ", its room doubled {} times", doubled);
-                }
-                let _ = writeln!(out, "{}let {} = {}{}", indent, name, texted(word), said);
-            }
-            Line::Pass { names, table, lines, give } => {
-                let _ = writeln!(out, "{}let {} = pass {}", indent, names.join(", "), table);
-                printed(lines, ran, format!("{}  ", indent).as_str(), out);
-                let _ = writeln!(out, "{}  give {}", indent, give.iter().map(|x| shown(*x)).collect::<Vec<String>>().join(", "));
-            }
-        }
-    }
-}
-
-fn file<'a>(files: &'a mut [File], x: Of) -> Result<&'a mut File, String> {
-    if let Of::Col(t, c) = x {
-        for f in files.iter_mut() {
-            if f.table == t && f.name == c {
-                return Ok(f);
-            }
-        }
-    }
-    Err(format!("{}: no such column is open", shown(x)))
-}
-
-fn bound(names: &[&'static str], seen: &mut Vec<&'static str>) -> Result<(), String> {
-    for x in names {
-        if seen.contains(x) {
-            return Err(format!("the plan binds {} twice", x));
-        }
-        seen.push(*x);
-    }
-    Ok(())
-}
-
-/// The plan as it runs on these files: each `if` is settled by the headers, and the lets that are left have types. `said` gets a line
-/// for each answer. No row is read.
-pub fn settled(plan: &'static Steps, files: &mut [File], said: &mut String) -> Result<Vec<Line>, String> {
-    let lines = straight(plan.steps, files, &mut Vec::new(), said)?;
-    typed(&lines, plan.give, files)?;
-    Ok(lines)
-}
-
-/// The number of a name among the files' symbols. It reads all of them, before the plan runs, so `said` has its blocks and no file.
-fn code(name: &str, files: &mut [File], said: &mut String) -> Result<i64, String> {
-    let symbols = Of::Col("symbol", "text");
-    let f = file(files, symbols)?;
-    let Some(chars) = &f.chars else { return Err(format!("{}: no texts", shown(symbols))) };
-    let all: Vec<i64> = (0..f.xs.len() as i64).collect();
-    let (mut blocks, mut charBlocks) = (0, 0);
-    let (mut held, mut heldChars) = (nothing(), nothing());
-    let read = texts(&mut reader(&f.xs, &mut blocks, &mut held), &mut reader(chars, &mut charBlocks, &mut heldChars), &all, 1024, symbols, &mut 0)?;
-    let (Val::Texts(ends, chars), want) = (read, name.chars().map(|c| c as i64).collect::<Vec<i64>>()) else { return Err(String::from("no texts")) };
-    let mut from = 0;
-    for (i, to) in ends.iter().enumerate() {
-        if chars[from..*to as usize] == want[..] {
-            let _ = writeln!(said, "code \"{}\": {}, read from {} symbols in {} blocks and {} of characters", name, i, all.len(), blocks, charBlocks);
-            return Ok(i as i64);
-        }
-        from = *to as usize;
-    }
-    Err(format!("\"{}\" is no symbol of these files", name))
-}
-
-fn straight(steps: &'static [Step], files: &mut [File], seen: &mut Vec<&'static str>, said: &mut String) -> Result<Vec<Line>, String> {
-    let mut out = Vec::new();
-    for s in steps {
-        match s {
-            Step::Let(name, word) => {
-                bound(&[*name], seen)?;
-                let word = match *word {
-                    Word::Is(x, Key::Code(name)) => Word::Is(x, Key::Coded(name, code(name, files, said)?)),
-                    word => word,
-                };
-                out.push(Line::Let { name: *name, word, rows: 0, doubled: 0 });
-            }
-            Step::Pass(names, table, body) => {
-                let lines = straight(body.steps, files, &mut seen.clone(), said)?;
-                bound(names, seen)?;
-                out.push(Line::Pass { names: *names, table: *table, lines, give: body.give });
-            }
-            Step::If(names, ask, x, yes, no) => {
-                let f = file(files, *x)?;
-                let (what, strict) = match ask {
-                    Ask::Rises => ("rises", false),
-                    Ask::Strict => ("strict", true),
-                };
-                let answer = rises(f, strict);
-                let word = match answer {
-                    Some(true) => "yes",
-                    Some(false) => "no",
-                    None => "the header doesn't say, so no",
-                };
-                let _ = writeln!(said, "{} {}: {}", what, shown(*x), word);
-                out.extend(straight(if answer == Some(true) { *yes } else { *no }, files, seen, said)?);
-                for x in *names {
-                    if !seen.contains(x) {
-                        return Err(format!("a side of the if on {} doesn't bind {}", what, x));
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// The values that a word may read: those of the pass with its block of the table, then those from before.
-struct Env<'a> {
-    block: &'a [(Of, Vec<i64>)],
-    inner: &'a Named,
-    outer: &'a Named,
-}
-
-impl Env<'_> {
-    fn val(&self, x: Of) -> Result<&Val, String> {
-        if let Of::Name(name) = x {
-            for (n, v) in self.inner.iter().chain(self.outer.iter()) {
-                if *n == name {
-                    return Ok(v);
-                }
-            }
-        }
-        Err(format!("{}: no such value", shown(x)))
-    }
-
-    fn flags(&self, x: Of) -> Result<&[bool], String> {
-        match self.val(x)? {
-            Val::Flags(on) => Ok(on.as_slice()),
-            _ => Err(format!("{}: not a column of truths", shown(x))),
-        }
-    }
-
-    fn longs(&self, x: Of) -> Result<&[i64], String> {
-        for (c, xs) in self.block {
-            if *c == x {
-                return Ok(xs.as_slice());
-            }
-        }
-        match self.val(x)? {
-            Val::Longs(xs) => Ok(xs.as_slice()),
-            Val::Groups { of, .. } => Ok(of.as_slice()),
-            _ => Err(format!("{}: not a column of longs", shown(x))),
-        }
-    }
-
-    /// Whether `x` is a stored column that its word has to read itself.
-    fn stored(&self, x: Of) -> bool { matches!(x, Of::Col(..)) && !self.block.iter().any(|b| b.0 == x) }
-}
-
-/// What a line of a pass carries from one block to the next.
-enum Kept {
-    Nothing,
-    /// The key and the number of the last run.
-    Run(i64, i64),
-    Cells(Vec<i64>),
-    Ids { key: Vec<i64>, at: Vec<u32>, id: Vec<i64>, n: usize },
-}
-
-/// The block that a word runs on. The last one finishes what is open: in a pass it is empty, and a finished column is one last block.
-struct Turn<'a> {
-    kept: &'a mut Kept,
-    /// For the column that the word reads itself, and for its characters.
-    held: &'a mut [Held; 2],
-    last: bool,
-}
-
-fn slots(n: usize) -> usize { (2 * n).max(2).next_power_of_two() }
-
-fn table(ks: &[i64], n: usize) -> (Vec<i64>, Vec<u32>) {
-    let (mut key, mut at) = (vec![0; slots(n)], vec![0; slots(n)]);
-    words::hash(ks, 0, &mut key, &mut at);
-    (key, at)
-}
-
-/// `fold` onto the cells kept so far. The finished cells come out: a run's when it has ended, those of `ids` after the last block.
-fn folded(xs: &[i64], g: &Val, start: i64, kept: &mut Kept, fold: fn(&[i64], &[i64], i64, &mut [i64])) -> Result<Val, String> {
-    let Val::Groups { of, from, n, keys } = g else { return Err(String::from("the groups of a fold are none")) };
-    let mut cells = match std::mem::replace(kept, Kept::Nothing) {
-        Kept::Cells(cells) => cells,
-        _ => Vec::new(),
-    };
-    cells.resize(*n, start);
-    fold(xs, of, *from, &mut cells);
-    let open = if keys.is_empty() { std::mem::replace(&mut cells, Vec::new()) } else { cells.split_off(keys.len()) };
-    *kept = Kept::Cells(open);
-    Ok(Val::Longs(cells))
-}
-
-/// Texts at places. The word finishes as many as find room, and goes on with twice the room.
-fn texts<C: words::Stored, D: words::Stored>(ends: &mut C, chars: &mut D, ps: &[i64], room: i64, x: Of, doubled: &mut usize) -> Result<Val, String> {
-    let (mut out, mut text, mut i) = (vec![0; ps.len()], vec![0; room as usize], 0);
-    loop {
-        let full = if i > 0 { out[i - 1] as usize } else { 0 };
-        i += words::at_text(ends, chars, &ps[i..], full, &mut out[i..], &mut text);
-        if i == ps.len() {
-            text.truncate(if i > 0 { out[i - 1] as usize } else { 0 });
-            return Ok(Val::Texts(out, text));
-        }
-        if ps[i] as u64 >= ends.rows() as u64 {
-            return Err(outside(x, ps, i, ends.rows()));
-        }
-        text.resize((2 * text.len()).max(1), 0);
-        *doubled += 1;
-    }
-}
-
-/// A column in memory, for a word that reads by blocks.
-struct Made<'a>(&'a [i64]);
-
-impl words::Stored for Made<'_> {
-    fn rows(&self) -> usize { self.0.len() }
-
-    fn blocks(&self) -> usize { self.0.len().div_ceil(BLK) }
-
-    fn first(&self, b: usize) -> i64 { self.0[b * BLK] }
-
-    fn unpack(&mut self, b: usize, out: &mut [i64; BLK]) -> usize {
-        let xs = &self.0[b * BLK..self.0.len().min((b + 1) * BLK)];
-        out[..xs.len()].copy_from_slice(xs);
-        xs.len()
-    }
-}
-
-/// Two columns of one length to truths.
-fn paired(xs: &[i64], ys: &[i64], word: fn(&[i64], &[i64], &mut [bool])) -> (Val, usize) {
-    let mut out = vec![false; xs.len()];
-    word(xs, ys, &mut out);
-    (Val::Flags(out), xs.len())
-}
-
-fn outside(c: Of, p: &[i64], i: usize, n: usize) -> String {
-    format!("{} @ : place {} is {}, and it has {} rows", shown(c), i, p[i], n)
-}
-
-/// One word on its values: the value that it gives, and the rows that it was handed.
-fn applied(w: &Word, env: &Env<'_>, files: &mut [File], turn: Turn<'_>, doubled: &mut usize) -> Result<(Val, usize), String> {
-    let [held, heldChars] = turn.held;
-    Ok(match *w {
-        Word::Neg(x) => {
-            let xs = env.longs(x)?;
-            let mut out = vec![0; xs.len()];
-            words::neg(xs, &mut out);
-            (Val::Longs(out), xs.len())
-        }
-        Word::Above(x, k) => {
-            let xs = env.longs(x)?;
-            let mut out = vec![false; xs.len()];
-            words::above(xs, k, &mut out);
-            (Val::Flags(out), xs.len())
-        }
-        Word::Below(x, _) | Word::Within(x, _, _) => {
-            let (lo, hi) = match *w {
-                Word::Within(_, lo, hi) => (lo, hi),
-                Word::Below(_, k) => (i64::MIN, k.checked_sub(1).ok_or_else(|| String::from("no long is below that"))?),
-                _ => return Err(String::from("no range")),
-            };
-            let xs = env.longs(x)?;
-            let mut out = vec![false; xs.len()];
-            words::within(xs, lo, hi, &mut out);
-            (Val::Flags(out), xs.len())
-        }
-        Word::Times(x, y) => {
-            let (xs, ys) = (env.longs(x)?, env.longs(y)?);
-            let mut out = vec![0; xs.len()];
-            words::times(xs, ys, &mut out);
-            (Val::Longs(out), xs.len())
-        }
-        Word::Plus(..) | Word::Minus(..) | Word::Least(_) | Word::Most(_) | Word::SumOf(..) | Word::CountOf(..) => {
-            return Err(format!("{}: only the runner on block values has a loop for it", texted(w)));
-        }
-        Word::Total(x) => {
-            let xs = env.longs(x)?;
-            let sum = words::total(xs, if let Kept::Cells(before) = &*turn.kept { before[0] } else { words::SUM });
-            *turn.kept = Kept::Cells(vec![sum]);
-            (Val::Longs(if turn.last { vec![sum] } else { Vec::new() }), xs.len())
-        }
-        Word::Less(x, y) => paired(env.longs(x)?, env.longs(y)?, words::less),
-        Word::Same(x, y) => paired(env.longs(x)?, env.longs(y)?, words::same),
-        Word::Is(x, k) => {
-            let k = match k {
-                Key::Long(k) | Key::Coded(_, k) => k,
-                Key::Code(name) => return Err(format!("\"{}\" has no number yet", name)),
-            };
-            let xs = env.longs(x)?;
-            let mut out = vec![false; xs.len()];
-            words::is(xs, k, &mut out);
-            (Val::Flags(out), xs.len())
-        }
-        Word::And(x, y) => {
-            let (a, b) = (env.flags(x)?, env.flags(y)?);
-            let mut out = vec![false; a.len()];
-            words::and(a, b, &mut out);
-            (Val::Flags(out), a.len())
-        }
-        Word::Not(x) => {
-            let a = env.flags(x)?;
-            let mut out = vec![false; a.len()];
-            words::not(a, &mut out);
-            (Val::Flags(out), a.len())
-        }
-        Word::In(k, d) => {
-            let Val::Table { key, at, .. } = env.val(d)? else { return Err(format!("in {}: no table", shown(d))) };
-            let ks = env.longs(k)?;
-            let mut out = vec![false; ks.len()];
-            words::among(ks, key, at, &mut out);
-            (Val::Flags(out), ks.len())
-        }
-        Word::Where(x) => {
-            let on = env.flags(x)?;
-            let mut out = vec![0; on.len()];
-            let n = words::places(on, &mut out);
-            out.truncate(n);
-            (Val::Longs(out), on.len())
-        }
-        Word::At(x, p) => {
-            let ps = env.longs(p)?;
-            let mut out = vec![0; ps.len()];
-            let (done, n) = if env.stored(x) {
-                let f = file(files, x)?;
-                (words::at_stored(&mut reader(&f.xs, &mut f.blocks, held), ps, &mut out), f.xs.len())
-            } else {
-                let xs = env.longs(x)?;
-                (words::at(xs, ps, &mut out), xs.len())
-            };
-            if done < ps.len() {
-                return Err(outside(x, ps, done, n));
-            }
-            let v = match x {
-                Of::Name(_) => match env.val(x)? {
-                    Val::Groups { from, n, keys, .. } => Val::Groups { of: out, from: *from, n: *n, keys: keys.clone() },
-                    _ => Val::Longs(out),
-                },
-                Of::Col(..) | Of::Long(_) => Val::Longs(out),
-            };
-            (v, ps.len())
-        }
-        Word::AtText(x, p, room) => {
-            let ps = env.longs(p)?;
-            if let Of::Name(_) = x {
-                let Val::Texts(ends, chars) = env.val(x)? else { return Err(format!("{}: no texts", shown(x))) };
-                return Ok((texts(&mut Made(ends), &mut Made(chars), ps, room, x, doubled)?, ps.len()));
-            }
-            let f = file(files, x)?;
-            let Some(chars) = &f.chars else { return Err(format!("{}: no texts", shown(x))) };
-            (texts(&mut reader(&f.xs, &mut f.blocks, held), &mut reader(chars, &mut f.charBlocks, heldChars), ps, room, x, doubled)?, ps.len())
-        }
-        Word::Bin(c, k) => {
-            let ks = env.longs(k)?;
-            let mut out = vec![0; ks.len()];
-            let f = file(files, c)?;
-            words::bin(&mut reader(&f.xs, &mut f.blocks, held), ks, &mut out);
-            (Val::Longs(out), ks.len())
-        }
-        Word::Hash(c) => {
-            let Of::Col(..) = c else {
-                let ks = env.longs(c)?;
-                let (key, at) = table(ks, ks.len());
-                return Ok((Val::Table { key, at, none: ks.len() as i64 }, ks.len()));
-            };
-            let f = file(files, c)?;
-            let n = f.xs.len();
-            let (mut key, mut at) = table(&[], n);
-            let xs = f.xs.blocks();
-            let mut buf = [0; BLK];
-            for b in 0..n.div_ceil(BLK) {
-                let nb = unpacked(&xs, b, n, &mut buf);
-                f.blocks += 1;
-                words::hash(&buf[..nb], b * BLK, &mut key, &mut at);
-            }
-            (Val::Table { key, at, none: n as i64 }, n)
-        }
-        Word::Find(d, k) => {
-            let Val::Table { key, at, none } = env.val(d)? else { return Err(format!("{} ? : no table", shown(d))) };
-            let ks = env.longs(k)?;
-            let mut out = vec![0; ks.len()];
-            words::find(key, at, ks, *none, &mut out);
-            (Val::Longs(out), ks.len())
-        }
-        Word::Runs(k) => {
-            let ks = env.longs(k)?;
-            let before = match turn.kept {
-                Kept::Run(key, g) => Some((*key, *g)),
-                _ => ks.first().map(|k| (*k, 0)),
-            };
-            let (mut of, mut keys) = (vec![0; ks.len()], vec![0; ks.len() + 1]);
-            let (n, from) = match before {
-                Some((key, g)) => (words::runs(ks, key, g, &mut of, &mut keys), g),
-                None => (0, 0),
-            };
-            if n > 0 {
-                *turn.kept = Kept::Run(keys[n - 1], from + n as i64 - 1);
-            }
-            keys.truncate(if turn.last { n } else { n.saturating_sub(1) });
-            (Val::Groups { of, from, n, keys }, ks.len())
-        }
-        Word::Ids(k, room) => {
-            let ks = env.longs(k)?;
-            if let Kept::Nothing = turn.kept {
-                let (key, at) = table(&[], room as usize);
-                *turn.kept = Kept::Ids { key, at, id: Vec::new(), n: 0 };
-            }
-            let Kept::Ids { key, at, id, n } = turn.kept else { return Err(String::from("ids has lost its keys")) };
-            let (mut of, mut i) = (vec![0; ks.len()], 0);
-            loop {
-                id.resize(at.len() / 2, 0);
-                i += words::ids(&ks[i..], key, at, id, n, &mut of[i..]);
-                if i == ks.len() {
-                    break;
-                }
-                (*key, *at) = table(&id[..*n], at.len());
-                *doubled += 1;
-            }
-            (Val::Groups { of, from: 0, n: *n, keys: if turn.last { id[..*n].to_vec() } else { Vec::new() } }, ks.len())
-        }
-        Word::Keys(g) => {
-            let Val::Groups { keys, .. } = env.val(g)? else { return Err(format!("keys {}: no groups", shown(g))) };
-            (Val::Longs(keys.clone()), keys.len())
-        }
-        Word::Sum(x, g) => (folded(env.longs(x)?, env.val(g)?, words::SUM, turn.kept, words::sum)?, env.longs(x)?.len()),
-        Word::Min(x, g) => (folded(env.longs(x)?, env.val(g)?, words::MIN, turn.kept, words::min)?, env.longs(x)?.len()),
-        Word::Max(x, g) => (folded(env.longs(x)?, env.val(g)?, words::MAX, turn.kept, words::max)?, env.longs(x)?.len()),
-        Word::Count(g) => {
-            let ones = env.longs(g)?;
-            (folded(ones, env.val(g)?, words::SUM, turn.kept, |_, g, from, cells| words::count(g, from, cells))?, ones.len())
-        }
-        Word::Iasc(ks) => {
-            let (mut cols, mut n) = (Vec::new(), 0);
-            for k in ks {
-                let texts = if let Of::Name(_) = k { if let Val::Texts(ends, chars) = env.val(*k)? { Some((ends, chars)) } else { None } } else { None };
-                cols.push(match texts {
-                    Some((ends, chars)) => {
-                        n = ends.len();
-                        words::Key::Texts(ends, chars)
-                    }
-                    None => {
-                        let xs = env.longs(*k)?;
-                        n = xs.len();
-                        words::Key::Longs(xs)
-                    }
-                });
-            }
-            let mut out = vec![0; n];
-            words::iasc(&cols, &mut out);
-            (Val::Longs(out), n)
-        }
-        Word::Sublist(n, x) => {
-            let xs = env.longs(x)?;
-            let out = xs[..xs.len().min(n as usize)].to_vec();
-            let n = out.len();
-            (Val::Longs(out), n)
-        }
     })
 }
 
-/// The next block of a column that a pass gives.
-fn append(out: &mut Option<Val>, next: Val) -> Result<(), String> {
-    match (out, next) {
-        (Some(Val::Longs(xs)), Val::Longs(ys)) => xs.extend_from_slice(&ys),
-        (Some(Val::Flags(xs)), Val::Flags(ys)) => xs.extend_from_slice(&ys),
-        (Some(Val::Texts(ends, chars)), Val::Texts(more, ys)) => {
-            let from = chars.len() as i64;
-            ends.extend(more.iter().map(|end| from + end));
-            chars.extend_from_slice(&ys);
-        }
-        (Some(Val::Groups { of, n, keys, .. }), Val::Groups { of: ys, keys: more, .. }) => {
-            of.extend_from_slice(&ys);
-            keys.extend_from_slice(&more);
-            *n = keys.len();
-        }
-        (out @ None, Val::Groups { of, keys, .. }) => *out = Some(Val::Groups { of, from: 0, n: keys.len(), keys }),
-        (out @ None, next) => *out = Some(next),
-        _ => return Err(String::from("a pass gives a column of two forms")),
+/// Why a let fails, with its text, or with what is wrong in that.
+fn failed(name: &str, w: &Word, why: String) -> String {
+    match texted(w) {
+        Ok(text) => format!("let {} = {}: {}", name, text, why),
+        Err(more) => format!("let {}: {}; and {}", name, why, more),
+    }
+}
+
+fn priced(p: Price, counts: &[usize]) -> String {
+    let all: Vec<String> = p.iter().zip(counts).map(|((k, x), n)| format!("{} * {} {}", k, n, shown(*x))).collect();
+    format!("{} for {}", total(p, counts), if all.is_empty() { String::from("nothing") } else { all.join(" + ") })
+}
+
+fn total(p: Price, counts: &[usize]) -> i128 { p.iter().zip(counts).map(|((k, _), n)| *k as i128 * *n as i128).sum() }
+
+/// The lines that ran, with the rows that each word was handed, and the prices of each if where they were asked.
+pub fn printed(lines: &[Line], indent: &str, out: &mut String) -> Result<(), String> {
+    for l in lines {
+        let text = match l {
+            Line::Asked { ask: Ask::Cheaper(p, q), counts, yes } => {
+                let (a, b) = counts.split_at(p.len());
+                format!("cheaper {}, or {}: {}", priced(*p, a), priced(*q, b), if *yes { "yes" } else { "no" })
+            }
+            Line::Asked { ask, yes, .. } => format!("{}: {}", asked(*ask), if *yes { "yes" } else { "no" }),
+            Line::Let { name, word, rows, doubled } => {
+                let more = if *doubled > 0 { format!(", its room doubled {} times", doubled) } else { String::new() };
+                format!("let {} = {}   -- {} rows{}", name, texted(word)?, rows, more)
+            }
+            Line::Pass { names, table, lines, give } => {
+                let mut inner = String::new();
+                printed(lines, format!("{}  ", indent).as_str(), &mut inner)?;
+                format!("let {} = pass {}\n{}{}  give {}", names.join(", "), table, inner, indent, give.iter().map(|x| shown(*x)).collect::<Vec<String>>().join(", "))
+            }
+        };
+        out.push_str(&format!("{}{}\n", indent, text));
     }
     Ok(())
+}
+
+fn at(files: &[File], x: Of) -> Result<usize, String> {
+    files.iter().position(|f| Of::Col(f.table, f.name) == x).ok_or_else(|| format!("{}: no such column is open", shown(x)))
+}
+
+fn file<'a>(files: &'a [File], x: Of) -> Result<&'a File, String> { Ok(&files[at(files, x)?]) }
+
+fn asked(a: Ask) -> String {
+    match a {
+        Ask::Rises(x) => format!("rises {}", shown(x)),
+        Ask::Strict(x) => format!("strict {}", shown(x)),
+        Ask::Cheaper(p, q) => {
+            let side = |p: Price| p.iter().map(|(k, x)| format!("{} * count {}", k, shown(*x))).collect::<Vec<String>>().join(" + ");
+            format!("cheaper ({}) ({})", side(p), side(q))
+        }
+    }
+}
+
+/// The asks that have an answer.
+pub type Answers = Vec<(Ask, bool)>;
+
+/// Puts an ask that has no answer yet.
+type Asker<'x> = &'x mut dyn FnMut(Ask) -> Result<bool, String>;
+
+/// What the plan asks, each once.
+fn asks(steps: &[Step]) -> Vec<Ask> {
+    let mut out: Vec<Ask> = Vec::new();
+    let mut add = |when: &[When]| {
+        for w in when {
+            let some = match w {
+                When::Yes(a) => std::slice::from_ref(a),
+                When::NotAll(some) => *some,
+            };
+            for a in some {
+                if !out.contains(a) {
+                    out.push(*a);
+                }
+            }
+        }
+    };
+    for s in steps {
+        match s {
+            Step::One(l) => add(l.when),
+            Step::Pass(when, _, _, lets, _) => {
+                add(*when);
+                for l in *lets {
+                    add(l.when);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether each of the asks has a yes. One is put only where the answers so far leave that open.
+fn all_yes(some: &[Ask], answers: &mut Answers, ask: Asker<'_>) -> Result<bool, String> {
+    if some.iter().any(|a| answers.contains(&(*a, false))) {
+        return Ok(false);
+    }
+    for a in some {
+        if answers.contains(&(*a, true)) {
+            continue;
+        }
+        let yes = ask(*a)?;
+        answers.push((*a, yes));
+        if !yes {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn stands(when: &[When], answers: &mut Answers, ask: Asker<'_>) -> Result<bool, String> {
+    let yes: Vec<Ask> = when.iter().filter_map(|w| if let When::Yes(a) = w { Some(*a) } else { None }).collect();
+    if !all_yes(&yes, answers, ask)? {
+        return Ok(false);
+    }
+    for w in when {
+        if let When::NotAll(some) = w {
+            if all_yes(some, answers, ask)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The line that a step is on these files, if it stands.
+fn line(s: &Step, answers: &mut Answers, ask: Asker<'_>) -> Result<Option<Line>, String> {
+    let of = |l: &Let| Line::Let { name: l.name, word: l.word, rows: 0, doubled: 0 };
+    match s {
+        Step::One(l) => Ok(if stands(l.when, answers, ask)? { Some(of(l)) } else { None }),
+        Step::Pass(when, names, table, lets, give) => {
+            if !stands(*when, answers, ask)? {
+                return Ok(None);
+            }
+            let mut lines = Vec::new();
+            for l in *lets {
+                if stands(l.when, answers, ask)? {
+                    lines.push(of(l));
+                }
+            }
+            Ok(Some(Line::Pass { names: *names, table: *table, lines, give: *give }))
+        }
+    }
+}
+
+/// Refuses a plan that may fail for what it says: whatever the asks answer, each name that a line reads has to be bound by one line that
+/// stands, and every let to have a type. The answers of the headers come out, for which `said` gets a line each, and which of the columns that
+/// the plan gives are reals. No row is read.
+pub fn settled(plan: &'static Steps, files: &[File], said: &mut String) -> Result<(Answers, Vec<bool>), String> {
+    let asks = asks(plan.steps);
+    let mut reals = None;
+    for i in 0..1usize << asks.len() {
+        let yes: Vec<Ask> = asks.iter().enumerate().filter(|a| i >> a.0 & 1 == 1).map(|a| *a.1).collect();
+        let (mut lines, mut answers) = (Vec::new(), Answers::new());
+        for s in plan.steps {
+            let mut put = Vec::new();
+            let l = line(s, &mut answers, &mut |ask| {
+                let yes = yes.contains(&ask);
+                put.push(Line::Asked { ask, counts: Vec::new(), yes });
+                Ok(yes)
+            })?;
+            lines.extend(put);
+            lines.extend(l);
+        }
+        let real = typed(&lines, plan.give, files).and_then(|r| if *reals.get_or_insert(r.clone()) == r { Ok(()) } else { Err(String::from("the plan gives columns of other types")) });
+        real.map_err(|why| {
+            let mut when: Vec<String> = answers.iter().map(|(a, yes)| format!("{}: {}", asked(*a), if *yes { "yes" } else { "no" })).collect();
+            when.push(why);
+            when.join(", ")
+        })?;
+    }
+    let mut answers = Answers::new();
+    for a in asks {
+        let answer = match a {
+            Ask::Rises(x) => rises(file(files, x)?, false),
+            Ask::Strict(x) => rises(file(files, x)?, true),
+            Ask::Cheaper(..) => continue,
+        };
+        let word = match answer {
+            Some(true) => "yes",
+            Some(false) => "no",
+            None => "the file doesn't say, taken as no",
+        };
+        said.push_str(&format!("{}: {}\n", asked(a), word));
+        answers.push((a, answer == Some(true)));
+    }
+    match reals {
+        Some(reals) => Ok((answers, reals)),
+        None => Err(String::from("no way through the plan was looked at")),
+    }
+}
+
+/// What a thread has of a pass: what its lines carry on, and what each run of its blocks gives.
+struct Part<'a, 'b> {
+    worker: Worker<'a, 'b>,
+    out: Vec<(usize, Vec<Grown>)>,
+}
+
+struct Pass<'a, 'b> {
+    lines: &'b [Line],
+    give: &'static [Of],
+    /// The columns of its table that it names, and where their files are.
+    cols: Vec<(Of, usize)>,
+    files: &'a [File],
+    n: usize,
+}
+
+impl<'a> Pass<'a, '_> {
+    /// Block `b` of each column, as the file has it. Behind the last one comes an empty turn, which finishes what is open.
+    fn turn(&self, w: &mut Worker<'a, '_>, b: usize, out: &mut [Grown]) -> Result<(), String> {
+        let nblk = self.n.div_ceil(BLK);
+        w.last = b == nblk;
+        let on = all(if w.last { 0 } else { (self.n - b * BLK).min(BLK) });
+        w.vals.clear();
+        w.seen.clear();
+        for (i, (c, f)) in self.cols.iter().enumerate() {
+            let form = match &self.files[*f].xs {
+                _ if self.files[*f].chars.is_some() => Form::Filed(*f, b * BLK),
+                _ if w.last => Form::Longs(Arc::new(Vec::new())),
+                Stored::For { c, .. } if BLK == 1 << c.coc().meta.lg => {
+                    let c = c.coc();
+                    let ((p, width), base, s) = (c.packed(b, BLK), c.meta.base[b], c.meta.step[b]);
+                    let most = c.meta.maxv[b].wrapping_sub(base).cast_unsigned() / s;
+                    Form::In { b: base, s: s as i64, most, lane: Lane::Packed(i, p, width as u32) }
+                }
+                // Row numbers, and blocks of another size: these come as longs.
+                xs => {
+                    let mut out = vec![0; on.z];
+                    unpacked(&xs.blocks(), b, self.n, &mut out);
+                    w.read[*f].blocks += 1;
+                    Form::Longs(Arc::new(out))
+                }
+            };
+            w.vals.push((*c, value(on.clone(), form)));
+            w.seen.push((*f, false));
+        }
+        for (k, l) in self.lines.iter().enumerate() {
+            let Line::Let { name, word, .. } = l else { return Err(String::from("a pass inside a pass")) };
+            let v = w.word(k, word).map_err(|why| failed(name, word, format!("block {}: {}", b, why)))?;
+            w.vals.push((Of::Name(*name), v));
+        }
+        for (x, out) in self.give.iter().zip(out.iter_mut()) {
+            let (v, c) = w.given(*x)?;
+            out.part(&c, &v);
+        }
+        w.count();
+        Ok(())
+    }
+
+    fn grown(&self) -> Vec<Grown> { self.give.iter().map(|_| Grown::new()).collect() }
+}
+
+/// Deals the blocks out, 64 at a time, to `threads` threads: what each has made of its own.
+fn dealt<S, N, F>(nblk: usize, threads: usize, new: N, work: F) -> Result<Vec<S>, String>
+where
+    S: Send + Drop,
+    N: Fn() -> S + Sync,
+    F: Fn(&mut S, usize, usize) -> Result<(), String> + Sync,
+{
+    let next = AtomicUsize::new(0);
+    let part = || -> Result<S, String> {
+        let mut s = new();
+        loop {
+            let b = next.fetch_add(64, Ordering::Relaxed);
+            if b >= nblk {
+                return Ok(s);
+            }
+            work(&mut s, b, nblk.min(b + 64))?;
+        }
+    };
+    if threads <= 1 {
+        return Ok(vec![part()?]);
+    }
+    thread::scope(|scope| {
+        let all: Vec<_> = (0..threads).map(|_| scope.spawn(&part)).collect();
+        let mut out = Vec::new();
+        for t in all {
+            out.push(t.join().map_err(|_| String::from("a thread stopped"))??);
+        }
+        Ok(out)
+    })
 }
 
 /// What a word reads by name.
 fn reads(w: &Word) -> Vec<Of> {
+    let two = |a: Arg, b: Arg| [a, b].into_iter().filter_map(|a| if let Arg::Col(x) = a { Some(x) } else { None }).collect();
     match *w {
-        Word::Is(x, _) | Word::Not(x) | Word::Count(x) => vec![x],
-        Word::Less(x, y) | Word::Same(x, y) | Word::And(x, y) | Word::In(x, y) | Word::Max(x, y) | Word::Times(x, y) => vec![x, y],
-        Word::Below(x, _) | Word::Within(x, _, _) | Word::Total(x) | Word::Neg(x) | Word::Above(x, _) | Word::Where(x) | Word::Hash(x) | Word::Runs(x) | Word::Ids(x, _) | Word::Keys(x) | Word::Sublist(_, x) => vec![x],
-        Word::At(x, y) | Word::AtText(x, y, _) | Word::Bin(x, y) | Word::Find(x, y) | Word::Sum(x, y) | Word::Min(x, y) => vec![x, y],
-        Word::Iasc(ks) => ks.to_vec(),
-        Word::Least(x) | Word::Most(x) => vec![x],
-        Word::Plus(x, y) | Word::Minus(x, y) | Word::CountOf(x, y) => vec![x, y],
-        Word::SumOf(x, g, n) => vec![x, g, n],
+        Word::Plus(a, b) | Word::Minus(a, b) | Word::Times(a, b) | Word::Div(a, b) | Word::Ratio(a, b) | Word::Less(a, b) | Word::Same(a, b) => two(a, b),
+        Word::Year(x) | Word::First(_, x) | Word::Length(x) | Word::Like(x, _) | Word::Not(x) | Word::Take(_, x) | Word::Where(x) => vec![x],
+        Word::And(x, y) | Word::At(x, y) | Word::Bin(x, y) | Word::Sum(x, y) | Word::Min(x, y) | Word::Max(x, y) | Word::OfSize(x, Size::Items(y)) => vec![x, y],
+        Word::OfSize(x, Size::Number(_)) | Word::Keys(_, x) | Word::Count(x) | Word::Sublist(_, x) => vec![x],
+        Word::Items(_) => Vec::new(),
+        Word::Hash(ks) | Word::Runs(ks) | Word::Ids(ks, _) | Word::Iasc(ks) => ks.to_vec(),
+        Word::Find(d, ks) | Word::In(d, ks) => std::iter::once(d).chain(ks.iter().copied()).collect(),
     }
 }
 
-fn passed(of: &'static str, lines: &mut [Line], give: &[Of], files: &mut [File], outer: &Named) -> Result<Vec<Val>, String> {
-    let (mut cols, mut read): (Vec<Of>, Vec<Of>) = (Vec::new(), Vec::new());
+/// The columns that a pass gives.
+fn passed<'a>(table: &'static str, lines: &mut [Line], give: &'static [Of], files: &'a [File], outer: &Named<'a>, read: &mut [Read], threads: usize) -> Result<Vec<Value<'a>>, String> {
+    let (mut cols, mut names): (Vec<(Of, usize)>, Vec<Of>) = (Vec::new(), Vec::new());
+    // Runs go on from block to block and the numbers of `ids` are those of first sight, so such a pass has one thread.
+    let mut chained = false;
     for l in lines.iter() {
-        let Line::Let { word, .. } = l else { return Err(format!("pass {}: a pass inside a pass", of)) };
-        read.extend(reads(word));
+        let Line::Let { word, .. } = l else { return Err(format!("pass {}: a pass inside a pass", table)) };
+        names.extend(reads(word));
+        chained |= matches!(word, Word::Runs(_) | Word::Ids(..));
     }
-    read.extend_from_slice(give);
-    for x in read {
-        if matches!(x, Of::Col(t, _) if t == of) && !cols.contains(&x) {
-            cols.push(x);
+    names.extend_from_slice(give);
+    for x in names {
+        if matches!(x, Of::Col(t, _) if t == table) && !cols.iter().any(|c| c.0 == x) {
+            cols.push((x, at(files, x)?));
         }
     }
-    let Some(first) = cols.first() else { return Err(format!("pass {}: it reads no column", of)) };
-    let n = file(files, *first)?.xs.len();
-    let mut kept: Vec<(Kept, [Held; 2])> = lines.iter().map(|_| (Kept::Nothing, [nothing(), nothing()])).collect();
-    let mut out: Vec<Option<Val>> = give.iter().map(|_| None).collect();
-    let nblk = n.div_ceil(BLK);
-    for b in 0..nblk + 1 {
-        let mut block = Vec::new();
-        for c in &cols {
-            let mut buf = Vec::new();
-            if b < nblk {
-                let f = file(files, *c)?;
-                buf.resize((n - b * BLK).min(BLK), 0);
-                unpacked(&f.xs.blocks(), b, n, &mut buf);
-                f.blocks += 1;
+    let Some((_, first)) = cols.first() else { return Err(format!("pass {}: it reads no column", table)) };
+    let n = files[*first].xs.len();
+    if let Some((x, f)) = cols.iter().find(|c| files[c.1].xs.len() != n) {
+        return Err(format!("pass {}: {} has {} rows, and not {}", table, shown(*x), files[*f].xs.len(), n));
+    }
+    let (nblk, pass) = (n.div_ceil(BLK), Pass { lines, give, cols, files, n });
+    let parts = dealt(
+        nblk,
+        if chained { 1 } else { threads },
+        || Part { worker: Worker::new(files, outer, pass.lines.len(), true), out: Vec::new() },
+        |s, from, to| {
+            let mut out = pass.grown();
+            for b in from..to {
+                pass.turn(&mut s.worker, b, &mut out)?;
             }
-            block.push((*c, buf));
-        }
-        let mut inner: Named = Vec::new();
-        for (l, (kept, held)) in lines.iter_mut().zip(kept.iter_mut()) {
-            let Line::Let { name, word, rows, doubled } = l else { continue };
-            let env = Env { block: &block, inner: &inner, outer };
-            let (v, k) = applied(word, &env, files, Turn { kept, held, last: b == nblk }, doubled)?;
-            *rows += k;
-            inner.push((*name, v));
-        }
-        let env = Env { block: &block, inner: &inner, outer };
-        for (x, out) in give.iter().zip(out.iter_mut()) {
-            append(out, if let Of::Col(..) = x { Val::Longs(env.longs(*x)?.to_vec()) } else { env.val(*x)?.clone() })?;
+            s.out.push((from, out));
+            Ok(())
+        },
+    )?;
+    let mut parts = parts.into_iter();
+    let Some(Part { mut worker, mut out }) = parts.next() else { return Err(String::from("no thread ran")) };
+    for p in parts {
+        worker.join(p.worker, pass.lines)?;
+        out.extend(p.out);
+    }
+    out.sort_by_key(|o| o.0);
+    let mut end = pass.grown();
+    pass.turn(&mut worker, nblk, &mut end)?;
+    out.push((nblk, end));
+    let mut grown = pass.grown();
+    for (_, some) in out {
+        for (g, more) in grown.iter_mut().zip(some) {
+            g.join(more);
         }
     }
-    Ok(out.into_iter().flatten().collect())
+    let Worker { rows, doubled, read: more, .. } = worker;
+    for (r, more) in read.iter_mut().zip(more) {
+        r.blocks += more.blocks;
+        r.chars += more.chars;
+    }
+    for (k, l) in lines.iter_mut().enumerate() {
+        if let Line::Let { rows: sum, doubled: twice, .. } = l {
+            *sum += rows[k];
+            *twice += doubled[k];
+        }
+    }
+    Ok(grown.into_iter().map(Grown::value).collect())
 }
 
-/// The columns that the plan gives. Each line keeps the rows that its word was handed, and each file its blocks.
-pub fn run(lines: &mut [Line], give: &[Of], files: &mut [File]) -> Result<Vec<Val>, String> {
-    let mut env: Named = Vec::new();
-    for l in lines.iter_mut() {
+/// The names bound so far, and the blocks read of each file.
+pub struct Runner<'a> {
+    files: &'a [File],
+    threads: usize,
+    env: Named<'a>,
+    pub read: Vec<Read>,
+}
+
+impl<'a> Runner<'a> {
+    pub fn new(files: &'a [File], threads: usize) -> Runner<'a> { Runner { files, threads, env: Vec::new(), read: vec![Read { blocks: 0, chars: 0 }; files.len()] } }
+
+    fn add(&mut self, read: &[Read]) {
+        for (r, more) in self.read.iter_mut().zip(read) {
+            r.blocks += more.blocks;
+            r.chars += more.chars;
+        }
+    }
+
+    /// Runs a line and binds what it makes.
+    pub fn line(&mut self, l: &mut Line) -> Result<(), String> {
         match l {
+            Line::Asked { .. } => {}
             Line::Let { name, word, rows, doubled } => {
-                let none = Vec::new();
-                let here = Env { block: &[], inner: &none, outer: &env };
-                let turn = Turn { kept: &mut Kept::Nothing, held: &mut [nothing(), nothing()], last: true };
-                let (v, k) = applied(word, &here, files, turn, doubled)?;
-                *rows += k;
-                env.push((*name, v));
+                let mut w = Worker::new(self.files, &self.env, 1, false);
+                let v = w.word(0, word).and_then(|v| w.finished(v)).map_err(|why| failed(name, word, why))?;
+                *rows += w.rows[0];
+                *doubled += w.doubled[0];
+                let read = w.read;
+                self.add(&read);
+                self.env.push((Of::Name(*name), v));
             }
             Line::Pass { names, table, lines, give } => {
-                let vals = passed(*table, lines, *give, files, &env)?;
+                let vals = passed(*table, lines, *give, self.files, &self.env, &mut self.read, self.threads)?;
                 for (name, v) in names.iter().zip(vals) {
-                    env.push((*name, v));
+                    self.env.push((Of::Name(*name), v));
                 }
             }
         }
+        Ok(())
     }
-    let none = Vec::new();
-    let all = Env { block: &[], inner: &none, outer: &env };
-    let mut out = Vec::new();
-    for x in give {
-        out.push(all.val(*x)?.clone());
+
+    /// The answer to an if on two prices, with the items that they count.
+    fn cheaper(&self, ask: Ask) -> Result<Line, String> {
+        let Ask::Cheaper(p, q) = ask else { return Err(format!("{}: no header was asked", asked(ask))) };
+        let mut counts = Vec::new();
+        for (_, x) in p.iter().chain(q.iter()) {
+            counts.push(items(self.files, &self.env, *x)?);
+        }
+        let (a, b) = counts.split_at(p.len());
+        let yes = total(p, a) < total(q, b);
+        Ok(Line::Asked { ask, counts, yes })
     }
-    Ok(out)
+
+    /// The columns that a plan gives.
+    pub fn given(&mut self, give: &[Of]) -> Result<Vec<Column>, String> {
+        let mut w = Worker::new(self.files, &self.env, 0, false);
+        let mut out = Vec::new();
+        for x in give {
+            out.push(w.given(*x)?.1);
+        }
+        let read = w.read;
+        self.add(&read);
+        Ok(out)
+    }
+}
+
+/// The columns that the plan gives, and the blocks read of each file. `lines` gets each line as it runs, an if where it is asked.
+pub fn run(plan: &Steps, mut answers: Answers, files: &[File], threads: usize, lines: &mut Vec<Line>) -> Result<(Vec<Column>, Vec<Read>), String> {
+    let mut runner = Runner::new(files, threads);
+    for s in plan.steps {
+        let mut put = Vec::new();
+        let l = line(s, &mut answers, &mut |ask| {
+            let l = runner.cheaper(ask)?;
+            let yes = matches!(l, Line::Asked { yes: true, .. });
+            put.push(l);
+            Ok(yes)
+        })?;
+        lines.extend(put);
+        if let Some(mut l) = l {
+            let done = runner.line(&mut l);
+            lines.push(l);
+            done?;
+        }
+    }
+    let out = runner.given(plan.give)?;
+    Ok((out, runner.read))
 }

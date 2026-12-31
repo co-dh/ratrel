@@ -1,0 +1,560 @@
+//! The words on small made-up columns. A plan is run in a pass, where a block is packed as a file has it and a word may have a loop on a lane,
+//! by one thread and by three, and then on the whole columns. All have to say the same, and for the words of the first kind and those on keys
+//! also what a slow reckoning here says.
+
+#![dialect(Rust)]
+
+use rel::{number, Format};
+use relcol::calc::kept;
+use relcol::nums::Stored;
+use steps_plan::Of::{Col, Name};
+use steps_plan::{Arg, Ask, Let, Letters, Of, Size, Step, Steps, Val, When, Word};
+use steps_run::{run, settled, typed, Column, File, Line, Runner};
+
+const fn the(k: i64) -> Arg { Arg::The(Val::Long(k)) }
+
+const fn by(name: &'static str) -> Arg { Arg::Col(Name(name)) }
+
+/// Names with their words.
+type Lets = Vec<(&'static str, Word)>;
+
+/// Numbers that look like chance, the same in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f);
+        self.0 ^ self.0 >> 31
+    }
+}
+
+/// `b + s * r` for residuals r of w bits. Each block has 0 and the greatest at its edges, so its width is w.
+fn wide(rows: usize, w: u32, b: i64, s: i64, d: &mut Dice) -> Vec<i64> {
+    let most = if w == 0 { 0 } else { !0 >> (64 - w) };
+    let r = |i: usize, d: &mut Dice| match i % 1024 {
+        0 | 1022 => 0,
+        1 | 1023 => most,
+        // Some near the edges, so that a test that is off by one is seen.
+        j if j % 7 == 0 => d.next() % 3 & most,
+        j if j % 7 == 1 => most - (d.next() % 3 & most),
+        _ => d.next() & most,
+    };
+    (0..rows).map(|i| b.wrapping_add(s.wrapping_mul(r(i, d) as i64))).collect()
+}
+
+fn lines(lets: Lets) -> Vec<Line> { lets.into_iter().map(|(name, word)| Line::Let { name, word, rows: 0, doubled: 0 }).collect() }
+
+fn numbers(c: &Column) -> Result<Vec<i64>, String> {
+    match c {
+        Column::Longs(xs) => Ok(xs.to_vec()),
+        Column::Texts(..) => Err(String::from("texts in place of numbers")),
+    }
+}
+
+/// The items of a column, a number as a text of one letter.
+fn cells(c: &Column) -> Vec<Vec<i64>> {
+    match c {
+        Column::Longs(xs) => xs.iter().map(|x| vec![*x]).collect(),
+        Column::Texts(ends, chars) => (0..ends.len()).map(|i| chars[if i > 0 { ends[i - 1] as usize } else { 0 }..ends[i] as usize].to_vec()).collect(),
+    }
+}
+
+fn same(what: &str, of: Of, a: &[Vec<i64>], b: &[Vec<i64>]) -> Result<(), String> {
+    let (Of::Name(name) | Of::Col(_, name)) = of;
+    match (0..a.len().max(b.len())).find(|i| a.get(*i) != b.get(*i)) {
+        Some(i) => Err(format!("{}: {}: row {} is {:?}, and has to be {:?}", what, name, i, a.get(i), b.get(i))),
+        None => Ok(()),
+    }
+}
+
+fn answer(mut lines: Vec<Line>, give: &[Of], files: &[File], threads: usize) -> Result<Vec<Column>, String> {
+    typed(&lines, give, files)?;
+    let mut runner = Runner::new(files, threads);
+    for l in lines.iter_mut() {
+        runner.line(l)?;
+    }
+    runner.given(give)
+}
+
+/// The tables of a case, and the columns of t.
+struct Tables<'f> {
+    files: &'f [File],
+    names: &'static [&'static str],
+    all: &'static [Of],
+}
+
+/// What a plan on table t gives by blocks and on whole columns alike, for each row set of `then`, or how it goes wrong. `body` stands in the
+/// pass and has the columns by the names of the file there, and else by their own; `before` and `after` stand around it.
+fn both(what: &str, tab: &Tables, before: Lets, body: &dyn Fn(bool) -> Lets, outs: &'static [&'static str], give: &'static [Of], after: Lets, then: &[&[Of]]) -> Result<Vec<Vec<Column>>, String> {
+    let mut all = Vec::new();
+    for g in then {
+        let mut whole = vec![Line::Pass { names: tab.names, table: "t", lines: Vec::new(), give: tab.all }];
+        whole.extend(lines(before.clone()));
+        whole.extend(lines(body(false)));
+        whole.extend(lines(after.clone()));
+        let whole = answer(whole, g, tab.files, 1).map_err(|why| format!("{}: on whole columns: {}", what, why))?;
+        for threads in [1, 3] {
+            let mut blocks = lines(before.clone());
+            blocks.push(Line::Pass { names: outs, table: "t", lines: lines(body(true)), give });
+            blocks.extend(lines(after.clone()));
+            let blocks = answer(blocks, g, tab.files, threads).map_err(|why| format!("{}: by blocks, {} threads: {}", what, threads, why))?;
+            for ((a, b), x) in blocks.iter().zip(&whole).zip(*g) {
+                same(&format!("{}: {} threads", what, threads), *x, &cells(a), &cells(b))?;
+            }
+        }
+        all.push(whole);
+    }
+    Ok(all)
+}
+
+fn packed(table: &'static str, name: &'static str, xs: &[i64]) -> Result<File, String> {
+    let xs = kept(xs, 1).map_err(|_| format!("{}.{} can't be packed", table, name))?;
+    if let Stored::For { c, .. } = &xs {
+        if c.coc().meta.lg != 10 {
+            return Err(format!("{}.{} has blocks of another size", table, name));
+        }
+    }
+    Ok(File { table, name, xs, chars: None, unmarked: true })
+}
+
+fn spelled(table: &'static str, name: &'static str, xs: &[Vec<i64>]) -> Result<File, String> {
+    let (mut ends, mut chars) = (Vec::new(), Vec::new());
+    for x in xs {
+        chars.extend_from_slice(x);
+        ends.push(chars.len() as i64);
+    }
+    let chars = packed(table, name, &chars)?.xs;
+    Ok(File { chars: Some(chars), ..packed(table, name, &ends)? })
+}
+
+const picked: &[Of] = &[Name("v"), Name("u")];
+const summed: &[Of] = &[Name("s"), Name("t"), Name("d"), Name("h")];
+const parted: &[Of] = &[Name("s"), Name("t"), Name("d"), Name("h"), Name("c"), Name("mn"), Name("mx")];
+
+/// Columns of every width, cut and added up.
+fn widths(many: &mut usize) -> Result<(), String> {
+    let mut d = Dice(1);
+    for rows in [1, 63, 64, 1023, 1024, 1025, 3071, 3072, 3080] {
+        for w in 0..=64u32 {
+            for (b, s) in [(0, 1), (-7, 1), (5, 3), (i64::MIN, 1)] {
+                // The greatest number has to be a long.
+                let most = if w == 0 { 0 } else { (!0u64 >> (64 - w)) as i128 };
+                if b as i128 + s as i128 * most > i64::MAX as i128 {
+                    continue;
+                }
+                let (xs, ys, zs) = (wide(rows, w, b, s, &mut d), wide(rows, 6, 3, 1, &mut d), wide(rows, 3, 0, 1, &mut d));
+                let files = [packed("t", "x", &xs)?, packed("t", "y", &ys)?, packed("t", "z", &zs)?];
+                let tab = Tables { files: &files, names: &["x", "y", "z"], all: &[Col("t", "x"), Col("t", "y"), Col("t", "z")] };
+                let what = |of: &str| format!("{} of {} rows, {} bits from {} by {}", of, rows, w, b, s);
+                let (top, mid) = ((b as i128 + s as i128 * most) as i64, (b as i128 + s as i128 * most / 2) as i64);
+                let cuts = [(i64::MIN, i64::MAX), (b, b), (top, top), (b.saturating_add(1), top.saturating_sub(1)), (i64::MIN, mid), (mid, i64::MAX), (top.saturating_sub(s), top), (xs[rows / 2], xs[rows / 2])];
+                for (lo, hi) in cuts {
+                    let cut = |blocks: bool| {
+                        let c = |name: &'static str| if blocks { Col("t", name) } else { Name(name) };
+                        let mut out = vec![("below", Word::Less(Arg::Col(c("x")), the(lo))), ("above", Word::Less(the(hi), Arg::Col(c("x"))))];
+                        out.extend([("from", Word::Not(Name("below"))), ("to", Word::Not(Name("above"))), ("a", Word::And(Name("from"), Name("to")))]);
+                        if lo == hi {
+                            out.extend([("a1", Word::Same(Arg::Col(c("x")), the(lo))), ("a2", Word::And(Name("a1"), Name("a"))), ("i", Word::Where(Name("a2")))]);
+                        } else {
+                            out.push(("i", Word::Where(Name("a"))));
+                        }
+                        out.extend([("v", Word::At(c("x"), Name("i"))), ("u", Word::At(c("y"), Name("i")))]);
+                        out
+                    };
+                    let sums = |blocks: bool| {
+                        let mut out = cut(blocks);
+                        out.extend([("p", Word::Times(by("v"), by("u"))), ("w", Word::Plus(by("u"), by("u")))]);
+                        out.extend([("all", Word::Take(Val::Long(0), Name("v"))), ("g", Word::OfSize(Name("all"), Size::Number(1)))]);
+                        out.extend([("s", Word::Sum(Name("v"), Name("g"))), ("t", Word::Sum(Name("u"), Name("g"))), ("d", Word::Sum(Name("p"), Name("g"))), ("h", Word::Sum(Name("w"), Name("g")))]);
+                        out
+                    };
+                    let parts = |blocks: bool| {
+                        let mut out = cut(blocks);
+                        out.extend([("gz", Word::At(if blocks { Col("t", "z") } else { Name("z") }, Name("i"))), ("g", Word::OfSize(Name("gz"), Size::Number(8)))]);
+                        out.extend([("p", Word::Times(by("v"), by("u"))), ("w", Word::Plus(by("u"), by("gz")))]);
+                        out.extend([("s", Word::Sum(Name("v"), Name("g"))), ("t", Word::Sum(Name("u"), Name("g"))), ("d", Word::Sum(Name("p"), Name("g"))), ("h", Word::Sum(Name("w"), Name("g")))]);
+                        out.extend([("c", Word::Count(Name("g"))), ("mn", Word::Min(Name("v"), Name("g"))), ("mx", Word::Max(Name("v"), Name("g")))]);
+                        out
+                    };
+                    let got = both(&what(&format!("{} to {}", lo, hi)), &tab, Vec::new(), &cut, &["v", "u"], picked, Vec::new(), &[picked])?;
+                    let want: Vec<Vec<i64>> = xs.iter().filter(|k| **k >= lo && **k <= hi).map(|k| vec![*k]).collect();
+                    same(&what("cut"), Name("v"), &cells(&got[0][0]), &want)?;
+                    *many += 1;
+                    if w > 40 || b == i64::MIN {
+                        continue;
+                    }
+                    both(&what("sums"), &tab, Vec::new(), &sums, &["s", "t", "d", "h"], summed, Vec::new(), &[summed])?;
+                    both(&what("sums by 8 cells"), &tab, Vec::new(), &parts, &["s", "t", "d", "h", "c", "mn", "mx"], parted, Vec::new(), &[parted])?;
+                    *many += 2;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+const A: i64 = 97;
+const B: i64 = 98;
+const shapes: &[&[Letters]] = &[&[], &[&[]], &[&[A]], &[&[A, B]], &[&[], &[]], &[&[A], &[]], &[&[], &[B]], &[&[], &[A, B], &[]], &[&[A], &[B]], &[&[A, B], &[B]], &[&[], &[A], &[B], &[]], &[&[A], &[B], &[A]], &[&[], &[A], &[A], &[B]]];
+
+/// `x like ps` by trying every place of every piece.
+fn likes(x: &[i64], ps: &[Letters], start: bool) -> bool {
+    let Some(p) = ps.first() else { return false };
+    let here = |i: usize| x.len() >= i + p.len() && &x[i..i + p.len()] == *p;
+    let goes = |i: usize| here(i) && if ps.len() == 1 { i + p.len() == x.len() } else { likes(&x[i + p.len()..], &ps[1..], false) };
+    if start { goes(0) } else { (0..x.len() + 1).any(goes) }
+}
+
+/// The year of a day by walking from 1970.
+fn walked(mut day: i64) -> i64 {
+    let mut year = 1970;
+    let long = |y: i64| if y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) { 366 } else { 365 };
+    while day < 0 {
+        year -= 1;
+        day += long(year);
+    }
+    while day >= long(year) {
+        day -= long(year);
+        year += 1;
+    }
+    year
+}
+
+/// The columns of one round: x and y numbers of both signs, k one of few, r rising with equal ones beside each other, s texts of a and b;
+/// and in u keys that differ, with a number and a text each.
+struct Round {
+    x: Vec<i64>,
+    y: Vec<i64>,
+    k: Vec<i64>,
+    r: Vec<i64>,
+    s: Vec<Vec<i64>>,
+    s2: Vec<Vec<i64>>,
+    uk: Vec<i64>,
+    us: Vec<Vec<i64>>,
+    ux: Vec<i64>,
+}
+
+const NAMES: &[&str] = &["x", "y", "k", "r", "s", "s2"];
+const ALL: &[Of] = &[Col("t", "x"), Col("t", "y"), Col("t", "k"), Col("t", "r"), Col("t", "s"), Col("t", "s2")];
+// The same keys in a pass and behind it.
+const KS: [&[Of]; 2] = [&[Name("k"), Name("s")], &[Col("t", "k"), Col("t", "s")]];
+const RS: [&[Of]; 2] = [&[Name("r"), Name("s")], &[Col("t", "r"), Col("t", "s")]];
+const SS: [&[Of]; 2] = [&[Name("s"), Name("s2")], &[Col("t", "s"), Col("t", "s2")]];
+const K: [&[Of]; 2] = [&[Name("k")], &[Col("t", "k")]];
+
+fn text(d: &mut Dice) -> Vec<i64> { (0..d.next() % 4).map(|_| A + (d.next() % 2) as i64).collect() }
+
+fn round(rows: usize, few: u64, d: &mut Dice) -> Round {
+    let (mut r, mut at) = (Vec::new(), 0);
+    for _ in 0..rows {
+        // Some runs are longer than a block.
+        at += (d.next() % few == 0) as i64;
+        r.push(at);
+    }
+    // The keys 0, 2, 4, .., so about half of t's are there.
+    let uk: Vec<i64> = (0..few as i64).map(|i| 2 * ((i + 3) % few as i64)).collect();
+    Round {
+        x: (0..rows).map(|_| (d.next() % 160001) as i64 - 80000).collect(),
+        y: (0..rows).map(|_| (d.next() % 50) as i64 - 60).collect(),
+        k: (0..rows).map(|_| (d.next() % (2 * few)) as i64).collect(),
+        r,
+        s: (0..rows).map(|_| text(d)).collect(),
+        s2: (0..rows).map(|_| text(d)).collect(),
+        us: uk.iter().map(|_| text(d)).collect(),
+        ux: uk.iter().map(|_| (d.next() % 3) as i64).collect(),
+        uk,
+    }
+}
+
+fn wrap(xs: impl Iterator<Item = i64>) -> Vec<Vec<i64>> { xs.map(|k| vec![k]).collect() }
+
+/// The number of each item among those that differ, as they come, and these.
+fn numbered<T: PartialEq + Clone>(xs: &[T]) -> (Vec<usize>, Vec<T>) {
+    let (mut of, mut firsts) = (Vec::new(), Vec::new());
+    for k in xs {
+        match firsts.iter().position(|f| f == k) {
+            Some(i) => of.push(i),
+            None => {
+                firsts.push(k.clone());
+                of.push(firsts.len() - 1);
+            }
+        }
+    }
+    (of, firsts)
+}
+
+fn folded(xs: &[i64], of: &[usize], cells: usize, start: i64, f: fn(i64, i64) -> i64) -> Vec<Vec<i64>> {
+    let mut out = vec![start; cells];
+    for (k, g) in xs.iter().zip(of) {
+        out[*g] = f(out[*g], *k);
+    }
+    wrap(out.into_iter())
+}
+
+fn add(a: i64, b: i64) -> i64 { a + b }
+
+/// Checks columns of one row set against what they have to be.
+fn are(what: &str, give: &[Of], got: &[Column], want: &[Vec<Vec<i64>>]) -> Result<(), String> {
+    for ((g, a), b) in give.iter().zip(got).zip(want) {
+        same(what, *g, &cells(a), b)?;
+    }
+    if want.len() == give.len() { Ok(()) } else { Err(format!("{}: a column has no answer to be held against", what)) }
+}
+
+const ON_ROWS: &[Of] = &[Name("plus"), Name("minus"), Name("times"), Name("div"), Name("year"), Name("first"), Name("length"), Name("less"), Name("same"), Name("both"), Name("not"), Name("take"), Name("word"), Name("ratio")];
+const CELLS: &[Of] = &[Name("k0"), Name("k1"), Name("c"), Name("s0"), Name("mn"), Name("mx")];
+
+/// The words on rows, on keys and on groups.
+fn words(r: &Round, what: &str, many: &mut usize) -> Result<(), String> {
+    let files = [
+        packed("t", "x", &r.x)?,
+        packed("t", "y", &r.y)?,
+        packed("t", "k", &r.k)?,
+        packed("t", "r", &r.r)?,
+        spelled("t", "s", &r.s)?,
+        spelled("t", "s2", &r.s2)?,
+        packed("u", "k", &r.uk)?,
+        packed("u", "x", &r.ux)?,
+        spelled("u", "s", &r.us)?,
+    ];
+    let c = |blocks: bool, name: &'static str| if blocks { Col("t", name) } else { Name(name) };
+    let tab = Tables { files: &files, names: NAMES, all: ALL };
+    let two = |f: &dyn Fn(i64, i64) -> i64| wrap(r.x.iter().zip(&r.y).map(|(a, b)| f(*a, *b)));
+
+    let rows = |b: bool| {
+        let (x, y, s) = (Arg::Col(c(b, "x")), Arg::Col(c(b, "y")), c(b, "s"));
+        let mut out = vec![("plus", Word::Plus(x, y)), ("minus", Word::Minus(x, y)), ("times", Word::Times(x, y)), ("div", Word::Div(x, y)), ("year", Word::Year(c(b, "x")))];
+        out.extend([("first", Word::First(2, s)), ("length", Word::Length(s)), ("less", Word::Less(y, x)), ("same", Word::Same(x, y)), ("neg", Word::Less(x, the(0)))]);
+        out.extend([("both", Word::And(Name("less"), Name("neg"))), ("not", Word::Not(Name("less"))), ("take", Word::Take(Val::Long(7), s)), ("word", Word::Take(Val::Text(&[A, B]), s)), ("up", Word::Minus(the(0), y)), ("ratio", Word::Ratio(x, by("up")))]);
+        out
+    };
+    let outs: &[&str] = &["plus", "minus", "times", "div", "year", "first", "length", "less", "same", "both", "not", "take", "word", "ratio"];
+    let got = both(what, &tab, Vec::new(), &rows, outs, ON_ROWS, Vec::new(), &[ON_ROWS])?;
+    let want = [
+        two(&|a, b| a + b),
+        two(&|a, b| a - b),
+        two(&|a, b| a * b),
+        two(&|a, b| if a % b != 0 && (a < 0) != (b < 0) { a / b - 1 } else { a / b }),
+        wrap(r.x.iter().map(|a| walked(*a))),
+        r.s.iter().map(|s| s[..s.len().min(2)].to_vec()).collect(),
+        wrap(r.s.iter().map(|s| s.len() as i64)),
+        two(&|a, b| (b < a) as i64),
+        two(&|a, b| (a == b) as i64),
+        two(&|a, b| (b < a && a < 0) as i64),
+        two(&|a, b| (b >= a) as i64),
+        wrap(r.x.iter().map(|_| 7)),
+        r.x.iter().map(|_| vec![A, B]).collect(),
+    ];
+    are(what, &ON_ROWS[..want.len()], &got[0], &want)?;
+    for (i, q) in numbers(&got[0][want.len()])?.iter().enumerate() {
+        if number(Format::Binary64, *q) != r.x[i] as f64 / -r.y[i] as f64 {
+            return Err(format!("{}: ratio: row {}: {} by {}", what, i, r.x[i], -r.y[i]));
+        }
+    }
+    for ps in shapes.iter().copied() {
+        // The rows that pass, and which rows of the file they are.
+        let body = |b: bool| vec![("a", Word::Like(c(b, "s"), ps)), ("i", Word::Where(Name("a"))), ("w", Word::At(c(b, "s"), Name("i"))), ("f", Word::First(1, Name("w")))];
+        let got = both(what, &tab, Vec::new(), &body, &["i", "w", "f"], &[Name("i"), Name("w"), Name("f")], vec![("again", Word::At(Col("t", "x"), Name("i")))], &[&[Name("i"), Name("w"), Name("f"), Name("again")]])?;
+        let on: Vec<usize> = (0..r.s.len()).filter(|i| likes(&r.s[*i], ps, true)).collect();
+        let want = [
+            wrap(on.iter().map(|i| *i as i64)),
+            on.iter().map(|i| r.s[*i].clone()).collect(),
+            on.iter().map(|i| r.s[*i][..r.s[*i].len().min(1)].to_vec()).collect(),
+            wrap(on.iter().map(|i| r.x[*i])),
+        ];
+        are(&format!("{}: like {:?}", what, ps), &[Name("i"), Name("w"), Name("f"), Name("again")], &got[0], &want)?;
+    }
+
+    // Groups by numbers and texts: all in the pass; and of the groups that it gives, the cells behind it.
+    let keys: Vec<(i64, Vec<i64>)> = r.k.iter().copied().zip(r.s.iter().cloned()).collect();
+    let mut close: Vec<(i64, Vec<i64>, i64)> = Vec::new();
+    for (i, s) in r.s.iter().enumerate() {
+        let run = if i > 0 { close[i - 1].2 + (r.r[i - 1] != r.r[i] || r.s[i - 1] != *s) as i64 } else { 0 };
+        close.push((r.r[i], s.clone(), run));
+    }
+    let ids = |b: bool| Word::Ids(KS[b as usize], 1);
+    let runs = |b: bool| Word::Runs(RS[b as usize]);
+    let (byId, byRun) = (numbered(&keys), numbered(&close));
+    for (kind, group, of, k0, k1) in [
+        ("ids", &ids as &dyn Fn(bool) -> Word, &byId.0, byId.1.iter().map(|f| f.0).collect::<Vec<i64>>(), byId.1.iter().map(|f| f.1.clone()).collect::<Vec<Vec<i64>>>()),
+        ("runs", &runs, &byRun.0, byRun.1.iter().map(|f| f.0).collect(), byRun.1.iter().map(|f| f.1.clone()).collect()),
+    ] {
+        let folds = |x: Of| vec![("k0", Word::Keys(0, Name("g"))), ("k1", Word::Keys(1, Name("g"))), ("c", Word::Count(Name("g"))), ("s0", Word::Sum(x, Name("g"))), ("mn", Word::Min(x, Name("g"))), ("mx", Word::Max(x, Name("g")))];
+        let inside = |b: bool| {
+            let mut out = vec![("g", group(b))];
+            out.extend(folds(c(b, "x")));
+            out
+        };
+        let ones = vec![1; of.len()];
+        let want = [
+            wrap(k0.iter().copied()),
+            k1.clone(),
+            folded(&ones, of, k0.len(), 0, add),
+            folded(&r.x, of, k0.len(), 0, add),
+            folded(&r.x, of, k0.len(), i64::MAX, i64::min),
+            folded(&r.x, of, k0.len(), i64::MIN, i64::max),
+        ];
+        let what = format!("{}: {}", what, kind);
+        are(&what, CELLS, &both(&what, &tab, Vec::new(), &inside, &["k0", "k1", "c", "s0", "mn", "mx"], CELLS, Vec::new(), &[CELLS])?[0], &want)?;
+        let given = |b: bool| vec![("g", group(b)), ("v", Word::Plus(Arg::Col(c(b, "x")), the(0)))];
+        let mut after = folds(Name("v"));
+        after.push(("back", Word::At(Name("s0"), Name("g"))));
+        let got = both(&what, &tab, Vec::new(), &given, &["g", "v"], &[Name("g"), Name("v")], after, &[CELLS, &[Name("g"), Name("back")]])?;
+        are(&what, CELLS, &got[0], &want)?;
+        are(&what, &[Name("g"), Name("back")], &got[1], &[wrap(of.iter().map(|g| *g as i64)), of.iter().map(|g| want[3][*g].clone()).collect()])?;
+        // Not every row, and in a block perhaps none.
+        let some = |b: bool| vec![("a", Word::Same(Arg::Col(c(b, "k")), the(1))), ("i", Word::Where(Name("a"))), ("all", group(b)), ("g", Word::At(Name("all"), Name("i"))), ("v", Word::At(c(b, "x"), Name("i"))), ("c", Word::Count(Name("g"))), ("s0", Word::Sum(Name("v"), Name("g")))];
+        let got = both(&what, &tab, Vec::new(), &some, &["c", "s0"], &[Name("c"), Name("s0")], Vec::new(), &[&[Name("c"), Name("s0")]])?;
+        let on: Vec<i64> = r.k.iter().map(|k| (*k == 1) as i64).collect();
+        let xs: Vec<i64> = r.x.iter().zip(&on).map(|(x, a)| x * a).collect();
+        are(&what, &[Name("c"), Name("s0")], &got[0], &[folded(&on, of, k0.len(), 0, add), folded(&xs, of, k0.len(), 0, add)])?;
+    }
+
+    // A key of two texts, each from its own file.
+    let texts = |b: bool| vec![("g", Word::Ids(SS[b as usize], 1)), ("k0", Word::Keys(0, Name("g"))), ("k1", Word::Keys(1, Name("g"))), ("c", Word::Count(Name("g")))];
+    let cs: &[Of] = &[Name("k0"), Name("k1"), Name("c")];
+    let got = both(what, &tab, Vec::new(), &texts, &["k0", "k1", "c"], &[Name("k0"), Name("k1"), Name("c")], Vec::new(), &[cs])?;
+    let (of, firsts) = numbered(&r.s.iter().cloned().zip(r.s2.iter().cloned()).collect::<Vec<(Vec<i64>, Vec<i64>)>>());
+    are(what, cs, &got[0], &[firsts.iter().map(|f| f.0.clone()).collect(), firsts.iter().map(|f| f.1.clone()).collect(), folded(&vec![1; of.len()], &of, firsts.len(), 0, add)])?;
+
+    // Look-ups by a number, and by a number and a text; cells for all rows of the other table; its groups from before the pass.
+    let place = |k: i64| r.uk.iter().position(|j| *j == k);
+    let at: Vec<Option<usize>> = r.k.iter().map(|k| place(*k)).collect();
+    let dicts = vec![("d", Word::Hash(&[Col("u", "k")])), ("e", Word::Hash(&[Col("u", "k"), Col("u", "s")])), ("of", Word::Ids(&[Col("u", "x")], 1))];
+    let seen = |b: bool| {
+        let k = K[b as usize];
+        let mut out = vec![("p", Word::Find(Name("d"), k)), ("there", Word::In(Name("d"), k)), ("pair", Word::In(Name("e"), KS[b as usize])), ("i", Word::Where(Name("there"))), ("q", Word::At(Name("p"), Name("i"))), ("v", Word::At(c(b, "x"), Name("i")))];
+        out.extend([("w", Word::At(Col("u", "s"), Name("q"))), ("g", Word::OfSize(Name("q"), Size::Items(Col("u", "k")))), ("c", Word::Count(Name("g"))), ("s0", Word::Sum(Name("v"), Name("g")))]);
+        out.extend([("h", Word::At(Name("of"), Name("q"))), ("ch", Word::Count(Name("h"))), ("sh", Word::Sum(Name("v"), Name("h")))]);
+        out
+    };
+    let outs: &[&str] = &["p", "there", "pair", "q", "w", "c", "s0", "ch", "sh"];
+    let give: &[Of] = &[Name("p"), Name("there"), Name("pair"), Name("q"), Name("w"), Name("c"), Name("s0"), Name("ch"), Name("sh")];
+    let sets: &[&[Of]] = &[&[Name("p"), Name("there"), Name("pair")], &[Name("q"), Name("w")], &[Name("c"), Name("s0")], &[Name("ch"), Name("sh"), Name("kh")]];
+    let got = both(what, &tab, dicts, &seen, outs, give, vec![("kh", Word::Keys(0, Name("of")))], sets)?;
+    let hits: Vec<(usize, i64)> = at.iter().zip(&r.x).filter_map(|(p, x)| p.map(|p| (p, *x))).collect();
+    let (ps, xs): (Vec<usize>, Vec<i64>) = hits.iter().copied().unzip();
+    let ones = vec![1; ps.len()];
+    let (of, firsts) = numbered(&r.ux);
+    let hs: Vec<usize> = ps.iter().map(|p| of[*p]).collect();
+    let pair = r.k.iter().zip(&r.s).map(|(k, s)| r.uk.iter().zip(&r.us).any(|(a, b)| a == k && b == s) as i64);
+    are(what, sets[0], &got[0], &[wrap(at.iter().map(|p| p.unwrap_or(r.uk.len()) as i64)), wrap(at.iter().map(|p| p.is_some() as i64)), wrap(pair)])?;
+    are(what, sets[1], &got[1], &[wrap(ps.iter().map(|p| *p as i64)), ps.iter().map(|p| r.us[*p].clone()).collect()])?;
+    are(what, sets[2], &got[2], &[folded(&ones, &ps, r.uk.len(), 0, add), folded(&xs, &ps, r.uk.len(), 0, add)])?;
+    are(what, sets[3], &got[3], &[folded(&ones, &hs, firsts.len(), 0, add), folded(&xs, &hs, firsts.len(), 0, add), wrap(firsts.iter().copied())])?;
+
+    // Cells for the rows of the block itself: each row's own number where it passes, and 0 elsewhere.
+    let own = |b: bool| vec![("a", Word::Less(the(0), Arg::Col(c(b, "x")))), ("i", Word::Where(Name("a"))), ("v", Word::At(c(b, "x"), Name("i"))), ("g", Word::OfSize(Name("i"), Size::Items(c(b, "x")))), ("s0", Word::Sum(Name("v"), Name("g"))), ("more", Word::Plus(by("s0"), Arg::Col(c(b, "y"))))];
+    let got = both(what, &tab, Vec::new(), &own, &["s0", "more"], &[Name("s0"), Name("more")], Vec::new(), &[&[Name("s0"), Name("more")]])?;
+    are(what, &[Name("s0"), Name("more")], &got[0], &[wrap(r.x.iter().map(|a| (*a).max(0))), two(&|a, b| a.max(0) + b)])?;
+
+    // The same on a part of the rows, whose cells stand beside other columns of that part; and one part picked in two ways.
+    let part = |b: bool| {
+        let mut out = vec![("b", Word::Less(Arg::Col(c(b, "y")), the(-20))), ("j", Word::Where(Name("b"))), ("xj", Word::At(c(b, "x"), Name("j"))), ("yj", Word::At(c(b, "y"), Name("j")))];
+        out.extend([("a", Word::Less(the(0), by("xj"))), ("i", Word::Where(Name("a"))), ("v", Word::At(Name("xj"), Name("i"))), ("g", Word::OfSize(Name("i"), Size::Items(Name("xj")))), ("s0", Word::Sum(Name("v"), Name("g"))), ("more", Word::Plus(by("s0"), by("yj")))]);
+        out.extend([("some", Word::Less(the(0), by("s0"))), ("l", Word::Where(Name("some"))), ("w", Word::At(Name("yj"), Name("l"))), ("both", Word::Times(by("v"), by("w")))]);
+        out
+    };
+    let got = both(what, &tab, Vec::new(), &part, &["more", "both"], &[Name("more"), Name("both")], Vec::new(), &[&[Name("more")], &[Name("both")]])?;
+    let on: Vec<(i64, i64)> = r.x.iter().copied().zip(r.y.iter().copied()).filter(|r| r.1 < -20).collect();
+    are(what, &[Name("more")], &got[0], &[wrap(on.iter().map(|r| r.0.max(0) + r.1))])?;
+    are(what, &[Name("both")], &got[1], &[wrap(on.iter().filter(|r| r.0 > 0).map(|r| r.0 * r.1))])?;
+
+    // An order by a text and then the row, its first five; and values as columns.
+    let nothing = |_: bool| Vec::new();
+    let after = vec![("up", Word::Iasc(&[Name("s"), Name("y")])), ("five", Word::Sublist(5, Name("up"))), ("s5", Word::At(Name("s"), Name("five"))), ("y5", Word::At(Name("y"), Name("five"))), ("few", Word::Items(&[Val::Long(3), Val::Long(-1)])), ("texts", Word::Items(&[Val::Text(&[B]), Val::Text(&[]), Val::Text(&[A, B])]))];
+    let got = both(what, &tab, Vec::new(), &nothing, NAMES, ALL, after, &[&[Name("five"), Name("s5"), Name("y5")], &[Name("few")], &[Name("texts")]])?;
+    let mut up: Vec<usize> = (0..r.s.len()).collect();
+    up.sort_by(|i, j| r.s[*i].cmp(&r.s[*j]).then(r.y[*i].cmp(&r.y[*j])).then(i.cmp(j)));
+    up.truncate(5);
+    are(what, &[Name("five"), Name("s5"), Name("y5")], &got[0], &[wrap(up.iter().map(|i| *i as i64)), up.iter().map(|i| r.s[*i].clone()).collect(), wrap(up.iter().map(|i| r.y[*i]))])?;
+    are(what, &[Name("few")], &got[1], &[vec![vec![3], vec![-1]]])?;
+    are(what, &[Name("texts")], &got[2], &[vec![vec![B], Vec::new(), vec![A, B]]])?;
+
+    // What has no answer stops the run: a missing key's row, a 0 to divide by, and a cell that isn't there.
+    let miss = |b: bool| vec![("p", Word::Find(Name("d"), K[b as usize])), ("w", Word::At(Col("u", "x"), Name("p")))];
+    let zero = |b: bool| vec![("z", Word::Times(Arg::Col(c(b, "x")), the(0))), ("w", Word::Div(Arg::Col(c(b, "x")), by("z")))];
+    let below = |b: bool| vec![("w", Word::Ratio(Arg::Col(c(b, "x")), Arg::Col(c(b, "y"))))];
+    let ratio = |b: bool| vec![("z", Word::Times(Arg::Col(c(b, "x")), the(0))), ("w", Word::Ratio(Arg::Col(c(b, "x")), by("z")))];
+    let apart = |b: bool| vec![("a", Word::Less(the(0), Arg::Col(c(b, "x")))), ("i", Word::Where(Name("a"))), ("e", Word::Less(Arg::Col(c(b, "x")), the(0))), ("j", Word::Where(Name("e"))), ("v", Word::At(c(b, "x"), Name("i"))), ("u", Word::At(c(b, "y"), Name("j"))), ("w", Word::Plus(by("v"), by("u")))];
+    let none = |b: bool| vec![("g", Word::OfSize(c(b, "y"), Size::Number(3))), ("w", Word::Count(Name("g")))];
+    // On whole columns two parts of as many rows can't be told apart.
+    let count = |f: fn(i64) -> bool| r.x.iter().filter(|x| f(**x)).count();
+    let parts = [count(|a| a > 0) != count(|a| a < 0), r.x.iter().any(|a| *a != 0)];
+    let bodies: [(&str, &dyn Fn(bool) -> Lets, [bool; 2]); 6] = [("a miss", &miss, [at.iter().any(|p| p.is_none()); 2]), ("a 0", &zero, [true; 2]), ("a ratio by 0", &ratio, [true; 2]), ("a ratio by less", &below, [true; 2]), ("no cell", &none, [true; 2]), ("two parts side by side", &apart, parts)];
+    for (kind, body, stops) in bodies {
+        for blocks in [false, true] {
+            let mut plan = lines(vec![("d", Word::Hash(&[Col("u", "k")]))]);
+            if blocks {
+                plan.push(Line::Pass { names: &["w"], table: "t", lines: lines(body(true)), give: &[Name("w")] });
+            } else {
+                plan.push(Line::Pass { names: NAMES, table: "t", lines: Vec::new(), give: ALL });
+                plan.extend(lines(body(false)));
+            }
+            typed(&plan, &[Name("w")], &files)?;
+            if answer(plan, &[Name("w")], &files, 1).is_err() != stops[blocks as usize] {
+                return Err(format!("{}: {}: the run has to stop: {}", what, kind, stops[blocks as usize]));
+            }
+        }
+    }
+    *many += 13 + shapes.len();
+    Ok(())
+}
+
+const always: &[When] = &[];
+// The rows of t with a y below -40, priced against ten rows.
+const dear: Ask = Ask::Cheaper(&[(1, Name("v"))], &[(2, Name("ten"))]);
+const strict: Ask = Ask::Strict(Col("t", "r"));
+
+/// An if on a count, alone and on both with what a header says.
+static priced: Steps = Steps {
+    steps: &[
+        Step::One(Let { when: always, name: "ten", word: Word::Items(&[Val::Long(0), Val::Long(0), Val::Long(0), Val::Long(0), Val::Long(0), Val::Long(0), Val::Long(0), Val::Long(0), Val::Long(0), Val::Long(0)]) }),
+        Step::Pass(
+            always,
+            &["v"],
+            "t",
+            &[
+                Let { when: always, name: "a", word: Word::Less(Arg::Col(Col("t", "y")), the(-40)) },
+                Let { when: always, name: "i", word: Word::Where(Name("a")) },
+                Let { when: always, name: "v", word: Word::At(Col("t", "y"), Name("i")) },
+            ],
+            &[Name("v")],
+        ),
+        Step::One(Let { when: &[When::Yes(dear)], name: "w", word: Word::Take(Val::Long(1), Name("ten")) }),
+        Step::One(Let { when: &[When::NotAll(&[dear])], name: "w", word: Word::Take(Val::Long(2), Name("ten")) }),
+        Step::One(Let { when: &[When::Yes(strict), When::Yes(dear)], name: "b", word: Word::Take(Val::Long(3), Name("ten")) }),
+        Step::One(Let { when: &[When::NotAll(&[strict, dear])], name: "b", word: Word::Take(Val::Long(4), Name("ten")) }),
+    ],
+    give: &[Name("w"), Name("b")],
+};
+
+fn ifs(r: &Round, what: &str, many: &mut usize) -> Result<(), String> {
+    let files = [packed("t", "y", &r.y)?, packed("t", "r", &r.r)?];
+    let mut said = String::new();
+    let (answers, _) = settled(&priced, &files, &mut said)?;
+    let mut lines = Vec::new();
+    let (got, _) = run(&priced, answers, &files, 1, &mut lines)?;
+    // No header here says anything, so both together are a no.
+    let cheap = r.y.iter().filter(|y| **y < -40).count() < 20;
+    are(what, priced.give, &got, &[vec![vec![if cheap { 1 } else { 2 }]; 10], vec![vec![4]; 10]])?;
+    if lines.iter().filter(|l| matches!(l, Line::Asked { .. })).count() != 1 {
+        return Err(format!("{}: an if on a count is asked once", what));
+    }
+    *many += 1;
+    Ok(())
+}
+
+/// How many plans agreed.
+pub fn tried() -> Result<usize, String> {
+    let (mut d, mut many) = (Dice(2), 0);
+    for rows in [1, 2, 63, 64, 1023, 1024, 1025, 3072, 3080, 5000] {
+        for few in [1, 2, 7, 100, 3000] {
+            let (r, what) = (round(rows, few, &mut d), format!("{} rows, {} keys", rows, few));
+            words(&r, &what, &mut many)?;
+            ifs(&r, &what, &mut many)?;
+        }
+    }
+    widths(&mut many)?;
+    Ok(many)
+}
