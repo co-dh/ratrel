@@ -16,6 +16,7 @@ use crate::walk::{rises, walked};
 use core::simd::cmp::SimdPartialEq;
 use core::simd::i64x4;
 use core::slice::copy_chunk_at;
+use told::ran;
 use relk::blocks::{Blocks, Src};
 use relk::bits::less;
 use relk::coc::Coc;
@@ -578,22 +579,27 @@ fn near(least: i64, most: i64, rows: usize) -> bool
     span <= 1 << 40 && (span <= 1024 || span / 4 <= rows as u64)
 }
 
-/// The order of the rows by key, and the groups of the keys in that order. None where the keys lie too far apart for `rows`.
-fn sorted(ks: &Stored, rows: usize, threads: u32) -> Result<Option<(Places, Vec<usize>, Vec<i64>)>, Failed>
+/// The order of the rows by key, and the groups of the keys in that order: by their `runs`, or else by a sort if that `sorts`. None where
+/// the keys lie too far apart for `rows`.
+fn sorted(ks: &Stored, runs: bool, sorts: bool, rows: usize, threads: u32) -> Result<Option<(Places, Vec<usize>, Vec<i64>)>, Failed>
     requires { 0 < length ks.now }
     ensures { (t : List ℕ × List ℕ × List ℤ) → result ≡ Ok (Some t) → specs.Sorted ks.now t.2 t.0 t.1 }
     total_if { 2 < this-call.lock_limit }
 {
-    if let Some((at, vals)) = groups(ks)? {
-        return Ok(Some((Places::Span(0, ks.len()), at, vals)));
-    }
-    if let Some(t) = by_parts(ks, threads)? {
-        return Ok(Some(t));
+    if runs {
+        if let Some(t) = by_parts(ks, threads)? {
+            ran!("table of keys: runs of equal ones are put in order", ks.len(), t.2.len());
+            return Ok(Some(t));
+        }
     }
     let (least, most) = grade::bounds(ks);
     if !near(least, most, rows) {
         return Ok(None);
     }
+    if !sorts {
+        return Err(Failed::Missing { operator: "a table of keys", case: "equal keys that don't stand together, where the plan has it that they do" });
+    }
+    ran!("table of keys: the rows are sorted", ks.len());
     Ok(Some(grade::graded(ks, threads)?))
 }
 
@@ -613,8 +619,8 @@ fn straight(ks: &Nums) -> Option<(i64, usize, Arc<Picks>)>
 }
 
 /// The order of the rows by key, where each key starts in it, and the least and the greatest key. None where the keys lie too far
-/// apart for `rows`. A column that ascends needs neither a sort nor its groups.
-pub fn tabled(ks: &Nums, rows: usize, threads: u32) -> Result<Option<(Places, Starts, i64, i64)>, Failed>
+/// apart for `rows`. The rows stand together by the ways of `sorted`, and a column that ascends has its `runs` in their order.
+pub fn tabled(ks: &Nums, runs: bool, sorts: bool, rows: usize, threads: u32) -> Result<Option<(Places, Starts, i64, i64)>, Failed>
     requires { 0 < length ks.now }
     ensures { (t : List ℕ × List ℕ × ℤ × ℤ) → result ≡ Ok (Some t) → specs.Table ks.now t.0 t.1 t.2 t.3 }
     total_if { 2 < this-call.lock_limit }
@@ -628,12 +634,13 @@ pub fn tabled(ks: &Nums, rows: usize, threads: u32) -> Result<Option<(Places, St
     let ks = ks.stored(threads)?;
     let n = ks.len();
     let (least, most) = (ks.get(0), ks.get(n - 1));
-    if near(least, most, rows) {
+    if runs && near(least, most, rows) {
         if let Some(st) = climbing(&ks, least, most)? {
+            ran!("table of keys: they rise", n);
             return Ok(Some((Places::Span(0, n), Starts::Each(st), least, most)));
         }
     }
-    let Some((order, at, vals)) = sorted(&ks, rows, threads)? else {
+    let Some((order, at, vals)) = sorted(&ks, runs, sorts, rows, threads)? else {
         return Ok(None);
     };
     let (least, most) = (vals[0], vals[vals.len() - 1]);
@@ -748,7 +755,7 @@ pub fn by_rows(ks: &Nums, xs: &Nums, threads: u32) -> Result<Option<(Runs, Place
     }
     // The starts of the row numbers that a filter leaves are its own counts, so no search is cheaper.
     if let Nums::At { xs: Stored::Pos { .. }, .. } = ks {
-        return by_table(ks, xs, threads);
+        return by_table(ks, xs, true, true, threads);
     }
     Ok(None)
 }
@@ -775,7 +782,7 @@ pub fn look(ks: &Nums, xs: &Nums, threads: u32) -> Result<Option<(Runs, Places)>
             return Ok(Some(at));
         }
     }
-    by_table(&Nums::Stored(l), &Nums::Stored(r), threads)
+    by_table(&Nums::Stored(l), &Nums::Stored(r), true, true, threads)
 }
 
 /// Whether no key of the table is one of these numbers.
@@ -923,14 +930,14 @@ impl Producer<i64> for Drawn<'_> {
     }
 }
 
-/// `look` by a table of where each key starts.
-pub fn by_table(ks: &Nums, xs: &Nums, threads: u32) -> Result<Option<(Runs, Places)>, Failed>
+/// `look` by a table of where each key starts, made by the ways of `tabled`.
+pub fn by_table(ks: &Nums, xs: &Nums, runs: bool, sorts: bool, threads: u32) -> Result<Option<(Runs, Places)>, Failed>
     requires { (0 < length ks.now) × (length ks.now + length xs.now < 9223372036854775808) }
     ensures { (at : List ℕ × List ℕ) → result ≡ Ok (Some at) → specs.Looked ks.now xs.now at.0 at.1 (length xs.now) }
     total_if { 2 < this-call.lock_limit }
 {
     let all = ks.len() + xs.len();
-    let Some((order, st, least, most)) = tabled(ks, all, threads)? else {
+    let Some((order, st, least, most)) = tabled(ks, runs, sorts, all, threads)? else {
         return Ok(None);
     };
     let order = order.ready(threads)?;
