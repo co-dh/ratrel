@@ -89,7 +89,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Alone, Among, Asof, Bar, Begins, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Deals, Dealt, Edge, Either, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Paired, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Total, Totals, When, Whole, Written'
+columns='Added, AddedReal, Alone, Among, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Total, Totals, When, Whole, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
@@ -239,7 +239,7 @@ telling() { # N VARIABLE ASKED PATTERN LEFT
 
 piece_codecol() { # N ENTRY
     local listed on=${onward[$1]%%$'\n'*} rows="rows!($2)" run= table= reads= hull= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing= lying=self
-    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" ends="$rows.ends(by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
+    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" ends="$rows.ends(by)" ranks="$rows.ranks(how, xs, by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)"
     if [[ -n ${kept[$1]:-}${keyed[$1]:-} ]]; then
         printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
@@ -252,7 +252,7 @@ piece_codecol() { # N ENTRY
         Listing*)
             made=$rows chains=true chain="chain(&held.g$1, &held.k$1, &$rows, &$rows, g, by)" pairs="pairs(&held.g$1, &held.k$1, &$rows, &$rows, by)"
             run="look(&held.g$1, &held.k$1, &$rows, xs, by)" table="list(&held.g$1, &held.k$1, &$rows, by)"
-            reads="reads(&held.g$1, &held.k$1, &$rows, by)" hull="hull(&held.g$1, &held.k$1, &$rows, h, by)" ends="ends(&held.g$1, &held.k$1, &$rows, by)"
+            reads="reads(&held.g$1, &held.k$1, &$rows, by)" hull="hull(&held.g$1, &held.k$1, &$rows, h, by)" ends="ends(&held.g$1, &held.k$1, &$rows, by)" ranks="ranks(how, &held.g$1, &held.k$1, &$rows, xs, by)"
             any="any(&held.g$1, &held.k$1, &$rows, xs, by)" asks="sought($pairs?, &$rows, g, by)"
             ;;
         Shared*)
@@ -301,7 +301,7 @@ piece_codecol() { # N ENTRY
     [[ -z ${laid[$1]:-} ]] || printf '    impl<'"'a"'> Lies for W%s<'"'a"'> {\n        fn lie(&self, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        { lay_out(self, by) }\n    }\n' "$1"
     # What is laid on rows has them from its own table, and its kernel doesn't lie on any.
     [[ -n ${laid[$1]:-} ]] || lying="&$rows"
-    [[ -z ${ranked[$1]:-} ]] || printf '    impl<'"'a"'> Edged for W%s<'"'a"'> {\n        fn ends(&self, by: &By) -> Result<(Col, Hull), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' "$1" "$bound" "$ends"
+    [[ -z ${ranked[$1]:-} ]] || printf '    impl<'"'a"'> Edged for W%s<'"'a"'> {\n        fn ends(&self, by: &By) -> Result<(Col, Hull), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn ranks(&self, how: &Pick, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' "$1" "$bound" "$ends" "$bound" "$ranks"
     [[ -z ${keyed[$1]:-} ]] || printf '    impl<'"'a"'> Holds for W%s<'"'a"'> {\n        fn among(&self, g: Grid, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s among(&held.s%s, %s, &%s, g, by) }\n    }\n' "$1" "$bound" "$1" "$lying" "$rows"
     [[ $2 == Named* ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
         "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$lefts" "$rights" "$bound" "$grid"
@@ -510,7 +510,11 @@ opened_codecol() { # N ENTRY
     [[ -z ${lies[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" "λ h is. ${whole}let said = known.lie.ensures.value h is in first_of (assumption, $close)"
     [[ -z ${laid[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" "λ h is. known.lay_out.ensures.value h is"
     if [[ -n ${ranked[$1]:-} ]]; then
-        [[ $2 != Listing* ]] || for clause in same one; do opened "$name$tail-impl-Edged-for-W$1-a-ends-ends-requires-clause-$clause" grind_qf; done
+        [[ $2 != Listing* ]] || for clause in ends-ends ranks-ranks; do
+            opened "$name$tail-impl-Edged-for-W$1-a-$clause-requires-clause-same" grind_qf
+            opened "$name$tail-impl-Edged-for-W$1-a-$clause-requires-clause-one" grind_qf
+        done
+        opened "$name$tail-impl-Edged-for-W$1-a-ranks-returns" "λ at is. ${whole}let said = known.ranks.ensures.value at is in first_of (assumption, $close)"
         opened "$name$tail-impl-Edged-for-W$1-a-ends-returns" "λ at is. ${whole}let said = known.ends.ensures.value at is in first_of (assumption, $close)"
     fi
     if [[ -n ${lies[$1]:-} && -z ${kept[$1]:-} ]]; then
@@ -626,7 +630,9 @@ program_codecol() { # N ENTRY
         copies=$made_parts$copies
     fi >> "$proofs"
     if [[ -n ${capped[$1]:-} ]]; then
-        trusted=' trusted' within=" → cols.Trusted by.now.files$within" call=trusted_$call asked=trusted_run
+        trusted=' trusted' within=" → cols.Trusted by.now.files$within" asked=trusted_run
+        [[ -z ${lies[$1]:-}${laid[$1]:-} ]] || asked=lain_run
+        call=$asked${call#run}
     fi
     local promise="raw.Gives (raw.table (typed.erase $typed)) (values.members out)"
     [[ -z $settles ]] || promise="meant.Lists $typed (values.members out)"
@@ -725,7 +731,11 @@ for word in "${programs[@]}"; do
         [[ $machine == code || $on == false ]] || goes[n]=1
         [[ $machine == code || $under != lie ]] || lies[n]=1
         [[ $machine == code || $under != laid ]] || laid[n]=1
-        [[ $machine == code || $under != ranked ]] || ranked[n]=1
+        # Whose ranks are asked lies on the rows of an order, or is one.
+        if [[ $machine != code && $under == ranked ]]; then
+            ranked[n]=1
+            [[ $entry == Listing* ]] && laid[n]=1 || lies[n]=1
+        fi
         [[ $machine == code || $held_as_set == false ]] || keyed[n]=1
         [[ $machine == code || -z $way ]] || ways_of[n]=$way looked_up[n]=${looks//\\n/$'\n'}
         [[ $machine == code ]] || sure[n]=$holds onward[n]=${on_by//\\n/$'\n'} allowed[n]=$may claims[n]=${asks_of//\\n/$'\n'}
