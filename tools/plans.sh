@@ -2,8 +2,9 @@
 # The steps of tools/plans.bzl. STEP ANTT CACHE OUT MODULE NAMES LIBRARY=SOURCES.. computes names of MODULE, a file of the last library's specs:
 #   elaborate  writes to the folder CACHE what antt has checked of the modules named, and of all that they import
 #   plan       writes the text of the plan N to OUT; a fault of the plan stops it, with the fault
-#   ends       writes to OUT what stands before the plans N,.. in their file, and to OUT.end what stands behind them, as Print.antt says
+#   ends       writes to OUT what stands before the plans N,.. in their file, and to OUT.end what stands behind them, as steps/lower's Print.antt says
 #   test       fails unless each name passes
+#   prove      fails unless antt admits each declaration of the modules named, which stand beside MODULE
 # A plan and a test are a value of steps/meaning's Judged: `passes` with a text, or what is wrong.
 # Nothing here is trusted: a plan is a program's text, which Rattle checks against steps/plan's types when it compiles it.
 set -euo pipefail
@@ -26,6 +27,7 @@ for word; do
     library=${word%%=*} specs=$here/${word#*=}
     project "$library" "$specs" "\"$library\": \".\""
     mounts+="\"$library\": \"$work/$library\", "
+    if [[ $library == Rattle.steps_lower.specs ]]; then lower=$specs; fi
 done
 mounts=${mounts%, }
 mkdir "$work/cache" "$work/listed"
@@ -61,8 +63,8 @@ plan) passed "t$names" > "$out" ;;
 ends)
     listed=$(printf '"p%s", ' "${names[@]}")
     printf 'from Prim.Native.String use String\nfrom %s.Print use file-ends\nfrom std.List use List, [], ◌∷◌\n\npub ends : String\nends = file-ends [ %s ]\n' \
-        "$library" "${listed%, }" > "$work/listed/Lib.antt"
-    computed "$library" "$specs/Print.antt" file-begins | text file-begins > "$out"
+        Rattle.steps_lower.specs "${listed%, }" > "$work/listed/Lib.antt"
+    computed Rattle.steps_lower.specs "$lower/Print.antt" file-begins | text file-begins > "$out"
     computed listing "$work/listed/Lib.antt" ends | text ends > "$out.end"
     ;;
 test)
@@ -70,6 +72,10 @@ test)
         said=$(passed "$name")
         echo "$name passes${said:+, but outside a pass these lines go by the rows of a table: $said}"
     done
+    ;;
+prove)
+    cd "$work/$library"
+    for name in "${names[@]}"; do "$antt" check "${limits[@]}" "$specs/$name.antt"; done
     ;;
 *) stop "no such step" ;;
 esac

@@ -1,7 +1,7 @@
 #!/bin/sh
 # One line a query: exit code, seconds, megabytes, and what GraphAll.antt says of it. Fails where a query has no graph or takes more than 4 seconds.
 #
-#     graphs.sh ANTT PROJECT [NUMBER ...]      PROJECT is a directory with the antt-project.json of steps/lower/specs
+#     graphs.sh ANTT PROJECT [NUMBER ...]      PROJECT is a directory with the antt-project.json of steps/graph/specs
 antt=$1; project=$2; shift 2
 [ $# -gt 0 ] || set -- 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22
 file=$(dirname "$(realpath "$0")")/specs/GraphAll.antt

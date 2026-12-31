@@ -73,7 +73,7 @@ _plans = rule(
 )
 
 def _plan_test_impl(ctx):
-    it = _step(ctx, "test", "-", ctx.attr.names, lambda file: file.short_path)
+    it = _step(ctx, ctx.attr.step, "-", ctx.attr.names, lambda file: file.short_path)
     script = ctx.actions.declare_file(ctx.label.name)
     words = [ctx.executable._script.short_path] + it.arguments
     ctx.actions.write(script, "#!/bin/sh\nexec %s\n" % " ".join(["'%s'" % word for word in words]), is_executable = True)
@@ -85,6 +85,7 @@ _plan_test = rule(
     test = True,
     attrs = _LOWERED | {
         "names": attr.string_list(mandatory = True, allow_empty = False),
+        "step": attr.string(default = "test"),
     },
 )
 
@@ -94,17 +95,40 @@ def _lowered(module, crates):
 _MEANING = {"//tpch:q3spec_programs_files": "q3spec_programs", "//steps/meaning:steps_meaning_files": "steps_meaning"}
 _LOWER = _MEANING | {"//steps/lower:steps_lower_files": "steps_lower"}
 
-def plans_elaborated(name):
-    """What antt has checked of steps/lower, once for all plans."""
-    _elaborated(name = name, visibility = ["//visibility:public"], **_lowered("Queries", _LOWER))
+# Where a module's names are looked up: the crates up to its own, and what antt has checked of them.
+_OF = {
+    "meaning": (_MEANING, "//steps/lower:elaborated"),
+    "lower": (_LOWER, "//steps/lower:elaborated"),
+    "graph": (_LOWER | {"//steps/graph:steps_graph_files": "steps_graph"}, "//steps/graph:elaborated"),
+}
 
-def rel_plans(name, queries):
+def _run_test_impl(ctx):
+    script = ctx.actions.declare_file(ctx.label.name)
+    words = [ctx.executable.program.short_path] + ctx.attr.arguments
+    ctx.actions.write(script, "#!/bin/sh\nexec %s\n" % " ".join(["'%s'" % word for word in words]), is_executable = True)
+    return [DefaultInfo(executable = script, runfiles = ctx.runfiles([ctx.executable.program]))]
+
+run_test = rule(
+    implementation = _run_test_impl,
+    test = True,
+    doc = "A test that this program ends without a fault on these arguments.",
+    attrs = {
+        "arguments": attr.string_list(),
+        "program": attr.label(mandatory = True, executable = True, cfg = "target"),
+    },
+)
+
+def plans_elaborated(name, of = "lower"):
+    """What antt has checked of steps/lower or steps/graph, once for all plans."""
+    _elaborated(name = name, visibility = ["//visibility:public"], **_lowered("Queries", _OF[of][0]))
+
+def rel_plans(name, queries, of = "lower"):
     """A crate with the plan `pN` of each query N, and `all` of them. NAME.source is its text.
 
     A query that no rule takes to its end, or whose plan has a fault, stops the build with the reason. It needs a package of its own, as a
     crate takes the specs/ beside it.
     """
-    _plans(name = name + ".source", queries = queries, elaborated = "//steps/lower:elaborated", **_lowered("Queries", _LOWER))
+    _plans(name = name + ".source", queries = queries, elaborated = _OF[of][1], **_lowered("Queries", _OF[of][0]))
     rattle_library(
         name = name,
         root = name + ".source",
@@ -114,6 +138,10 @@ def rel_plans(name, queries):
         deps = ["//steps/plan:steps_plan"],
     )
 
-def plan_test(name, module, names, meaning = False):
-    """A test that each of `names` passes, as steps/meaning's Judged has it. The module is steps/lower's or steps/meaning's."""
-    _plan_test(name = name, names = names, elaborated = "//steps/lower:elaborated", **_lowered(module, _MEANING if meaning else _LOWER))
+def plan_test(name, module, names, of = "lower"):
+    """A test that each of `names` passes, as steps/meaning's Judged has it. The module is steps/lower's, steps/meaning's or steps/graph's."""
+    _plan_test(name = name, names = names, elaborated = _OF[of][1], **_lowered(module, _OF[of][0]))
+
+def proof_test(name, modules, of):
+    """A test that antt admits every declaration of these modules, at the step limit of tools/plans.sh, not a crate's own."""
+    _plan_test(name = name, step = "prove", names = modules, elaborated = _OF[of][1], **_lowered("Queries", _OF[of][0]))
