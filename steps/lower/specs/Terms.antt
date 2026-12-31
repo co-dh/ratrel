@@ -1,7 +1,8 @@
 -- A term as its steps one behind the other: `(a ≫ b) ≫ c` and `a ≫ (b ≫ c)` are `[ a, b, c ]`, and `𝟙` is no step (`comp_assoc`, `comp_eq`).
 -- A stored column is one step, and so is a fold with the list that it folds.
 
-from Rattle.rel.specs.Parts use first, is
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.rel.specs.Parts use is
 from Rattle.rel.specs.Untyped use Tm
 use Rattle.rel.specs.Untyped as raw
 from Rattle.rel.specs.Run.Core use Obj
@@ -9,20 +10,66 @@ from Rattle.rel.specs.Values use nil
 from Rattle.rel.specs.Words use Op
 from Rattle.steps_lower.specs.Names use Stored
 from Rattle.steps_meaning.specs.Plan use Of
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
+
+-- The mark of the table that a key or a stored column is of; the text of a symbol is a table of its own, and any other step stands for itself.
+pub owner : Tm → Tm
+owner (raw.comp m _) = m
+owner (raw.pair a _) = owner a
+owner t = t
 
 pub glue : List Tm → Tm
 glue [] = raw.id
 glue [ t ] = t
 glue (t ∷ (u ∷ rest)) = raw.comp t (glue (u ∷ rest))
 
--- A fold is the list of the rows, folded and summed: three steps in the term.
-folded : List Tm → List Tm
-folded [] = []
-folded (raw.lam r ∷ (raw.foldr e f ∷ (raw.op o ∷ rest))) = raw.comp (raw.lam r) (raw.comp (raw.foldr e f) (raw.op o)) ∷ folded rest
-folded (t ∷ rest) = t ∷ folded rest
+is-test : Tm → Bool
+is-test (raw.dom _) = true
+is-test (raw.diff raw.id _) = true
+is-test (raw.join a b) = is-test a && is-test b
+is-test (raw.comp a b) = is-test a && is-test b
+is-test _ = false
+
+pub only-tests : List Tm → Bool
+only-tests [] = true
+only-tests (t ∷ rest) = is-test t && only-tests rest
+
+-- `dom (p ≫ f) = dom p` where f leads from everything, and `dom q = q` for a test q.
+asked : List Tm → List Tm
+asked ts = go (leading ts)
+  where
+    total : Tm → Bool
+    total (raw.lam _) = true
+    total (raw.lit _) = true
+    total _ = false
+    leading : List Tm → List Tm
+    leading [] = []
+    leading (t ∷ rest) = elim (leading rest) [ | [] ↦ cond (total t) [] [ t ] | u ∷ us ↦ t ∷ (u ∷ us) ]
+    go : List Tm → List Tm
+    go [] = []
+    go [ t ] = cond (is-test t) [ t ] [ raw.dom t ]
+    go ts = [ raw.dom (glue ts) ]
+
+-- What a list keeps, where a step of its fold is `push if q, else not`.
+kept-by : Tm → Option Tm
+kept-by (raw.join (raw.comp (raw.pair (raw.comp raw.outl (raw.dom q)) raw.outr) raw.cons) (raw.comp (raw.pair (raw.comp raw.outl (raw.diff raw.id (raw.dom p))) raw.outr) raw.outr)) =
+    cond (is q p) (some (raw.dom q)) none
+kept-by _ = none
+
+-- What a list becomes, where a step of its fold pushes the value of each item.
+value-of : Tm → Option Tm
+value-of raw.outl = some raw.id
+value-of (raw.comp raw.outl v) = some v
+value-of _ = none
+
+pushed : Tm → Option Tm
+pushed (raw.comp (raw.pair v raw.outr) raw.cons) = value-of v
+pushed _ = none
+
+pushing : Tm → Tm
+pushing v = raw.foldr (raw.lit nil) (raw.comp (raw.pair (raw.comp raw.outl v) raw.outr) raw.cons)
 
 mod _ (stored : List Stored) where
   name-in : Tm → List Stored → Option Of
@@ -38,7 +85,7 @@ mod _ (stored : List Stored) where
 
   mark-in : Tm → List Stored → Bool
   mark-in t [] = false
-  mark-in t (c ∷ rest) = cond (is (first c.term) t) true (mark-in t rest)
+  mark-in t (c ∷ rest) = cond (is (owner c.term) t) true (mark-in t rest)
 
   pub is-mark : Tm → Bool
   is-mark t = mark-in t stored
@@ -47,6 +94,47 @@ mod _ (stored : List Stored) where
   as-steps t true _ = [ t ]
   as-steps t false ts = ts
 
+  -- The steps of a term that `glue` has made.
+  unglued : Tm → List Tm
+  unglued (raw.comp a b) = as-steps (raw.comp a b) (is-stored (raw.comp a b)) (a ∷ unglued b)
+  unglued raw.id = []
+  unglued t = [ t ]
+
+  -- The laws of lists, so that a fold of a group is one step: `Λ r ≫ ∋ = r` (Core/Power); `Λ r ≫ f ≫ ⟨x │ y⟩ = ⟨Λ r ≫ f ≫ x │ Λ r ≫ f ≫ y⟩`,
+  -- as both are functions; a fold behind a filter or a map is one fold (Lang/Laws/Banana.antt). And one half of a split is one step.
+  apart : (List Tm → List Tm) → List Tm → Tm → Tm → List Tm → List Tm
+  apart rec f x y rest = raw.pair (glue (rec (f ++ unglued x))) (glue (rec (f ++ unglued y))) ∷ rec rest
+
+  a-list : (List Tm → List Tm) → Tm → Tm → List Tm → List Tm
+  a-list rec a f (raw.pair x y ∷ rest) = apart rec [ raw.lam a, raw.foldr (raw.lit nil) f ] x y rest
+  a-list rec a f (raw.op o ∷ rest) = raw.comp (raw.lam a) (raw.comp (raw.foldr (raw.lit nil) f) (raw.op o)) ∷ rec rest
+  a-list rec a f (raw.lam raw.mem ∷ (raw.est q ∷ rest)) =
+      raw.comp (raw.lam a) (raw.comp (raw.foldr (raw.lit nil) f) (raw.comp (raw.lam raw.mem) (raw.est q))) ∷ rec rest
+  a-list rec a f (raw.foldr (raw.lit nil) g ∷ rest) = elim (kept-by f) [
+    | none ↦ raw.lam a ∷ (raw.foldr (raw.lit nil) f ∷ (raw.foldr (raw.lit nil) g ∷ rec rest))
+    | some q ↦ elim (pushed g) [
+      | none ↦ raw.lam a ∷ (raw.foldr (raw.lit nil) f ∷ (raw.foldr (raw.lit nil) g ∷ rec rest))
+      | some v ↦ rec (raw.lam a ∷ (pushing (glue (q ∷ unglued v)) ∷ rest)) ] ]
+  a-list rec a f rest = raw.lam a ∷ (raw.foldr (raw.lit nil) f ∷ rec rest)
+
+  law : (List Tm → List Tm) → List Tm → List Tm
+  law rec (raw.lam a ∷ (raw.mem ∷ rest)) = rec (unglued a ++ rest)
+  law rec (raw.lam a ∷ (raw.pair x y ∷ rest)) = apart rec [ raw.lam a ] x y rest
+  law rec (raw.lam a ∷ (raw.foldr (raw.lit nil) f ∷ rest)) = a-list rec a f rest
+  law rec (raw.dom p ∷ (raw.dom q ∷ rest)) = cond (is p q) (rec (raw.dom q ∷ rest)) (raw.dom p ∷ rec (raw.dom q ∷ rest))
+  law rec (raw.splitAt ∷ (raw.outl ∷ rest)) = raw.comp raw.splitAt raw.outl ∷ rec rest
+  law rec (raw.splitAt ∷ (raw.outr ∷ rest)) = raw.comp raw.splitAt raw.outr ∷ rec rest
+  law rec (t ∷ rest) = t ∷ rec rest
+  law rec [] = []
+
+  laws : ℕ → List Tm → List Tm
+  laws zero ts = ts
+  laws (suc n) ts = law (laws n) ts
+
+  -- `99` bounds the steps of one path.
+  folded : List Tm → List Tm
+  folded ts = laws 99 ts
+
   -- Every part is such a list itself, bracketed to the right, so two bracketings are one term.
   steps : Tm → List Tm
   steps (raw.comp a b) = as-steps (raw.comp a b) (is-stored (raw.comp a b)) (steps a ++ steps b)
@@ -54,10 +142,12 @@ mod _ (stored : List Stored) where
   steps (raw.pair a b) = [ raw.pair (glue (folded (steps a))) (glue (folded (steps b))) ]
   steps (raw.foldr e f) = [ raw.foldr (glue (steps e)) (glue (steps f)) ]
   steps (raw.conv A a) = [ raw.conv A (glue (folded (steps a))) ]
-  steps (raw.dom a) = [ raw.dom (glue (folded (steps a))) ]
+  steps (raw.dom a) = asked (folded (steps a))
   steps (raw.lam a) = [ raw.lam (glue (folded (steps a))) ]
   steps (raw.asc A a) = [ raw.asc A (glue (folded (steps a))) ]
-  -- What an `or` or a mark of a table holds is one step as it stands.
+  steps (raw.join a b) = [ raw.join (glue (folded (steps a))) (glue (folded (steps b))) ]
+  steps (raw.meet a b) = [ raw.meet (glue (folded (steps a))) (glue (folded (steps b))) ]
+  -- The mark of a table is one step as it stands.
   steps (raw.diff raw.id b) = [ raw.diff raw.id (glue (folded (steps b))) ]
   steps t = [ t ]
 
@@ -68,30 +158,91 @@ pub among : Tm → List Tm → Bool
 among t [] = false
 among t (u ∷ rest) = cond (is u t) true (among t rest)
 
+-- Whether the first path begins with the second.
+pub begins : List Tm → List Tm → Bool
+begins _ [] = true
+begins (t ∷ ts) (u ∷ us) = is t u && begins ts us
+begins _ _ = false
+
 pub last-of : List Tm → Option (List Tm × Tm)
 last-of [] = none
 last-of [ t ] = some ([], t)
 last-of (t ∷ (u ∷ rest)) = elim (last-of (u ∷ rest)) [ | some (ts, l) ↦ some (t ∷ ts, l) | none ↦ none ]
 
+-- How the values of a group become one.
+pub data How : Type 0 where
+  added least most : How
+
 pub record Fold : Type 0 where
   -- From a row to its group, and the object of the rows.
   pub to-group : Tm
   pub rows : Obj
-  -- What is folded.
+  -- What is folded. A row that it leads nowhere has no part in the fold.
   pub value : Tm
+  pub how : How
+  -- All behind `Λ`.
+  pub fold : Tm
 
-value-of : Tm → Option Tm
-value-of raw.outl = some raw.id
-value-of (raw.comp raw.outl v) = some v
-value-of _ = none
+how-of : Tm → Option How
+how-of (raw.op Op.sum) = some added
+how-of (raw.comp (raw.lam raw.mem) (raw.est raw.lt)) = some least
+how-of (raw.comp (raw.lam raw.mem) (raw.est raw.geq)) = some most
+how-of _ = none
 
--- The sum of a column over the rows of a group.
-pub as-sum : Tm → Option Fold
-as-sum (raw.comp (raw.lam (raw.conv A r)) (raw.comp (raw.foldr (raw.lit nil) (raw.comp (raw.pair v raw.outr) raw.cons)) (raw.op Op.sum))) =
-    elim (value-of v) [ | some v ↦ some record { to-group = r; rows = A; value = v } | none ↦ none ]
-as-sum _ = none
+-- `r ° ≫ g` leads to each value once, so its rows are the pairs that `⟨r │ g⟩` leads to: `r ° ≫ g = (dom (⟨r │ g⟩ °) ≫ π₁) ° ≫ π₂`. (Tests.antt `ByPairs`)
+pub as-fold : Tm → Option Fold
+as-fold (raw.comp (raw.lam R) (raw.comp (raw.foldr (raw.lit nil) f) agg)) = elim (pushed f) [
+  | none ↦ none
+  | some v ↦ elim (how-of agg) [ | none ↦ none | some h ↦ over R v h (raw.comp (raw.foldr (raw.lit nil) f) agg) ] ]
+  where
+    over : Tm → Tm → How → Tm → Option Fold
+    over (raw.conv A r) v h F = some record { to-group = r; rows = A; value = v; how = h; fold = F }
+    over (raw.comp (raw.conv A r) g) v h F = some record {
+      to-group = raw.comp (raw.dom (raw.conv A (raw.pair r g))) raw.outl; rows = A; value = raw.comp raw.outr v; how = h; fold = F }
+    over _ _ _ _ = none
+as-fold _ = none
 
--- The same sum by another way to the group.
-pub sum-by : Fold → Tm → Tm → Tm
-sum-by f r (raw.comp _ fold) = raw.comp (raw.lam (raw.conv f.rows r)) fold
-sum-by _ _ t = t
+-- The same fold by another way to the group.
+pub fold-by : Fold → Tm → Tm
+fold-by F r = raw.comp (raw.lam (raw.conv F.rows r)) F.fold
+
+-- Whether a term reads no table, so that it is a function of the value at hand alone. `less` compares with every value there is.
+pub closed : Tm → Bool
+closed (raw.lit _) = true
+closed raw.id = true
+closed raw.outl = true
+closed raw.outr = true
+closed raw.plus = true
+closed raw.minus = true
+closed (raw.op _) = true
+closed (raw.at _) = true
+closed raw.splitAt = true
+closed raw.last = true
+closed (raw.tab nil) = false
+closed (raw.tab _) = true
+closed (raw.foldr a b) = closed a && closed b
+closed (raw.foldl a b) = closed a && closed b
+closed (raw.comp a b) = closed a && closed b
+closed (raw.pair a b) = closed a && closed b
+closed (raw.join a b) = closed a && closed b
+closed (raw.dom a) = closed a
+closed (raw.diff raw.id b) = closed b
+closed (raw.conv _ (raw.lit _)) = true
+closed _ = false
+
+pub all-closed : List Tm → Bool
+all-closed [] = true
+all-closed (t ∷ rest) = closed t && all-closed rest
+
+-- A closed step that a line can hold: it takes a number or a text, or two, and gives one.
+pub is-function : Tm → Bool
+is-function raw.plus = true
+is-function raw.minus = true
+is-function (raw.op _) = true
+is-function (raw.at _) = true
+is-function raw.last = true
+is-function (raw.tab v) = closed (raw.tab v)
+is-function (raw.foldr a b) = closed (raw.foldr a b)
+is-function (raw.foldl a b) = closed (raw.foldl a b)
+is-function (raw.comp raw.splitAt _) = true
+is-function _ = false
