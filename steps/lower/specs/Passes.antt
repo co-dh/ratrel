@@ -121,11 +121,16 @@ kind-in t ks (Col u _) = cond (same t u) value free
 kind-in t [] (Name _) = free
 kind-in t ((x, k) ∷ ks) (Name y) = cond (same x y) k (kind-in t ks (Name y))
 
--- Whether a choice can be made before the pass: how many items a stored column has is known then, and how many a pass leaves only behind it.
+is-inside : Kind → Bool
+is-inside free = false
+is-inside behind = false
+is-inside _ = true
+
+-- Whether a choice needn't wait for the pass to end: a count of rows that the pass cuts is bounded by the rows that enter it. (`bounded`)
 known-before : (Of → Kind) → List Of → Bool
 known-before k [] = true
 known-before k (Col _ _ ∷ xs) = known-before k xs
-known-before k (x ∷ xs) = is-free (k x) && known-before k xs
+known-before k (x ∷ xs) = (is-free (k x) || is-inside (k x)) && known-before k xs
 
 kinds : String → Kinds → Side → Kinds
 kinds t ks end = ks
@@ -133,11 +138,6 @@ kinds t ks (next (one (x, w)) rest) = kinds t ((x, kind (kind-in t ks) w) ∷ ks
 kinds t ks (next (two ask a b) rest) =
     let inner = kinds t ks a in
     kinds t (cond (known-before (kind-in t ks) (ask-reads ask)) inner ((name-of (two ask a b), behind) ∷ inner)) rest
-
-is-inside : Kind → Bool
-is-inside free = false
-is-inside behind = false
-is-inside _ = true
 
 -- A pass gives columns that a test has cut or a fold has made. What only reads those stands behind it, where nothing is held for it.
 -- But what reads a whole column of the table stands in the pass, or the table would be read once more.
@@ -268,13 +268,40 @@ both-have want (m ∷ ms) others =
     let has = among (Name (name-of m)) (all-names others) in
     cond (cond want has (cond has false true)) (m ∷ rest) rest
 
+-- A question about rows that this pass cuts stands before it, as large tables are filtered while they are read: so it is asked of the rows that
+-- enter, which are those of `c`. A finished column gives its own count.
+bounded : (Of → Kind) → Of → Ask → Ask
+bounded k c ask = go ask
+  where
+    entering : Price → Price
+    entering [] = []
+    entering ((n, x) ∷ rest) = (n, cond (is-inside (k x)) c x) ∷ entering rest
+    go : Ask → Ask
+    go (Cheaper p q) = Cheaper (entering p) (entering q)
+    go (Both a b) = Both (go a) (go b)
+    go ask = ask
+
+-- The choices of a pass ask about what is there before it.
+ask-before : (Of → Kind) → Option Of → List Made → List Made → List Made
+ask-before k none ins ms = ms
+ask-before k (some c) ins [] = []
+ask-before k (some c) ins (one l ∷ ms) = one l ∷ ask-before k (some c) ins ms
+ask-before k (some c) ins (two ask a b ∷ ms) =
+    two (cond (among (Name (last-name a)) (all-names ins)) (bounded k c ask) ask) a b ∷ ask-before k (some c) ins ms
+
+column-in : String → List Of → Option Of
+column-in t [] = none
+column-in t (Col u c ∷ rest) = cond (same t u) (some (Col u c)) (column-in t rest)
+column-in t (_ ∷ rest) = column-in t rest
+
 -- The first pass over `t` with what it needs, and the lines behind it. A choice inside a pass is made outside it, as its lines differ.
 first-pass : (List Of → List Made → Plan) → ℕ → String → List Of → List Made → Option (Plan × List Made)
 first-pass rec zero t give ms = none
 first-pass rec (suc n) t give ms =
     let k = kind-in t (kinds t [] (side-of ms)) in
     let (ins, outs, needed) = split (inside k) [] ms in
-    cond (none-in ins) none (elim (first-ask ins) [
+    let ms = ask-before k (column-in t (reads-of ins)) ins ms in
+    cond (none-in ins) none (elim (first-ask (ask-before k (column-in t (reads-of ins)) ins ins)) [
       | none ↦
           let (before, after, _) = split is-needed needed outs in
           let gives = names-read (give ++ reads-of after) ins in
