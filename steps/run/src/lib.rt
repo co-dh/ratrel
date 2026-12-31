@@ -5,7 +5,7 @@
 use relcol::nums::Stored;
 use relk::blocks::Blocks;
 use std::fmt::Write;
-use steps_plan::{Ask, Of, Step, Steps, Word};
+use steps_plan::{Ask, Key, Of, Step, Steps, Word};
 use steps_words as words;
 use steps_words::BLK;
 
@@ -99,6 +99,16 @@ fn texted(w: &Word) -> String {
     match *w {
         Word::Neg(x) => format!("neg {}", shown(x)),
         Word::Above(x, k) => format!("{} > {}", shown(x), k),
+        Word::Less(x, y) => format!("{} < {}", shown(x), shown(y)),
+        Word::Same(x, y) => format!("{} = {}", shown(x), shown(y)),
+        Word::Is(x, k) => match k {
+            Key::Long(k) => format!("{} = {}", shown(x), k),
+            Key::Code(name) => format!("{} = \"{}\"", shown(x), name),
+            Key::Coded(name, k) => format!("{} = {} \"{}\"", shown(x), k, name),
+        },
+        Word::And(x, y) => format!("{} and {}", shown(x), shown(y)),
+        Word::Not(x) => format!("not {}", shown(x)),
+        Word::In(k, d) => format!("{} in {}", shown(k), shown(d)),
         Word::Where(x) => format!("where {}", shown(x)),
         Word::At(x, p) => format!("{} @ {}", shown(x), shown(p)),
         Word::AtText(x, p, n) => format!("{} @ {} of {}", shown(x), shown(p), n),
@@ -110,6 +120,8 @@ fn texted(w: &Word) -> String {
         Word::Keys(g) => format!("keys {}", shown(g)),
         Word::Sum(x, g) => format!("sum {} by {}", shown(x), shown(g)),
         Word::Min(x, g) => format!("min {} by {}", shown(x), shown(g)),
+        Word::Max(x, g) => format!("max {} by {}", shown(x), shown(g)),
+        Word::Count(g) => format!("count by {}", shown(g)),
         Word::Iasc(ks) => format!("iasc ({})", ks.iter().map(|k| shown(*k)).collect::<Vec<String>>().join(", ")),
         Word::Sublist(n, x) => format!("{} sublist {}", n, shown(x)),
     }
@@ -164,13 +176,35 @@ pub fn settled(plan: &'static Steps, files: &mut [File], said: &mut String) -> R
     Ok(lines)
 }
 
+/// The number of a name among the files' symbols.
+fn code(name: &str, files: &mut [File]) -> Result<i64, String> {
+    let symbols = Of::Col("symbol", "text");
+    let f = file(files, symbols)?;
+    let Some(chars) = &f.chars else { return Err(format!("{}: no texts", shown(symbols))) };
+    let all: Vec<i64> = (0..f.xs.len() as i64).collect();
+    let read = texts(&mut reader(&f.xs, &mut f.blocks), &mut reader(chars, &mut f.charBlocks), &all, 1024, symbols, &mut 0)?;
+    let (Val::Texts(ends, chars), want) = (read, name.chars().map(|c| c as i64).collect::<Vec<i64>>()) else { return Err(String::from("no texts")) };
+    let mut from = 0;
+    for (i, to) in ends.iter().enumerate() {
+        if chars[from..*to as usize] == want[..] {
+            return Ok(i as i64);
+        }
+        from = *to as usize;
+    }
+    Err(format!("\"{}\" is no symbol of these files", name))
+}
+
 fn straight(steps: &'static [Step], files: &mut [File], seen: &mut Vec<&'static str>, said: &mut String) -> Result<Vec<Line>, String> {
     let mut out = Vec::new();
     for s in steps {
         match s {
             Step::Let(name, word) => {
                 bound(&[*name], seen)?;
-                out.push(Line::Let { name: *name, word: *word, rows: 0, doubled: 0 });
+                let word = match *word {
+                    Word::Is(x, Key::Code(name)) => Word::Is(x, Key::Coded(name, code(name, files)?)),
+                    word => word,
+                };
+                out.push(Line::Let { name: *name, word, rows: 0, doubled: 0 });
             }
             Step::Pass(names, table, body) => {
                 let lines = straight(body.steps, files, &mut seen.clone(), said)?;
@@ -219,6 +253,13 @@ impl Env<'_> {
             }
         }
         Err(format!("{}: no such value", shown(x)))
+    }
+
+    fn flags(&self, x: Of) -> Result<&[bool], String> {
+        match self.val(x)? {
+            Val::Flags(on) => Ok(on.as_slice()),
+            _ => Err(format!("{}: not a column of truths", shown(x))),
+        }
     }
 
     fn longs(&self, x: Of) -> Result<&[i64], String> {
@@ -293,6 +334,30 @@ fn texts<C: words::Stored, D: words::Stored>(ends: &mut C, chars: &mut D, ps: &[
     }
 }
 
+/// A column in memory, for a word that reads by blocks.
+struct Made<'a>(&'a [i64]);
+
+impl words::Stored for Made<'_> {
+    fn rows(&self) -> usize { self.0.len() }
+
+    fn blocks(&self) -> usize { self.0.len().div_ceil(BLK) }
+
+    fn first(&self, b: usize) -> i64 { self.0[b * BLK] }
+
+    fn unpack(&mut self, b: usize, out: &mut [i64; BLK]) -> usize {
+        let xs = &self.0[b * BLK..self.0.len().min((b + 1) * BLK)];
+        out[..xs.len()].copy_from_slice(xs);
+        xs.len()
+    }
+}
+
+/// Two columns of one length to truths.
+fn paired(xs: &[i64], ys: &[i64], word: fn(&[i64], &[i64], &mut [bool])) -> (Val, usize) {
+    let mut out = vec![false; xs.len()];
+    word(xs, ys, &mut out);
+    (Val::Flags(out), xs.len())
+}
+
 fn outside(c: Of, p: &[i64], i: usize, n: usize) -> String {
     format!("{} @ : place {} is {}, and it has {} rows", shown(c), i, p[i], n)
 }
@@ -312,8 +377,39 @@ fn applied(w: &Word, env: &Env<'_>, files: &mut [File], turn: Turn<'_>, doubled:
             words::above(xs, k, &mut out);
             (Val::Flags(out), xs.len())
         }
+        Word::Less(x, y) => paired(env.longs(x)?, env.longs(y)?, words::less),
+        Word::Same(x, y) => paired(env.longs(x)?, env.longs(y)?, words::same),
+        Word::Is(x, k) => {
+            let k = match k {
+                Key::Long(k) | Key::Coded(_, k) => k,
+                Key::Code(name) => return Err(format!("\"{}\" has no number yet", name)),
+            };
+            let xs = env.longs(x)?;
+            let mut out = vec![false; xs.len()];
+            words::is(xs, k, &mut out);
+            (Val::Flags(out), xs.len())
+        }
+        Word::And(x, y) => {
+            let (a, b) = (env.flags(x)?, env.flags(y)?);
+            let mut out = vec![false; a.len()];
+            words::and(a, b, &mut out);
+            (Val::Flags(out), a.len())
+        }
+        Word::Not(x) => {
+            let a = env.flags(x)?;
+            let mut out = vec![false; a.len()];
+            words::not(a, &mut out);
+            (Val::Flags(out), a.len())
+        }
+        Word::In(k, d) => {
+            let Val::Table { key, at, .. } = env.val(d)? else { return Err(format!("in {}: no table", shown(d))) };
+            let ks = env.longs(k)?;
+            let mut out = vec![false; ks.len()];
+            words::among(ks, key, at, &mut out);
+            (Val::Flags(out), ks.len())
+        }
         Word::Where(x) => {
-            let Val::Flags(on) = env.val(x)? else { return Err(format!("where {}: no truths", shown(x))) };
+            let on = env.flags(x)?;
             let mut out = vec![0; on.len()];
             let n = words::places(on, &mut out);
             out.truncate(n);
@@ -332,10 +428,21 @@ fn applied(w: &Word, env: &Env<'_>, files: &mut [File], turn: Turn<'_>, doubled:
             if done < ps.len() {
                 return Err(outside(x, ps, done, n));
             }
-            (Val::Longs(out), ps.len())
+            let v = match x {
+                Of::Name(_) => match env.val(x)? {
+                    Val::Groups { from, n, keys, .. } => Val::Groups { of: out, from: *from, n: *n, keys: keys.clone() },
+                    _ => Val::Longs(out),
+                },
+                Of::Col(..) => Val::Longs(out),
+            };
+            (v, ps.len())
         }
         Word::AtText(x, p, room) => {
             let ps = env.longs(p)?;
+            if let Of::Name(_) = x {
+                let Val::Texts(ends, chars) = env.val(x)? else { return Err(format!("{}: no texts", shown(x))) };
+                return Ok((texts(&mut Made(ends), &mut Made(chars), ps, room, x, doubled)?, ps.len()));
+            }
             let f = file(files, x)?;
             let Some(chars) = &f.chars else { return Err(format!("{}: no texts", shown(x))) };
             (texts(&mut reader(&f.xs, &mut f.blocks), &mut reader(chars, &mut f.charBlocks), ps, room, x, doubled)?, ps.len())
@@ -414,12 +521,27 @@ fn applied(w: &Word, env: &Env<'_>, files: &mut [File], turn: Turn<'_>, doubled:
         }
         Word::Sum(x, g) => (folded(env.longs(x)?, env.val(g)?, words::SUM, turn.kept, words::sum)?, env.longs(x)?.len()),
         Word::Min(x, g) => (folded(env.longs(x)?, env.val(g)?, words::MIN, turn.kept, words::min)?, env.longs(x)?.len()),
+        Word::Max(x, g) => (folded(env.longs(x)?, env.val(g)?, words::MAX, turn.kept, words::max)?, env.longs(x)?.len()),
+        Word::Count(g) => {
+            let ones = env.longs(g)?;
+            (folded(ones, env.val(g)?, words::SUM, turn.kept, |_, g, from, cells| words::count(g, from, cells))?, ones.len())
+        }
         Word::Iasc(ks) => {
-            let mut cols = Vec::new();
+            let (mut cols, mut n) = (Vec::new(), 0);
             for k in ks {
-                cols.push(env.longs(*k)?);
+                let texts = if let Of::Name(_) = k { if let Val::Texts(ends, chars) = env.val(*k)? { Some((ends, chars)) } else { None } } else { None };
+                cols.push(match texts {
+                    Some((ends, chars)) => {
+                        n = ends.len();
+                        words::Key::Texts(ends, chars)
+                    }
+                    None => {
+                        let xs = env.longs(*k)?;
+                        n = xs.len();
+                        words::Key::Longs(xs)
+                    }
+                });
             }
-            let n = cols[0].len();
             let mut out = vec![0; n];
             words::iasc(&cols, &mut out);
             (Val::Longs(out), n)
@@ -453,6 +575,8 @@ fn append(out: &mut Option<Val>, next: Val) -> Result<(), String> {
 /// What a word reads by name.
 fn reads(w: &Word) -> Vec<Of> {
     match *w {
+        Word::Is(x, _) | Word::Not(x) | Word::Count(x) => vec![x],
+        Word::Less(x, y) | Word::Same(x, y) | Word::And(x, y) | Word::In(x, y) | Word::Max(x, y) => vec![x, y],
         Word::Neg(x) | Word::Above(x, _) | Word::Where(x) | Word::Hash(x) | Word::Runs(x) | Word::Ids(x, _) | Word::Keys(x) | Word::Sublist(_, x) => vec![x],
         Word::At(x, y) | Word::AtText(x, y, _) | Word::Bin(x, y) | Word::Find(x, y) | Word::Sum(x, y) | Word::Min(x, y) => vec![x, y],
         Word::Iasc(ks) => ks.to_vec(),
