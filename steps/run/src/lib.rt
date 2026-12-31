@@ -8,15 +8,17 @@ use relk::blocks::Blocks;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
-use steps_plan::{Arg, Ask, Let, Of, Price, Size, Step, Steps, Val, When, Word};
+use steps_plan::{Arg, Ask, Deal, Let, Of, Paid, Price, Size, Step, Steps, Val, When, Word};
 use steps_words::BLK;
 
 mod packed;
+mod settle;
 mod types;
 mod value;
 mod words;
+use settle::checked;
 pub use types::typed;
-use value::{all, items, value, whole, Form, Grown, Lane, Value};
+use value::{all, between, items, value, whole, Form, Grown, Lane, Set, Value};
 use words::{Asked, Worker};
 
 /// A column of a table. A text has its ends and its characters.
@@ -51,15 +53,17 @@ impl Read {
 pub enum Line {
     /// With the rows that its word was handed, and how often its room was doubled.
     Let { name: &'static str, word: Word, rows: usize, doubled: usize },
-    Pass { names: Vec<&'static str>, table: &'static str, lines: Vec<Line>, give: Vec<Of> },
+    /// Dealt in pieces or whole. With how many of its blocks were read a second time, where the pieces meet.
+    Pass { names: Vec<&'static str>, table: &'static str, pieces: bool, lines: Vec<Line>, give: Vec<Of>, again: usize },
     /// With the asks that were put, up to the first no.
     Choice { name: &'static str, put: Vec<Put>, yes: bool },
 }
 
-/// An ask that was put. For its prices, how many items each column had.
+/// An ask that was put. For its prices, how many items each column had and how many threads there were.
 pub struct Put {
     pub ask: Ask,
     pub counts: Vec<usize>,
+    pub threads: usize,
     /// Where the file doesn't say, it is taken as a no.
     pub answer: Option<bool>,
 }
@@ -218,12 +222,35 @@ fn failed(name: &str, w: &Word, why: String) -> String {
     }
 }
 
-fn priced(p: Price, counts: &[usize]) -> String {
-    let all: Vec<String> = p.iter().zip(counts).map(|((k, x), n)| format!("{} * {} {}", k, n, shown(*x))).collect();
-    format!("{} for {}", total(p, counts), if all.is_empty() { String::from("nothing") } else { all.join(" + ") })
+fn priced(p: Price, counts: &[usize], threads: usize) -> String {
+    let all: Vec<String> = p
+        .iter()
+        .zip(counts)
+        .map(|((k, x, paid), n)| {
+            let more = match paid {
+                Paid::Once => String::new(),
+                Paid::Shared => format!(" / {} threads", threads),
+                Paid::ByEach => format!(" * {} threads", threads),
+            };
+            format!("{} * {} {}{}", k, n, shown(*x), more)
+        })
+        .collect();
+    format!("{} for {}", total(p, counts, threads) / threads as i128, if all.is_empty() { String::from("nothing") } else { all.join(" + ") })
 }
 
-fn total(p: Price, counts: &[usize]) -> i128 { p.iter().zip(counts).map(|((k, _), n)| *k as i128 * *n as i128).sum() }
+/// The price times the threads, so that a shared one is a whole number.
+fn total(p: Price, counts: &[usize], threads: usize) -> i128 {
+    let t = threads as i128;
+    let one = |((k, _, paid), n): (&(i64, Of, Paid), &usize)| {
+        let once = *k as i128 * *n as i128;
+        match paid {
+            Paid::Once => once * t,
+            Paid::Shared => once,
+            Paid::ByEach => once * t * t,
+        }
+    };
+    p.iter().zip(counts).map(one).sum()
+}
 
 /// The lines that ran, with the rows that each word was handed, and the prices of each if where they were asked.
 pub fn printed(lines: &[Line], indent: &str, out: &mut String) -> Result<(), String> {
@@ -235,7 +262,7 @@ pub fn printed(lines: &[Line], indent: &str, out: &mut String) -> Result<(), Str
                     let what = match p.ask {
                         Ask::Cheaper(x, y) => {
                             let (a, b) = p.counts.split_at(x.len());
-                            format!("cheaper {}, or {}", priced(x, a), priced(y, b))
+                            format!("cheaper {}, or {}", priced(x, a, p.threads), priced(y, b, p.threads))
                         }
                         Ask::Rises(x) => format!("rises {}", shown(x)),
                         Ask::Strict(x) => format!("strict {}", shown(x)),
@@ -253,10 +280,11 @@ pub fn printed(lines: &[Line], indent: &str, out: &mut String) -> Result<(), Str
                 let more = if *doubled > 0 { format!(", its room doubled {} times", doubled) } else { String::new() };
                 format!("let {} = {}   -- {} rows{}", name, texted(word)?, rows, more)
             }
-            Line::Pass { names, table, lines, give } => {
+            Line::Pass { names, table, pieces, lines, give, again } => {
+                let how = if *pieces { format!("in pieces   -- {} blocks twice", again) } else { String::from("whole") };
                 let mut inner = String::new();
                 printed(lines, format!("{}  ", indent).as_str(), &mut inner)?;
-                format!("let {} = pass {}\n{}{}  give {}", names.join(", "), table, inner, indent, give.iter().map(|x| shown(*x)).collect::<Vec<String>>().join(", "))
+                format!("let {} = pass {} {}\n{}{}  give {}", names.join(", "), table, how, inner, indent, give.iter().map(|x| shown(*x)).collect::<Vec<String>>().join(", "))
             }
         };
         out.push_str(&format!("{}{}\n", indent, text));
@@ -276,11 +304,14 @@ pub type Answers = Vec<(Ask, Option<bool>)>;
 /// The choices made so far.
 type Chosen = Vec<(&'static str, bool)>;
 
+fn answer_of(name: &str, chosen: &Chosen) -> Result<bool, String> {
+    chosen.iter().find(|c| c.0 == name).map(|c| c.1).ok_or_else(|| format!("{}: no such choice", name))
+}
+
 fn stands(when: When, chosen: &Chosen) -> Result<bool, String> {
     'lists: for all in when {
         for (name, want) in *all {
-            let Some((_, yes)) = chosen.iter().find(|c| c.0 == *name) else { return Err(format!("{}: no such choice", name)) };
-            if yes != want {
+            if answer_of(name, chosen)? != *want {
                 continue 'lists;
             }
         }
@@ -288,6 +319,18 @@ fn stands(when: When, chosen: &Chosen) -> Result<bool, String> {
     }
     Ok(false)
 }
+
+/// Whether a pass that stands is dealt in pieces.
+fn in_pieces(deal: Deal, chosen: &Chosen) -> Result<bool, String> {
+    match deal {
+        Deal::Whole => Ok(false),
+        Deal::Pieces => Ok(true),
+        Deal::PiecesIf(name) => answer_of(name, chosen),
+    }
+}
+
+/// An ask that is given this answer.
+fn told(ask: Ask, answer: Option<bool>) -> Put { Put { ask, counts: Vec::new(), threads: 1, answer } }
 
 /// The line that a step is on these files, if it stands. A pass is read where one of its lets stands, or where it has none and gives stored
 /// columns alone. It gives only what is made: a name goes with the let that would have made it.
@@ -314,7 +357,7 @@ fn line(s: &Step, chosen: &mut Chosen, ask: &mut dyn FnMut(Ask) -> Result<Put, S
             chosen.push((*name, yes));
             Ok(Some(Line::Choice { name: *name, put, yes }))
         }
-        Step::Pass(names, table, lets, give) => {
+        Step::Pass(names, table, deal, lets, give) => {
             let mut lines = Vec::new();
             for l in *lets {
                 if stands(l.when, chosen)? {
@@ -330,18 +373,9 @@ fn line(s: &Step, chosen: &mut Chosen, ask: &mut dyn FnMut(Ask) -> Result<Put, S
             let made = |x: Of| lines.iter().any(|l| matches!(l, Line::Let { name, .. } if Of::Name(name) == x));
             let gone = |x: Of| lets.iter().any(|l| Of::Name(l.name) == x) && !made(x);
             let (names, give) = names.iter().zip(give.iter()).filter(|g| !gone(*g.1)).map(|g| (*g.0, *g.1)).unzip();
-            Ok(Some(Line::Pass { names, table: *table, lines, give }))
+            Ok(Some(Line::Pass { names, table: *table, pieces: in_pieces(*deal, chosen)?, lines, give, again: 0 }))
         }
     }
-}
-
-/// The lines that stand where these asks say yes, and the choices that they made.
-fn straight(steps: &[Step], yes: &[Ask], chosen: &mut Chosen) -> Result<Vec<Line>, String> {
-    let mut lines = Vec::new();
-    for s in steps {
-        lines.extend(line(s, chosen, &mut |ask| Ok(Put { ask, counts: Vec::new(), answer: Some(yes.contains(&ask)) }))?);
-    }
-    Ok(lines)
 }
 
 /// The asks of a plan, each once.
@@ -362,7 +396,9 @@ pub fn asks(plan: &Steps) -> Vec<Ask> {
 /// The choices that a plan makes where these asks say yes and all others no.
 pub fn choices(plan: &Steps, yes: &[Ask]) -> Result<Vec<(&'static str, bool)>, String> {
     let mut chosen = Chosen::new();
-    straight(plan.steps, yes, &mut chosen)?;
+    for s in plan.steps {
+        line(s, &mut chosen, &mut |ask| Ok(told(ask, Some(yes.contains(&ask)))))?;
+    }
     Ok(chosen)
 }
 
@@ -370,32 +406,16 @@ pub fn choices(plan: &Steps, yes: &[Ask]) -> Result<Vec<(&'static str, bool)>, S
 /// by one line that stands, and every let to have a type. What the headers answer comes out, and which of the columns that the plan gives are
 /// reals. No row is read.
 pub fn settled(plan: &'static Steps, files: &[File]) -> Result<(Answers, Vec<bool>), String> {
-    let asks = asks(plan);
-    let mut reals = None;
-    for i in 0..1usize << asks.len() {
-        let yes: Vec<Ask> = asks.iter().enumerate().filter(|a| i >> a.0 & 1 == 1).map(|a| *a.1).collect();
-        let mut chosen = Chosen::new();
-        let real = straight(plan.steps, &yes, &mut chosen)
-            .and_then(|lines| typed(&lines, plan.give, files))
-            .and_then(|r| if *reals.get_or_insert(r.clone()) == r { Ok(()) } else { Err(String::from("the plan gives columns of other types")) });
-        real.map_err(|why| {
-            let mut when: Vec<String> = chosen.iter().map(|(name, yes)| format!("{}: {}", name, if *yes { "yes" } else { "no" })).collect();
-            when.push(why);
-            when.join(", ")
-        })?;
-    }
+    let reals = checked(plan, files)?;
     let mut answers = Answers::new();
-    for a in asks {
+    for a in asks(plan) {
         match a {
             Ask::Rises(x) => answers.push((a, rises(file(files, x)?, false))),
             Ask::Strict(x) => answers.push((a, rises(file(files, x)?, true))),
             Ask::Cheaper(..) => {}
         }
     }
-    match reals {
-        Some(reals) => Ok((answers, reals)),
-        None => Err(String::from("no way through the plan was looked at")),
-    }
+    Ok((answers, reals))
 }
 
 /// What a thread has of a pass: what its lines carry on, and what each run of its blocks gives.
@@ -414,17 +434,14 @@ struct Pass<'a, 'b> {
 }
 
 impl<'a> Pass<'a, '_> {
-    /// Block `b` of each column, as the file has it. Behind the last one comes an empty turn, which finishes what is open.
-    fn turn(&self, w: &mut Worker<'a, '_>, b: usize, out: &mut [Grown]) -> Result<(), String> {
-        let nblk = self.n.div_ceil(BLK);
-        w.last = b == nblk;
-        let on = all(if w.last { 0 } else { (self.n - b * BLK).min(BLK) });
+    /// The first `lines` lines on the rows `on` of block `b`, each column as the file has it. Behind the last block no row is left.
+    fn turn(&self, w: &mut Worker<'a, '_>, b: usize, on: &Arc<Set>, lines: usize) -> Result<(), String> {
         w.vals.clear();
         w.seen.clear();
         for (i, (c, f)) in self.cols.iter().enumerate() {
             let form = match &self.files[*f].xs {
                 _ if self.files[*f].chars.is_some() => Form::Filed(*f, b * BLK),
-                _ if w.last => Form::Longs(Arc::new(Vec::new())),
+                _ if on.z == 0 => Form::Longs(Arc::new(Vec::new())),
                 Stored::For { c, .. } if BLK == 1 << c.coc().meta.lg => {
                     let c = c.coc();
                     let (base, s) = (c.meta.base[b], c.meta.step[b]);
@@ -433,20 +450,32 @@ impl<'a> Pass<'a, '_> {
                 }
                 // Row numbers, and blocks of another size: these come as longs.
                 xs => {
-                    let mut out = vec![0; on.z];
+                    let rows = all((self.n - b * BLK).min(BLK));
+                    let mut out = vec![0; rows.z];
                     unpacked(&xs.blocks(), b, self.n, &mut out);
                     w.read[*f].blocks += 1;
+                    if on.z < rows.z {
+                        let mut left = vec![0; on.z];
+                        steps_words::kept(&out, &rows.mask, &on.mask, &mut left);
+                        out = left;
+                    }
                     Form::Longs(Arc::new(out))
                 }
             };
             w.vals.push((*c, value(on.clone(), form)));
             w.seen.push((*f, Asked::Nothing));
         }
-        for (k, l) in self.lines.iter().enumerate() {
+        for (k, l) in self.lines.iter().enumerate().take(lines) {
             let Line::Let { name, word, .. } = l else { return Err(String::from("a pass inside a pass")) };
             let v = w.word(k, word).map_err(|why| failed(name, word, format!("block {}: {}", b, why)))?;
             w.vals.push((Of::Name(*name), v));
         }
+        Ok(())
+    }
+
+    /// A turn of all lines, and what they give.
+    fn full(&self, w: &mut Worker<'a, '_>, b: usize, on: &Arc<Set>, out: &mut [Grown]) -> Result<(), String> {
+        self.turn(w, b, on, self.lines.len())?;
         for (x, out) in self.give.iter().zip(out.iter_mut()) {
             let (v, c) = w.given(*x)?;
             out.part(&c, &v);
@@ -455,35 +484,76 @@ impl<'a> Pass<'a, '_> {
         Ok(())
     }
 
+    /// The rows `from .. to` of the table, block by block.
+    fn stretch(&self, w: &mut Worker<'a, '_>, from: usize, to: usize, out: &mut [Grown]) -> Result<(), String> {
+        for b in from / BLK..to.div_ceil(BLK) {
+            let at = b * BLK;
+            self.full(w, b, &between(from.max(at) - at, to.min(at + BLK) - at), out)?;
+        }
+        Ok(())
+    }
+
+    /// A turn without rows, which finishes what is open.
+    fn end(&self, w: &mut Worker<'a, '_>, out: &mut [Grown]) -> Result<(), String> { self.full(w, self.n.div_ceil(BLK), &all(0), out) }
+
+    /// The first row from block `b` on where no run of these lines goes on, or the end of the table. Every piece begins at such a row, so a run
+    /// lies in one piece, and a test on its sum needs no other piece. The second is how many blocks were looked at.
+    fn cut(&self, runs: &[usize], w: &mut Worker<'a, '_>, b: usize) -> Result<(usize, usize), String> {
+        let Some(most) = runs.iter().max() else { return Ok((b * BLK, 0)) };
+        let mut before = vec![0; runs.len()];
+        for at in b..self.n.div_ceil(BLK) {
+            let rows = all((self.n - at * BLK).min(BLK));
+            self.turn(w, at, &rows, most + 1)?;
+            w.count();
+            let mut good = vec![true; rows.z];
+            for (k, before) in runs.iter().zip(before.iter_mut()) {
+                let v = w.vals[self.cols.len() + k].1.clone();
+                let (xs, last) = (w.longs(&v)?, *before);
+                let (mut i, mut begins) = (xs.len(), false);
+                *before = xs.last().copied().unwrap_or(last);
+                for r in (0..rows.z).rev() {
+                    if v.on.mask[r / 64] >> (r % 64) & 1 == 1 {
+                        i -= 1;
+                        begins = xs[i] != if i > 0 { xs[i - 1] } else { last };
+                    }
+                    good[r] = good[r] && begins;
+                }
+            }
+            if let Some(r) = good.iter().position(|g| *g) {
+                return Ok((at * BLK + r, at - b + 1));
+            }
+        }
+        Ok((self.n, self.n.div_ceil(BLK) - b))
+    }
+
     fn grown(&self) -> Vec<Grown> { self.give.iter().map(|_| Grown::new()).collect() }
 }
 
-/// Deals the blocks out, 64 at a time, to `threads` threads: what each has made of its own.
-fn dealt<S, N, F>(nblk: usize, threads: usize, new: N, work: F) -> Result<Vec<S>, String>
+/// Deals the pieces out as the threads come: what each thread has made of its own.
+fn dealt<S, F>(pieces: usize, threads: usize, work: F) -> Result<Vec<S>, String>
 where
     S: Send + Drop,
-    N: Fn() -> S + Sync,
-    F: Fn(&mut S, usize, usize) -> Result<(), String> + Sync,
+    F: Fn(&mut Vec<S>, usize) -> Result<(), String> + Sync,
 {
     let next = AtomicUsize::new(0);
-    let part = || -> Result<S, String> {
-        let mut s = new();
+    let part = || -> Result<Vec<S>, String> {
+        let mut s = Vec::new();
         loop {
-            let b = next.fetch_add(64, Ordering::Relaxed);
-            if b >= nblk {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= pieces {
                 return Ok(s);
             }
-            work(&mut s, b, nblk.min(b + 64))?;
+            work(&mut s, i)?;
         }
     };
     if threads <= 1 {
-        return Ok(vec![part()?]);
+        return part();
     }
-    thread::scope(|scope| {
-        let all: Vec<_> = (0..threads).map(|_| scope.spawn(&part)).collect();
+    thread::scope(|s| {
+        let all: Vec<_> = (0..threads).map(|_| s.spawn(&part)).collect();
         let mut out = Vec::new();
         for t in all {
-            out.push(t.join().map_err(|_| String::from("a thread stopped"))??);
+            out.extend(t.join().map_err(|_| String::from("a thread stopped"))??);
         }
         Ok(out)
     })
@@ -517,7 +587,7 @@ pub fn columns(plan: &Steps) -> Vec<(&'static str, &'static str)> {
                     }
                 }
             }
-            Step::Pass(_, _, lets, give) => {
+            Step::Pass(_, _, _, lets, give) => {
                 named.extend(lets.iter().flat_map(|l| reads(&l.word)));
                 named.extend_from_slice(*give);
             }
@@ -534,15 +604,18 @@ pub fn columns(plan: &Steps) -> Vec<(&'static str, &'static str)> {
     out
 }
 
-/// The columns that a pass gives.
-fn passed<'a>(table: &'static str, lines: &mut [Line], give: &[Of], files: &'a [File], outer: &Named<'a>, read: &mut [Read], threads: usize) -> Result<Vec<Value<'a>>, String> {
+/// The columns that a pass gives, and how many blocks were read a second time, where pieces meet.
+fn passed<'a>(table: &'static str, lines: &mut [Line], give: &[Of], files: &'a [File], outer: &Named<'a>, read: &mut [Read], threads: usize) -> Result<(Vec<Value<'a>>, usize), String> {
     let (mut cols, mut names): (Vec<(Of, usize)>, Vec<Of>) = (Vec::new(), Vec::new());
-    // Runs go on from block to block and the numbers of `ids` are those of first sight, so such a pass has one thread.
-    let mut chained = false;
-    for l in lines.iter() {
+    // Runs and ids count their numbers on in the order of the rows, so a pass with one has a piece for each thread, and they join in that order.
+    let (mut runs, mut ordered) = (Vec::new(), false);
+    for (k, l) in lines.iter().enumerate() {
         let Line::Let { word, .. } = l else { return Err(format!("pass {}: a pass inside a pass", table)) };
         names.extend(reads(word));
-        chained |= matches!(word, Word::Runs(_) | Word::Ids(..));
+        ordered |= matches!(word, Word::Runs(_) | Word::Ids(..));
+        if let Word::Runs(_) = word {
+            runs.push(k);
+        }
     }
     names.extend_from_slice(give);
     for x in names {
@@ -556,29 +629,54 @@ fn passed<'a>(table: &'static str, lines: &mut [Line], give: &[Of], files: &'a [
         return Err(format!("pass {}: {} has {} rows, and not {}", table, shown(*x), files[*f].xs.len(), n));
     }
     let (nblk, pass) = (n.div_ceil(BLK), Pass { lines, give, cols, files, n });
-    let parts = dealt(
-        nblk,
-        if chained { 1 } else { threads },
-        || Part { worker: Worker::new(files, outer, pass.lines.len(), true), out: Vec::new() },
-        |s, from, to| {
-            let mut out = pass.grown();
-            for b in from..to {
-                pass.turn(&mut s.worker, b, &mut out)?;
+    let new = || Worker::new(files, outer, pass.lines.len(), true);
+    let (mut cuts, mut again) = (vec![0], 0);
+    for i in 1..if ordered { threads } else { nblk.div_ceil(64) } {
+        let (cut, seen) = if ordered {
+            let mut w = new();
+            let found = pass.cut(&runs, &mut w, nblk * i / threads)?;
+            for (r, more) in read.iter_mut().zip(w.read) {
+                r.add(more);
             }
-            s.out.push((from, out));
-            Ok(())
-        },
-    )?;
+            found
+        } else {
+            (i * 64 * BLK, 0)
+        };
+        again += seen + (cut % BLK > 0) as usize;
+        if cut < n && cuts.last().is_some_and(|c| *c < cut) {
+            cuts.push(cut);
+        }
+    }
+    cuts.push(n);
+    let mut parts = dealt(cuts.len() - 1, threads, |s: &mut Vec<Part<'a, '_>>, i| {
+        if ordered || s.is_empty() {
+            s.push(Part { worker: new(), out: Vec::new() });
+        }
+        let Some(p) = s.last_mut() else { return Err(String::from("no piece")) };
+        let mut out = pass.grown();
+        pass.stretch(&mut p.worker, cuts[i], cuts[i + 1], &mut out)?;
+        if ordered {
+            p.worker.ends = true;
+            pass.end(&mut p.worker, &mut out)?;
+        }
+        p.out.push((cuts[i], out));
+        Ok(())
+    })?;
+    parts.sort_by_key(|p| p.out.first().map(|o| o.0));
     let mut parts = parts.into_iter();
     let Some(Part { mut worker, mut out }) = parts.next() else { return Err(String::from("no thread ran")) };
     for p in parts {
-        worker.join(p.worker, pass.lines)?;
-        out.extend(p.out);
+        let names = worker.join(p.worker, pass.lines)?;
+        for (from, mut some) in p.out {
+            some.iter_mut().for_each(|g| g.rename(&names));
+            out.push((from, some));
+        }
     }
     out.sort_by_key(|o| o.0);
     let mut end = pass.grown();
-    pass.turn(&mut worker, nblk, &mut end)?;
-    out.push((nblk, end));
+    (worker.ends, worker.last) = (true, true);
+    pass.end(&mut worker, &mut end)?;
+    out.push((n, end));
     let mut grown = pass.grown();
     for (_, some) in out {
         for (g, more) in grown.iter_mut().zip(some) {
@@ -595,7 +693,7 @@ fn passed<'a>(table: &'static str, lines: &mut [Line], give: &[Of], files: &'a [
             *twice += doubled[k];
         }
     }
-    Ok(grown.into_iter().map(Grown::value).collect())
+    Ok((grown.into_iter().map(Grown::value).collect(), again))
 }
 
 /// The names bound so far, and the blocks read of each file.
@@ -609,6 +707,9 @@ pub struct Runner<'a> {
 impl<'a> Runner<'a> {
     /// Refuses a file of texts that doesn't say that their ends climb: `max` would begin a text at a wrong character, and no word would see it.
     pub fn new(files: &'a [File], threads: usize) -> Result<Runner<'a>, String> {
+        if threads == 0 {
+            return Err(String::from("no plan runs on 0 threads"));
+        }
         for f in files {
             let climbs = match f.xs {
                 Stored::Pos { down, .. } => !down,
@@ -640,8 +741,10 @@ impl<'a> Runner<'a> {
                 self.add(&read);
                 self.env.push((Of::Name(*name), v));
             }
-            Line::Pass { names, table, lines, give } => {
-                let vals = passed(*table, lines, give, self.files, &self.env, &mut self.read, self.threads)?;
+            Line::Pass { names, table, pieces, lines, give, again } => {
+                let threads = if *pieces { self.threads } else { 1 };
+                let (vals, twice) = passed(*table, lines, give, self.files, &self.env, &mut self.read, threads)?;
+                *again += twice;
                 for (name, v) in names.iter().zip(vals) {
                     self.env.push((Of::Name(*name), v));
                 }
@@ -656,17 +759,17 @@ impl<'a> Runner<'a> {
             Ask::Cheaper(p, q) => (p, q),
             Ask::Rises(x) | Ask::Strict(x) => {
                 let Some((_, answer)) = answers.iter().find(|a| a.0 == ask) else { return Err(format!("{}: its header wasn't asked", shown(x))) };
-                return Ok(Put { ask, counts: Vec::new(), answer: *answer });
+                return Ok(told(ask, *answer));
             }
         };
         let mut counts = Vec::new();
-        for (_, x) in p.iter().chain(q.iter()) {
+        for (_, x, _) in p.iter().chain(q.iter()) {
             counts.push(items(self.files, &self.env, *x)?);
         }
         let (a, b) = counts.split_at(p.len());
         let set = answers.iter().find(|a| a.0 == ask).and_then(|a| a.1);
-        let yes = set.unwrap_or(total(p, a) < total(q, b));
-        Ok(Put { ask, counts, answer: Some(yes) })
+        let yes = set.unwrap_or(total(p, a, self.threads) < total(q, b, self.threads));
+        Ok(Put { ask, counts, threads: self.threads, answer: Some(yes) })
     }
 
     /// The columns that a plan gives.

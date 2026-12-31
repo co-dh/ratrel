@@ -3,7 +3,7 @@
 
 #![dialect(Rust)]
 
-use crate::value::{all, ends, fits, items, key, keys, residuals, value, whole, Cells, Form, Grown, Lane, Parts, Set, Value, FEW};
+use crate::value::{all, ends, fits, items, key, keys, residuals, value, whole, Cells, Form, Grown, Lane, Names, Parts, Set, Value, FEW};
 use crate::{at, nothing, packed, reader, shown, unpacked, Column, File, Held, Line, Read};
 use rel::{said, Op, Verb};
 use relcol::regs::times_32;
@@ -34,10 +34,10 @@ pub enum Asked {
 /// What a line of a pass carries from one block to the next.
 pub enum Kept {
     Nothing,
-    /// The key of the last run, a row of each column, and its number.
-    Run(Vec<Column>, i64),
-    /// With the least and the greatest that a cell can be by now.
-    Cells(Vec<i64>, i128, i128),
+    /// The key of the last run, a row of each column, where it may go on, and its number.
+    Run(Option<Vec<Column>>, i64),
+    /// With the least and the greatest that a cell can be by now, and the line that counts the cells.
+    Cells(Vec<i64>, i128, i128, Option<usize>),
     /// The keys so far, their slots and how many there are.
     Ids { held: Vec<Grown>, at: Vec<u32>, n: usize },
 }
@@ -60,8 +60,21 @@ pub struct Worker<'a, 'b> {
     k: usize,
     /// Whether these are the blocks of a pass.
     block: bool,
-    /// The turn that finishes what is open.
+    /// The turn behind the rows of a piece, which ends its last run, and the one behind all pieces, which finishes all other cells.
+    pub ends: bool,
     pub last: bool,
+}
+
+/// How cells begin, and what a row adds to them.
+type Fold = (i64, fn(&[i64], &[i64], i64, &mut [i64]));
+
+fn fold(w: &Word) -> Fold {
+    match w {
+        Word::Min(..) => (loops::MIN, loops::min),
+        Word::Max(..) => (loops::MAX, loops::max),
+        Word::Count(_) => (loops::SUM, |_, g, from, cells| loops::count(g, from, cells)),
+        _ => (loops::SUM, loops::sum),
+    }
 }
 
 fn long(lo: i128, hi: i128) -> bool { lo >= i64::MIN as i128 && hi <= i64::MAX as i128 }
@@ -189,39 +202,61 @@ impl<'a, 'b> Worker<'a, 'b> {
             held: (0..lines + 1).map(|_| Blocks { file: 0, held: [nothing(), nothing()] }).collect(),
             k: 0,
             block,
+            ends: !block,
             last: !block,
         }
     }
 
-    /// Takes over what another thread has carried so far: only cells are carried by two.
-    pub fn join(&mut self, w: Worker<'a, 'b>, lines: &[Line]) -> Result<(), String> {
+    /// Takes over what another piece has carried so far, of rows behind these or of any where no line counts cells as it finds them. For each
+    /// line what the numbers of its cells there are here.
+    pub fn join(&mut self, w: Worker<'a, 'b>, lines: &[Line]) -> Result<Vec<Names>, String> {
         for (r, more) in self.read.iter_mut().zip(w.read) {
             r.add(more);
         }
+        let mut names = Vec::new();
         for (k, kept) in w.kept.into_iter().enumerate() {
             self.rows[k] += w.rows[k];
             self.doubled[k] += w.doubled[k];
-            match (&mut self.kept[k], kept) {
-                (_, Kept::Nothing) => {}
-                (Kept::Cells(xs, lo, hi), Kept::Cells(ys, ..)) => {
-                    let Line::Let { word, .. } = &lines[k] else { return Err(String::from("a pass inside a pass")) };
+            self.k = k;
+            let word = if let Some(Line::Let { word, .. }) = lines.get(k) { Some(word) } else { None };
+            names.push(match (word, kept) {
+                (_, Kept::Nothing) => Names::Same,
+                (Some(word), Kept::Cells(ys, lo, hi, by)) => {
+                    let (mut xs, mut a, mut b) = match std::mem::replace(&mut self.kept[k], Kept::Nothing) {
+                        Kept::Cells(xs, a, b, _) => (xs, a, b),
+                        _ => (Vec::new(), 0, 0),
+                    };
+                    let to: Vec<i64> = match by.map(|k| &names[k]) {
+                        Some(Names::By(to)) => to.clone(),
+                        // The runs of a piece have ended with it, so it carries none of their cells.
+                        _ => (0..ys.len() as i64).collect(),
+                    };
+                    // Cells that are counts are added up, as sums are.
+                    let (start, fold): Fold = if let Word::Count(_) = word { (loops::SUM, loops::sum) } else { fold(word) };
+                    xs.resize(xs.len().max(to.iter().max().map_or(0, |c| *c as usize + 1)), start);
                     if let Word::Sum(..) = word {
                         let (least, greatest) = loops::ends(&ys);
-                        roomy(xs, lo, hi, least, greatest, 1)?;
+                        roomy(&xs, &mut a, &mut b, least, greatest, 1)?;
+                    } else {
+                        (a, b) = (a.min(lo), b.max(hi));
                     }
-                    for (x, y) in xs.iter_mut().zip(ys) {
-                        *x = match word {
-                            Word::Min(..) => (*x).min(y),
-                            Word::Max(..) => (*x).max(y),
-                            _ => *x + y,
-                        };
-                    }
+                    fold(&ys, &to, 0, &mut xs);
+                    self.kept[k] = Kept::Cells(xs, a, b, by);
+                    Names::Same
                 }
-                (mine @ Kept::Nothing, kept) => *mine = kept,
-                _ => return Err(String::from("two threads carry a line that goes from block to block")),
-            }
+                (_, Kept::Run(_, last)) => {
+                    let had = if let Kept::Run(_, g) = &self.kept[k] { g + 1 } else { 0 };
+                    self.kept[k] = Kept::Run(None, had + last);
+                    Names::From(had)
+                }
+                (Some(Word::Ids(ks, room)), Kept::Ids { held, n, .. }) => {
+                    let cols: Vec<Column> = held.into_iter().map(Grown::column).collect();
+                    Names::By(self.numbers(&cols, n, *ks, *room)?)
+                }
+                _ => return Err(String::from("two pieces carry a line that has no way to join")),
+            });
         }
-        Ok(())
+        Ok(names)
     }
 
     /// Adds this block to the ledger.
@@ -357,10 +392,14 @@ impl<'a, 'b> Worker<'a, 'b> {
 
     /// The numbers of the rows left, side by side. Places are numbers among the rows that they point into, and a truth is 0 or 1.
     pub fn longs(&mut self, v: &Value<'a>) -> Result<Arc<Vec<i64>>, String> {
+        // Of a column from before the pass these are all its rows, on each block, so nothing is made for them.
+        if let Form::Longs(xs) = &v.form {
+            return Ok(xs.clone());
+        }
         let z = v.on.z;
         let mut out = vec![0; z];
         match &v.form {
-            Form::Longs(xs) => return Ok(xs.clone()),
+            Form::Longs(_) => {}
             Form::One(k) => out.fill(*k),
             _ if z == 0 => {}
             Form::Rows(of) => {
@@ -547,19 +586,21 @@ impl<'a, 'b> Worker<'a, 'b> {
         }
         if let Form::In { b, s, most, lane: Lane::Packed(i, c, at) } = &v.form {
             if *s > 0 {
-                let mut mask = vec![0; 16];
                 if self.seen[*i].1 == Asked::Nothing {
                     self.seen[*i].1 = Asked::Header;
                 }
-                let z = match residuals(*b, *s, *most, lo, hi) {
-                    // The block's header answers for all its rows.
-                    None => 0,
-                    Some((0, to)) if to == *most => return Ok(truth(on.clone())),
-                    Some((from, to)) => {
-                        self.seen[*i].1 = Asked::Rows;
-                        let (p, w) = c.packed(*at, BLK);
-                        packed::within(p, w, from, to, &on.mask, &mut mask)
-                    }
+                let found = residuals(*b, *s, *most, lo, hi);
+                // The block's header answers for all its rows.
+                if found == Some((0, *most)) {
+                    return Ok(truth(on.clone()));
+                }
+                let mut mask = vec![0; 16];
+                let z = if let Some((from, to)) = found {
+                    self.seen[*i].1 = Asked::Rows;
+                    let (p, w) = c.packed(*at, BLK);
+                    packed::within(p, w, from, to, &on.mask, &mut mask)
+                } else {
+                    0
                 };
                 return Ok(truth(Arc::new(Set { mask, z })));
             }
@@ -653,18 +694,13 @@ impl<'a, 'b> Worker<'a, 'b> {
     /// `w`, a sum, a least, a greatest or a count, of `x` by `g`, onto the cells kept so far. The finished cells come out: a run's when it has
     /// ended, those of a block's own rows with the block, and any others after the last block.
     fn folded(&mut self, w: &Word, x: Of, g: Of) -> Result<Value<'a>, String> {
-        let (v, of, Cells { from, n, done, own, .. }) = (self.get(x)?, self.get(g)?, self.cells(g)?);
+        let (v, of, Cells { from, n, done, own, by, .. }) = (self.get(x)?, self.get(g)?, self.cells(g)?);
         beside(x, &v.on, g, &of.on)?;
         let (mut cells, mut lo, mut hi) = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
-            Kept::Cells(cells, lo, hi) => (cells, lo, hi),
+            Kept::Cells(cells, lo, hi, _) => (cells, lo, hi),
             _ => (Vec::new(), 0, 0),
         };
-        let (start, fold): (i64, fn(&[i64], &[i64], i64, &mut [i64])) = match w {
-            Word::Min(..) => (loops::MIN, loops::min),
-            Word::Max(..) => (loops::MAX, loops::max),
-            Word::Count(_) => (loops::SUM, |_, g, from, cells| loops::count(g, from, cells)),
-            _ => (loops::SUM, loops::sum),
-        };
+        let (start, fold) = fold(w);
         cells.resize(n, start);
         let z = v.on.z;
         let few = self.few(&of, n);
@@ -705,7 +741,7 @@ impl<'a, 'b> Worker<'a, 'b> {
             }
         }
         let open = if done == 0 { std::mem::replace(&mut cells, Vec::new()) } else { cells.split_off(done) };
-        self.kept[self.k] = Kept::Cells(open, lo, hi);
+        self.kept[self.k] = Kept::Cells(open, lo, hi, by);
         let c = whole(Column::Longs(Arc::new(cells)));
         Ok(if let Some(on) = own { value(on, c.form) } else { c })
     }
@@ -770,7 +806,7 @@ impl<'a, 'b> Worker<'a, 'b> {
     fn runs(&mut self, ks: &[Of]) -> Result<Value<'a>, String> {
         let (on, cols) = self.columns(ks)?;
         let (before, g) = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
-            Kept::Run(before, g) => (Some(before), g),
+            Kept::Run(before, g) => (before, g),
             _ => (None, -1),
         };
         let (mut of, mut firsts) = (vec![0; on.z], vec![0; on.z]);
@@ -778,7 +814,7 @@ impl<'a, 'b> Worker<'a, 'b> {
         let new = loops::runs(&keys(&cols), held.as_deref(), g, &mut of, &mut firsts);
         let (had, last) = (before.is_some() as usize, g + new as i64);
         // The last run may go on in the next block.
-        let done = if self.last { had + new } else { (had + new).saturating_sub(1) };
+        let done = if self.ends { had + new } else { (had + new).saturating_sub(1) };
         let mut out = Vec::new();
         for (i, c) in cols.iter().enumerate() {
             let mut keys = Grown::new();
@@ -788,7 +824,9 @@ impl<'a, 'b> Worker<'a, 'b> {
             keys.add(&self.picked(c, &firsts[..done.saturating_sub(had)], ks[i])?);
             out.push(keys.column());
         }
-        let open = if new > 0 {
+        let open = if self.ends {
+            None
+        } else if new > 0 {
             let mut row = Vec::new();
             for (i, c) in cols.iter().enumerate() {
                 row.push(self.picked(c, &firsts[new - 1..new], ks[i])?);
@@ -797,40 +835,47 @@ impl<'a, 'b> Worker<'a, 'b> {
         } else {
             before
         };
-        if let Some(row) = open {
-            self.kept[self.k] = Kept::Run(row, last);
-        }
-        let cells = Cells { from: if had > 0 { g } else { 0 }, n: had + new, done, keys: out, own: None };
+        self.kept[self.k] = Kept::Run(open, last);
+        let cells = Cells { from: if had > 0 { g } else { 0 }, n: had + new, done, keys: out, own: None, by: Some(self.k) };
         Ok(Value { cells: Some(cells), ..longs(&on, of) })
     }
 
-    fn ids(&mut self, ks: &[Of], room: i64) -> Result<Value<'a>, String> {
-        let (on, cols) = self.columns(ks)?;
+    /// The number of each of `z` keys, where a key that isn't among those of this line so far gets the next one.
+    fn numbers(&mut self, cols: &[Column], z: usize, ks: &[Of], room: i64) -> Result<Vec<i64>, String> {
         let (mut held, mut at, mut n) = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
             Kept::Ids { held, at, n } => (held, at, n),
             _ => (cols.iter().map(|_| Grown::new()).collect(), table(&[], 0, room as usize), 0),
         };
-        let (mut of, mut firsts, mut i) = (vec![0; on.z], vec![0; on.z], 0);
+        let (mut of, mut firsts, mut i) = (vec![0; z], vec![0; z], 0);
         loop {
             let had: Vec<loops::Key> = held.iter().map(Grown::key).collect();
-            let (done, new) = loops::ids(&keys(&cols), i, &had, n, &mut at, &mut firsts, &mut of);
+            let (done, new) = loops::ids(&keys(cols), i, &had, n, &mut at, &mut firsts, &mut of);
             for (j, c) in cols.iter().enumerate() {
                 let more = self.picked(c, &firsts[..new], ks[j])?;
                 held[j].add(&more);
             }
             (i, n) = (done, n + new);
-            if i == on.z {
+            if i == z {
                 break;
             }
             let had: Vec<loops::Key> = held.iter().map(Grown::key).collect();
             at = table(&had, n, at.len());
             self.doubled[self.k] += 1;
         }
+        self.kept[self.k] = Kept::Ids { held, at, n };
+        Ok(of)
+    }
+
+    fn ids(&mut self, ks: &[Of], room: i64) -> Result<Value<'a>, String> {
+        let (on, cols) = self.columns(ks)?;
+        let of = self.numbers(&cols, on.z, ks, room)?;
+        let Kept::Ids { held, n, .. } = &mut self.kept[self.k] else { return Err(String::from("no keys")) };
+        let (n, own, by) = (*n, None, Some(self.k));
         let cells = if self.last {
-            Cells { from: 0, n, done: n, keys: held.into_iter().map(Grown::column).collect(), own: None }
+            let keys = std::mem::replace(held, Vec::new()).into_iter().map(Grown::column).collect();
+            Cells { from: 0, n, done: n, keys, own, by }
         } else {
-            self.kept[self.k] = Kept::Ids { held, at, n };
-            Cells { from: 0, n, done: 0, keys: Vec::new(), own: None }
+            Cells { from: 0, n, done: 0, keys: Vec::new(), own, by }
         };
         Ok(Value { cells: Some(cells), ..longs(&on, of) })
     }
@@ -948,7 +993,7 @@ impl<'a, 'b> Worker<'a, 'b> {
                     },
                 };
                 let (done, into) = (if own.is_some() || self.last { n } else { 0 }, if own.is_some() { n } else { 0 });
-                Value { cells: Some(Cells { from: 0, n, done, keys: Vec::new(), own }), into, ..v }
+                Value { cells: Some(Cells { from: 0, n, done, keys: Vec::new(), own, by: None }), into, ..v }
             }
             Word::Keys(i, g) => {
                 let Cells { keys, done, .. } = self.cells(g)?;
