@@ -95,7 +95,7 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Item, Listing, Named, Ref, Tabled, blank, ends, item, listing, mark, named, pieces, plain, shared, tabled, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use InTable, OnRows, Step, Tried, anew, apart, kept, laid, lie, may, never, ranked, step, steps-of-plan, tabular, tabular-by-files, through\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use ByParts, Fans, FromPairs, InTable, MayList, MayLook, OnRows, Step, Tried, anew, apart, kept, laid, lie, may, never, ranked, step, steps-of-plan, tabular, tabular-by-files, through\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
@@ -259,7 +259,7 @@ piece_codecol() { # N ENTRY
             any="any(&how!(${matched[$1]}), &held.g$1, &held.k$1, &$rows, xs, by)" asks="sought($pairs?, &$rows, g, by)"
             ;;
         shared)
-            run="share(&how!(${matched[$1]}), &held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
+            run="share(&sharing!(${shared_by[$1]}), &how!(${matched[$1]}), &held.g$1, &held.k$1, &Whole($rows), ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
             [[ ${sure[$1]} == false ]] || chains=true chain="Ok(Some($on(${drawing[$1]}, &held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)?))"
             [[ $on != share_by ]] || chain="Ok(Some($on(&how!(${ways_of[$1]}), &held.g$1, &held.k$1, &Whole($rows), g, by)?))"
@@ -712,7 +712,7 @@ for word in "${programs[@]}"; do
     unset 'entries[0]'
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
-    root= quotes= kind=() conses=() tabs=() letters=() text=() kept=() sure=() entire=() drawing=() matched=() capped=() goes=() halts=() tabular=() whole_list=() lies=() keyed=() laid=() ranked=() ways_of=() looked_up=() itself=() valued=() onward=() allowed=() claims=()
+    root= quotes= kind=() conses=() tabs=() letters=() text=() kept=() sure=() shared_by=() drawing=() matched=() capped=() goes=() halts=() tabular=() whole_list=() lies=() keyed=() laid=() ranked=() ways_of=() looked_up=() itself=() valued=() onward=() allowed=() claims=()
     words_are=${unfolds[*]/#/ programs.}
     for entry in "${entries[@]}"; do
         of=${entry%%, *} entry=${entry#*, }
@@ -721,8 +721,8 @@ for word in "${programs[@]}"; do
         [[ ${BASH_REMATCH[4]} == false ]] || quotes=1
         # On columns the plan says before each piece how it answers.
         if [[ $machine == codecol ]]; then
-            [[ $entry =~ ^step\ \((anew\ (true|false)|kept\ (true|false)\ (true|false)\ ([A-Za-z]+)\ ([A-Za-z]+|\(.*\)))\)\ (true|false)\ (through|may|never)\ (apart|lie|laid|ranked|tabular|tabular-by-files)\ (true|false)\ (none|\(some\ \(looks-by\ (.*)\ (true|false)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"\ (none|\(some\ \"([^\"]*)\"\))\ \((.*)$ ]] || { echo "$specs.$name: no piece of a plan: $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} drawn_by=${BASH_REMATCH[5]} match=${BASH_REMATCH[6]} caps=${BASH_REMATCH[7]} on=${BASH_REMATCH[8]} under=${BASH_REMATCH[9]} held_as_set=${BASH_REMATCH[10]} way=${BASH_REMATCH[12]} asks_itself=${BASH_REMATCH[13]} looks=${BASH_REMATCH[14]} holds_value=${BASH_REMATCH[15]} on_by=${BASH_REMATCH[16]} may=${BASH_REMATCH[17]} asks_of=${BASH_REMATCH[18]} why=${BASH_REMATCH[20]} entry=${BASH_REMATCH[21]}
+            [[ $entry =~ ^step\ \((anew\ (true|false)|kept\ (true|false)\ (.*)\ (OnRows|InTable|Tried)\ ([A-Za-z]+|\(.*\)))\)\ (true|false)\ (through|may|never)\ (apart|lie|laid|ranked|tabular|tabular-by-files)\ (true|false)\ (none|\(some\ \(looks-by\ (.*)\ (true|false)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"\ (none|\(some\ \"([^\"]*)\"\))\ \((.*)$ ]] || { echo "$specs.$name: no piece of a plan: $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} shares=${BASH_REMATCH[4]} drawn_by=${BASH_REMATCH[5]} match=${BASH_REMATCH[6]} caps=${BASH_REMATCH[7]} on=${BASH_REMATCH[8]} under=${BASH_REMATCH[9]} held_as_set=${BASH_REMATCH[10]} way=${BASH_REMATCH[12]} asks_itself=${BASH_REMATCH[13]} looks=${BASH_REMATCH[14]} holds_value=${BASH_REMATCH[15]} on_by=${BASH_REMATCH[16]} may=${BASH_REMATCH[17]} asks_of=${BASH_REMATCH[18]} why=${BASH_REMATCH[20]} entry=${BASH_REMATCH[21]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
@@ -751,7 +751,7 @@ for word in "${programs[@]}"; do
         [[ $machine == code || $asks_itself != true ]] || itself[n]=self
         [[ $machine == code ]] || sure[n]=$holds onward[n]=${on_by//\\n/$'\n'} allowed[n]=$may claims[n]=${asks_of//\\n/$'\n'}
         [[ $machine == code || $holds_value == false ]] || valued[n]=1
-        [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" entire[n]=$whole drawing[n]="&Drawing::$drawn_by" matched[n]=$match
+        [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" shared_by[n]=$shares drawing[n]="&Drawing::$drawn_by" matched[n]=$match
         while [[ $entry =~ 'Ref '([0-9]+) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/@${BASH_REMATCH[1]}}; done
         text[n]=$entry root=${root:-$n}
     done
