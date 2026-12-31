@@ -1,5 +1,5 @@
 // The words' loops in AVX-512. An unproved Rattle build runs the scalar bodies of relk's kernels, so these stand for the proved ones:
-// within for window.rt's test_words, places for squeeze512.rt's, gather for the reads of single rows, the sums under four masks for dots.rt's.
+// places for squeeze512.rt's, gather for the reads of single rows, the sums under four masks for dots.rt's.
 // A Rattle slice comes as two arguments. Row j of a packed block of width w begins at bit j * w, so 64 rows begin at a whole byte.
 #include <cstddef>
 #include <cstdint>
@@ -16,32 +16,28 @@ struct Places {
   alignas(64) u8 from[64], shift[64];
 };
 struct Tables {
-  Places bytes[9], halves[17];
+  Places bytes[9];
   struct { alignas(64) u8 from[64]; alignas(64) u32 shift[16]; } words[26];
-  constexpr Tables() : bytes(), halves(), words() {
+  constexpr Tables() : bytes(), words() {
     for (u32 w = 1; w <= 25; w++)
       for (u32 j = 0; j < 64; j++) words[w].from[j] = (j / 4 * w >> 3) + j % 4, words[w].shift[j / 4] = j / 4 * w & 7;
     for (u32 w = 1; w <= 8; w++)
       for (u32 q = 0; q < 8; q++)
         for (u32 j = 0; j < 8; j++) bytes[w].from[8 * q + j] = q * w + j, bytes[w].shift[8 * q + j] = j * w;
-    for (u32 w = 1; w <= 16; w++)
-      for (u32 q = 0; q < 8; q++)
-        for (u32 j = 0; j < 8; j++) halves[w].from[8 * q + j] = (4 * w * q >> 3) + j, halves[w].shift[8 * q + j] = ((4 * w * q & 7) + (j >> 1) * w + (j & 1) * 8) & 63;
   }
 };
 inline constexpr Tables tables;
 
-// Whether a residual is in lo ..= lo + span.
-struct Test {
-  __m512i from, shift, mask, lo, span;
+// How 64 rows of up to 8 bits are cut.
+struct Cut {
+  __m512i from, shift, mask;
 };
-static inline Test test_of(u32 w, u64 lo, u64 span) {
-  const Places &at = w <= 8 ? tables.bytes[w] : tables.halves[w];
-  auto all = [&](u64 x) { return w <= 8 ? _mm512_set1_epi8((char)x) : _mm512_set1_epi16((short)x); };
-  return {_mm512_load_si512(at.from), _mm512_load_si512(at.shift), all((1ull << w) - 1), all(lo), all(span)};
+static inline Cut cut_of(u32 w) {
+  const Places &at = tables.bytes[w];
+  return {_mm512_load_si512(at.from), _mm512_load_si512(at.shift), _mm512_set1_epi8((char)((1u << w) - 1))};
 }
 static inline void soon(const u8 *p) { _mm_prefetch((const char *)p + 4096, _MM_HINT_T0); }
-static inline __m512i cut(const u8 *p, const Test &t) {
+static inline __m512i cut(const u8 *p, const Cut &t) {
   return _mm512_and_si512(_mm512_multishift_epi64_epi8(t.shift, _mm512_permutexvar_epi8(t.from, _mm512_loadu_si512(p))), t.mask);
 }
 // 16 rows of up to 25 bits, from their first byte.
@@ -66,13 +62,6 @@ static inline u64 odds(u64 m) { return _pext_u64(m, 0xaaaaaaaaaaaaaaaa); }
 // The sum of the bytes whose bits are set, in 8 parts.
 static inline __m512i added(__m512i s, u64 m, __m512i x) { return _mm512_add_epi64(s, _mm512_sad_epu8(_mm512_maskz_mov_epi8(m, x), _mm512_setzero_si512())); }
 static inline i64 sum_32(__m512i s) { return _mm512_reduce_add_epi64(_mm512_add_epi64(_mm512_and_si512(s, _mm512_set1_epi64(0xffffffff)), _mm512_srli_epi64(s, 32))); }
-// 64 rows of up to 8 bits, and of 9 to 16.
-static inline u64 near_8(__m512i x, const Test &t) { return _mm512_cmple_epu8_mask(_mm512_sub_epi8(x, t.lo), t.span); }
-static inline u64 near_16(const u8 *p, u32 w, const Test &t) {
-  u64 a = _mm512_cmple_epu16_mask(_mm512_sub_epi16(cut(p, t), t.lo), t.span);
-  u64 b = _mm512_cmple_epu16_mask(_mm512_sub_epi16(cut(p + 4 * w, t), t.lo), t.span);
-  return a | b << 32;
-}
 // The residual of row j. One of more than 57 bits may reach into a ninth byte.
 static inline u64 residual(const u8 *p, u32 w, u32 j) {
   u64 x;
@@ -105,26 +94,6 @@ struct Padded {
 };
 
 extern "C" {
-u64 lanes_within(const u8 *p, size_t np, u32 w, u64 lo, u64 span, const u64 *on, size_t, u64 *out, size_t) {
-  Padded room;
-  p = room.of(p, np, w);
-  u64 z = 0;
-  if (w > 16) {
-    for (u32 g = 0; g < 16; g++) {
-      u64 m = 0;
-      for (u32 j = 0; j < 64; j++) m |= (u64)(residual(p, w, 64 * g + j) - lo <= span) << j;
-      out[g] = m & on[g], z += _mm_popcnt_u64(out[g]);
-    }
-    return z;
-  }
-  Test t = test_of(w, lo, span);
-  for (u32 g = 0; g < 16; g++, p += 8 * w) {
-    soon(p), soon(p + 64);
-    out[g] = on[g] & (w <= 8 ? near_8(cut(p, t), t) : near_16(p, w, t)), z += _mm_popcnt_u64(out[g]);
-  }
-  return z;
-}
-
 u64 lanes_places(const u64 *on, size_t, u16 *out, size_t) {
   u32 n = 0;
   for (u32 g = 0; g < 16; g++) n += listed((u32)on[g], 64 * g, out + n), n += listed((u32)(on[g] >> 32), 64 * g + 32, out + n);
@@ -140,7 +109,7 @@ void lanes_gather(const u8 *p, size_t np, u32 w, i64 b, i64 s, const u16 *at, si
 void lanes_bytes(const u8 *p, size_t np, u32 w, u32 k, u32 s, u8 *out, size_t) {
   Padded room;
   p = room.of(p, np, w);
-  Test t = test_of(w, 0, 0);
+  Cut t = cut_of(w);
   __m512i ks = _mm512_set1_epi8((char)k), ss = _mm512_set1_epi16((short)s), low = _mm512_set1_epi16(255);
   for (u32 g = 0; g < 16; g++, p += 8 * w) {
     soon(p);
