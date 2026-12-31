@@ -3,8 +3,9 @@
 
 #![dialect(Rust)]
 
-use steps_plan::{Arg, Let, Of, Size, Step, Steps, When, Word};
-use steps_run::{File, Line, Read};
+use relcol::climb::{Held, Near};
+use steps_plan::{Arg, Deal, Let, Of, Size, Step, Steps, When, Word};
+use steps_run::{binds, File, Line, Read};
 
 const BLK: usize = 1024;
 
@@ -28,6 +29,12 @@ fn used(w: &Word) -> Vec<(Of, How)> {
         Word::At(x, y) => vec![(x, How::At), (y, How::Whole)],
         Word::Bin(x, y) => vec![(x, How::Bin), (y, How::Whole)],
         Word::OfSize(x, Size::Items(_)) | Word::OfSize(x, Size::Number(_)) | Word::Keys(_, x) | Word::Count(x) | Word::Sublist(_, x) => whole(&[x]),
+        Word::Climb(x) => whole(&[x]),
+        // Behind the first look-up only the rows that are left are asked, and which is the first the plan doesn't say.
+        Word::InAll(looks) => {
+            let how = if looks.len() > 1 { How::At } else { How::Whole };
+            looks.iter().flat_map(|l| l.by.iter().map(|x| (*x, how)).chain(l.gives.iter().map(|g| (g.1, How::At)))).collect()
+        }
         Word::Hash(ks) | Word::Runs(ks) | Word::Ids(ks, _) | Word::Iasc(ks) => whole(ks),
         Word::Find(d, ks) | Word::In(d, ks) => std::iter::once((d, How::Whole)).chain(ks.iter().map(|k| (*k, How::Whole))).collect(),
     }
@@ -54,6 +61,88 @@ fn stands(when: When, made: &[(&'static str, bool)]) -> Result<bool, String> {
     Ok(any)
 }
 
+/// The column of the pass's table that the keys of a search are, some or all of a block's rows; None where they are made otherwise.
+fn keyed<'a>(x: Of, table: &str, on: &[&Let], files: &'a [File]) -> Option<&'a File> {
+    match x {
+        Of::Col(t, name) => files.iter().find(|f| t == table && f.table == t && f.name == name),
+        Of::Name(n) => match on.iter().find(|l| l.name == n)?.word {
+            Word::At(x, _) => keyed(x, table, on, files),
+            _ => None,
+        },
+    }
+}
+
+/// How many blocks of `xs` a search unpacks at most for the keys in block b of `by`: one whenever a key lies in another block than the last.
+fn spanned(xs: &File, by: Option<&File>, b: usize) -> usize {
+    let Some(near) = Near::of(&xs.xs) else { return 0 };
+    let Some(mut keys) = by.and_then(|f| Held::of(&f.xs)) else { return BLK.min(xs.xs.len().div_ceil(BLK)) };
+    let (mut last, mut n) = (0, 0);
+    for r in b * BLK..(b + 1) * BLK {
+        let Some(x) = keys.get(r as i64) else { break };
+        // The home of a key is the last block that begins at it or below, and below the first block there is none.
+        let home = near.homes(x, x).1;
+        if home > 0 && home != last {
+            (last, n) = (home, n + 1);
+        }
+    }
+    n
+}
+
+/// How a pass falls into pieces, by the plan, the files and the threads alone.
+struct Seams {
+    /// Where one piece ends and another begins, at most.
+    many: usize,
+    /// The blocks that are looked at to find where a piece may begin: from the one that stands at its share of the table on, up to the first
+    /// row at which all runs of the pass begin.
+    looked: Vec<usize>,
+    /// Those of these rows that lie inside a block, which both pieces read.
+    inside: usize,
+}
+
+fn seams(table: &'static str, pieces: bool, on: &[&Let], files: &[File], threads: usize) -> Result<Seams, String> {
+    let n = files.iter().find(|f| f.table == table).map_or(0, |f| f.xs.len());
+    let blocks = n.div_ceil(BLK);
+    let mut keys = Vec::new();
+    for l in on {
+        if let Word::Runs(ks) = l.word {
+            let of = |k: &Of| files.iter().find(|f| Of::Col(f.table, f.name) == *k && f.table == table).ok_or_else(|| format!("let {}: runs of no stored column, so nothing says where a piece begins", l.name));
+            keys.push(ks.iter().map(of).collect::<Result<Vec<&File>, String>>()?);
+        }
+    }
+    let ordered = on.iter().any(|l| matches!(l.word, Word::Runs(_) | Word::Ids(..)));
+    let dealt = if ordered { if pieces { threads } else { 1 } } else { blocks.div_ceil(64) };
+    let mut s = Seams { many: dealt.saturating_sub(1), looked: Vec::new(), inside: 0 };
+    if keys.is_empty() {
+        return Ok(s);
+    }
+    for i in 1..dealt {
+        let from = blocks * i / dealt;
+        let mut row = from * BLK + 1;
+        while row < n && !keys.iter().all(|ks| ks.iter().any(|f| number(f, row - 1) != number(f, row))) {
+            row += 1;
+        }
+        s.looked.extend(from..row.min(n - 1) / BLK + 1);
+        s.inside += (row < n && row % BLK > 0) as usize;
+    }
+    Ok(s)
+}
+
+/// A number of a column, read alone.
+fn number(f: &File, row: usize) -> i64 {
+    let mut out = [0];
+    f.xs.blocks().fill(row, 1, &mut out);
+    out[0]
+}
+
+/// A search in a pass: which of the passes that ran, the column of its keys, and whether it stands before the last line of runs, up to which
+/// the lines also run where the run looks for the begin of a piece.
+#[derive(Clone, Copy)]
+struct Search<'a> {
+    pass: usize,
+    by: Option<&'a File>,
+    looks: bool,
+}
+
 /// A reading that the plan says: of what, by which step, how, and whether in a pass over the column's own table.
 struct Reading {
     of: Of,
@@ -63,14 +152,14 @@ struct Reading {
 }
 
 /// What the plan says and the run counted, a line for each table that a pass reads and each column, and the differences.
-pub fn ledger(plan: &Steps, lines: &[Line], files: &[File], read: &[Read]) -> Result<(Vec<String>, Vec<String>), String> {
+pub fn ledger(plan: &Steps, lines: &[Line], files: &[File], read: &[Read], threads: usize) -> Result<(Vec<String>, Vec<String>), String> {
     let mut made = Vec::new();
     for l in lines {
         if let Line::Choice { name, yes, .. } = l {
             made.push((*name, *yes));
         }
     }
-    let (mut passes, mut all) = (Vec::new(), Vec::new());
+    let (mut passes, mut all, mut searches, mut parts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (step, s) in plan.steps.iter().enumerate() {
         match s {
             Step::Choice(when, name, _) => {
@@ -83,7 +172,7 @@ pub fn ledger(plan: &Steps, lines: &[Line], files: &[File], read: &[Read]) -> Re
                     all.extend(used(&l.word).into_iter().map(|u| Reading { of: u.0, step, how: u.1, own: false }));
                 }
             }
-            Step::Pass(_, table, _, lets, give) => {
+            Step::Pass(_, table, deal, lets, give) => {
                 let mut on: Vec<&Let> = Vec::new();
                 for l in *lets {
                     if stands(l.when, &made)? {
@@ -93,8 +182,21 @@ pub fn ledger(plan: &Steps, lines: &[Line], files: &[File], read: &[Read]) -> Re
                 if on.is_empty() && !lets.is_empty() {
                     continue;
                 }
+                let runs = on.iter().rposition(|l| matches!(l.word, Word::Runs(_)));
+                for (i, l) in on.iter().enumerate() {
+                    if let Word::Bin(x, y) = l.word {
+                        searches.push((x, Search { pass: passes.len(), by: keyed(y, table, &on, files), looks: runs.is_some_and(|r| i < r) }));
+                    }
+                }
+                let pieces = match deal {
+                    Deal::Whole => false,
+                    Deal::Pieces => true,
+                    Deal::PiecesIf(name) => made.iter().any(|m| m == &(*name, true)),
+                };
+                parts.push(seams(*table, pieces, &on, files, threads)?);
                 passes.push(*table);
-                let gone = |x: Of| lets.iter().any(|l| Of::Name(l.name) == x) && !on.iter().any(|l| Of::Name(l.name) == x);
+                let has = |l: &Let, x: Of| binds(l.name, &l.word).contains(&x);
+                let gone = |x: Of| lets.iter().any(|l| has(l, x)) && !on.iter().any(|l| has(l, x));
                 let mut now: Vec<(Of, How)> = on.iter().flat_map(|l| used(&l.word)).collect();
                 now.extend(give.iter().filter(|x| !gone(**x)).map(|x| (*x, How::Whole)));
                 all.extend(now.into_iter().map(|u| Reading { of: u.0, step, how: u.1, own: matches!(u.0, Of::Col(t, _) if t == *table) }));
@@ -107,6 +209,13 @@ pub fn ledger(plan: &Steps, lines: &[Line], files: &[File], read: &[Read]) -> Re
     let (mut out, mut unlike) = (vec![format!("passes: {} in the plan, {} ran", passes.join(" "), ran.join(" "))], Vec::new());
     if ran != passes {
         unlike.push(String::from("the passes"));
+    }
+    for (s, l) in parts.iter().zip(lines.iter().filter(|l| matches!(l, Line::Pass { .. }))) {
+        if let Line::Pass { table, looked, .. } = l {
+            if *looked != s.looked {
+                unlike.push(format!("pass {}: pieces begin in the blocks {:?} by the plan, and the run looked at {:?}", table, s.looked, looked));
+            }
+        }
     }
     for (f, r) in files.iter().zip(read) {
         let of = Of::Col(f.table, f.name);
@@ -134,12 +243,18 @@ pub fn ledger(plan: &Steps, lines: &[Line], files: &[File], read: &[Read]) -> Re
             continue;
         }
         let line = format!("{}.{}: by the plan whole in {} steps, at most once in {} passes, at places in {} lines, searched in {}; {} blocks read and {} answered by the header, of {}, and {} numbers read alone", f.table, f.name, whole, part, places, searched, r.blocks, r.headers, size, r.singles);
-        // At places no block is read whole, and a search reads one again only where another piece goes on.
+        // At places no block is read whole.
         let asked = r.blocks + r.headers;
-        // Where pieces of a pass meet, a block is read again, which the run tells.
-        let twice: usize = lines.iter().map(|l| if let Line::Pass { table, again, .. } = l { if *table == f.table { *again } else { 0 } } else { 0 }).sum();
-        let dealt = lines.iter().map(|l| if let Line::Pass { dealt, .. } = l { *dealt } else { 0 }).max().unwrap_or(0);
-        if asked < whole * size || asked > (whole + part + searched) * size + twice + searched * dealt {
+        // Where pieces of a pass meet, a block is read again.
+        let mut twice: usize = passes.iter().zip(&parts).filter(|p| *p.0 == f.table).map(|p| p.1.looked.len() + p.1.inside).sum();
+        // A search reads a block again where another piece goes on in it, and those that the keys of a block lie in which was looked at.
+        for s in searches.iter().filter(|s| s.0 == of && searched > 0).map(|s| s.1) {
+            twice += parts[s.pass].many;
+            if s.looks {
+                twice += parts[s.pass].looked.iter().map(|b| spanned(f, s.by, *b)).sum::<usize>();
+            }
+        }
+        if asked < whole * size || asked > (whole + part + searched) * size + twice {
             unlike.push(line.clone());
         }
         out.push(line);
