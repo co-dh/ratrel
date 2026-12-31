@@ -7,14 +7,18 @@ use crate::value::{all, ends, fits, key, keys, residuals, value, whole, Cells, F
 use crate::{at, binds, packed, reads, shown, unpacked, said_by, Column, Cost, File, Line, Meter, Read, Turn};
 use rel::{said, Op, Verb};
 use relcol::calc::kept;
+use relcol::cells::{flip, plus, Added};
 use relcol::climb::Near;
 use relcol::fetch::numbers;
 use relcol::nums::Stored;
 use relcol::regs::times_32;
+use relcol::scatter::{digit, scatter};
 use relcol::strewn::Names as Met;
 use relcol::squeeze512::places;
+use relcol::tally::grown;
 use relk::dots::{add_dots_32, add_dots_8};
 use relk_sort::join::{Keys, Table};
+use segments::Keep;
 use std::sync::Arc;
 use steps_plan::{Arg, Look, Of, Size, Val, Word};
 use steps_words as loops;
@@ -79,8 +83,8 @@ pub enum Kept {
     Nothing,
     /// The key of the last run, a row of each column, where it may go on, and its number.
     Run(Option<Vec<Column>>, i64),
-    /// With the least and the greatest that a cell can be by now, and the line that counts the cells.
-    Cells(Vec<i64>, i128, i128, Option<usize>),
+    /// As `scatter` leaves them, and the line that counts the cells.
+    Cells(Added, Option<usize>),
     /// The keys so far, where a key is one number.
     Met(Met),
     /// Those of any other keys, their slots and how many there are.
@@ -125,17 +129,16 @@ pub struct Worker<'a, 'b> {
     pub last: bool,
 }
 
-/// How cells begin, and what a row adds to them.
-type Fold = (i64, fn(&[i64], &[i64], i64, &mut [i64]));
-
-fn fold(w: &Word) -> Fold {
+/// What the cells of a word keep of their rows. A count is the sum of a one for each row.
+fn way(w: &Word) -> Keep {
     match w {
-        Word::Min(..) => (loops::MIN, loops::min),
-        Word::Max(..) => (loops::MAX, loops::max),
-        Word::Count(_) => (loops::SUM, |_, g, from, cells| loops::count(g, from, cells)),
-        _ => (loops::SUM, loops::sum),
+        Word::Min(..) => Keep::Least,
+        Word::Max(..) => Keep::Greatest,
+        _ => Keep::Sum,
     }
 }
+
+fn no_room() -> String { String::from("a sum may pass a long: without their signs the numbers so far come to 2^63 or more") }
 
 fn long(lo: i128, hi: i128) -> bool { lo >= i64::MIN as i128 && hi <= i64::MAX as i128 }
 
@@ -223,21 +226,6 @@ fn texts(ends: [Source; 2], chars: Source, n: usize, ps: &[i64], x: Of) -> Resul
     Ok(Column::Texts(Arc::new(to), Arc::new(out)))
 }
 
-/// Cells to go on with, of which `xs`, z rows, are added to some: none may pass a long. The bounds are seen again from the cells only where
-/// those that were carried along are too wide.
-fn roomy(cells: &[i64], lo: &mut i128, hi: &mut i128, least: i64, greatest: i64, z: usize) -> Result<(), String> {
-    let (down, up) = (z as i128 * (least as i128).min(0), z as i128 * (greatest as i128).max(0));
-    if !long(*lo + down, *hi + up) {
-        let (a, b) = loops::ends(cells);
-        (*lo, *hi) = (a as i128, b as i128);
-        if !long(*lo + down, *hi + up) {
-            return Err(String::from("a sum may pass a long"));
-        }
-    }
-    (*lo, *hi) = (*lo + down, *hi + up);
-    Ok(())
-}
-
 impl<'a, 'b> Worker<'a, 'b> {
     pub fn new(files: &'a [File], outer: &'b [(Of, Value<'a>)], names: &'b [Vec<Known>], block: bool, meter: Option<Meter>) -> Worker<'a, 'b> {
         let lines = names.len() - 1;
@@ -282,28 +270,30 @@ impl<'a, 'b> Worker<'a, 'b> {
             let word = if let Some(Line::Let { word, .. }) = lines.get(k) { Some(word) } else { None };
             names.push(match (word, kept) {
                 (_, Kept::Nothing) => Names::Same,
-                (Some(word), Kept::Cells(ys, lo, hi, by)) => {
-                    let (mut xs, mut a, mut b) = match std::mem::replace(&mut self.kept[k], Kept::Nothing) {
-                        Kept::Cells(xs, a, b, _) => (xs, a, b),
-                        Kept::Nothing => (Vec::new(), 0, 0),
+                (_, Kept::Cells(mut more, by)) => {
+                    let mut c = match std::mem::replace(&mut self.kept[k], Kept::Nothing) {
+                        Kept::Cells(c, _) => c,
+                        Kept::Nothing => Added { way: more.way, at: Vec::new(), room: 0 },
                         _ => return Err(other(k)),
                     };
-                    let to: Vec<i64> = match by.map(|k| &names[k]) {
-                        Some(Names::By(to)) => to.clone(),
-                        // The runs of a piece have ended with it, so it carries none of their cells.
-                        _ => (0..ys.len() as i64).collect(),
-                    };
-                    // Cells that are counts are added up, as sums are.
-                    let (start, fold): Fold = if let Word::Count(_) = word { (loops::SUM, loops::sum) } else { fold(word) };
-                    xs.resize(xs.len().max(to.iter().max().map_or(0, |c| *c as usize + 1)), start);
-                    if let Word::Sum(..) = word {
-                        let (least, greatest) = loops::ends(&ys);
-                        roomy(&xs, &mut a, &mut b, least, greatest, 1)?;
-                    } else {
-                        (a, b) = (a.min(lo), b.max(hi));
+                    // The runs of a piece have ended with it, so it carries none of their cells.
+                    if let Some(Names::By(to)) = by.map(|k| &names[k]) {
+                        if to.len() != more.at.len() {
+                            return Err(format!("a piece has {} cells, and {} names for them", more.at.len(), to.len()));
+                        }
+                        let mut at = vec![0; to.iter().max().map_or(0, |x| *x as usize + 1)];
+                        for (x, y) in to.iter().zip(&more.at) {
+                            at[*x as usize] = *y;
+                        }
+                        more.at = at;
                     }
-                    fold(&ys, &to, 0, &mut xs);
-                    self.kept[k] = Kept::Cells(xs, a, b, by);
+                    let n = c.at.len().max(more.at.len());
+                    c.at.resize(n, 0);
+                    more.at.resize(n, 0);
+                    if !plus(&mut c, &more) {
+                        return Err(no_room());
+                    }
+                    self.kept[k] = Kept::Cells(c, by);
                     Names::Same
                 }
                 (_, Kept::Run(_, last)) => {
@@ -600,6 +590,7 @@ impl<'a, 'b> Worker<'a, 'b> {
         let mut out = self.room(z);
         match &v.form {
             Form::Longs(_) => {}
+            Form::Numbers(from, at) => out.iter_mut().zip(at.iter()).for_each(|(x, c)| *x = *from + *c as i64),
             Form::One(k) => out.fill(*k),
             _ if z == 0 => {}
             Form::Rows(of) => {
@@ -882,6 +873,11 @@ impl<'a, 'b> Worker<'a, 'b> {
                 loops::kept(xs, &of.mask, &q.on.mask, &mut out);
                 Some(Form::Longs(Arc::new(out)))
             }
+            (Form::Rows(of), Form::Numbers(from, xs)) => {
+                let mut out = vec![0; q.on.z];
+                loops::kept(xs, &of.mask, &q.on.mask, &mut out);
+                Some(Form::Numbers(*from, Arc::new(out)))
+            }
             _ => None,
         };
         let form = match form {
@@ -901,20 +897,34 @@ impl<'a, 'b> Worker<'a, 'b> {
     fn folded(&mut self, w: &Word, x: Of, g: Of) -> Result<Value<'a>, String> {
         let (v, of, Cells { from, n, done, own, by, .. }) = (self.get(x)?, self.get(g)?, self.cells(g)?);
         beside(x, &v.on, g, &of.on)?;
-        let (mut cells, mut lo, mut hi) = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
-            Kept::Cells(cells, lo, hi, _) => (cells, lo, hi),
-            Kept::Nothing => (Vec::new(), 0, 0),
+        let mut c = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
+            Kept::Cells(c, _) => c,
+            Kept::Nothing => Added { way: way(w), at: Vec::new(), room: 0 },
             _ => return Err(other(self.k)),
         };
-        let (start, fold) = fold(w);
-        cells.resize(n, start);
+        c.at.resize(n, 0);
         let z = v.on.z;
-        let few = self.few(&of, n);
-        match (w, &v.form) {
-            _ if z == 0 => {}
-            (Word::Sum(..), Form::In { b, s, most, lane }) if few && (matches!(lane, Lane::Dot(..)) || fits(&v, true) || fits(&v, false)) => {
+        // What no number is beyond, where a loop by masks of cells takes the form. Its bound may be too wide, and then the numbers tell.
+        let top = match (w, &v.form) {
+            (Word::Count(_), _) => Some(1),
+            (Word::Sum(..), Form::In { b, s, most, lane }) if matches!(lane, Lane::Dot(..)) || fits(&v, true) || fits(&v, false) => {
                 let (least, greatest) = ends(*b, *s, *most);
-                roomy(&cells, &mut lo, &mut hi, least, greatest, z)?;
+                Some(least.unsigned_abs().max(greatest.unsigned_abs()))
+            }
+            _ => None,
+        };
+        let room = if self.few(&of, n) { top.and_then(|top| grown(c.room, top, z)) } else { None };
+        match (room, w, &v.form) {
+            _ if z == 0 => {}
+            (Some(room), Word::Count(_), _) => {
+                c.room = room;
+                let p = self.parted(g, &of, n)?;
+                for h in 0..p.n {
+                    c.at[p.cell[h]] += p.many[h] as i64;
+                }
+            }
+            (Some(room), _, Form::In { b, s, lane, .. }) => {
+                c.room = room;
                 let p = self.parted(g, &of, n)?;
                 // Products keep their header, and any other lane has the numbers themselves.
                 let (lane, b, s) = if let Lane::Dot(..) = lane { (lane.clone(), *b, *s) } else { (self.widened(x, &v, fits(&v, true))?, 0, 1) };
@@ -928,29 +938,26 @@ impl<'a, 'b> Worker<'a, 'b> {
                     }
                 }
                 for h in 0..p.n {
-                    cells[p.cell[h]] += b.wrapping_mul(p.many[h] as i64).wrapping_add(s.wrapping_mul(at[h / 4][h % 4] as i64));
-                }
-            }
-            (Word::Count(_), _) if few => {
-                let p = self.parted(g, &of, n)?;
-                for h in 0..p.n {
-                    cells[p.cell[h]] += p.many[h] as i64;
+                    c.at[p.cell[h]] += b.wrapping_mul(p.many[h] as i64).wrapping_add(s.wrapping_mul(at[h / 4][h % 4] as i64));
                 }
             }
             _ => {
-                let (xs, of) = (self.longs(&v)?, self.numbered(g, &of, from, n)?);
-                if let Word::Sum(..) = w {
-                    let (least, greatest) = loops::ends(&xs);
-                    roomy(&cells, &mut lo, &mut hi, least, greatest, z)?;
+                let at = self.numbered(g, &of, from, n)?;
+                let xs = if let Word::Count(_) = w { Arc::new(vec![1; z]) } else { self.longs(&v)? };
+                if !scatter(&at, &xs, &mut c) {
+                    return Err(no_room());
                 }
-                fold(&xs, &of, from, &mut cells);
                 self.back(xs);
-                self.back(of);
             }
         }
-        let open = if done == 0 { std::mem::replace(&mut cells, Vec::new()) } else { cells.split_off(done) };
-        self.kept[self.k] = Kept::Cells(open, lo, hi, by);
-        let c = whole(Column::Longs(Arc::new(cells)));
+        let open = if done == 0 { std::mem::replace(&mut c.at, Vec::new()) } else { c.at.split_off(done) };
+        let mut out = std::mem::replace(&mut c.at, open);
+        if !matches!(c.way, Keep::Sum) {
+            let by = flip(c.way);
+            out.iter_mut().for_each(|x| *x ^= by);
+        }
+        self.kept[self.k] = Kept::Cells(c, by);
+        let c = whole(Column::Longs(Arc::new(out)));
         Ok(if let Some(on) = own { value(on, c.form) } else { c })
     }
 
@@ -992,14 +999,21 @@ impl<'a, 'b> Worker<'a, 'b> {
         known && self.block && cells <= FEW && v.on.z > THIN
     }
 
-    /// The numbers of `g`, each one of the n cells from `from` on.
-    fn numbered(&mut self, g: Of, v: &Value<'a>, from: i64, n: usize) -> Result<Arc<Vec<i64>>, String> {
-        let of = self.longs(v)?;
-        let (least, greatest) = loops::ends(&of);
-        if of.len() > 0 && (least < from || greatest >= from + n as i64) {
-            return Err(format!("{} has the numbers {} to {}, and there are {} cells from {} on", shown(g), least, greatest, n, from));
+    /// The cell of each row of `g`, whose numbers are those of the n cells from `from` on. The word that found the cells wrote them so.
+    fn numbered(&mut self, g: Of, v: &Value<'a>, from: i64, n: usize) -> Result<Arc<Vec<u32>>, String> {
+        if let Form::Numbers(lo, at) = &v.form {
+            if *lo == from && at.iter().all(|x| (*x as usize) < n) {
+                return Ok(at.clone());
+            }
         }
-        Ok(of)
+        let (of, mut at) = (self.longs(v)?, vec![0; v.on.z]);
+        let fits = n < u32::MAX as usize && from <= i64::MAX - n as i64;
+        if !fits || !digit(&of, from, n, &mut at) {
+            let (least, greatest) = loops::ends(&of);
+            return Err(format!("{} has the numbers {} to {}, and there are {} cells from {} on, which a u32 has to count", shown(g), least, greatest, n, from));
+        }
+        self.back(of);
+        Ok(Arc::new(at))
     }
 
     /// The place of each key of `ks` in `d`, and the one that a missing key has.
@@ -1073,9 +1087,12 @@ impl<'a, 'b> Worker<'a, 'b> {
             Kept::Nothing => (None, -1),
             _ => return Err(other(self.k)),
         };
+        if on.z >= u32::MAX as usize {
+            return Err(String::from("more rows than a u32 counts"));
+        }
         let (mut of, mut firsts) = (vec![0; on.z], vec![0; on.z]);
         let held = before.as_ref().map(|b| keys(b));
-        let new = loops::runs(&keys(&cols), held.as_deref(), g, &mut of, &mut firsts);
+        let new = loops::runs(&keys(&cols), held.as_deref(), &mut of, &mut firsts);
         let (had, last) = (before.is_some() as usize, g + new as i64);
         // The last run may go on in the next block.
         let done = if self.ends { had + new } else { (had + new).saturating_sub(1) };
@@ -1100,12 +1117,13 @@ impl<'a, 'b> Worker<'a, 'b> {
             before
         };
         self.kept[self.k] = Kept::Run(open, last);
-        let cells = Cells { from: if had > 0 { g } else { 0 }, n: had + new, done, keys: out, own: None, by: Some(self.k) };
-        Ok(Value { cells: Some(cells), ..longs(&on, of) })
+        let from = if had > 0 { g } else { g + 1 };
+        let cells = Cells { from, n: had + new, done, keys: out, own: None, by: Some(self.k) };
+        Ok(Value { cells: Some(cells), ..value(on, Form::Numbers(from, Arc::new(of))) })
     }
 
     /// The number of each of `z` keys, where a key that isn't among those of this line so far gets the next one.
-    fn numbers(&mut self, cols: &[Column], z: usize, ks: &[Of], room: i64) -> Result<Vec<i64>, String> {
+    fn numbers(&mut self, cols: &[Column], z: usize, ks: &[Of], room: i64) -> Result<Vec<u32>, String> {
         if let [Column::Longs(xs)] = cols {
             let mut met = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
                 Kept::Met(met) => met,
@@ -1119,7 +1137,7 @@ impl<'a, 'b> Worker<'a, 'b> {
             }
             self.doubled[self.k] += (met.table.bits - had) as usize;
             self.kept[self.k] = Kept::Met(met);
-            return Ok(at.iter().map(|p| *p as i64).collect());
+            return Ok(at);
         }
         let (mut held, mut at, mut n) = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
             Kept::Ids { held, at, n } => (held, at, n),
@@ -1173,7 +1191,7 @@ impl<'a, 'b> Worker<'a, 'b> {
             let form = Form::In { b: 0, s: 1, most: n.saturating_sub(1) as u64, lane: Lane::Bytes(Arc::new(xs)) };
             return Ok(Value { cells: Some(cells), ..value(on, form) });
         }
-        Ok(Value { cells: Some(cells), ..longs(&on, of) })
+        Ok(Value { cells: Some(cells), ..value(on, Form::Numbers(0, Arc::new(of))) })
     }
 
     /// The rows that a word goes over, for the ledger.
