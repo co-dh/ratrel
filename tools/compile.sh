@@ -262,6 +262,7 @@ piece_codecol() { # N ENTRY
             run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
             [[ ${sure[$1]} == false ]] || chains=true chain="Ok(Some($on(${drawing[$1]}, &held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)?))"
+            [[ $on != share_by ]] || chain="Ok(Some($on(&how!(${ways_of[$1]}), &held.g$1, &held.k$1, &Whole($rows), g, by)?))"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
         esac
@@ -443,7 +444,7 @@ opened_codecol() { # N ENTRY
         for it in any core ${halts[$1]-chain} pairs asks; do opened "$at-$it-returns" grind_qf; done
         # A cell's grid is asked of the piece and of what fills the cell, so its parts stand there twice.
         [[ -z ${kept[$1]:-} ]] || grids=2
-        [[ ${kind[$1]} != listing && $chain == chain ]] || chains=$grids
+        [[ ${kind[$1]} != listing && $chain == @(chain|share_by) ]] || chains=$grids
         for it in run reads hull any core; do opened_calls "$at-$it" "${claims[$1]}"; done
         [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; [[ -n ${itself[$1]:-} ]] || opened_calls "$name$tail-impl-Goes-for-W$1-a-go" "${claims[$1]}"; }
         [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_calls "$name$tail-impl-Lies-for-W$1-a-lie" "${claims[$1]}"; }

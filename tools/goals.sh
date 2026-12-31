@@ -7,13 +7,15 @@ antt=$1 limit=$2
 shift 2
 [[ $1 == *.dev ]] || exec "$@"
 
-# The length of each goal of the checked files, written out in full; - for one that antt finds too long to write out.
+# Writes for each checked file the length of each of its goals, written out in full; - for one that antt finds too long to write out. Each
+# has its own answer in $work/lengths, also where it states no goal: lines of two processes in one file would be cut into each other.
 lengths() {
     local file rc own
     own=$(mktemp -d "$work/XXXXXX")
     for file; do
-        "$antt" print --json "$file" | jq -r '.holds[].name | select(endswith("-goal"))' > "$own/names"
-        [[ -s $own/names ]] || continue
+        "$antt" print --json "$file" | jq -r '.holds[].name | select(endswith("-goal"))' > "$own/names" \
+            || { echo "goals: the names in $file can't be read" >&2; return 1; }
+        [[ -s $own/names ]] || { : > "$work/lengths/$file"; continue; }
         rc=0
         "$antt" print "$file" > "$own/listing" 2> "$own/said" || rc=$?
         # 3: some item is too long to write out, and stands in a comment.
@@ -25,7 +27,8 @@ lengths() {
             /^[^ \t]/ { at = ($1 in goals) ? goals[$1] : "" }
             at != "" { length_of[at] += length($0) + 1 }
             END { for (g in goals) print (goals[g] in length_of) ? length_of[goals[g]] : "-", goals[g] }
-        ' "$own/names" "$own/listing"
+        ' "$own/names" "$own/listing" > "$own/lengths" || { echo "goals: the goals of $file can't be measured" >&2; return 1; }
+        mv "$own/lengths" "$work/lengths/$file"
     done
     rm -r "$own"
 }
@@ -36,13 +39,18 @@ check() {
     local longest
     # The module of the goals names its parts; older parts can lie beside them.
     "$antt" print --json "$needs" | jq -r '.module as $m | $m, (.imports[].module | select(startswith($m + ".")))' > "$work/modules" || return 1
-    (cd "$cache"; sed 's/$/.oantt/' "$work/modules" | tr '\n' '\0' | xargs -0 -n 4 -P "$(nproc)" bash -c 'set -euo pipefail; lengths "$@"' _) > "$work/lengths" || return 1
-    [[ -s $work/lengths ]] || { echo "goals: $crate has none"; return 0; }
-    longest=$(sed 's/^-/inf/' "$work/lengths" | sort -rg | sed -n 1p)
-    echo "goals: the longest of $(wc -l < "$work/lengths") in $crate has ${longest%% *} characters (limit $limit): ${longest#* }"
+    (cd "$cache"; sed 's/$/.oantt/' "$work/modules" | tr '\n' '\0' | xargs -0 -n 4 -P "$(nproc)" bash -c 'set -euo pipefail; lengths "$@"' _) \
+        || { echo "goals: the goals of $crate can't be measured" >&2; return 1; }
+    # The modules are asked for and not the answers, so that a missing answer is an error.
+    (cd "$work/lengths"; sed 's/$/.oantt/' "$work/modules" | tr '\n' '\0' | xargs -0 cat --) > "$work/all" \
+        || { echo "goals: a module of $crate has no answer" >&2; return 1; }
+    gawk '!/^(-|[0-9]+) [^ ]+$/ { print "goals: no length and name of a goal: " $0; bad = 1; exit } END { exit bad }' "$work/all" >&2 || return 1
+    [[ -s $work/all ]] || { echo "goals: $crate has none"; return 0; }
+    longest=$(sed 's/^-/inf/' "$work/all" | sort -rg | sed -n 1p)
+    echo "goals: the longest of $(wc -l < "$work/all") in $crate has ${longest%% *} characters (limit $limit): ${longest#* }"
     [[ ${longest%% *} != inf ]] && ((${longest%% *} <= limit)) && return 0
     echo "goals: $crate has goals over the limit of $limit characters. A type in them holds too much: name the parts that it needs." >&2
-    sed 's/^-/inf/' "$work/lengths" | sort -rg | gawk -v limit="$limit" '$1 == "inf" || $1 > limit { print "  " $0 } NR == 10 { exit }' >&2
+    sed 's/^-/inf/' "$work/all" | sort -rg | gawk -v limit="$limit" '$1 == "inf" || $1 > limit { print "  " $0 } NR == 10 { exit }' >&2
     return 1
 }
 
@@ -50,6 +58,7 @@ cache=$1.state/theorem.cache crate=$(basename "$1" .dev)
 work=$(mktemp -d)
 export antt work
 trap 'rm -rf "$work"' EXIT
+mkdir "$work/lengths"
 touch "$work/began"
 
 find_needs() { needs=$(find "$cache" -maxdepth 1 -name '*-crate-needs.oantt' "$@"); }
