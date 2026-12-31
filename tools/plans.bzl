@@ -92,15 +92,58 @@ _plan_test = rule(
 def _lowered(module, crates):
     return dict(crates = libraries_of("codecol") | {"//rel_laws:rel_laws_files": "rel_laws"} | crates, module = module)
 
-_MEANING = {"//tpch:q3spec_programs_files": "q3spec_programs", "//steps/meaning:steps_meaning_files": "steps_meaning"}
+_MEANING = {"//tpch:q3spec_programs_specs": "q3spec_programs", "//steps/meaning:steps_meaning_files": "steps_meaning"}
 _LOWER = _MEANING | {"//steps/lower:steps_lower_files": "steps_lower"}
 
 # Where a module's names are looked up: the crates up to its own, and what antt has checked of them.
 _OF = {
     "meaning": (_MEANING, "//steps/lower:elaborated"),
     "lower": (_LOWER, "//steps/lower:elaborated"),
-    "graph": (_LOWER | {"//steps/graph:steps_graph_files": "steps_graph"}, "//steps/graph:elaborated"),
+    "graph": (_LOWER | {"//frame:frame_programs_specs": "frame_programs", "//steps/graph:steps_graph_files": "steps_graph"}, "//steps/graph:elaborated"),
 }
+
+def _tables_impl(ctx):
+    output = ctx.actions.declare_file("specs/Tables.antt")
+    it = _step(ctx, "tables", output.path, [], lambda file: file.path)
+    ctx.actions.run(
+        executable = ctx.executable._script,
+        arguments = it.arguments,
+        inputs = depset([ctx.file._writer], transitive = [it.inputs]),
+        tools = [ctx.executable._antt],
+        outputs = [output],
+        mnemonic = "RelTables",
+        progress_message = "Reading the schema of %{label}",
+    )
+
+    # antt takes a crate's specs from one folder, so its sources stand beside the module as links.
+    linked = []
+    for file in ctx.files.sources + [output]:
+        path = file.short_path.removeprefix(ctx.label.package + "/")
+        if path.startswith("specs/"):
+            linked.append(ctx.actions.declare_file("%s/%s" % (ctx.label.name, path)))
+            ctx.actions.symlink(output = linked[-1], target_file = file)
+    return [DefaultInfo(files = depset([output])), OutputGroupInfo(specs = depset(linked))]
+
+_tables = rule(
+    implementation = _tables_impl,
+    attrs = _LOWERED | {
+        "sources": attr.label(mandatory = True, doc = "The crate's own files."),
+        "_writer": attr.label(default = "//tools:schema.jq", allow_single_file = True),
+    },
+)
+
+def rel_schema(crate, crates = {}):
+    """The module Tables of the package's crate, which says the tables of its specs/Schema.antt as one value: rel_laws/specs/Described.antt.
+
+    `crates` has the crates besides rel's whose specs the schema reads. CRATE_specs is the crate's specs with this module.
+    """
+    name = crate + ".tables"
+    _tables(
+        name = name,
+        sources = crate + "_files",
+        **_lowered("Schema", crates | {crate + "_files": crate})
+    )
+    native.filegroup(name = crate + "_specs", srcs = [name], output_group = "specs", visibility = ["//visibility:public"])
 
 def _run_test_impl(ctx):
     script = ctx.actions.declare_file(ctx.label.name)
@@ -141,7 +184,7 @@ def rel_plans(name, queries, of = "lower"):
 def plan_test(name, module, names, of = "lower", elaborated = None, seconds = None):
     """A test that each of `names` passes, as steps/meaning's Judged has it. The module is steps/lower's, steps/meaning's or steps/graph's.
 
-    With `seconds` it prints what antt takes for each name, and fails where one takes longer.
+    With `seconds` it prints what antt takes for each name, and marks where one takes longer: a clock fails no test.
     """
     _plan_test(name = name, step = "test=%d" % seconds if seconds else "test", names = names, elaborated = elaborated or _OF[of][1], **_lowered(module, _OF[of][0]))
 
