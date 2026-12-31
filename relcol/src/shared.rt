@@ -3,143 +3,14 @@ use crate::failed::{full, Failed};
 use crate::calc::repeated;
 use crate::col::{gather, room, size, spans, spread, words, Col};
 use crate::nums::Nums;
-use crate::picks::apart;
 use crate::runs::{is_steps, steps, Runs};
-use relk::enc::Producer;
-use relk::pool::{cut, worth, COST_ARITH};
-use relk::BLK;
-use std::thread;
 use relk::pod;
 ghost { from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌ };
-ghost { use Rattle.relk.specs.Pool as pool };
 ghost { from Rattle.rel.specs.Values use Val };
 ghost { from native.List use get_or, length };
 ghost { from std.Bool use true };
 ghost { from std.List use List };
 ghost { from std.Option use Option };
-
-fn each(xs: &[i64], v: i64) -> bool
-    ensures { result ≡ true → (i : ℕ) → i < length xs.now → specs.num xs.now i ≡ v }
-{
-    let mut i = 0;
-    while i < xs.len() {
-        if xs[i] != v {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-/// Whether every row of blocks `lo` to `hi` of `p` is `v`. False claims nothing.
-fn one<P: Producer<i64>>(p: &P, n: usize, lo: usize, hi: usize, v: i64) -> bool
-    requires rows { length (P-Producer.rows p.now) ≡ n }
-    requires part { (lo ≤ hi) × (hi * 1024 < n + 1024) }
-    ensures { result ≡ true → specs.Even (P-Producer.rows p.now) v (lo * 1024) (hi * 1024) }
-    total_if { ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf) }
-    panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
-{
-    let mut buf = [0i64; BLK];
-    let mut b = lo;
-    while b < hi {
-        let nb = (n - b * BLK).min(BLK);
-        match p.block(b, b * BLK, nb, buf.as_mut_slice()) {
-            Some(xs) if each(xs, v) => {}
-            _ => return false,
-        }
-        b += 1;
-    }
-    true
-}
-
-/// `one` of the slices from `k` on, each on a thread of its own.
-fn one_from<P: Producer<i64>>(p: &P, n: usize, units: usize, parts: u32, k: u32, v: i64) -> bool
-    requires rows { length (P-Producer.rows p.now) ≡ n }
-    requires part { k < parts }
-    requires units { units * 1024 < n + 1024 }
-    ensures { result ≡ true → specs.Even (P-Producer.rows p.now) v (pool.sliceStart units parts k * 1024) (units * 1024) }
-    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf) }
-    panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
-{
-    let (lo, hi) = cut(units, parts, k);
-    if hi == units {
-        return one(p, n, lo, hi, v);
-    }
-    let (a, b) = thread::join(
-        move ||
-            requires { (length (P-Producer.rows p.now) ≡ n) × (lo ≤ hi) × (hi * 1024 < n + 1024) }
-            ensures { result ≡ true → specs.Even (P-Producer.rows p.now) v (lo * 1024) (hi * 1024) }
-            total_if { ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf) }
-            panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
-        { one(p, n, lo, hi, v) },
-        move ||
-            requires { (length (P-Producer.rows p.now) ≡ n) × (k + 1 < parts) × (units * 1024 < n + 1024) }
-            ensures { result ≡ true → specs.Even (P-Producer.rows p.now) v (pool.sliceStart units parts (k + 1) * 1024) (units * 1024) }
-            total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf) }
-            panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
-        { one_from(p, n, units, parts, k + 1, v) },
-    );
-    a && b
-}
-
-/// Whether every row of `p` is `v`. False claims nothing. Most columns differ in the first block, which no thread is started for.
-fn every<P: Producer<i64>>(p: &P, n: usize, v: i64, threads: u32) -> bool
-    requires { length (P-Producer.rows p.now) ≡ n }
-    ensures { result ≡ true → (i : ℕ) → i < n → specs.num (P-Producer.rows p.now) i ≡ v }
-    total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (b lo nb : ℕ) (buf : _) → P-Producer.block-total_if call s b lo nb buf) }
-    panics_only_if { (call : _) × (s : _) × (b : _) × (lo : _) × (nb : _) × (buf : _) × P-Producer.block-allows call s b lo nb buf panic }
-{
-    let units = n.div_ceil(BLK);
-    if worth(threads, units, COST_ARITH, 8 * BLK) {
-        return one(p, n, 0, 1.min(units), v) && one_from(p, n, units, threads, 0, v);
-    }
-    one(p, n, 0, units, v)
-}
-
-/// `same` for a column of numbers: by the numbers of its blocks, or else a block at a time in whichever form it is.
-fn level(xs: &Nums, threads: u32) -> bool
-    ensures { result ≡ true → (i : ℕ) → i < length xs.now → specs.num xs.now i ≡ specs.num xs.now 0 }
-    total_if { 2 < this-call.lock_limit }
-{
-    let n = xs.len();
-    if n == 0 {
-        return true;
-    }
-    if xs.constant().is_some() {
-        return true;
-    }
-    if let Nums::At { xs: s, p } = xs {
-        if apart(s, p) {
-            return false;
-        }
-    }
-    let v = xs.get(0);
-    if !one(xs, n, 0, 1, v) {
-        return false;
-    }
-    // A column that ascends differs in some later block, and the metadata tells which without a thread.
-    for b in 1..n.div_ceil(BLK) {
-        let Some((lo, hi)) = xs.ends(b, (n - b * BLK).min(BLK)) else { break };
-        if v < lo || hi < v {
-            return false;
-        }
-    }
-    every(xs, n, v, threads)
-}
-
-/// Whether every row is the first one. False claims nothing.
-pub fn same(c: &Col, threads: u32) -> bool
-    requires { specs.Fine c.now }
-    ensures { result ≡ true → (i : ℕ) → i < specs.size c.now → specs.at c.now i ≡ specs.at c.now 0 }
-    total_if { 2 < this-call.lock_limit }
-{
-    match c {
-        Col::One(_) => true,
-        Col::Long(xs) => level(xs, threads),
-        Col::Pair(a, b) => same(a, threads) && same(b, threads),
-        Col::List(_, _) | Col::Mixed { .. } => false,
-    }
-}
 
 /// The one row of `c`, `n` times, in a few numbers for each block. None for a row that has a list.
 fn repeat(c: &Col, n: usize, threads: u32) -> Result<Option<Col>, Failed>
