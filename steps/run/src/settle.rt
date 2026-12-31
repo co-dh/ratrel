@@ -1,0 +1,202 @@
+//! Settles a plan before a row is read. What a line is follows from the lines that bind what it reads, so each is looked at under all answers
+//! to the asks that these depend on, and not under all answers to all asks of the plan.
+
+#![dialect(Rust)]
+
+use crate::types::{Type, Types};
+use crate::{line, reads, shown, stands, Chosen, File, Line, Put};
+use steps_plan::{Ask, Let, Of, Step, Steps, When};
+
+/// A line that depends on more asks than this is refused: it would be looked at too often.
+const MOST: usize = 20;
+
+/// What a name is by the answers to these asks, and none where no line binds it. Bit k of a place in `of` says that ask k has a yes.
+#[derive(Clone)]
+struct Ways<T> {
+    asks: Vec<Ask>,
+    of: Vec<Option<T>>,
+}
+
+type Known<T> = Vec<(&'static str, Ways<T>)>;
+
+impl<T: Copy + PartialEq> Ways<T> {
+    fn at(&self, yes: &[Ask]) -> Option<T> {
+        let i = self.asks.iter().enumerate().fold(0, |i, (k, a)| i | (yes.contains(a) as usize) << k);
+        self.of[i]
+    }
+
+    /// `f` under all answers to these asks. Those that change nothing are dropped, so a line behind doesn't ask them again.
+    fn new(all: &[Ask], f: &mut dyn FnMut(&[Ask]) -> Result<Option<T>, String>) -> Result<Ways<T>, String> {
+        let (mut asks, mut of): (Vec<Ask>, Vec<Option<T>>) = (Vec::new(), Vec::new());
+        for a in all {
+            if !asks.contains(a) {
+                asks.push(*a);
+            }
+        }
+        if asks.len() > MOST {
+            return Err(format!("it depends on {} asks, and no line may on more than {}", asks.len(), MOST));
+        }
+        for i in 0..1usize << asks.len() {
+            let yes: Vec<Ask> = asks.iter().enumerate().filter(|a| i >> a.0 & 1 == 1).map(|a| *a.1).collect();
+            of.push(f(&yes)?);
+        }
+        for k in (0..asks.len()).rev() {
+            if (0..of.len()).all(|i| of[i] == of[i & !(1 << k)]) {
+                of = (0..of.len()).filter(|i| i >> k & 1 == 0).map(|i| of[i]).collect();
+                asks.remove(k);
+            }
+        }
+        Ok(Ways { asks, of })
+    }
+}
+
+/// Why a line fails, behind the choices that these answers settle.
+fn told(choices: &Known<bool>, asks: &[Ask], yes: &[Ask], why: String) -> String {
+    let settled = choices.iter().filter(|c| c.1.asks.iter().all(|a| asks.contains(a)));
+    let mut when: Vec<String> = settled.filter_map(|c| c.1.at(yes).map(|y| format!("{}: {}", c.0, if y { "yes" } else { "no" }))).collect();
+    when.push(why);
+    when.join(", ")
+}
+
+/// What `name` is with a line more that binds it. No answers may let both stand.
+fn joined<T: Copy + PartialEq>(choices: &Known<bool>, known: &Known<T>, name: &'static str, new: Ways<T>, twice: &str) -> Result<Known<T>, String> {
+    let mut out = known.clone();
+    let Some(i) = known.iter().position(|k| k.0 == name) else {
+        out.push((name, new));
+        return Ok(out);
+    };
+    let old = &known[i].1;
+    let all: Vec<Ask> = old.asks.iter().chain(new.asks.iter()).copied().collect();
+    out[i].1 = Ways::new(&all, &mut |yes| match (old.at(yes), new.at(yes)) {
+        (Some(_), Some(_)) => Err(told(choices, &all, yes, format!("{} {} twice", twice, name))),
+        (a, b) => Ok(a.or(b)),
+    })?;
+    Ok(out)
+}
+
+fn names(when: When) -> Vec<&'static str> { when.iter().flat_map(|all| all.iter().map(|c| c.0)).collect() }
+
+struct Settling<'a> {
+    types: Types<'a>,
+    choices: Known<bool>,
+    scope: Known<Type>,
+    /// How many lets came before, which is the number of the next.
+    lets: usize,
+}
+
+impl Settling<'_> {
+    /// `f` under all answers that change one of these values or choices, or are to these asks.
+    fn seen<T: Copy + PartialEq>(
+        &mut self,
+        values: &[Of],
+        choices: &[&'static str],
+        asks: &[Ask],
+        f: &dyn Fn(&mut Types, &mut Chosen, &[Ask]) -> Result<Option<T>, String>,
+    ) -> Result<Ways<T>, String> {
+        let scope: Vec<&(&'static str, Ways<Type>)> = self.scope.iter().filter(|v| values.contains(&Of::Name(v.0))).collect();
+        let made: Vec<&(&'static str, Ways<bool>)> = self.choices.iter().filter(|c| choices.contains(&c.0)).collect();
+        let mut all = asks.to_vec();
+        all.extend(scope.iter().flat_map(|v| v.1.asks.iter().copied()));
+        all.extend(made.iter().flat_map(|c| c.1.asks.iter().copied()));
+        let types = &mut self.types;
+        Ways::new(&all, &mut |yes| {
+            types.scope = scope.iter().filter_map(|v| v.1.at(yes).map(|t| (v.0, t))).collect();
+            let mut chosen: Chosen = made.iter().filter_map(|c| c.1.at(yes).map(|y| (c.0, y))).collect();
+            f(types, &mut chosen, yes).map_err(|why| told(&self.choices, &all, yes, why))
+        })
+    }
+
+    fn binds(&mut self, name: &'static str, t: Ways<Type>) -> Result<(), String> {
+        self.scope = joined(&self.choices, &self.scope, name, t, "the plan binds")?;
+        Ok(())
+    }
+
+    fn bound(&mut self, l: &Let) -> Result<(), String> {
+        let k = self.lets;
+        self.lets += 1;
+        let t = self.seen(&reads(&l.word), &names(l.when), &[], &|types, chosen, _| {
+            if !stands(l.when, chosen)? {
+                return Ok(None);
+            }
+            types.lets = k;
+            types.lines(&[Line::Let { name: l.name, word: l.word, rows: 0, doubled: 0 }])?;
+            Ok(types.scope.last().map(|v| v.1))
+        })?;
+        self.binds(l.name, t)
+    }
+
+    fn step(&mut self, s: &'static Step) -> Result<(), String> {
+        match s {
+            Step::One(l) => self.bound(l),
+            Step::Choice(when, name, asks) => {
+                let mut values = Vec::new();
+                for a in *asks {
+                    if let Ask::Cheaper(p, q) = a {
+                        values.extend(p.iter().chain(q.iter()).map(|c| c.1));
+                    }
+                }
+                let made = self.seen(&values, &names(*when), *asks, &|types, chosen, yes| {
+                    let put = line(s, chosen, &mut |ask| Ok(Put { ask, counts: Vec::new(), answer: Some(yes.contains(&ask)) }))?;
+                    let Some(l) = put else { return Ok(None) };
+                    let made = if let Line::Choice { yes, .. } = &l { Some(*yes) } else { None };
+                    types.lines(&[l])?;
+                    Ok(made)
+                })?;
+                self.choices = joined(&self.choices, &self.choices, *name, made, "the plan makes the choice")?;
+                Ok(())
+            }
+            Step::Pass(out, table, lets, give) => {
+                let what = format!("let {} = pass {}", out.join(", "), table);
+                if out.len() != give.len() {
+                    return Err(format!("{}: it gives {} values", what, give.len()));
+                }
+                let before = self.scope.clone();
+                self.types.pass = Some(*table);
+                for l in *lets {
+                    self.bound(l)?;
+                }
+                let mut given = Vec::new();
+                for x in *give {
+                    // A name goes with the let that would have made it, and a stored column with all lets of the pass.
+                    let own = lets.iter().any(|l| Of::Name(l.name) == *x);
+                    let of: Vec<When> = lets.iter().filter(|l| !own || Of::Name(l.name) == *x).map(|l| l.when).collect();
+                    let choices: Vec<&'static str> = of.iter().flat_map(|w| names(*w)).collect();
+                    given.push(self.seen(&[*x], &choices, &[], &|types, chosen, _| {
+                        let mut read = of.is_empty();
+                        for w in &of {
+                            read = read || stands(*w, chosen)?;
+                        }
+                        if !read {
+                            return Ok(None);
+                        }
+                        types.given(*x).map(Some).map_err(|why| format!("{}: give {}: {}", what, shown(*x), why))
+                    })?);
+                }
+                self.types.pass = None;
+                self.scope = before;
+                for (name, t) in out.iter().zip(given) {
+                    self.binds(*name, t)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Whatever the asks answer, each name that a line reads, of a value or a choice, is bound by one line that stands, and every let has a type.
+/// Which of the columns that the plan gives are reals.
+pub fn checked(plan: &'static Steps, files: &[File]) -> Result<Vec<bool>, String> {
+    let mut all = Settling { types: Types::new(files), choices: Vec::new(), scope: Vec::new(), lets: 0 };
+    for s in plan.steps {
+        all.step(s)?;
+    }
+    let mut reals = Vec::new();
+    for x in plan.give {
+        let real = all.seen(&[plan.give[0], *x], &[], &[], &|types, _, _| types.column(plan.give[0], *x).map(Some))?;
+        match real.of.as_slice() {
+            [Some(real)] => reals.push(*real),
+            _ => return Err(format!("give {}: it is a real under some answers alone", shown(*x))),
+        }
+    }
+    Ok(reals)
+}

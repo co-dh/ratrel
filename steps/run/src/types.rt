@@ -29,22 +29,24 @@ enum Kind {
     Dict { rows: Set, keys: usize },
 }
 
-#[derive(Clone, Copy)]
-struct Type {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Type {
     set: Set,
     kind: Kind,
 }
 
-struct Types<'a> {
+pub struct Types<'a> {
     files: &'a [File],
-    /// What each row set is.
-    sets: Vec<String>,
+    /// What each row set is, and the number of the let that makes it: 0 for one that is known by its text.
+    sets: Vec<(usize, String)>,
     /// The kinds of the columns of keys, and none for cells that have a number alone.
     shapes: Vec<Vec<Kind>>,
     /// The values bound so far.
-    scope: Vec<(&'static str, Type)>,
+    pub scope: Vec<(&'static str, Type)>,
     /// The table of the pass that is read.
-    pass: Option<&'static str>,
+    pub pass: Option<&'static str>,
+    /// How many lets have been seen. A let that is seen again under other answers makes the set that it made before.
+    pub lets: usize,
 }
 
 fn on(set: Set, kind: Kind) -> Type { Type { set, kind } }
@@ -58,26 +60,27 @@ fn lasts(k: Kind) -> bool {
     }
 }
 
-impl Types<'_> {
-    fn made(&mut self, what: String) -> Set {
-        self.sets.push(what);
-        Set { id: self.sets.len() - 1, block: false }
+/// The place of x, which is added where it isn't there.
+fn place<T: PartialEq>(xs: &mut Vec<T>, x: T) -> usize {
+    if let Some(i) = xs.iter().position(|y| *y == x) {
+        return i;
     }
+    xs.push(x);
+    xs.len() - 1
+}
 
-    fn named(&mut self, what: String) -> Set {
-        match self.sets.iter().position(|s| *s == what) {
-            Some(id) => Set { id, block: false },
-            None => self.made(what),
-        }
-    }
+impl<'a> Types<'a> {
+    pub fn new(files: &'a [File]) -> Types<'a> { Types { files, sets: Vec::new(), shapes: Vec::new(), scope: Vec::new(), pass: None, lets: 0 } }
 
-    fn shape(&mut self, kinds: Vec<Kind>) -> usize {
-        self.shapes.push(kinds);
-        self.shapes.len() - 1
-    }
+    /// The set that this let makes.
+    fn made(&mut self, what: String) -> Set { Set { id: place(&mut self.sets, (self.lets, what)), block: false } }
+
+    fn named(&mut self, what: String) -> Set { Set { id: place(&mut self.sets, (0, what)), block: false } }
+
+    fn shape(&mut self, kinds: Vec<Kind>) -> usize { place(&mut self.shapes, kinds) }
 
     fn said(&self, s: Set) -> String {
-        let what = self.sets[s.id].as_str();
+        let what = self.sets[s.id].1.as_str();
         if s.block { format!("{} in one block", what) } else { String::from(what) }
     }
 
@@ -315,7 +318,7 @@ impl Types<'_> {
     }
 
     /// What a pass hands on: the parts of its blocks as one. Places among the rows of a block become those among the rows of all.
-    fn given(&mut self, x: Of) -> Result<Type, String> {
+    pub fn given(&mut self, x: Of) -> Result<Type, String> {
         let t = self.of(x)?;
         if !t.set.block {
             return Err(format!("{} is no column of the pass", shown(x)));
@@ -329,6 +332,17 @@ impl Types<'_> {
         Ok(on(all(t.set), kind))
     }
 
+    /// Whether x, a column that the plan gives, is one of reals. It stands on the set of the first.
+    pub fn column(&mut self, first: Of, x: Of) -> Result<bool, String> {
+        let t = self.of(x).map_err(|why| format!("give {}: {}", shown(x), why))?;
+        if let Kind::Dict { .. } = t.kind {
+            return Err(format!("give {}: it is no column", shown(x)));
+        }
+        let set = self.of(first)?.set;
+        self.same(first, set, x, t.set).map_err(|why| format!("give: {}", why))?;
+        Ok(t.kind == Kind::Real)
+    }
+
     fn bound(&mut self, name: &'static str, t: Type) -> Result<(), String> {
         if self.scope.iter().any(|v| v.0 == name) {
             return Err(format!("the plan binds {} twice", name));
@@ -337,7 +351,7 @@ impl Types<'_> {
         Ok(())
     }
 
-    fn lines(&mut self, lines: &[Line]) -> Result<(), String> {
+    pub fn lines(&mut self, lines: &[Line]) -> Result<(), String> {
         for l in lines {
             match l {
                 Line::Choice { name, put, .. } => {
@@ -355,6 +369,7 @@ impl Types<'_> {
                     }
                 }
                 Line::Let { name, word, .. } => {
+                    self.lets += 1;
                     let t = self.word(word).and_then(|t| self.on_blocks(t)).map_err(|why| failed(name, word, why))?;
                     self.bound(*name, t)?;
                 }
@@ -386,17 +401,11 @@ impl Types<'_> {
 
 /// Refuses a plan with a let that has no type, or that gives columns of two sets. Which of the columns that it gives are reals.
 pub fn typed(lines: &[Line], give: &[Of], files: &[File]) -> Result<Vec<bool>, String> {
-    let mut types = Types { files, sets: Vec::new(), shapes: Vec::new(), scope: Vec::new(), pass: None };
+    let mut types = Types::new(files);
     types.lines(lines)?;
-    let (mut first, mut reals) = (None, Vec::new());
+    let mut reals = Vec::new();
     for x in give {
-        let t = types.of(*x).map_err(|why| format!("give {}: {}", shown(*x), why))?;
-        if let Kind::Dict { .. } = t.kind {
-            return Err(format!("give {}: it is no column", shown(*x)));
-        }
-        let (y, set) = *first.get_or_insert((*x, t.set));
-        types.same(y, set, *x, t.set).map_err(|why| format!("give: {}", why))?;
-        reals.push(t.kind == Kind::Real);
+        reals.push(types.column(give[0], *x)?);
     }
     Ok(reals)
 }
