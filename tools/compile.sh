@@ -230,6 +230,9 @@ piece_code() { # N ENTRY
 # Whether the pairs of piece N are those that lie on rows: a search in them is its meaning, and no cell has them.
 stands() { [[ -n ${lies[$1]:-} && ${sure[$1]:-} == true && ( -z ${kept[$1]:-} || ${kind[$1]} != listing ) ]]; } # N ENTRY
 
+# Whether rows go on through piece N by the way that the plan names for the piece itself. A list goes on by its pairs.
+strides() { [[ -n ${goes[$1]:-} && ( -z ${kept[$1]:-} || ${kind[$1]} != listing ) ]]; } # N
+
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
 # The body of a method of piece N, which reports the rows that it is asked and those left. Only for tools/told.bzl.
 telling() { # N VARIABLE ASKED PATTERN LEFT
@@ -258,7 +261,7 @@ piece_codecol() { # N ENTRY
         shared)
             run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
-            [[ ${sure[$1]} == false ]] || chains=true chain="$on(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
+            [[ ${sure[$1]} == false ]] || chains=true chain="Ok(Some($on(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)?))"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
         esac
@@ -267,7 +270,7 @@ piece_codecol() { # N ENTRY
     # The way that the plan names, and no other one behind it. One that keeps its pairs answers all others from these.
     local go="gone(&$rows, g, by)"
     [[ -z ${ways_of[$1]:-} ]] || go="${looked_up[$1]%%$'\n'*}(${itself[$1]:-&$rows}, &how!(${ways_of[$1]}), g, by)"
-    [[ -z ${goes[$1]:-} || -n ${kept[$1]:-} ]] || chains=true chain="Ok(Some($go?))"
+    ! strides "$1" || chains=true chain="Ok(Some($go?))"
     [[ ! -v halts[$1] ]] || chain='Ok(None)' chains=false
     [[ -z ${tabular[$1]:-} ]] || grid='Ok(None)'
     [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" lefts="$bound Ok(Some(lain_lefts(&$rows, by)?))" grid="Ok(Some($rows.lie(by)?))"
@@ -406,7 +409,7 @@ opened_codecol() { # N ENTRY
             ;;
         shared)
             run=share hull=share_hull
-            if [[ ${sure[$1]} == true && ! -v halts[$1] ]]; then
+            if [[ ${sure[$1]} == true && ! -v halts[$1] ]] && ! strides "$1"; then
                 chain=${onward[$1]%%$'\n'*}
                 opened_calls "$at-chain" "${onward[$1]}" 1 ''
             fi
@@ -430,7 +433,7 @@ opened_codecol() { # N ENTRY
         opened "$at-pairs-stand-requires-clause-meant" tt "$words_are"
     fi
     opened_calls "$name$tail-impl-Goes-for-W$1-a-go" "${looked_up[$1]:-}" 1 ''
-    [[ -n ${kept[$1]:-} ]] || opened_calls "$at-chain" "${looked_up[$1]:-}" 1 ''
+    ! strides "$1" || opened_calls "$at-chain" "${looked_up[$1]:-}" 1 ''
     # That its parts are those of the program as it is written, which lies in the pieces before it.
     if [[ -n ${claims[$1]:-} ]]; then
         opened "$at-run-returns" grind_qf
@@ -458,7 +461,7 @@ opened_codecol() { # N ENTRY
         opened_calls "$at-pairs" "${claims[$1]}" $([[ ${kind[$1]} != listing ]] || echo "$grids")
         # Only a table with a cell seeks in the pairs that the cell has.
         opened_calls "$at-asks" "${claims[$1]}" $([[ $asks != sought ]] || echo $((grids + 1)))
-        [[ -v halts[$1] || $asks == sought || $chain != chain || ( -n ${goes[$1]:-} && -z ${kept[$1]:-} ) ]] || opened_calls "$at-chains" "${claims[$1]}"
+        [[ -v halts[$1] || $asks == sought || $chain != chain ]] || strides "$1" || opened_calls "$at-chains" "${claims[$1]}"
         [[ ${kind[$1]} != named ]] || return 0
         for it in table lefts rights grid; do
             [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] && [[ $it != grid || -z ${tabular[$1]:-} ]] || continue
@@ -489,7 +492,8 @@ opened_codecol() { # N ENTRY
     opened "$at-core-returns" "λ is. ${whole}let said = known.core.ensures.value is in first_of (assumption, $close)"
     if [[ -v halts[$1] ]]; then
         :
-    elif [[ -n ${goes[$1]:-} && -z ${kept[$1]:-} ]]; then
+    elif strides "$1" || [[ $chain != chain ]]; then
+        [[ $chain == chain ]] || goer=$chain
         opened "$at-chain-returns" "λ h is. ${whole}let said = known.$goer.ensures.value known.in_ok-$goer.field-0 known.in_ok-$goer.is in $close"
     else
         opened "$at-chain-returns" "λ h is. ${whole}let said = known.$chain.ensures.value h is in first_of (assumption, $close)"
