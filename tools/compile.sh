@@ -95,7 +95,7 @@ constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems,
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Kept use Step, anew, apart, kept, laid, lie, ranked, step, steps-of-plan\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use Step, anew, apart, kept, laid, lie, ranked, step, steps-of-plan\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
@@ -266,7 +266,7 @@ piece_codecol() { # N ENTRY
     fi
     # The way that the plan names, and no other one behind it. One that keeps its pairs answers all others from these.
     local go="$rows.go(g, by)"
-    [[ -z ${ways_of[$1]:-} ]] || go="by_key(&$rows, &how!(${ways_of[$1]}), g, by)"
+    [[ -z ${ways_of[$1]:-} ]] || go="${looked_up[$1]%%$'\n'*}(&$rows, &how!(${ways_of[$1]}), g, by)"
     [[ -z ${goes[$1]:-} || -n ${kept[$1]:-} ]] || chains=true chain="Ok(Some($go?))"
     [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" grid="Ok(Some($rows.lie(by)?))"
     ! stands "$1" "$2" || pairs="Ok(Some(stand(&$rows, by)?))"
@@ -440,10 +440,8 @@ opened_codecol() { # N ENTRY
         pairs="known.stand.ensures.value known.in_ok-stand.field-0 known.in_ok-stand.is x"
         opened "$at-pairs-stand-requires-clause-meant" tt "$words_are"
     fi
-    if [[ -n ${ways_of[$1]:-} ]]; then
-        opened "$name$tail-impl-Goes-for-W$1-a-go-by_key-requires-clause-meant" tt "$words_are"
-        [[ -n ${kept[$1]:-} ]] || opened "$at-chain-by_key-requires-clause-meant" tt "$words_are"
-    fi
+    opened_calls "$name$tail-impl-Goes-for-W$1-a-go" "${looked_up[$1]:-}" 1 ''
+    [[ -n ${kept[$1]:-} ]] || opened_calls "$at-chain" "${looked_up[$1]:-}" 1 ''
     # That its parts are those of the program as it is written, which lies in the pieces before it.
     if [[ -n ${claims[$1]:-} ]]; then
         opened "$at-run-returns" grind_qf
@@ -497,8 +495,8 @@ opened_codecol() { # N ENTRY
         opened "$at-hull-returns" "λ g is. let said = known.$hull.ensures.value g is in first_of (assumption, grind_qf)"
         opened "$at-any-returns" "λ ends is. let said = known.any.ensures.value ends is in first_of (assumption, grind_qf)"
     fi
-    local goer=${ways_of[$1]:+by_key}
-    goer=${goer:-go}
+    local goer=${looked_up[$1]:-go}
+    goer=${goer%%$'\n'*}
     [[ -z ${goes[$1]:-} ]] || opened "$name$tail-impl-Goes-for-W$1-a-go-returns" "λ h is. ${whole}let said = known.$goer.ensures.value h is in first_of (assumption, $close)"
     opened "$at-core-returns" "λ is. ${whole}let said = known.core.ensures.value is in first_of (assumption, $close)"
     if [[ -n ${goes[$1]:-} && -z ${kept[$1]:-} ]]; then
@@ -708,15 +706,15 @@ for word in "${programs[@]}"; do
     unset 'entries[0]'
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
-    root= text=() kept=() sure=() entire=() capped=() goes=() lies=() keyed=() laid=() ranked=() ways_of=() valued=() onward=() allowed=() claims=()
+    root= text=() kept=() sure=() entire=() capped=() goes=() lies=() keyed=() laid=() ranked=() ways_of=() looked_up=() valued=() onward=() allowed=() claims=()
     words_are=${unfolds[*]/#/ programs.}
     for entry in "${entries[@]}"; do
         # On columns the plan says before each piece how it answers.
         does=
         if [[ $machine == codecol ]]; then
             [[ ! $entry =~ \ \((Named|Tabled|Listing|Shared)\  ]] || does=${entry%%"${BASH_REMATCH[0]}"*} entry=${entry#"$does ("}
-            [[ $does =~ ^\((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (true|false)\ (apart|lie|laid|ranked)\ (true|false)\ (none|\(some\ (.*)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]} holds_value=${BASH_REMATCH[11]} on_by=${BASH_REMATCH[12]} may=${BASH_REMATCH[13]} asks_of=${BASH_REMATCH[14]}
+            [[ $does =~ ^\((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (true|false)\ (apart|lie|laid|ranked)\ (true|false)\ (none|\(some\ \(looks-by\ (.*)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]} looks=${BASH_REMATCH[11]} holds_value=${BASH_REMATCH[12]} on_by=${BASH_REMATCH[13]} may=${BASH_REMATCH[14]} asks_of=${BASH_REMATCH[15]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
@@ -729,7 +727,7 @@ for word in "${programs[@]}"; do
         [[ $machine == code || $under != laid ]] || laid[n]=1
         [[ $machine == code || $under != ranked ]] || ranked[n]=1
         [[ $machine == code || $held_as_set == false ]] || keyed[n]=1
-        [[ $machine == code || -z $way ]] || ways_of[n]=$way
+        [[ $machine == code || -z $way ]] || ways_of[n]=$way looked_up[n]=${looks//\\n/$'\n'}
         [[ $machine == code ]] || sure[n]=$holds onward[n]=${on_by//\\n/$'\n'} allowed[n]=$may claims[n]=${asks_of//\\n/$'\n'}
         [[ $machine == code || $holds_value == false ]] || valued[n]=1
         [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" entire[n]=$whole
