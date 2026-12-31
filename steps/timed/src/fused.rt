@@ -1,0 +1,95 @@
+//! Q6 and Q1, each written by hand as one loop over the compressed blocks: what the fused loop of a compiler for one query could at best be.
+
+use relk::BLK;
+use steps_blocks::{dealt, residuals, stored, File};
+
+unsafe extern "C" {
+    safe fn q6_block(
+        ship: &[u8], shipWidth: u32, shipFrom: u64, shipSpan: u64,
+        discount: &[u8], discountWidth: u32, discountFrom: u64, discountSpan: u64,
+        quantity: &[u8], quantityWidth: u32, quantityFrom: u64, quantitySpan: u64,
+        price: &[u8], priceWidth: u32, priceBase: i64, priceStep: i64, discountBase: i64, discountStep: i64,
+        rows: u32, all: &mut [i64],
+    );
+
+    safe fn q1_block(
+        ship: &[u8], flag: &[u8], state: &[u8], quantity: &[u8], discount: &[u8], tax: &[u8], price: &[u8],
+        head: &[i64], rows: u32, all: &mut [i64],
+    );
+}
+
+/// `files` are ship, discount, quantity and price. The sum, and the rows that it is of.
+pub fn discounted(files: &[File], threads: usize) -> Result<[i64; 2], String> {
+    let [ship, discount, quantity, price] = files else { return Err(String::from("q6 reads four columns")) };
+    let new = || ([0i64; 2], [ship.xs.coc(), discount.xs.coc(), quantity.xs.coc(), price.xs.coc()]);
+    let n = ship.xs.coc().meta.n;
+    let parts = dealt(ship.xs.coc().meta.nblk, threads, new, |(all, [ship, discount, quantity, price]), from, to| {
+        for b in from..to {
+            let ((sb, ss, sm, sp, sw), (db, ds, dm, dp, dw)) = (stored(ship, b), stored(discount, b));
+            let ((qb, qs, qm, qp, qw), (pb, ps, pm, pp, pw)) = (stored(quantity, b), stored(price, b));
+            let (Some(s), Some(d), Some(q)) = (residuals(sb, ss, sm, 8766, 9130), residuals(db, ds, dm, 5, 7), residuals(qb, qs, qm, i64::MIN, 23)) else { continue };
+            if sw < 9 || sw > 16 || dw < 1 || dw > 8 || qw < 1 || qw > 8 || pw < 1 || pw > 57 {
+                return Err(format!("block {}: widths {}, {}, {}, {}, for which the loop has no lanes", b, sw, dw, qw, pw));
+            }
+            if pb < 0 || (pb + ps * pm as i64).checked_mul(7 * BLK as i64).is_none() {
+                return Err(format!("block {}: its sum may pass a long", b));
+            }
+            q6_block(
+                sp, sw, s.0, s.1 - s.0, dp, dw, d.0, d.1 - d.0, qp, qw, q.0, q.1 - q.0,
+                pp, pw, pb, ps, db, ds, (n - b * BLK).min(BLK) as u32, all,
+            );
+        }
+        Ok(())
+    })?;
+    let mut out = [0i64; 2];
+    for (all, _) in &parts {
+        out[0] = out[0].checked_add(all[0]).ok_or_else(|| String::from("the sum passes a long"))?;
+        out[1] += all[1];
+    }
+    Ok(out)
+}
+
+/// `files` are flag, state, quantity, price, discount, tax and ship. For each of the four groups the sums of quantity, price, price less discount,
+/// charge and discount, and the rows.
+pub fn grouped(files: &[File], threads: usize) -> Result<[[i64; 6]; 4], String> {
+    let [flag, state, quantity, price, discount, tax, ship] = files else { return Err(String::from("q1 reads seven columns")) };
+    let (Some((f0, _)), Some((s0, s1))) = (flag.ends, state.ends) else { return Err(String::from("flag or state doesn't say its least")) };
+    let new = || ([0i64; 25], [ship.xs.coc(), flag.xs.coc(), state.xs.coc(), quantity.xs.coc(), discount.xs.coc(), tax.xs.coc(), price.xs.coc()]);
+    let n = ship.xs.coc().meta.n;
+    let parts = dealt(ship.xs.coc().meta.nblk, threads, new, |(all, cols), from, to| {
+        for b in from..to {
+            let [(sb, ss, sm, sp, sw), (fb, fs, fm, fp, fw), (lb, ls, lm, lp, lw), (qb, qs, _, qp, qw), (db, ds, dm, dp, dw), (tb, ts, tm, tp, tw), (pb, ps, pm, pp, pw)] =
+                [stored(&cols[0], b), stored(&cols[1], b), stored(&cols[2], b), stored(&cols[3], b), stored(&cols[4], b), stored(&cols[5], b), stored(&cols[6], b)];
+            let Some((0, last)) = residuals(sb, ss, sm, i64::MIN, 10471) else { continue };
+            if ss != 1 || fs != 1 || ls != 1 || qs != 1 || ds != 1 || ts != 1 || ps != 1 || sw < 9 || sw > 16 || fw > 8 || lw > 8 || qw > 8 || dw > 8 || tw > 8 || pw > 25 {
+                return Err(format!("block {}: a step or a width for which the loop has no lanes", b));
+            }
+            let (price, discount, group) = (pb + pm as i64, db + dm as i64, 2 * (fb - f0) + lb - s0);
+            if s1 - s0 != 1 || group + 2 * fm as i64 + lm as i64 > 255 || db < 0 || discount > 100 || tb < 0 || tb + tm as i64 > 100 || pb < 0 || price * discount.max(2) * 32 >= 1 << 32 {
+                return Err(format!("block {}: numbers for which the loop has no lanes", b));
+            }
+            let before = [all[5], all[11], all[17], all[23]];
+            let head = [pb, sw as i64, fw as i64, lw as i64, qw as i64, dw as i64, tw as i64, pw as i64, last as i64, group, db, tb];
+            q1_block(sp, fp, lp, qp, dp, tp, pp, &head, (n - b * BLK).min(BLK) as u32, all);
+            for h in 0..4 {
+                all[6 * h] += qb * (all[6 * h + 5] - before[h]);
+            }
+            if all[24] != 0 {
+                return Err(format!("block {}: a row in none of the four groups", b));
+            }
+        }
+        Ok(())
+    })?;
+    let mut out = [[0i64; 6]; 4];
+    for (all, _) in &parts {
+        for (h, sums) in out.iter_mut().enumerate() {
+            for (k, s) in sums.iter_mut().enumerate() {
+                *s = s.checked_add(all[6 * h + k]).ok_or_else(|| String::from("a sum passes a long"))?;
+            }
+        }
+    }
+    for sums in out.iter_mut() {
+        sums[2] = 100 * sums[1] - sums[2];
+    }
+    Ok(out)
+}
