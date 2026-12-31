@@ -1,6 +1,7 @@
 """Plans that steps/lower derives from the specs of queries, as Rattle modules, and the tests of what derives them."""
 
 load("@rattle//bazel:logic.bzl", "LogicInfo")
+load("@rattle//bazel:rules.bzl", "rattle_library")
 load(":programs.bzl", "libraries_of")
 
 _LOWERED = {
@@ -99,11 +100,20 @@ def plans_elaborated(name):
     _elaborated(name = name, visibility = ["//visibility:public"], **_lowered("Queries", _LOWER))
 
 def rel_plans(name, queries):
-    """NAME.rt, a Rattle module with the plan `pN` of each query N, and `all` of them.
+    """A crate with the plan `pN` of each query N, and `all` of them. NAME.source is its text.
 
-    A query that no rule takes to its end, or whose plan has a fault, stops the build with the reason.
+    A query that no rule takes to its end, or whose plan has a fault, stops the build with the reason. It needs a package of its own, as a
+    crate takes the specs/ beside it.
     """
-    _plans(name = name, queries = queries, elaborated = "//steps/lower:elaborated", visibility = ["//visibility:public"], **_lowered("Queries", _LOWER))
+    _plans(name = name + ".source", queries = queries, elaborated = "//steps/lower:elaborated", **_lowered("Queries", _LOWER))
+    rattle_library(
+        name = name,
+        root = name + ".source",
+        srcs = [name + ".source"],
+        const_eval = True,
+        visibility = ["//visibility:public"],
+        deps = ["//steps/plan:steps_plan"],
+    )
 
 def plan_test(name, module, names, step = "equal", meaning = False):
     """A test that every verdict of `names` is `equal`, or with `step = "empty"` that they are empty lists. The module is steps/lower's or steps/meaning's."""
