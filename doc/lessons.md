@@ -2227,4 +2227,4 @@ table, one thread, proved builds, unless a line says otherwise.
 - **What the price and the compiler ask of a plan has to be asked with the same terms** — the compiler numbers the tables of the schema's keys and of the program alike, but the price numbered those of the
   program only. So no key was known there, no look-up by one had its way, and nobody saw it while a kernel could fall back. Q16's pass was in the program and not in its price: 140.8 M cycles for 45.9 M.
 - **A missing way stops the compiler with the piece and the condition** — `lone` left a sum without its pass as it was, so Q21's W428 ran "no answer, as written" and only reading its text showed it. It is
-  `Refused` now, and `tools/compile.sh` says "piece W428 is a sum by key that no pass adds up: its relation W212 neither stands on the rows of a table nor is written out".
+  `refused` in its step now, and `tools/compile.sh` stops and says "no pass adds up this sum by key: the relation of its keys neither stands on the rows of a table nor is written out".
