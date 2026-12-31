@@ -88,14 +88,14 @@ from Rattle.rel.specs.Kernel.Exact use correlation, covariance, sample
 from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos, fexp, ffloor, flog, fneg, fround, fsin, fsqrt, ftan, greater, idiv, imod, lesser, mul, sub
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
-# The kernels that only columns have.
-columns='Added, AddedReal, Alone, Among, Apart, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Loose, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Refused, Repeats, Reverse, Rises, Rolled, Runs, Shut, Sifted, Single, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Totals, Unlisted, When, Whole, Within, Written'
+# The kernels that only columns have. Those of a refusal are only in a plan, as no program has them.
+columns='Added, AddedReal, Alone, Among, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Totals, When, Whole, Within, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Item, Listing, Named, Ref, Tabled, blank, ends, item, listing, mark, named, pieces, plain, shared, tabled, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use Step, anew, apart, kept, laid, lie, may, never, ranked, step, steps-of-plan, tabular, through\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use Step, anew, apart, kept, laid, lie, may, never, ranked, step, steps-of-plan, tabular, through\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Apart, Kernel, Loose, Refused, Shut, Single, Unlisted, way-of, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
@@ -230,6 +230,9 @@ piece_code() { # N ENTRY
 # Whether the pairs of piece N are those that lie on rows: a search in them is its meaning, and no cell has them.
 stands() { [[ -n ${lies[$1]:-} && ${sure[$1]:-} == true && ( -z ${kept[$1]:-} || ${kind[$1]} != listing ) ]]; } # N ENTRY
 
+# Whether rows go on through piece N by the way that the plan names for the piece itself. A list goes on by its pairs.
+strides() { [[ ${onward[$1]%%$'\n'*} == gone && ( -z ${kept[$1]:-} || ${kind[$1]} != listing ) ]]; } # N
+
 # A piece borrows the run: the tables, and a cell for each piece that keeps its pairs.
 # The body of a method of piece N, which reports the rows that it is asked and those left. Only for tools/told.bzl.
 telling() { # N VARIABLE ASKED PATTERN LEFT
@@ -238,8 +241,8 @@ telling() { # N VARIABLE ASKED PATTERN LEFT
 }
 
 piece_codecol() { # N ENTRY
-    local listed on=${onward[$1]%%$'\n'*} rows="rows!($2)" run= table= reads= hull= any= lefts= rights= chain= asks= pairs= grid= made= chains= trusting= listing= lying=self
-    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" ends="$rows.ends(by)" ranks="$rows.ranks(how, xs, by)" any="$rows.any(xs, by)" lefts="$bound $rows.lefts(by)" rights="$bound $rows.rights(b, by)"
+    local listed on=${onward[$1]%%$'\n'*} rows="rows!($2)" run= table= reads= hull= any= lefts= chain= asks= pairs= grid= made= chains= trusting= listing= lying=self
+    run="$rows.run(xs, by)" table="$rows.table(by)" reads="$rows.reads(by)" hull="$rows.hull(h, by)" ends="$rows.ends(by)" ranks="$rows.ranks(how, xs, by)" any="$rows.any(xs, by)" lefts="$rows.lefts(by)"
     chain="$rows.chain(g, by)" chains="$rows.chains()" pairs="$rows.pairs(by)" grid="$rows.grid(by)" asks="$rows.asks(g, by)"
     if [[ -n ${kept[$1]:-}${keyed[$1]:-} ]]; then
         printf '\n    #[derive(Drop)]\n    pub struct K%s;\n    impl Keyed<On> for K%s {\n        type Kind = ();\n        ghost term = { λ k. specs.%s-w%s%s };\n    }\n' \
@@ -247,7 +250,7 @@ piece_codecol() { # N ENTRY
     fi
     if [[ -n ${kept[$1]:-} ]]; then
         # Its pairs are asked for elsewhere too, so its ends come from the cell and aren't made a second time.
-        lefts=' Ok(None)' rights=' Ok(None)' made="Whole($rows)"
+        lefts='left_ends(self, self.table(by)?)' made="Whole($rows)"
         case ${kind[$1]} in
         listing)
             made=$rows chains=true chain="chain(&held.g$1, &held.k$1, &$rows, &$rows, g, by)" pairs="pairs(&held.g$1, &held.k$1, &$rows, &$rows, by)"
@@ -258,7 +261,7 @@ piece_codecol() { # N ENTRY
         shared)
             run="share(&held.g$1, &held.k$1, &Whole($rows), ${entire[$1]}, ${sure[$1]}, xs, by)" table="list(&held.g$1, &held.k$1, &Whole($rows), by)"
             reads="share_reads(&held.k$1, &Whole($rows), by)" hull="share_hull(&held.g$1, &held.k$1, &Whole($rows), h, by)"
-            [[ ${sure[$1]} == false ]] || chains=true chain="$on(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)"
+            [[ ${sure[$1]} == false ]] || chains=true chain="Ok(Some($on(&held.g$1, &held.k$1, &$rows, &Whole($rows), g, by)?))"
             ;;
         *) table="list(&held.g$1, &held.k$1, &Whole($rows), by)" ;;
         esac
@@ -267,17 +270,17 @@ piece_codecol() { # N ENTRY
     # The way that the plan names, and no other one behind it. One that keeps its pairs answers all others from these.
     local go="gone(&$rows, g, by)"
     [[ -z ${ways_of[$1]:-} ]] || go="${looked_up[$1]%%$'\n'*}(${itself[$1]:-&$rows}, &how!(${ways_of[$1]}), g, by)"
-    [[ -z ${goes[$1]:-} || -n ${kept[$1]:-} ]] || chains=true chain="Ok(Some($go?))"
+    ! strides "$1" || chains=true chain="Ok(Some($go?))"
     [[ ! -v halts[$1] ]] || chain='Ok(None)' chains=false
     [[ -z ${tabular[$1]:-} ]] || grid='Ok(None)'
-    [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" lefts="$bound Ok(Some(lain_lefts(&$rows, by)?))" grid="Ok(Some($rows.lie(by)?))"
+    [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" lefts="lain_lefts(&$rows, by)" grid="Ok(Some($rows.lie(by)?))"
     ! stands "$1" "$2" || pairs="Ok(Some(stand(&$rows, by)?))"
     if [[ -n ${TOLD:-} ]]; then
         local asked="Some(relcol::col::size(xs))" stay="told::of(g.keep.counted(), g.keep.len())"
         telling "$1" run "$asked" "Ok(at)" 'format!("{}", relcol::col::size(&at.1))'
         telling "$1" any "$asked" "Ok(Some(ends))" 'format!("{}", if ends.rows() == 0 { 0 } else { ends.run(ends.rows() - 1).1 })'
         telling "$1" chain "Some(g.keep.len())" "Ok(Some(g))" "$stay"
-        for listed in table:"Ok(c)" lefts:"Ok(Some(c))" rights:"Ok(Some(c))"; do telling "$1" "${listed%%:*}" None "${listed#*:}" 'format!("{}", relcol::col::size(c))'; done
+        for listed in table lefts; do telling "$1" "$listed" None "Ok(c)" 'format!("{}", relcol::col::size(c))'; done
         for listed in grid pairs; do telling "$1" "$listed" None "Ok(Some(g))" "$stay"; done
         telling "$1" asks "Some(g.keep.len())" "Ok(Some(q))" 'format!("{}, asked of a table of {}", q.keys.keep.len(), q.table.keep.len())'
     fi
@@ -305,8 +308,8 @@ piece_codecol() { # N ENTRY
     [[ -n ${laid[$1]:-} ]] || lying="&$rows"
     [[ -z ${ranked[$1]:-} ]] || printf '    impl<'"'a"'> Edged for W%s<'"'a"'> {\n        fn ends(&self, by: &By) -> Result<(Col, Hull), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn ranks(&self, how: &Pick, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' "$1" "$bound" "$ends" "$bound" "$ranks"
     [[ -z ${keyed[$1]:-} ]] || printf '    impl<'"'a"'> Holds for W%s<'"'a"'> {\n        fn among(&self, g: Grid, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s among(&held.s%s, %s, &%s, g, by) }\n    }\n' "$1" "$bound" "$1" "$lying" "$rows"
-    [[ ${kind[$1]} == named ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn rights(&self, b: &rel::Obj, by: &By) -> Result<Option<Col>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
-        "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$lefts" "$rights" "$bound" "$grid"
+    [[ ${kind[$1]} == named ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
+        "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$bound" "$lefts" "$bound" "$grid"
 }
 
 # The tables of one run, a cell for the pairs of each piece that keeps them, and one for the set of the keys that steps ask.
@@ -406,7 +409,7 @@ opened_codecol() { # N ENTRY
             ;;
         shared)
             run=share hull=share_hull
-            if [[ ${sure[$1]} == true && ! -v halts[$1] ]]; then
+            if [[ ${sure[$1]} == true && ! -v halts[$1] ]] && ! strides "$1"; then
                 chain=${onward[$1]%%$'\n'*}
                 opened_calls "$at-chain" "${onward[$1]}" 1 ''
             fi
@@ -430,7 +433,7 @@ opened_codecol() { # N ENTRY
         opened "$at-pairs-stand-requires-clause-meant" tt "$words_are"
     fi
     opened_calls "$name$tail-impl-Goes-for-W$1-a-go" "${looked_up[$1]:-}" 1 ''
-    [[ -n ${kept[$1]:-} ]] || opened_calls "$at-chain" "${looked_up[$1]:-}" 1 ''
+    ! strides "$1" || opened_calls "$at-chain" "${looked_up[$1]:-}" 1 ''
     # That its parts are those of the program as it is written, which lies in the pieces before it.
     if [[ -n ${claims[$1]:-} ]]; then
         opened "$at-run-returns" grind_qf
@@ -458,11 +461,12 @@ opened_codecol() { # N ENTRY
         opened_calls "$at-pairs" "${claims[$1]}" $([[ ${kind[$1]} != listing ]] || echo "$grids")
         # Only a table with a cell seeks in the pairs that the cell has.
         opened_calls "$at-asks" "${claims[$1]}" $([[ $asks != sought ]] || echo $((grids + 1)))
-        [[ -v halts[$1] || $asks == sought || $chain != chain || ( -n ${goes[$1]:-} && -z ${kept[$1]:-} ) ]] || opened_calls "$at-chains" "${claims[$1]}"
+        [[ -v halts[$1] || $asks == sought || $chain != chain ]] || strides "$1" || opened_calls "$at-chains" "${claims[$1]}"
         [[ ${kind[$1]} != named ]] || return 0
-        for it in table lefts rights grid; do
-            [[ $it != @(lefts|rights) || -z ${kept[$1]:-} ]] && [[ $it != grid || -z ${tabular[$1]:-} ]] || continue
+        for it in table lefts grid; do
+            [[ $it != grid || -z ${tabular[$1]:-} ]] || continue
             opened "$listed-$it-returns" grind_qf
+            [[ $it != lefts || -z ${kept[$1]:-} ]] || { opened "$listed-lefts-left_ends-requires" "known.table.ensures.value known.in_ok-table.field-0 known.in_ok-table.is"; continue; }
             opened_calls "$listed-$it" "${claims[$1]}" $([[ $it != grid ]] || echo "$grids")
         done
         return 0
@@ -489,7 +493,8 @@ opened_codecol() { # N ENTRY
     opened "$at-core-returns" "λ is. ${whole}let said = known.core.ensures.value is in first_of (assumption, $close)"
     if [[ -v halts[$1] ]]; then
         :
-    elif [[ -n ${goes[$1]:-} && -z ${kept[$1]:-} ]]; then
+    elif strides "$1" || [[ $chain != chain ]]; then
+        [[ $chain == chain ]] || goer=$chain
         opened "$at-chain-returns" "λ h is. ${whole}let said = known.$goer.ensures.value known.in_ok-$goer.field-0 known.in_ok-$goer.is in $close"
     else
         opened "$at-chain-returns" "λ h is. ${whole}let said = known.$chain.ensures.value h is in first_of (assumption, $close)"
@@ -514,12 +519,13 @@ opened_codecol() { # N ENTRY
         opened "$listed-grid-returns" "λ h is. ${whole}let said = known.grid.ensures.value h is in first_of (assumption, $close)"
     fi
     opened "$listed-table-returns" "λ c is. ${whole}let said = known.$table.ensures.value c is in first_of (assumption, $close)"
-    if [[ $table == lain ]]; then
-        opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lain_lefts.ensures.value known.in_ok-lain_lefts.field-0 known.in_ok-lain_lefts.is in ${close/whole/whole, is}"
-    else
-        [[ -n ${kept[$1]:-} ]] || opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.lefts.ensures.value x is in first_of (assumption, $close)"
+    lefts=lefts
+    [[ $table != lain ]] || lefts=lain_lefts
+    if [[ -n ${kept[$1]:-} ]]; then
+        lefts=left_ends
+        opened "$listed-lefts-left_ends-requires" "known.table.ensures.value known.in_ok-table.field-0 known.in_ok-table.is"
     fi
-    [[ -n ${kept[$1]:-} ]] || opened "$listed-rights-returns" "λ x is. ${whole}let said = known.rights.ensures.value x is in first_of (assumption, $close)"
+    opened "$listed-lefts-returns" "λ x is. ${whole}let said = known.$lefts.ensures.value x is in first_of (assumption, $close)"
 }
 
 # One that asks something of its parts has a proof of its own.

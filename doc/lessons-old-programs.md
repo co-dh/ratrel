@@ -33,7 +33,7 @@ kernel may still serve the new planner. New lessons go to [lessons.md](lessons.m
 - Distinct pairs of a rising key and any column need no sort: a pair can only occur again in the run of its key, so compare
   each row with the 16 before it and check on the way that the key never falls. `tpch_q21` went from 15.7 to 6.7 billion
   instructions, `tpch_q18` from 2.1 to 0.9. The callers wanted the ends of the converse (which orders), and a table made
-  for them sorts by the other column: give such a question its own method (`Listed::rights`) through every wrapper.
+  for them sorts by the other column: give such a question its own step in the plan.
 - A fold with several results (`⟨f │ g⟩`) or a key of several numbers that has no cells of its own falls back to a list for
   each group. `Folds` adds each result into its own cells, and `matching::apart` makes one number of the key: `tpch_q1`
   went from 433 to 160 ms, `fr.summed` from 117 to 14.
