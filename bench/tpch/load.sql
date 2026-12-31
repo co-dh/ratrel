@@ -1,5 +1,6 @@
 -- The tables of TPC-H as files for `engine_run load`, a file for each table and one for each dictionary. load.sh runs it.
--- Money and rates are in cents and hundredths, and a date is its days since 1970-01-01. The rows keep dbgen's order.
+-- Money and rates are in cents and hundredths, and a date is its days since 1970-01-01. The rows ascend by the
+-- columns that tpch/specs/Schema.antt calls `ascending`, those of one value in dbgen's order.
 -- A String column of tpch/specs/Schema.antt is its text. A Symbol column is a number for each row: the row of its string in the
 -- column's dictionary, a table of one text column with each string once, ascending. This file alone makes both promises: `distinct`
 -- and `order by` make the type whose numbers the rows get and the dictionary itself. So a prefix is a range of the numbers.
@@ -14,7 +15,7 @@ copy (select
     c_custkey, c_name as "c_name:text", c_address as "c_address:text", c_nationkey, c_phone as "c_phone:text",
     hundredths(c_acctbal) as c_acctbal, enum_code(c_mktsegment::c_mktsegment) as c_mktsegment,
     c_comment as "c_comment:text"
-  from tpch.customer) to 'csv/customer.csv' (delimiter '\t', quote '');
+  from tpch.customer order by c_custkey, rowid) to 'csv/customer.csv' (delimiter '\t', quote '');
 
 create type l_returnflag as enum (select distinct l_returnflag from tpch.lineitem order by 1);
 copy (select unnest(enum_range(null::l_returnflag))::varchar as "text:text") to 'csv/l_returnflag.csv' (delimiter '\t', quote '');
@@ -31,13 +32,13 @@ copy (select
     days(l_shipdate) as l_shipdate, days(l_commitdate) as l_commitdate, days(l_receiptdate) as l_receiptdate,
     enum_code(l_shipinstruct::l_shipinstruct) as l_shipinstruct, enum_code(l_shipmode::l_shipmode) as l_shipmode,
     l_comment as "l_comment:text"
-  from tpch.lineitem) to 'csv/lineitem.csv' (delimiter '\t', quote '');
+  from tpch.lineitem order by l_orderkey, rowid) to 'csv/lineitem.csv' (delimiter '\t', quote '');
 
 create type n_name as enum (select distinct n_name from tpch.nation order by 1);
 copy (select unnest(enum_range(null::n_name))::varchar as "text:text") to 'csv/n_name.csv' (delimiter '\t', quote '');
 copy (select
     n_nationkey, enum_code(n_name::n_name) as n_name, n_regionkey, n_comment as "n_comment:text"
-  from tpch.nation) to 'csv/nation.csv' (delimiter '\t', quote '');
+  from tpch.nation order by n_nationkey, rowid) to 'csv/nation.csv' (delimiter '\t', quote '');
 
 create type o_orderstatus as enum (select distinct o_orderstatus from tpch.orders order by 1);
 copy (select unnest(enum_range(null::o_orderstatus))::varchar as "text:text") to 'csv/o_orderstatus.csv' (delimiter '\t', quote '');
@@ -50,7 +51,7 @@ copy (select
     hundredths(o_totalprice) as o_totalprice, days(o_orderdate) as o_orderdate,
     enum_code(o_orderpriority::o_orderpriority) as o_orderpriority, enum_code(o_clerk::o_clerk) as o_clerk,
     o_shippriority, o_comment as "o_comment:text"
-  from tpch.orders) to 'csv/orders.csv' (delimiter '\t', quote '');
+  from tpch.orders order by o_orderkey, rowid) to 'csv/orders.csv' (delimiter '\t', quote '');
 
 create type p_mfgr as enum (select distinct p_mfgr from tpch.part order by 1);
 copy (select unnest(enum_range(null::p_mfgr))::varchar as "text:text") to 'csv/p_mfgr.csv' (delimiter '\t', quote '');
@@ -64,19 +65,19 @@ copy (select
     p_partkey, p_name as "p_name:text", enum_code(p_mfgr::p_mfgr) as p_mfgr, enum_code(p_brand::p_brand) as p_brand,
     enum_code(p_type::p_type) as p_type, p_size, enum_code(p_container::p_container) as p_container,
     hundredths(p_retailprice) as p_retailprice, p_comment as "p_comment:text"
-  from tpch.part) to 'csv/part.csv' (delimiter '\t', quote '');
+  from tpch.part order by p_partkey, rowid) to 'csv/part.csv' (delimiter '\t', quote '');
 
 copy (select
     ps_partkey, ps_suppkey, ps_availqty, hundredths(ps_supplycost) as ps_supplycost, ps_comment as "ps_comment:text"
-  from tpch.partsupp) to 'csv/partsupp.csv' (delimiter '\t', quote '');
+  from tpch.partsupp order by ps_partkey, rowid) to 'csv/partsupp.csv' (delimiter '\t', quote '');
 
 create type r_name as enum (select distinct r_name from tpch.region order by 1);
 copy (select unnest(enum_range(null::r_name))::varchar as "text:text") to 'csv/r_name.csv' (delimiter '\t', quote '');
 copy (select
     r_regionkey, enum_code(r_name::r_name) as r_name, r_comment as "r_comment:text"
-  from tpch.region) to 'csv/region.csv' (delimiter '\t', quote '');
+  from tpch.region order by r_regionkey, rowid) to 'csv/region.csv' (delimiter '\t', quote '');
 
 copy (select
     s_suppkey, s_name as "s_name:text", s_address as "s_address:text", s_nationkey, s_phone as "s_phone:text",
     hundredths(s_acctbal) as s_acctbal, s_comment as "s_comment:text"
-  from tpch.supplier) to 'csv/supplier.csv' (delimiter '\t', quote '');
+  from tpch.supplier order by s_suppkey, rowid) to 'csv/supplier.csv' (delimiter '\t', quote '');
