@@ -5,7 +5,7 @@ from Prim.Native.String use String
 from Rattle.rel.specs.Parts use is
 from Rattle.rel.specs.Untyped use Tm
 from Rattle.steps_lower.specs.Lines use called, renamed, same-asks
-from Rattle.steps_lower.specs.Worlds use Choice, same-bool
+from Rattle.steps_lower.specs.Worlds use Choice, concat, same-bool
 from Rattle.steps_meaning.specs.Plans use Text, alike, ◌||◌, reads, ref, same-word, text
 from Rattle.steps_meaning.specs.Types use Ask, Name, Of, Size, Val, Word
 from RattleIntegers.Integer use pos, ℤ
@@ -47,14 +47,15 @@ pub record Made : Type 0 where
   pub word : Word
   pub within : List (Bool × Choice)
 
--- The rows of a table that the no of a choice read: a hash of their keys, and the places where they stand.
+-- The rows of a table that the no of some choices read: a hash of their keys, and the places where they stand.
 pub record Read : Type 0 where
   pub truth : Of
   -- The key, and the column whose values are asked for there.
   pub key : Of
   pub asked : Of
   pub outer : List (Bool × Choice)
-  pub choice : Choice
+  -- Each choice asked where the one before it said no.
+  pub choices : List Choice
   pub hash : Of
   pub places : Of
 
@@ -149,12 +150,16 @@ emit-if asks hint w other s = emit-by (either s.within asks w other) (text hint)
 pub emit-read : Read → Of → List Ask → String → Word → (Text → List (Text × Word)) → State → Of × State
 emit-read r x asks hint w other s = emit-by lines (text hint) w s
   where
+    -- Where one of them said yes nothing was read.
+    elsewhere : Text → List (Bool × Choice) → List Choice → List Made
+    elsewhere y before [] = []
+    elsewhere y before (c ∷ cs) = elsewhere y (before ++ [ (false, c) ]) cs ++ either (before ++ [ (true, c) ]) asks w other y
     lines : Text → List Made
     lines y =
         let place = ref ((text "place of ").now ++ y.now) in
-        let no' = s.within ++ [ (false, r.choice) ] in
+        let no' = s.within ++ map (λ c. (false, c)) r.choices in
         made-in no' y (Word.At r.places (Name place)) ∷ (made-in no' place (Word.Find r.hash (ref [ x ])) ∷
-          either (s.within ++ [ (true, r.choice) ]) asks w other y)
+          elsewhere y s.within r.choices)
 
 same-choices : List (Bool × Choice) → List (Bool × Choice) → Bool
 same-choices [] _ = true
@@ -199,25 +204,38 @@ ending cs x p (l ∷ ms) = cond (alike p (Name l.name)) (map called (l ∷ ms)) 
     called : Made → Made
     called m = cond (alike p (Name m.name)) (record m { name = x }) m
 
--- The truths that `f` or `g` makes, by what the asks say: both make the same. Neither sees the other's lines, nor does what follows.
-pub emit-either : List Ask → String → (State → Got Of) → (State → Got Of) → State → Got Of
-emit-either asks hint f g s =
-    let yes' = s.within ++ [ (true, asks) ] in
-    let no' = s.within ++ [ (false, asks) ] in
-    f (record s { within = yes' }) >>= λ p t.
+since-first : {A : Type 0} → ℕ → List A → List A
+since-first zero xs = xs
+since-first (suc n) [] = []
+since-first (suc n) (_ ∷ xs) = since-first n xs
+
+-- The line under the choices `new`, where it was made under the first `n` of its own.
+moved-to : ℕ → List (Bool × Choice) → Made → Made
+moved-to n new m = record m { within = new ++ since-first n m.within }
+
+-- The truths that `f` makes where one of the first choice and `others` says yes, each asked where those before it said no, or `g` where none
+-- does: both make the same. Neither sees the other's lines, nor does what follows. `f` is gone through once, and its lines stand under each yes.
+pub emit-either : Choice → List Choice → String → (State → Got Of) → (State → Got Of) → State → Got Of
+emit-either first others hint f g s =
+    let no' = s.within ++ map (λ c. (false, c)) (first ∷ others) in
+    f (record s { within = s.within ++ [ (true, first) ] }) >>= λ p t.
     g (record s { within = no'; costs = t.costs; hidden = t.hidden ++ since t.names s.names }) >>= λ q u.
     let hidden = u.hidden ++ since u.names s.names in
     let x = new-name (record s { hidden = hidden }) (text hint) in
-    let lines = ending no' x q (since u.made s.made) ++ (ending yes' x p (since t.made s.made) ++ s.made) in
+    let looked = ending (s.within ++ [ (true, first) ]) x p (since t.made s.made) in
+    let lines = ending no' x q (since u.made s.made) ++ (copies looked (s.within ++ [ (false, first) ]) others ++ (looked ++ s.made)) in
     let names : List (Word × Of) = elim (word-of u.names q) [ | some w ↦ (w, Name x) ∷ s.names | none ↦ s.names ] in
     got (Name x) (record s { made = lines; names = names; costs = u.costs; hidden = hidden; reads-so-far = read u.names (Name x) q ++ s.reads-so-far })
   where
+    copies : List Made → List (Bool × Choice) → List Choice → List Made
+    copies looked before [] = []
+    copies looked before (c ∷ cs) = copies looked (before ++ [ (false, c) ]) cs ++ map (moved-to (suc (length s.within)) (before ++ [ (true, c) ])) looked
     read : List (Word × Of) → Of → Of → List Read
     read made x q = elim (word-of made q) [ | some (Word.In d ys) ↦ hashed ys.now d | _ ↦ [] ]
       where
         taken : List Of → Of → List Of → List Read
         taken [ y ] d [ z ] = elim (word-of made z) [
-          | some (Word.At (Of.Col t c) p) ↦ [ record { truth = x; key = Of.Col t c; asked = y; outer = s.within; choice = asks; hash = d; places = p } ]
+          | some (Word.At (Of.Col t c) p) ↦ [ record { truth = x; key = Of.Col t c; asked = y; outer = s.within; choices = first ∷ others; hash = d; places = p } ]
           | _ ↦ [] ]
         taken _ _ _ = []
         hashed : List Of → Of → List Read
@@ -469,33 +487,32 @@ witness whole (cells _ g none _ _) s = let (k, s) = emit "key" (Word.Keys (pos 0
 witness whole (cells _ _ (some p) _ _) s = (some p, s)
 witness whole _ s = (none, s)
 
--- Whether a column has an item for each group: these are few, and all there before anything reads them.
--- For a word: whether it has an item for each group, and whether it is few groups, by what the columns are that it reads.
-by-groups : (rows few : Of → Bool) → Word → Bool
-by-groups rows few (Word.Keys _ g) = few g
-by-groups rows few (Word.Sum _ g) = few g
-by-groups rows few (Word.Min _ g) = few g
-by-groups rows few (Word.Max _ g) = few g
-by-groups rows few (Word.Count g) = few g
-by-groups rows few (Word.OfSize x _) = rows x
--- The rows of any other line are those of the last column that it reads.
-by-groups rows few w = last (reads w)
-  where
-    last : List Of → Bool
-    last [] = false
-    last [ x ] = rows x
-    last (_ ∷ (x ∷ xs)) = last (x ∷ xs)
+-- The stored columns that must rise for these values to rise in the order of their rows, or none where nothing says that they do.
+-- For a word, by what must rise for the columns that it reads, and for the keys of the groups that it reads: places that a test left rise, and
+-- what rises does so at places that rise, as a composition of monotone maps is one. (`comp_assoc`)
+word-climbs : (Of → Option (List Of)) → (ℤ → Of → Option (List Of)) → Word → Option (List Of)
+word-climbs of keys (Word.Where _) = some []
+word-climbs of keys (Word.At z p) = elim (of z) [ | none ↦ none | some cs ↦ elim (of p) [ | none ↦ none | some ds ↦ some (cs ++ ds) ] ]
+-- The places in a key that rises strictly, as `bin` asks of it.
+word-climbs of keys (Word.Bin _ z) = of z
+word-climbs of keys (Word.Keys i g) = keys i g
+word-climbs of keys _ = none
 
-are-few : (rows few : Of → Bool) → Word → Bool
-are-few rows few (Word.OfSize _ (Size.Items c)) = rows c
-are-few rows few (Word.At g _) = few g
-are-few rows few _ = true
+-- Groups are numbered as their first rows come, so their keys rise where the rows' do.
+keys-climb : (Of → Option (List Of)) → ℤ → Word → Option (List Of)
+keys-climb of i w = elim w [ | Word.Runs xs ↦ go i xs.now | Word.Ids xs _ ↦ go i xs.now | _ ↦ none ]
+  where
+    go : ℤ → List Of → Option (List Of)
+    go (pos zero) (x ∷ _) = of x
+    go (pos (suc n)) (_ ∷ xs) = go (pos n) xs
+    go _ _ = none
 
 mutual
-  pub of-groups : List (Word × Of) → Of → Bool
-  of-groups [] x = false
-  of-groups ((w, y) ∷ rest) x = cond (alike x y) (by-groups (of-groups rest) (few-groups rest) w) (of-groups rest x)
+  pub climbing : List (Word × Of) → Of → Option (List Of)
+  climbing [] (Of.Col t c) = some [ Of.Col t c ]
+  climbing [] _ = none
+  climbing ((w, y) ∷ rest) x = cond (alike x y) (word-climbs (climbing rest) (key-climbs rest) w) (climbing rest x)
 
-  few-groups : List (Word × Of) → Of → Bool
-  few-groups [] g = false
-  few-groups ((w, y) ∷ rest) g = cond (alike g y) (are-few (of-groups rest) (few-groups rest) w) (few-groups rest g)
+  key-climbs : List (Word × Of) → ℤ → Of → Option (List Of)
+  key-climbs [] i g = none
+  key-climbs ((w, y) ∷ rest) i g = cond (alike g y) (keys-climb (climbing rest) i w) (key-climbs rest i g)
