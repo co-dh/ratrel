@@ -5,7 +5,7 @@
 from Prim.Native.Nat use suc, zero, ℕ
 from Prim.Native.String use String
 from Rattle.rel.specs.Parts use is
-from Rattle.rel.specs.Run.Core use Obj, one as point
+from Rattle.rel.specs.Run.Core use Obj, atom, one as point
 from Rattle.rel.specs.Untyped use Tm, run
 use Rattle.rel.specs.Untyped as raw
 from Rattle.rel.specs.Values use Val, int, nil, one, pair
@@ -17,7 +17,7 @@ use Rattle.steps_lower.specs.Terms as terms
 from Rattle.steps_lower.specs.Terms use
     Fold, added, all-closed, among, as-fold, fold-by, glue, begins, is-function, last-of, least, most, only-tests, owner
 from Rattle.steps_lower.specs.Values use
-    From, Got, State, Value, back, base, beside, both, cells, column, const, cut, cut-all, cut-by, emit, emit-if, got, groups-of, head, known, memo,
+    From, Got, State, Value, back, base, beside, both, cells, column, const, cut, cut-all, cut-by, emit, emit-if, got, groups-of, head, is-text, known, memo, of-texts, shared, Shared,
     noted, nothing, of-groups, recall, remember, row, scattered, stopped, turned, witness, ◌+ˢ◌, ◌>>=◌
 use Rattle.steps_lower.specs.Words as words
 from Rattle.steps_lower.specs.Work use place-first
@@ -130,6 +130,17 @@ mod _ (stored : List Stored) (keys : List Tm) where
       in-list : List Stored → Option Of
       in-list [] = none
       in-list (c ∷ rest) = cond (is (owner c.term) t) (some c.name) (in-list rest)
+
+  -- Whether a stored column holds texts, by the type that the schema gives it.
+  stored-text : Of → Bool
+  stored-text x = go stored
+    where
+      no-atom : Obj → Bool
+      no-atom (atom _) = false
+      no-atom _ = true
+      go : List Stored → Bool
+      go [] = false
+      go (c ∷ rest) = cond (alike c.name x) (no-atom c.type) (go rest)
 
   -- A constant for each of the rows of `here`.
   spread : Val → Value → State → Of × State
@@ -389,6 +400,12 @@ mod _ (stored : List Stored) (keys : List Tm) where
           all : List Of → State → List Of × State
           all [] s = ([], s)
           all (x ∷ xs) s = let (y, s) = back q x s in let (ys, s) = all xs s in (y ∷ ys, s)
+      has-text : Value → State → Bool
+      has-text (column x _) s = of-texts stored-text s.names 0 x
+      has-text (both a b) s = has-text a s || has-text b s
+      has-text (const c) s = is-text c
+      has-text (noted v _) s = has-text v s
+      has-text _ s = false
       sides : Of → Of → Value → Value → Value → Value → State → Option Value × State
       sides q n va vb a b s = go a b s
         where
@@ -436,12 +453,16 @@ mod _ (stored : List Stored) (keys : List Tm) where
           let (t, s) = left q n a.cuts b.cuts s in
           let (va, s) = cut-all a.cuts va s in
           let (vb, s) = cut-all b.cuts vb s in
+          addable (has-text a.out s || has-text b.out s) s (
           cut-where (noted v (beside (both (plain-column q) (plain-column n)) (memo v))) t s λ v s.
-            let (q, n) = tests-of q n v in summed v (sides q n va vb a.out b.out s)
+            let (q, n) = tests-of q n v in summed v (sides q n va vb a.out b.out s))
         where
           tests-of : Of → Of → Value → Of × Of
           tests-of q n (noted _ (beside (both (column p _) (column m _)) _)) = (p, m)
           tests-of q n _ = (q, n)
+          addable : Bool → State → Got Out → Got Out
+          addable true s _ = stopped "a choice between texts, which can't be added" (raw.join a b) s
+          addable false _ o = o
           summed : Value → Option Value × State → Got Out
           summed v (some x, s) = onward rec v (raw.join a b) x rest s
           summed v (none, s) = stopped "two ways to different things" (raw.join a b) s
@@ -451,16 +472,22 @@ mod _ (stored : List Stored) (keys : List Tm) where
           go : Option Of → Value → State → Got Out
           go none v s = rec (from-here v (as' ++ rest)) s
           go (some p) v s = joined p v as' bs s
-      -- `a ⊔ ¬dom q ≫ b` where a begins with q: a leads nowhere without it.
+      -- `a ⊔ ¬dom q ≫ b` where a begins with the test q: a leads nowhere without it, so no row is in both. Two ways of which that
+      -- can't be seen may share a row, whose values a sum would add. (Tests.antt `overlaps`)
       split : List Tm → List Tm → Option (Got Out)
-      split as' (raw.diff raw.id q ∷ bs) = cond (begins as' (path q) || begins as' (inside q)) (some (by-test (path q) as' bs)) none
+      split as' (raw.diff raw.id q ∷ bs) = cond (only-tests (path q) && (begins as' (path q) || begins as' (inside q))) (some (by-test (path q) as' bs)) none
         where
           inside : Tm → List Tm
           inside (raw.dom p) = path p
           inside q = path q
       split _ _ = none
       either-way : List Tm → List Tm → Option (Got Out)
-      either-way as' bs = elim (split as' bs) [ | some o ↦ some o | none ↦ split bs as' ]
+      either-way as' bs = first-of-two (split as' bs) (split bs as')
+        where
+          first-of-two : Option (Got Out) → Option (Got Out) → Option (Got Out)
+          first-of-two (some o) _ = some o
+          first-of-two none (some o) = some o
+          first-of-two none none = some (stopped "two ways that may lead on from one row" (raw.join a b) s)
   branch _ _ _ _ _ = none
 
   -- 2. Two values against each other
@@ -553,6 +580,15 @@ mod _ (stored : List Stored) (keys : List Tm) where
 
   -- 3. Folds
 
+  risen : Value → Option Of
+  risen (column _ f) = f.rises
+  risen _ = none
+
+  -- The groups of equal rows of these columns; where the header says that they rise, equal ones stand side by side.
+  numbers : Option Of → List Of → State → Of × State
+  numbers (some c) xs s = emit-if (Rises c) "group" (Runs xs) (λ y. [ (y, Ids xs) ]) s
+  numbers none xs s = emit "group" (Ids xs) s
+
   -- The groups of the rows, and where the value at hand finds its own: at each row's place, or at the row's own.
   record Numbered : Type 0 where
     group : Of
@@ -576,14 +612,23 @@ mod _ (stored : List Stored) (keys : List Tm) where
       all-at : Of → List Of → State → List Of × State
       all-at w [] s = ([], s)
       all-at w (y ∷ ys) s = let (y, s) = emit (base y) (At y w) s in let (ys, s) = all-at w ys s in (y ∷ ys, s)
-      hashed : List Of → List Of → Out → State → Got Numbered
-      -- All are one group, as the key is a constant.
-      hashed [] [] o s =
-          let (p, s) = spread (int (pos 0)) o.here s in
-          let (h, s) = emit "group" (OfSize p (number 1)) s in
-          let (z, s) = spread (int (pos 0)) v s in
-          got (record { group = h; at = some z; rows = o.here; here = v; full = false }) s
-      hashed (x ∷ xs) (y ∷ ys) o s =
+      -- Both are rows of the same columns, so these are numbered, and each row finds its number at its own place: `ids (x @ p)` groups the
+      -- rows as `(ids x) @ p` does. No key is looked up, and the columns are read once. (Tests.antt `SharedNumber`)
+      at-own-places : Shared → Out → State → Got Numbered
+      at-own-places r o s =
+          let (g, s) = numbers (header-of r.columns) r.columns s in
+          let (h, s) = at-each g r.to-second s in
+          let (a, s) = at-each g r.to-first s in
+          got (record { group = h; at = some a; rows = o.here; here = v; full = false }) s
+        where
+          header-of : List Of → Option Of
+          header-of [ Col t c ] = some (Col t c)
+          header-of _ = risen (head v)
+          at-each : Of → List Of → State → Of × State
+          at-each g [] s = (g, s)
+          at-each g (p ∷ ps) s = let (g, s) = emit (base g) (At g p) s in at-each g ps s
+      looked-up : Of → List Of → Of → List Of → Out → State → Got Numbered
+      looked-up x xs y ys o s =
           let (g, s) = emit "number" (Ids (x ∷ xs)) s in
           let (k, s) = emit "key" (Keys 0 g) s in
           let (ks, s) = all-keys g 1 xs s in
@@ -595,6 +640,14 @@ mod _ (stored : List Stored) (keys : List Tm) where
           let (p, s) = emit "place" (Find d ys) s in
           let (h, s) = emit "group" (OfSize p (items k)) s in
           got (record { group = h; at = some g; rows = rows; here = v; full = false }) s
+      hashed : List Of → List Of → Out → State → Got Numbered
+      -- All are one group, as the key is a constant.
+      hashed [] [] o s =
+          let (p, s) = spread (int (pos 0)) o.here s in
+          let (h, s) = emit "group" (OfSize p (number 1)) s in
+          let (z, s) = spread (int (pos 0)) v s in
+          got (record { group = h; at = some z; rows = o.here; here = v; full = false }) s
+      hashed (x ∷ xs) (y ∷ ys) o s = elim (shared s.names (x ∷ xs) (y ∷ ys)) [ | some r ↦ at-own-places r o s | none ↦ looked-up x xs y ys o s ]
       hashed _ _ o s = stopped "a group by a constant asked for by a column" F.to-group s
       by-value : Out → State → Got Numbered
       by-value o s =
@@ -738,9 +791,18 @@ mod _ (stored : List Stored) (keys : List Tm) where
           some-of _ = true
           go : List Of → List Of → State → Got Out
           go [] _ s = any-row o s
-          go xs ys s =
+          -- What was cut from a column is in it.
+          go xs ys s = elim (shared s.names ys xs) [
+            | some r ↦ of-shared r.to-first
+            | none ↦ asked-of-set ]
+           where
+            asked-of-set : Got Out
+            asked-of-set =
               let (d, s) = emit "keys" (Hash ys) s in
               let (p, s) = emit "in" (In d xs) s in got (passing (some p) v) s
+            of-shared : List Of → Got Out
+            of-shared [] = got (passing none v) s
+            of-shared _ = asked-of-set
       in-set : State → Got Out
       in-set s = rec (every (asked rest ++ path r)) s >>= member
       few : Value → Bool
@@ -752,10 +814,15 @@ mod _ (stored : List Stored) (keys : List Tm) where
         where
           there : List Tm → Option (Got Out)
           there [] = some (got (passing none v) s)
-          there ps = some (cond (few v)
-              (rec (from-here v [ raw.conv A k ]) s >>= λ o s.
-                rec (test o.out ps) s >>= λ p s. got (passing p.passes (remember (raw.conv A k) p.here o.here)) s)
-              (in-set s))
+          -- What every row of the table passes, the row of this value passes.
+          there ps = some (rec (test (row (owner k) none) ps) s >>= λ o _. asked-there ps o.passes)
+            where
+              asked-there : List Tm → Option Of → Got Out
+              asked-there ps none = got (passing none v) s
+              asked-there ps (some _) = cond (few v)
+                  (rec (from-here v [ raw.conv A k ]) s >>= λ o s.
+                    rec (test o.out ps) s >>= λ p s. got (passing p.passes (remember (raw.conv A k) p.here o.here)) s)
+                  (in-set s)
       go none = none
   leads-on _ _ _ _ = none
 
@@ -841,19 +908,12 @@ mod _ (stored : List Stored) (keys : List Tm) where
 
   -- The values that r leads to, each once: as they stand where no two rows have the same, else the keys of its groups.
   -- (Groups.antt `agg_lam`; Plan/Through.antt:23, :35; Tests.antt `KeyOfRuns`: a run's key is that of any row)
-  -- Which words number them the header says: `runs` needs a column that rises.
   range : Rec → Obj → Tm → State → Got Out
   range rec A r s = rec (every (path r)) s >>= λ o s.
       cond (tells-apart o.here o.out)
         (let v = remember (raw.conv A r) o.here o.out in got (plain v v) s)
         (let (xs, s) = columns false o.here o.out s in numbered xs (head o.out) o.here s)
     where
-      risen : Value → Option Of
-      risen (column _ f) = f.rises
-      risen _ = none
-      grouped : Option Of → List Of → State → Of × State
-      grouped (some c) xs s = emit-if (Rises c) "group" (Runs xs) (λ y. [ (y, Ids xs) ]) s
-      grouped none xs s = emit "group" (Ids xs) s
       numbered : List Of → Value → Value → State → Got Out
       -- A constant is there once if there is a row.
       numbered [] out rows s =
@@ -865,7 +925,7 @@ mod _ (stored : List Stored) (keys : List Tm) where
           let (v, s) = cut true w (noted out (cells r g none rows (beside (plain-column n) nothing))) s in
           got (plain v v) s
       numbered xs out rows s =
-          let (n, s) = grouped (risen out) xs s in
+          let (n, s) = numbers (risen (head out)) xs s in
           let u = from-keys n 0 out s in
           let v = noted u.value (cells r n none rows nothing) in
           got (plain v v) u.state

@@ -30,6 +30,10 @@ data Kind : Type 0 where
 abbrev Kinds : Type 0
 Kinds = List (String × Kind)
 
+infixl 50 ◌||◌
+◌||◌ : Bool → Bool → Bool
+a || b = cond a true b
+
 any : {A : Type 0} → (A → Bool) → List A → Bool
 any f [] = false
 any f (a ∷ rest) = cond (f a) true (any f rest)
@@ -120,6 +124,7 @@ is-inside behind = false
 is-inside _ = true
 
 -- A pass gives columns that a test has cut or a fold has made. What only reads those stands behind it, where nothing is held for it.
+-- But what reads a whole column of the table stands in the pass, or the table would be read once more.
 ends-pass : (Of → Kind) → Made → Bool
 ends-pass k (one (_, (At _ p))) = elim (k p) [ | place ↦ true | _ ↦ false ]
 ends-pass k (one (x, _)) = elim (k (Name x)) [ | value ↦ false | _ ↦ true ]
@@ -133,6 +138,28 @@ is-fold (one (_, Min _ _)) = true
 is-fold (one (_, Max _ _)) = true
 is-fold _ = false
 
+-- The columns of which a word reads every value in turn.
+pub scanned : Word → List Of
+-- `x @ y` reads y whole and x at places.
+scanned (At _ y) = [ y ]
+scanned (Bin _ x) = [ x ]
+scanned (Hash _) = []
+scanned (Iasc _) = []
+scanned (OfSize x _) = [ x ]
+scanned (In _ xs) = xs
+scanned (Find _ xs) = xs
+scanned w = reads w
+
+table-in : List Of → Option String
+table-in [] = none
+table-in (Col t _ ∷ _) = some t
+table-in (_ ∷ rest) = table-in rest
+
+scans : Made → Option String
+scans (one (_, w)) = table-in (scanned w)
+scans (two _ [] _) = none
+scans (two _ ((_, w) ∷ _) _) = table-in (scanned w)
+
 -- Splits the lines, from the last on, by a test that sees what the lines behind that passed it read.
 split : (Made → List Of → Bool) → List Of → List Made → List Made × List Made × List Of
 split f needed [] = ([], [], needed)
@@ -145,7 +172,10 @@ is-needed m needed = among (Name (name-of m)) needed
 
 inside : (Of → Kind) → Made → List Of → Bool
 inside k m needed =
-    is-inside (k (Name (name-of m))) && cond (ends-pass k m) true (cond (is-fold m) true (is-needed m needed))
+    is-inside (k (Name (name-of m))) && cond (ends-pass k m) true (cond (is-fold m) true (cond (reads-it m) true (is-needed m needed)))
+  where
+    reads-it : Made → Bool
+    reads-it m = elim (scans m) [ | some _ ↦ true | none ↦ false ]
 
 -- 2. The plan
 
@@ -206,7 +236,7 @@ both-have want (m ∷ ms) others =
     cond (cond want has (cond has false true)) (m ∷ rest) rest
 
 -- The first pass over `t` with what it needs, and the lines behind it. A choice inside a pass is made outside it, as its lines differ.
-first-pass : (List Made → Plan) → ℕ → String → List Of → List Made → Option (Plan × List Made)
+first-pass : (List Of → List Made → Plan) → ℕ → String → List Of → List Made → Option (Plan × List Made)
 first-pass rec zero t give ms = none
 first-pass rec (suc n) t give ms =
     let k = kind-in t (kinds t [] ms) in
@@ -215,7 +245,7 @@ first-pass rec (suc n) t give ms =
       | none ↦
           let (before, after, _) = split is-needed needed outs in
           let gives = names-read (give ++ reads-of after) ins in
-          some (rec before then pass gives t (lets-of ins) (names gives) done, after)
+          some (rec (reads-of (ins ++ after)) before then pass gives t (lets-of ins) (names gives) done, after)
       | some (x, ask) ↦ either-way ask (first-pass rec n t give (answered true x ms)) (first-pass rec n t give (answered false x ms)) ])
   where
     none-in : List Made → Bool
@@ -225,27 +255,6 @@ first-pass rec (suc n) t give ms =
     either-way ask (some (p, a)) (some (q, b)) =
         some (either ask (p then straight (both-have false a b)) (q then straight (both-have false b a)) done, both-have true a b)
     either-way _ _ _ = none
-
--- The columns of which a word reads every value in turn.
-scanned : Word → List Of
-scanned (At _ _) = []
-scanned (Bin _ x) = [ x ]
-scanned (Hash _) = []
-scanned (Iasc _) = []
-scanned (OfSize x _) = [ x ]
-scanned (In _ xs) = xs
-scanned (Find _ xs) = xs
-scanned w = reads w
-
-table-in : List Of → Option String
-table-in [] = none
-table-in (Col t _ ∷ _) = some t
-table-in (_ ∷ rest) = table-in rest
-
-scans : Made → Option String
-scans (one (_, w)) = table-in (scanned w)
-scans (two _ [] _) = none
-scans (two _ ((_, w) ∷ _) _) = table-in (scanned w)
 
 -- The lines up to the first one that reads a table's every row, with that table.
 up-to-scan : List Made → Option (String × List Made × List Made)
@@ -259,12 +268,36 @@ last-of [] = []
 last-of [ (x, _) ] = [ Name x ]
 last-of (_ ∷ (l ∷ rest)) = last-of (l ∷ rest)
 
+scans-of : String → List Made → Bool
+scans-of t [] = false
+scans-of t (m ∷ ms) = elim (scans m) [ | some u ↦ same t u | none ↦ false ] || scans-of t ms
+
+-- Whether one pass over `t` can stand now, as it waits for no other, and does all that is asked of every row of `t`.
+stands : List Made → String → Bool
+stands ms t =
+    let (ins, outs, needed) = split (inside (kind-in t (kinds t [] ms))) [] ms in
+    let (before, after, _) = split is-needed needed outs in
+    is-first before ins && cond (scans-of t after) false true
+  where
+    -- No scan stands before it, and some line is in it.
+    is-first : List Made → List Made → Bool
+    is-first _ [] = false
+    is-first before _ = elim (up-to-scan before) [ | some _ ↦ false | none ↦ true ]
+
+-- The first table whose one pass can stand now, else the first one that is read whole.
+next-table : List Made → Option String
+next-table ms = go ms
+  where
+    go : List Made → Option String
+    go [] = elim (up-to-scan ms) [ | some (t, _, _) ↦ some t | none ↦ none ]
+    go (m ∷ rest) = elim (scans m) [ | some t ↦ cond (stands ms t) (some t) (go rest) | none ↦ go rest ]
+
 passes : ℕ → List Of → List Made → Plan
 passes zero give ms = straight ms
 passes (suc n) give ms = elim (up-to-scan ms) [
   -- The lines of a choice go through tables of their own.
   | none ↦ straight-by (λ ls. passes n (last-of ls) (ones ls)) ms
-  | some (t, a, b) ↦ elim (first-pass (λ before. passes n (give ++ reads-of ms) before) 9 t give ms) [
+  | some (u, a, b) ↦ elim (first-pass (λ more before. passes n (give ++ more) before) 9 (elim (next-table ms) [ | some t ↦ t | none ↦ u ]) give ms) [
     | some (p, after) ↦ p then passes n give after
     | none ↦ straight a then passes n give b ] ]
 
