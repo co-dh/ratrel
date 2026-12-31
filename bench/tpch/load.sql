@@ -1,4 +1,5 @@
 -- The tables of TPC-H as files for `engine_run load`, a file for each table and one for the words of the Symbol columns. load.sh runs it.
+-- A file and its columns are called as tpch/specs/Schema.antt calls them, and here alone it stands which column of TPC-H each is.
 -- Money and rates are in cents and hundredths, and a date is its days since 1970-01-01. The rows of a file
 -- ascend by the first column of its key, those of one value in dbgen's order: each `order by` below says it, and no schema does.
 -- A String column of tpch/specs/Schema.antt is its text. A Symbol column is a number for each row: the row of its word in the table
@@ -30,46 +31,46 @@ create type symbol as enum (
 copy (select unnest(enum_range(null::symbol))::varchar as "text:text") to 'csv/symbols.csv' (delimiter '\t', quote '');
 
 copy (select
-    c_custkey, c_name as "c_name:text", c_address as "c_address:text", c_nationkey, c_phone as "c_phone:text",
-    hundredths(c_acctbal) as c_acctbal, enum_code(c_mktsegment::symbol) as c_mktsegment,
-    c_comment as "c_comment:text"
+    c_custkey as id, c_name as "name:text", c_address as "address:text", c_nationkey as nationId, c_phone as "phone:text",
+    hundredths(c_acctbal) as balance, enum_code(c_mktsegment::symbol) as segment,
+    c_comment as "comment:text"
   from tpch.customer order by c_custkey, rowid) to 'csv/customer.csv' (delimiter '\t', quote '');
 
 copy (select
-    l_orderkey, l_partkey, l_suppkey, l_linenumber, whole(l_quantity) as l_quantity,
-    hundredths(l_extendedprice) as l_extendedprice, hundredths(l_discount) as l_discount, hundredths(l_tax) as l_tax,
-    enum_code(l_returnflag::symbol) as l_returnflag, enum_code(l_linestatus::symbol) as l_linestatus,
-    days(l_shipdate) as l_shipdate, days(l_commitdate) as l_commitdate, days(l_receiptdate) as l_receiptdate,
-    enum_code(l_shipinstruct::symbol) as l_shipinstruct, enum_code(l_shipmode::symbol) as l_shipmode,
-    l_comment as "l_comment:text"
-  from tpch.lineitem order by l_orderkey, rowid) to 'csv/lineitem.csv' (delimiter '\t', quote '');
+    l_orderkey as orderId, l_partkey as partId, l_suppkey as supplierId, l_linenumber as lineId, whole(l_quantity) as quantity,
+    hundredths(l_extendedprice) as price, hundredths(l_discount) as discount, hundredths(l_tax) as tax,
+    enum_code(l_returnflag::symbol) as returned, enum_code(l_linestatus::symbol) as status,
+    days(l_shipdate) as ship, days(l_commitdate) as commit, days(l_receiptdate) as receipt,
+    enum_code(l_shipinstruct::symbol) as instruct, enum_code(l_shipmode::symbol) as mode,
+    l_comment as "comment:text"
+  from tpch.lineitem order by l_orderkey, rowid) to 'csv/line.csv' (delimiter '\t', quote '');
 
 copy (select
-    n_nationkey, enum_code(n_name::symbol) as n_name, n_regionkey, n_comment as "n_comment:text"
+    n_nationkey as id, enum_code(n_name::symbol) as name, n_regionkey as regionId, n_comment as "comment:text"
   from tpch.nation order by n_nationkey, rowid) to 'csv/nation.csv' (delimiter '\t', quote '');
 
 copy (select
-    o_orderkey, o_custkey, enum_code(o_orderstatus::symbol) as o_orderstatus,
-    hundredths(o_totalprice) as o_totalprice, days(o_orderdate) as o_orderdate,
-    enum_code(o_orderpriority::symbol) as o_orderpriority, enum_code(o_clerk::symbol) as o_clerk,
-    o_shippriority, o_comment as "o_comment:text"
-  from tpch.orders order by o_orderkey, rowid) to 'csv/orders.csv' (delimiter '\t', quote '');
+    o_orderkey as id, o_custkey as customerId, enum_code(o_orderstatus::symbol) as status,
+    hundredths(o_totalprice) as total, days(o_orderdate) as placed,
+    enum_code(o_orderpriority::symbol) as urgency, enum_code(o_clerk::symbol) as clerk,
+    o_shippriority as priority, o_comment as "comment:text"
+  from tpch.orders order by o_orderkey, rowid) to 'csv/order.csv' (delimiter '\t', quote '');
 
 copy (select
-    p_partkey, p_name as "p_name:text", enum_code(p_mfgr::symbol) as p_mfgr, enum_code(p_brand::symbol) as p_brand,
-    enum_code(p_type::symbol) as p_type, p_size, enum_code(p_container::symbol) as p_container,
-    hundredths(p_retailprice) as p_retailprice, p_comment as "p_comment:text"
+    p_partkey as id, p_name as "name:text", enum_code(p_mfgr::symbol) as maker, enum_code(p_brand::symbol) as brand,
+    enum_code(p_type::symbol) as type, p_size as size, enum_code(p_container::symbol) as container,
+    hundredths(p_retailprice) as price, p_comment as "comment:text"
   from tpch.part order by p_partkey, rowid) to 'csv/part.csv' (delimiter '\t', quote '');
 
 copy (select
-    ps_partkey, ps_suppkey, ps_availqty, hundredths(ps_supplycost) as ps_supplycost, ps_comment as "ps_comment:text"
-  from tpch.partsupp order by ps_partkey, rowid) to 'csv/partsupp.csv' (delimiter '\t', quote '');
+    ps_partkey as partId, ps_suppkey as supplierId, ps_availqty as available, hundredths(ps_supplycost) as cost, ps_comment as "comment:text"
+  from tpch.partsupp order by ps_partkey, rowid) to 'csv/offer.csv' (delimiter '\t', quote '');
 
 copy (select
-    r_regionkey, enum_code(r_name::symbol) as r_name, r_comment as "r_comment:text"
+    r_regionkey as id, enum_code(r_name::symbol) as name, r_comment as "comment:text"
   from tpch.region order by r_regionkey, rowid) to 'csv/region.csv' (delimiter '\t', quote '');
 
 copy (select
-    s_suppkey, s_name as "s_name:text", s_address as "s_address:text", s_nationkey, s_phone as "s_phone:text",
-    hundredths(s_acctbal) as s_acctbal, s_comment as "s_comment:text"
+    s_suppkey as id, s_name as "name:text", s_address as "address:text", s_nationkey as nationId, s_phone as "phone:text",
+    hundredths(s_acctbal) as balance, s_comment as "comment:text"
   from tpch.supplier order by s_suppkey, rowid) to 'csv/supplier.csv' (delimiter '\t', quote '');
