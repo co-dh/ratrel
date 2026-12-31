@@ -3,15 +3,17 @@
 
 #![dialect(Rust)]
 
-use crate::value::{all, ends, fits, items, key, keys, residuals, value, whole, Cells, Form, Grown, Lane, Names, Parts, Set, Value, FEW};
+use crate::value::{all, ends, fits, items, key, keys, residuals, value, whole, Cells, Form, Grown, Lane, Names, Parts, Seats, Set, Value, FEW};
 use crate::{at, packed, shown, unpacked, Column, File, Line, Read};
 use rel::{said, Op, Verb};
 use relcol::climb::Near;
 use relcol::fetch::numbers;
 use relcol::nums::Stored;
 use relcol::regs::times_32;
+use relcol::strewn::Names as Met;
 use relcol::squeeze512::places;
 use relk::dots::{add_dots_32, add_dots_8};
+use relk_sort::join::{Keys, Table};
 use std::sync::Arc;
 use steps_plan::{Arg, Of, Size, Val, Word};
 use steps_words as loops;
@@ -38,7 +40,9 @@ pub enum Kept {
     Run(Option<Vec<Column>>, i64),
     /// With the least and the greatest that a cell can be by now, and the line that counts the cells.
     Cells(Vec<i64>, i128, i128, Option<usize>),
-    /// The keys so far, their slots and how many there are.
+    /// The keys so far, where a key is one number.
+    Met(Met),
+    /// Those of any other keys, their slots and how many there are.
     Ids { held: Vec<Grown>, at: Vec<u32>, n: usize },
 }
 
@@ -238,6 +242,10 @@ impl<'a, 'b> Worker<'a, 'b> {
                     let had = if let Kept::Run(_, g) = &self.kept[k] { g + 1 } else { 0 };
                     self.kept[k] = Kept::Run(None, had + last);
                     Names::From(had)
+                }
+                (Some(Word::Ids(ks, room)), Kept::Met(Met { all: [us], .. })) => {
+                    let cols = [Column::Longs(Arc::new(us.iter().map(|u| u.cast_signed()).collect()))];
+                    Names::By(self.numbers(&cols, us.len(), *ks, *room)?)
                 }
                 (Some(Word::Ids(ks, room)), Kept::Ids { held, n, .. }) => {
                     let cols: Vec<Column> = held.into_iter().map(Grown::column).collect();
@@ -856,10 +864,19 @@ impl<'a, 'b> Worker<'a, 'b> {
 
     /// The place of each key of `ks` in `d`, and the one that a missing key has.
     fn found(&mut self, d: Of, ks: &[Of]) -> Result<(Arc<Set>, Vec<i64>, i64), String> {
-        let Form::Table { keys: held, at, none } = self.get(d)?.form else { return Err(format!("{}: no table", shown(d))) };
+        let Form::Table { keys: held, by, none } = self.get(d)?.form else { return Err(format!("{}: no table", shown(d))) };
         let (on, cols) = self.columns(ks)?;
         let mut out = vec![0; on.z];
-        loops::find(&keys(&held), &at, &keys(&cols), none, &mut out);
+        match (&*by, cols.as_slice()) {
+            (Seats::One(t), [Column::Longs(xs)]) => {
+                for (x, o) in xs.iter().zip(out.iter_mut()) {
+                    let r = t.seat(x.cast_unsigned());
+                    *o = if r == 0 { none } else { r.cast_signed() - 1 };
+                }
+            }
+            (Seats::Any(at), _) => loops::find(&keys(&held), at, &keys(&cols), none, &mut out),
+            _ => return Err(format!("{}: its keys are one number, and these aren't", shown(d))),
+        }
         Ok((on, out, none))
     }
 
@@ -902,6 +919,20 @@ impl<'a, 'b> Worker<'a, 'b> {
 
     /// The number of each of `z` keys, where a key that isn't among those of this line so far gets the next one.
     fn numbers(&mut self, cols: &[Column], z: usize, ks: &[Of], room: i64) -> Result<Vec<i64>, String> {
+        if let [Column::Longs(xs)] = cols {
+            let mut met = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
+                Kept::Met(met) => met,
+                _ => Met::new(room as usize).map_err(|e| e.to_string())?,
+            };
+            let (had, us) = (met.table.bits, xs.iter().map(|x| x.cast_unsigned()).collect::<Vec<u64>>());
+            let mut at = vec![0; z];
+            if !met.seat(&us, &mut at, u32::MAX as usize).map_err(|e| e.to_string())? {
+                return Err(String::from("more keys than a u32 counts"));
+            }
+            self.doubled[self.k] += (met.table.bits - had) as usize;
+            self.kept[self.k] = Kept::Met(met);
+            return Ok(at.iter().map(|p| *p as i64).collect());
+        }
         let (mut held, mut at, mut n) = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
             Kept::Ids { held, at, n } => (held, at, n),
             _ => (cols.iter().map(|_| Grown::new()).collect(), table(&[], 0, room as usize), 0),
@@ -929,10 +960,13 @@ impl<'a, 'b> Worker<'a, 'b> {
     fn ids(&mut self, ks: &[Of], room: i64) -> Result<Value<'a>, String> {
         let (on, cols) = self.columns(ks)?;
         let of = self.numbers(&cols, on.z, ks, room)?;
-        let Kept::Ids { held, n, .. } = &mut self.kept[self.k] else { return Err(String::from("no keys")) };
-        let (n, own, by) = (*n, None, Some(self.k));
+        let (n, own, by) = (if let Kept::Met(met) = &self.kept[self.k] { met.all[0].len() } else if let Kept::Ids { n, .. } = &self.kept[self.k] { *n } else { 0 }, None, Some(self.k));
         let cells = if self.last {
-            let keys = std::mem::replace(held, Vec::new()).into_iter().map(Grown::column).collect();
+            let keys = match std::mem::replace(&mut self.kept[self.k], Kept::Nothing) {
+                Kept::Met(Met { all: [us], .. }) => vec![Column::Longs(Arc::new(us.into_iter().map(|u| u.cast_signed()).collect()))],
+                Kept::Ids { held, .. } => held.into_iter().map(Grown::column).collect(),
+                _ => return Err(String::from("no keys")),
+            };
             Cells { from: 0, n, done: n, keys, own, by }
         } else {
             Cells { from: 0, n, done: 0, keys: Vec::new(), own, by }
@@ -1030,8 +1064,18 @@ impl<'a, 'b> Worker<'a, 'b> {
             }
             Word::Hash(ks) => {
                 let (on, cols) = self.columns(ks)?;
-                let at = table(&keys(&cols), on.z, on.z);
-                value(on.clone(), Form::Table { keys: Arc::new(cols), at: Arc::new(at), none: on.z as i64 })
+                let by = if let [Column::Longs(xs)] = cols.as_slice() {
+                    let vs = [xs.iter().map(|x| x.cast_unsigned()).collect::<Vec<u64>>()];
+                    let mut t = Table::new(on.z).map_err(|e| e.to_string())?;
+                    // Of equal keys the first stays.
+                    for j in 0..on.z {
+                        t.insert(&Keys { vs: &vs }, j, true);
+                    }
+                    Seats::One(t)
+                } else {
+                    Seats::Any(table(&keys(&cols), on.z, on.z))
+                };
+                value(on.clone(), Form::Table { keys: Arc::new(cols), by: Arc::new(by), none: on.z as i64 })
             }
             Word::Find(d, ks) => {
                 let (on, out, _) = self.found(d, ks)?;
