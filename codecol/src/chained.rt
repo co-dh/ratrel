@@ -11,12 +11,13 @@ use relcol::col::{is_level, size, take, Col};
 use relcol::counted::{cells_of, numbered};
 use relcol::failed::{spare, Failed};
 use relcol::grid::{Grid, Mask, Side};
-use relcol::grouped::{all_add, planned, Folded, How};
+use relcol::grouped::{all_add, planned, Ask, Folded, How};
 use relcol::image::Image;
 use relcol::kin::{Check, Plan};
 use relcol::kept::Kept;
 use relcol::nodes::look;
 use relcol::nums::{Due, Nums, Stored};
+use relcol::pairing::within;
 use relcol::runs::{steps, Runs};
 use relcol::sets::distinct;
 use segments::Keep;
@@ -186,6 +187,60 @@ fn keyed(folds: &Weights, keep: Mask, key: &Side, vs: &[Side], plan: Plan, how: 
     Ok(Some(take(&Col::Pair(Box::new(ks), Box::new(made)), at, threads)?))
 }
 
+/// Whether each number that `got` adds up and their sum fit an `i64`, as the ranges of the columns tell. Where these don't, the numbers of
+/// the rows kept are read for it, or what is added up is no column at all. No answer depends on it, as each pass tests its own sums.
+fn surely(got: &Option<Weights>, keep: &Mask, by: &By) -> Result<bool, Failed>
+    requires { ((s : _) → got.now ≡ Some s → cols.All-stood keep.now (sums.weights s)) × (cols.tested keep.now < 4611686018427387904) }
+    total_if { 2 < this-call.lock_limit }
+{
+    let Some(sums) = got else {
+        ran!("within: the ranges don't tell that each number fits", keep.len(), false);
+        return Ok(false);
+    };
+    let (mut vs, mut ways) = (Vec::new(), Vec::new());
+    sums.columns(&mut vs);
+    sums.ways(&mut ways);
+    // Only a sum grows past its numbers.
+    if !all_add(&ways) {
+        return Ok(true);
+    }
+    let Ok(n) = i64::try_from(keep.len()) else { return Ok(false) };
+    if within(&vs, n) {
+        ran!("within: the ranges tell that the sum fits", keep.len(), true);
+        return Ok(true);
+    }
+    let mut i = 0;
+    while i < vs.len() {
+        let one = [vs[i].share()];
+        if !within(&one, n) {
+            let Some(c) = written(Grid { xs: vs[i].share(), keep: keep.share() }, by)? else { return Ok(false) };
+            let own = [Side::of(&c)];
+            let fits = if let Ok(n) = i64::try_from(size(&c)) { within(&own, n) } else { false };
+            ran!("within: the widest number of the rows kept is read, and whether the sum fits", size(&c), fits);
+            if !fits {
+                return Ok(false);
+            }
+        }
+        i += 1;
+    }
+    Ok(true)
+}
+
+/// The rows of a grid, written down.
+fn set_out(g: Grid, by: &By) -> Result<Grid, Failed>
+    ensures { (h : _) → result ≡ Ok h → cols.lines h.keep h.xs ≡ cols.lines g.keep g.xs }
+    total_if { 2 < this-call.lock_limit }
+{
+    let n = g.keep.len();
+    if let Some(c) = written(g, by)? {
+        ran!("set out: rows, and those written down", n, size(&c));
+        if let Some(h) = Grid::table(&c) {
+            return Ok(h);
+        }
+    }
+    Err(Failed::Missing { operator: "a sum whose numbers may not fit", case: "rows that no kernel writes down" })
+}
+
 impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
     /// From the program as it is written.
     pub fn of(of: R, sum: F, general: G, how: How) -> Self
@@ -223,7 +278,7 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
             return Ok(None);
         };
         let crosses = g.crosses();
-        if let Some(c) = self.folded(g, files, &both)? {
+        if let Some(c) = self.folded(g, &self.how, files, &both)? {
             return Ok(Some(c));
         }
         // One kernel only adds up the pairs of two tables. Where it can't, the rows are asked for one by one.
@@ -235,11 +290,11 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
             gave_up!("pass: the pairs of key and value stand on no table when they are gone over");
             return Ok(None);
         };
-        self.folded(g, files, by)
+        self.folded(g, &self.how, files, by)
     }
 
-    /// The same on the rows of a grid that has the pairs.
-    fn folded(&self, g: Grid, files: &[Image], by: &By) -> Result<Option<Col>, Failed>
+    /// The same by `how` on the rows of a grid that has the pairs.
+    fn folded(&self, g: Grid, how: &How, files: &[Image], by: &By) -> Result<Option<Col>, Failed>
         requires { raw.table (R-Rows.word self.now.of) ≡ some (cols.lines g.keep g.xs) }
         ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
         // Without tests the keys are all of the relation's, also where a fold has no value.
@@ -261,35 +316,67 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
         // The images are a set, so an image that stood at two rows would count once. The numbers of a table that the run wrote are read
         // for it, as nothing else says that they rise.
         if !r.rises(by.threads) {
-            return self.images(Grid { xs: Side::Pair(l, r), keep }, files, by);
+            return self.images(Grid { xs: Side::Pair(l, r), keep }, how, files, by);
         }
         let g = Grid { xs: *r, keep };
-        let Some(sums) = self.sum.weighed(g.share(), &by.counting(self.tests.len() > 0))? else {
+        let got = self.sum.weighed(g.share(), &by.counting(self.tests.len() > 0))?;
+        let how = if let How::When(Ask::Within, yes, no) = how {
+            if surely(&got, &g.keep, by)? {
+                &**yes
+            } else {
+                let How::Written(then) = &**no else {
+                    return Err(Failed::Missing { operator: "a sum whose numbers may not fit", case: "a way on rows that aren't written down, as the plan has it" });
+                };
+                return self.folded(set_out(Grid { xs: Side::Pair(l, Box::new(g.xs)), keep: g.keep }, by)?, then, files, &by.aside());
+            }
+        } else {
+            how
+        };
+        let Some(sums) = got else {
             gave_up!("folded: what is added up is no column on these rows", g.keep.len());
             return Ok(None);
         };
+        self.gathered(*l, g, sums, how, files, by.threads)
+    }
+
+    /// The same where the keys `l` stand beside the rows of `g`, no value twice, and `folds` is what is added up of them.
+    fn gathered(&self, l: Side, g: Grid, folds: Weights, how: &How, files: &[Image], threads: u32) -> Result<Option<Col>, Failed>
+        requires source { raw.table (R-Rows.word self.now.of) ≡ some (cols.lines g.keep (cols.stand-pair l g.xs)) }
+        requires stood { cols.Stood g.keep l × cols.Upward g.keep g.xs }
+        requires folds {
+            cols.All-stood g.keep (sums.weights folds) × sums.Weighs (F-Folds.term self.now.sum) g.keep g.xs folds
+              × sums.Tallies (F-Folds.term self.now.sum) g.keep g.xs folds
+        }
+        ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
+        ensures value {
+            (c : cols.Col) → result ≡ Ok (Some c) → cols.Trusted files.now
+              → cols.Tables (raw.table (G-Rows.word self.now.general)) c
+                × (self.now.tests ≡ [] → (k z : cols.Col) → c ≡ cols.pair k z → cols.Tables (raw.table (raw.dom (R-Rows.word self.now.of))) (cols.pair k k))
+        }
+        total_if { 2 < this-call.lock_limit }
+    {
         // The tests read a row of numbers.
         let tested = self.tests.len() > 0;
-        if tested && !sums.flat(self.more) {
+        if tested && !folds.flat(self.more) {
             return Ok(None);
         }
         let mut vs = Vec::new();
         let mut ways = Vec::new();
-        sums.columns(&mut vs);
-        sums.ways(&mut ways);
+        folds.columns(&mut vs);
+        folds.ways(&mut ways);
         // The metadata of the blocks tells the greatest and the least of a whole column.
         if !all_add(&ways) && g.keep.all() {
             gave_up!("folded: a greatest or least of a whole column is in the metadata", g.keep.len());
             return Ok(None);
         }
-        if !matches!(*l, Side::One | Side::Same(_)) {
-            return keyed(&sums, g.keep, &l, &vs, Plan { ways: &ways, tests: &self.tests }, &self.how, files, by.threads);
+        if !matches!(l, Side::One | Side::Same(_)) {
+            return keyed(&folds, g.keep, &l, &vs, Plan { ways: &ways, tests: &self.tests }, how, files, threads);
         }
         // One key is all the rows, which no test at the end of a run spares.
         if tested {
             return Ok(None);
         }
-        let Some((n, zs)) = together(&self.how, &ways, &g.keep, &vs, files, by.threads)? else {
+        let Some((n, zs)) = together(how, &ways, &g.keep, &vs, files, threads)? else {
             gave_up!("folded: no kernel adds up one group", g.keep.len());
             return Ok(None);
         };
@@ -297,12 +384,12 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
         if zs.len() < vs.len() {
             return Ok(None);
         }
-        let key = match *l {
+        let key = match l {
             Side::One => Col::One(n),
             Side::Same(k) => Col::Long(repeated(k, n, 1)?),
             _ => return Ok(None),
         };
-        let Some((c, _)) = sums.made(&zs) else { return Ok(None) };
+        let Some((c, _)) = folds.made(&zs) else { return Ok(None) };
         if !is_level(&c) || size(&c) != n {
             return Ok(None);
         }
@@ -312,7 +399,7 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
 
 impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
     /// The same where a value may stand at many rows of a key, for a fold that only counts: how many distinct ones each key has.
-    fn images(&self, g: Grid, files: &[Image], by: &By) -> Result<Option<Col>, Failed>
+    fn images(&self, g: Grid, how: &How, files: &[Image], by: &By) -> Result<Option<Col>, Failed>
         requires { raw.table (R-Rows.word self.now.of) ≡ some (cols.lines g.keep g.xs) }
         ensures fine { (c : cols.Col) → result ≡ Ok (Some c) → cols.Fine c }
         ensures value {
@@ -333,7 +420,7 @@ impl<R: Listed, F: Folds, G: Rows> Chained<R, F, G> {
             return Ok(None);
         };
         let Some(Col::Pair(k, y)) = written(Grid { xs: Side::Pair(l, r), keep: g.keep }, by)? else { return Ok(None) };
-        let Some((ks, ns)) = relcol::distinct::distinct(&self.how, &k, &y, files, by.threads)? else {
+        let Some((ks, ns)) = relcol::distinct::distinct(how, &k, &y, files, by.threads)? else {
             gave_up!("images: a key and its value take more than a word", size(&k));
             return Ok(None);
         };
@@ -549,7 +636,7 @@ impl<R: Lies, F: Folds, G: Rows> Lone<R, F, G> {
         total_if { (2 < this-call.lock_limit) × ((call : _) (s : _) (by : _) → 2 < call.lock_limit → R-Lies.lie-total_if call s by) × ((call : _) (s : _) (g : _) (by : _) → 2 < call.lock_limit → F-Folds.weighed-total_if call s g by) }
     {
         // Without the files, as in `run` of `Chained`.
-        if let Some(c) = self.0.folded(self.0.of.lie(by)?, &[], by)? {
+        if let Some(c) = self.0.folded(self.0.of.lie(by)?, &self.0.how, &[], by)? {
             return Ok(c);
         }
         Err(Failed::Missing { operator: "a sum by key", case: "rows that the pass which the plan names doesn't add up" })
@@ -606,7 +693,7 @@ impl<R: Lies, F: Folds, G: Rows, H: Rows> LoneBoxed<R, F, G, H> {
     {
         if self.0.by.tests.len() == 0 {
             // Without the files, as in `run` of `Chained`.
-            if let Some(Col::Pair(k, c)) = self.0.by.folded(self.0.by.of.lie(by)?, &[], by)? {
+            if let Some(Col::Pair(k, c)) = self.0.by.folded(self.0.by.of.lie(by)?, &self.0.by.how, &[], by)? {
                 let ends = steps(size(&c));
                 return Ok(Col::Pair(k, Box::new(Col::List(ends, c))));
             }
