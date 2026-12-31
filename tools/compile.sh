@@ -308,7 +308,7 @@ piece_codecol() { # N ENTRY
     # What is laid on rows has them from its own table, and its kernel doesn't lie on any.
     [[ -n ${laid[$1]:-} ]] || lying="&$rows"
     [[ -z ${ranked[$1]:-} ]] || printf '    impl<'"'a"'> Edged for W%s<'"'a"'> {\n        fn ends(&self, by: &By) -> Result<(Col, Hull), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn ranks(&self, how: &Pick, xs: &Col, by: &By) -> Result<(Runs, Col), Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' "$1" "$bound" "$ends" "$bound" "$ranks"
-    [[ -z ${keyed[$1]:-} ]] || printf '    impl<'"'a"'> Holds for W%s<'"'a"'> {\n        fn among(&self, g: Grid, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s among(&held.s%s, %s, &%s, g, by) }\n    }\n' "$1" "$bound" "$1" "$lying" "$rows"
+    [[ -z ${keyed[$1]:-} ]] || printf '    impl<'"'a"'> Holds for W%s<'"'a"'> {\n        fn among(&self, g: Grid, by: &By) -> Result<Grid, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s among(&how!(%s), &held.s%s, %s, &%s, g, by) }\n    }\n' "$1" "$bound" "${keyed[$1]}" "$1" "$lying" "$rows"
     [[ ${kind[$1]} == named ]] || printf '    impl<'"'a"'> Listed for W%s<'"'a"'> {\n%s        fn table(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }%s\n\n        fn lefts(&self, by: &By) -> Result<Col, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n\n        fn grid(&self, by: &By) -> Result<Option<Grid>, Failed>\n            total_if { 2 < this-call.lock_limit }\n        {%s %s }\n    }\n' \
         "$1" "${kept[$1]:+        const KEEPS: bool = true;$'\n\n'}" "$bound" "$table" "$listing" "$bound" "$lefts" "$bound" "$grid"
 }
@@ -723,8 +723,8 @@ for word in "${programs[@]}"; do
         [[ ${BASH_REMATCH[4]} == false ]] || quotes=1
         # On columns the plan says before each piece how it answers.
         if [[ $machine == codecol ]]; then
-            [[ $entry =~ ^step\ \((anew\ (true|false)|kept\ (true|false)\ (.*)\ (OnRows|InTable|Tried)\ ([A-Za-z]+|\(.*\)))\)\ (true|false)\ (through|may|never)\ (apart|lie|tabular|tabular-by-files|\((laid|ranked)\ ([^\"]*)\))\ (true|false)\ (none|\(some\ \(looks-by\ (.*)\ (true|false)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"\ (none|\(some\ \"([^\"]*)\"\))\ \((.*)$ ]] || { echo "$specs.$name: no piece of a plan: $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} shares=${BASH_REMATCH[4]} drawn_by=${BASH_REMATCH[5]} match=${BASH_REMATCH[6]} caps=${BASH_REMATCH[7]} on=${BASH_REMATCH[8]} under=${BASH_REMATCH[10]:-${BASH_REMATCH[9]}} rows_by=${BASH_REMATCH[11]} held_as_set=${BASH_REMATCH[12]} way=${BASH_REMATCH[14]} asks_itself=${BASH_REMATCH[15]} looks=${BASH_REMATCH[16]} holds_value=${BASH_REMATCH[17]} on_by=${BASH_REMATCH[18]} may=${BASH_REMATCH[19]} asks_of=${BASH_REMATCH[20]} why=${BASH_REMATCH[22]} entry=${BASH_REMATCH[23]}
+            [[ $entry =~ ^step\ \((anew\ (true|false)|kept\ (true|false)\ (.*)\ (OnRows|InTable|Tried)\ ([A-Za-z]+|\(.*\)))\)\ (true|false)\ (through|may|never)\ (apart|lie|tabular|tabular-by-files|\((laid|ranked)\ ([^\"]*)\))\ (none|\(some\ ([^\"]*)\))\ (none|\(some\ \(looks-by\ (.*)\ (true|false)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"\ (none|\(some\ \"([^\"]*)\"\))\ \((.*)$ ]] || { echo "$specs.$name: no piece of a plan: $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} shares=${BASH_REMATCH[4]} drawn_by=${BASH_REMATCH[5]} match=${BASH_REMATCH[6]} caps=${BASH_REMATCH[7]} on=${BASH_REMATCH[8]} under=${BASH_REMATCH[10]:-${BASH_REMATCH[9]}} rows_by=${BASH_REMATCH[11]} set_by=${BASH_REMATCH[13]} way=${BASH_REMATCH[15]} asks_itself=${BASH_REMATCH[16]} looks=${BASH_REMATCH[17]} holds_value=${BASH_REMATCH[18]} on_by=${BASH_REMATCH[19]} may=${BASH_REMATCH[20]} asks_of=${BASH_REMATCH[21]} why=${BASH_REMATCH[23]} entry=${BASH_REMATCH[24]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
@@ -748,7 +748,7 @@ for word in "${programs[@]}"; do
             ranked[n]=1
             [[ $is == listing ]] && laid[n]=$rows_by || lies[n]=1
         fi
-        [[ $machine == code || $held_as_set == false ]] || keyed[n]=1
+        [[ $machine == code || -z $set_by ]] || keyed[n]=$set_by
         [[ $machine == code || -z $way ]] || ways_of[n]=$way looked_up[n]=${looks//\\n/$'\n'}
         [[ $machine == code || $asks_itself != true ]] || itself[n]=self
         [[ $machine == code ]] || sure[n]=$holds onward[n]=${on_by//\\n/$'\n'} allowed[n]=$may claims[n]=${asks_of//\\n/$'\n'}
