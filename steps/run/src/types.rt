@@ -1,0 +1,346 @@
+//! The types of a straight plan, seen once before any row is read. Rattle's types say that a let binds one name by one word; what a value
+//! stands on, what a place points into and when a cell is finished stand here, and a refusal names the let.
+
+#![dialect(Rust)]
+
+use crate::{shown, texted, File, Line};
+use steps_plan::{refers, Of, Word};
+
+/// A row set, and in a pass the part of it that belongs to the block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Set {
+    id: usize,
+    block: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    /// With the stored column that its numbers are taken from.
+    Long(Option<Of>),
+    Bool,
+    Text,
+    /// A place in the set. False where it may be the one behind the last row: a miss.
+    Place(Set, bool),
+    /// Numbers of cells, whose keys are from that column.
+    Groups { cells: usize, of: Option<Of> },
+    Dict(Set, Option<Of>),
+}
+
+#[derive(Clone, Copy)]
+struct Type {
+    set: Set,
+    kind: Kind,
+}
+
+struct Types<'a> {
+    files: &'a [File],
+    /// What each row set is.
+    sets: Vec<String>,
+    /// The values bound so far.
+    scope: Vec<(&'static str, Type)>,
+    /// The table of the pass that is read.
+    pass: Option<&'static str>,
+}
+
+fn at_one(set: Set, kind: Kind) -> Type { Type { set, kind } }
+
+/// Whether each number of a column taken from `a` stands in the column `c`.
+fn hits(a: Option<Of>, c: Of) -> bool {
+    match a {
+        Some(a) => a == c || refers.contains(&(a, c)),
+        None => false,
+    }
+}
+
+impl Types<'_> {
+    fn made(&mut self, what: String) -> usize {
+        self.sets.push(what);
+        self.sets.len() - 1
+    }
+
+    fn rows(&mut self, table: &'static str) -> usize {
+        let what = format!("the rows of {}", table);
+        match self.sets.iter().position(|s| *s == what) {
+            Some(id) => id,
+            None => self.made(what),
+        }
+    }
+
+    fn said(&self, s: Set) -> String {
+        let what = self.sets[s.id].as_str();
+        if s.block { format!("{} in one block", what) } else { String::from(what) }
+    }
+
+    fn of(&mut self, x: Of) -> Result<Type, String> {
+        match x {
+            Of::Long(k) => Err(format!("{}: only the runner on block values takes a number for a column", k)),
+            Of::Name(name) => match self.scope.iter().rev().find(|v| v.0 == name) {
+                Some((_, t)) => Ok(*t),
+                None => Err(format!("{}: no such value", name)),
+            },
+            Of::Col(table, name) => {
+                let Some(f) = self.files.iter().find(|f| f.table == table && f.name == name) else {
+                    return Err(format!("{}: no such column is open", shown(x)));
+                };
+                let block = self.pass == Some(table);
+                if block && f.chars.is_some() {
+                    return Err(format!("{}: a pass unpacks numbers, no texts", shown(x)));
+                }
+                let kind = if f.chars.is_some() { Kind::Text } else { Kind::Long(Some(x)) };
+                Ok(at_one(Set { id: self.rows(table), block }, kind))
+            }
+        }
+    }
+
+    /// `x` as a finished value or a block of the pass's table. Only `@`, `bin` and `hash` read a stored column themselves.
+    fn at_hand(&mut self, x: Of) -> Result<Type, String> {
+        let t = self.of(x)?;
+        if matches!(x, Of::Col(..)) && !t.set.block {
+            return Err(format!("{} is stored, and no pass of its table hands it on", shown(x)));
+        }
+        Ok(t)
+    }
+
+    fn long(&mut self, x: Of) -> Result<(Set, Option<Of>), String> {
+        let t = self.at_hand(x)?;
+        self.longs(x, t)
+    }
+
+    fn longs(&self, x: Of, t: Type) -> Result<(Set, Option<Of>), String> {
+        match t.kind {
+            Kind::Long(of) => Ok((t.set, of)),
+            _ => Err(format!("{} is no column of longs", shown(x))),
+        }
+    }
+
+    fn truth(&mut self, x: Of) -> Result<Set, String> {
+        let t = self.of(x)?;
+        match t.kind {
+            Kind::Bool => Ok(t.set),
+            _ => Err(format!("{} is no column of truths", shown(x))),
+        }
+    }
+
+    fn same(&self, x: Of, a: Set, y: Of, b: Set) -> Result<(), String> {
+        if a == b {
+            return Ok(());
+        }
+        Err(format!("{} stands on {}, and {} on {}", shown(x), self.said(a), shown(y), self.said(b)))
+    }
+
+    /// `x @ p`
+    fn at(&mut self, x: Of, p: Of) -> Result<Type, String> {
+        let (t, ps) = (self.of(x)?, self.of(p)?);
+        let to = match ps.kind {
+            Kind::Place(to, true) => to,
+            Kind::Place(to, false) => return Err(format!("{} may be a miss of {}: no foreign key says that it hits", shown(p), self.said(to))),
+            Kind::Groups { cells, .. } => Set { id: cells, block: false },
+            _ => return Err(format!("{} has no places", shown(p))),
+        };
+        if to != t.set {
+            return Err(format!("{} stands on {}, and {} points into {}", shown(x), self.said(t.set), shown(p), self.said(to)));
+        }
+        Ok(at_one(ps.set, t.kind))
+    }
+
+    fn groups(&mut self, g: Of) -> Result<(Set, Type), String> {
+        let t = self.of(g)?;
+        let Kind::Groups { cells, of } = t.kind else { return Err(format!("{} has no groups", shown(g))) };
+        // A cell comes out once, in the block that ends it: a run's last, and for `ids` the last of all.
+        Ok((t.set, at_one(Set { id: cells, block: t.set.block }, Kind::Long(of))))
+    }
+
+    /// A fold of `x` by `g`
+    fn fold(&mut self, x: Of, g: Of) -> Result<Type, String> {
+        let ((a, _), (b, cell)) = (self.long(x)?, self.groups(g)?);
+        self.same(x, a, g, b)?;
+        Ok(Type { kind: Kind::Long(None), ..cell })
+    }
+
+    fn behind(&self) -> Result<(), String> {
+        if self.pass.is_some() { Err(String::from("the word takes whole columns, and no pass has one")) } else { Ok(()) }
+    }
+
+    fn word(&mut self, w: &Word) -> Result<Type, String> {
+        Ok(match *w {
+            Word::Neg(x) => at_one(self.long(x)?.0, Kind::Long(None)),
+            Word::Above(x, _) | Word::Below(x, _) | Word::Within(x, _, _) => at_one(self.long(x)?.0, Kind::Bool),
+            Word::Times(x, y) => {
+                let ((a, _), (b, _)) = (self.long(x)?, self.long(y)?);
+                self.same(x, a, y, b)?;
+                at_one(a, Kind::Long(None))
+            }
+            Word::Plus(..) | Word::Minus(..) | Word::Least(_) | Word::Most(_) | Word::SumOf(..) | Word::CountOf(..) => {
+                return Err(String::from("only the runner on block values has a loop for it"));
+            }
+            // One row, which the last block gives.
+            Word::Total(x) => {
+                let set = self.long(x)?.0;
+                let id = self.made(format!("the sum of {}", shown(x)));
+                at_one(Set { id, block: set.block }, Kind::Long(None))
+            }
+            Word::Is(x, _) => at_one(self.long(x)?.0, Kind::Bool),
+            Word::Less(x, y) | Word::Same(x, y) => {
+                let ((a, _), (b, _)) = (self.long(x)?, self.long(y)?);
+                self.same(x, a, y, b)?;
+                at_one(a, Kind::Bool)
+            }
+            Word::And(x, y) => {
+                let (a, b) = (self.truth(x)?, self.truth(y)?);
+                self.same(x, a, y, b)?;
+                at_one(a, Kind::Bool)
+            }
+            Word::Not(x) => at_one(self.truth(x)?, Kind::Bool),
+            Word::In(k, d) => {
+                let (set, dict) = (self.long(k)?.0, self.of(d)?);
+                let Kind::Dict(..) = dict.kind else { return Err(format!("{} is no dictionary", shown(d))) };
+                at_one(set, Kind::Bool)
+            }
+            Word::Where(x) => {
+                let set = self.truth(x)?;
+                let id = self.made(format!("the rows where {}", shown(x)));
+                at_one(Set { id, block: set.block }, Kind::Place(set, true))
+            }
+            Word::At(x, p) => {
+                let t = self.at(x, p)?;
+                if matches!(t.kind, Kind::Text | Kind::Dict(..)) {
+                    return Err(format!("{} is no column of numbers", shown(x)));
+                }
+                t
+            }
+            Word::AtText(x, p, _) => {
+                let t = self.at(x, p)?;
+                if !matches!(t.kind, Kind::Text) {
+                    return Err(format!("{} has no texts", shown(x)));
+                }
+                t
+            }
+            Word::Bin(c, k) => {
+                let t = self.of(c)?;
+                let ((on, _), (set, of)) = (self.longs(c, t)?, self.long(k)?);
+                if on.block || !matches!(c, Of::Col(..)) {
+                    return Err(format!("{} is no stored column of another table", shown(c)));
+                }
+                at_one(set, Kind::Place(on, hits(of, c)))
+            }
+            Word::Hash(k) => {
+                self.behind()?;
+                let t = self.of(k)?;
+                let (set, of) = self.longs(k, t)?;
+                at_one(set, Kind::Dict(set, of))
+            }
+            Word::Find(d, k) => {
+                let (dict, (set, of)) = (self.of(d)?, self.long(k)?);
+                let Kind::Dict(on, keys) = dict.kind else { return Err(format!("{} is no dictionary", shown(d))) };
+                // A cut of a column has not all its keys.
+                let hit = match keys {
+                    Some(c @ Of::Col(t, _)) => self.rows(t) == on.id && hits(of, c),
+                    _ => false,
+                };
+                at_one(set, Kind::Place(on, hit))
+            }
+            Word::Runs(k) | Word::Ids(k, _) => {
+                let (set, of) = self.long(k)?;
+                let cells = self.made(format!("the cells of {}", shown(k)));
+                at_one(set, Kind::Groups { cells, of })
+            }
+            Word::Keys(g) => self.groups(g)?.1,
+            Word::Sum(x, g) | Word::Min(x, g) | Word::Max(x, g) => self.fold(x, g)?,
+            Word::Count(g) => Type { kind: Kind::Long(None), ..self.groups(g)?.1 },
+            Word::Iasc(ks) => {
+                self.behind()?;
+                let Some(first) = ks.first() else { return Err(String::from("no key")) };
+                let set = self.at_hand(*first)?.set;
+                for k in ks {
+                    let t = self.at_hand(*k)?;
+                    if !matches!(t.kind, Kind::Long(_) | Kind::Text) {
+                        return Err(format!("{} is no column of longs or texts", shown(*k)));
+                    }
+                    self.same(*first, set, *k, t.set)?;
+                }
+                at_one(set, Kind::Place(set, true))
+            }
+            Word::Sublist(n, x) => {
+                self.behind()?;
+                let kind = self.at_hand(x)?.kind;
+                if !matches!(kind, Kind::Long(_) | Kind::Place(..)) {
+                    return Err(format!("{} is no column of numbers", shown(x)));
+                }
+                let id = self.made(format!("the first {} of {}", n, shown(x)));
+                at_one(Set { id, block: false }, kind)
+            }
+        })
+    }
+
+    /// In a pass a let gives a part for each block. One on a value from before would run again on each, and groups of it would go on counting.
+    fn on_blocks(&self, t: Type) -> Result<Type, String> {
+        if self.pass.is_some() && !t.set.block {
+            return Err(String::from("it reads nothing of the pass, so it stands before it"));
+        }
+        Ok(t)
+    }
+
+    /// What a pass hands on: a column of the blocks as one, or cells that are whole now.
+    fn given(&mut self, x: Of) -> Result<Type, String> {
+        let t = match x {
+            Of::Name(name) => self.scope.iter().rev().find(|v| v.0 == name).map(|v| v.1).ok_or_else(|| format!("{}: no such value", name))?,
+            Of::Col(..) | Of::Long(_) => self.of(x)?,
+        };
+        if let Kind::Place(to, _) = t.kind {
+            if to.block {
+                return Err(format!("{} has places in {}, and behind the pass they point nowhere", shown(x), self.said(to)));
+            }
+        }
+        if !t.set.block {
+            return Err(format!("{} is no column of the pass", shown(x)));
+        }
+        Ok(at_one(Set { id: t.set.id, block: false }, t.kind))
+    }
+
+    fn lines(&mut self, lines: &[Line]) -> Result<(), String> {
+        for l in lines {
+            match l {
+                Line::Let { name, word, .. } => {
+                    let t = self.word(word).and_then(|t| self.on_blocks(t)).map_err(|why| format!("let {} = {}: {}", name, texted(word), why))?;
+                    self.scope.push((*name, t));
+                }
+                Line::Pass { names, table, lines, give } => {
+                    if self.pass.is_some() {
+                        return Err(format!("let {} = pass {}: it stands in a pass", names.join(", "), table));
+                    }
+                    let before = self.scope.len();
+                    self.pass = Some(*table);
+                    self.lines(lines)?;
+                    let mut out = Vec::new();
+                    for x in *give {
+                        out.push(self.given(*x).map_err(|why| format!("let {} = pass {}: give {}: {}", names.join(", "), table, shown(*x), why))?);
+                    }
+                    self.pass = None;
+                    self.scope.truncate(before);
+                    if out.len() != names.len() {
+                        return Err(format!("let {} = pass {}: it gives {} values", names.join(", "), table, out.len()));
+                    }
+                    for (name, t) in names.iter().zip(out) {
+                        self.scope.push((*name, t));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Refuses a plan with a let that has no type, or that gives columns of two sets.
+pub fn typed(lines: &[Line], give: &[Of], files: &[File]) -> Result<(), String> {
+    let mut types = Types { files, sets: Vec::new(), scope: Vec::new(), pass: None };
+    types.lines(lines)?;
+    let mut first = None;
+    for x in give {
+        let set = types.of(*x).map_err(|why| format!("give {}: {}", shown(*x), why))?.set;
+        match first {
+            None => first = Some((*x, set)),
+            Some((y, on)) => types.same(y, on, *x, set).map_err(|why| format!("give: {}", why))?,
+        }
+    }
+    Ok(())
+}

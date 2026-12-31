@@ -1,0 +1,711 @@
+//! Runs a plan's pass on block values: a column's block stays as it is stored, `b + s * r` with its residuals r packed, and the rows left
+//! are a mask beside it. A word gets residuals and no file; the runner alone picks its loop, from the block's header and how many rows are left.
+
+#![dialect(Rust)]
+
+use relk::coc::Coc;
+use relk::sink::Enc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+use steps_lanes as lanes;
+use steps_lanes::{Mask, BLK, ROOM};
+use steps_plan::{Of, Step, Steps, Word};
+
+/// More cells than this need a loop that adds a row at a time, which no plan here asks for.
+pub const FEW: usize = 8;
+
+/// So few rows of a block are moved together before a word computes on them.
+const THIN: usize = 64;
+
+pub struct File {
+    pub of: Of,
+    pub xs: Enc,
+    /// The least and the greatest number, as the file says.
+    pub ends: Option<(i64, i64)>,
+}
+
+/// What a word reads: a column of the pass, what let `i` made, or a number.
+#[derive(Clone, Copy)]
+enum Arg {
+    Col(usize),
+    Let(usize),
+    One(i64),
+}
+
+/// A let with its names looked up, once for all blocks.
+#[derive(Clone, Copy)]
+enum Op {
+    /// What a file says of its column.
+    Told(i64),
+    Within(Arg, i64, i64),
+    Where(usize),
+    At(Arg, usize),
+    Plus(Arg, Arg),
+    Minus(Arg, Arg),
+    Times(Arg, Arg),
+    Total(Arg),
+    /// The sums and the counts by let `g`, of so many cells.
+    SumOf(Arg, usize, Arg),
+    CountOf(usize, Arg),
+}
+
+/// A pass ready to run, and the lets that the plan gives.
+pub struct Ready {
+    names: Vec<&'static str>,
+    /// The lets before the pass come first.
+    before: usize,
+    ops: Vec<Op>,
+    give: Vec<usize>,
+}
+
+/// What a let makes, and the let whose rows it stands on: 0 for those of the table, else `i + 1`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Long(usize),
+    Truth(usize),
+    Places(usize),
+    /// One number, there before the pass begins.
+    One,
+    /// What the pass ends with: so many cells as that argument says, or one.
+    Whole,
+}
+
+fn shown(x: Of) -> String {
+    match x {
+        Of::Name(x) => String::from(x),
+        Of::Col(t, c) => format!("{}.{}", t, c),
+        Of::Long(k) => format!("{}", k),
+    }
+}
+
+struct Settling<'a> {
+    table: &'static str,
+    files: &'a [File],
+    names: Vec<&'static str>,
+    kinds: Vec<Kind>,
+}
+
+impl Settling<'_> {
+    fn stored(&self, x: Of) -> Result<(i64, i64), String> {
+        let f = self.files.iter().find(|f| f.of == x).ok_or_else(|| format!("{}: no such column is open", shown(x)))?;
+        f.ends.ok_or_else(|| format!("{}: the file doesn't say its least and greatest", shown(x)))
+    }
+
+    /// Two operands of rows, or one of them a number for all.
+    fn pair(&self, x: Of, y: Of) -> Result<(Arg, Arg, Kind), String> {
+        let ((a, p), (b, q)) = (self.arg(x)?, self.arg(y)?);
+        let kind = match (p, q) {
+            (Kind::One, Kind::One | Kind::Long(_)) => q,
+            (Kind::Long(_), Kind::One) => p,
+            (Kind::Long(on), Kind::Long(to)) if on == to => p,
+            (Kind::Long(_), Kind::Long(_)) => return Err(format!("{} and {} stand on other rows", shown(x), shown(y))),
+            _ => return Err(format!("{} or {} is no number", shown(x), shown(y))),
+        };
+        Ok((a, b, kind))
+    }
+
+    /// The let of the groups, the rows that it stands on, and the number of cells.
+    fn cells(&self, g: Of, n: Of) -> Result<(usize, usize, Arg), String> {
+        let ((Arg::Let(i), Kind::Long(on)), (n, Kind::One)) = (self.arg(g)?, self.arg(n)?) else { return Err(format!("{} of {} are no groups", shown(g), shown(n))) };
+        Ok((i, on, n))
+    }
+
+    fn arg(&self, x: Of) -> Result<(Arg, Kind), String> {
+        match x {
+            Of::Long(k) => Ok((Arg::One(k), Kind::One)),
+            Of::Col(t, _) if t == self.table => match self.files.iter().position(|f| f.of == x) {
+                Some(i) => Ok((Arg::Col(i), Kind::Long(0))),
+                None => Err(format!("{}: no such column is open", shown(x))),
+            },
+            Of::Col(..) => Err(format!("{}: the pass is of {}", shown(x), self.table)),
+            Of::Name(name) => match self.names.iter().position(|n| *n == name) {
+                Some(i) => Ok((Arg::Let(i), self.kinds[i])),
+                None => Err(format!("{}: no such value", name)),
+            },
+        }
+    }
+
+    fn long(&self, x: Of) -> Result<(Arg, usize), String> {
+        match self.arg(x)? {
+            (a, Kind::Long(on)) => Ok((a, on)),
+            _ => Err(format!("{} is no column of longs", shown(x))),
+        }
+    }
+
+    fn op(&self, w: &Word) -> Result<(Op, Kind), String> {
+        let me = self.names.len() + 1;
+        Ok(match *w {
+            Word::Within(x, lo, hi) => {
+                let (a, on) = self.long(x)?;
+                (Op::Within(a, lo, hi), Kind::Truth(on))
+            }
+            Word::Below(x, k) => {
+                let (a, on) = self.long(x)?;
+                let Some(hi) = k.checked_sub(1) else { return Err(format!("{} < {}: no long is", shown(x), k)) };
+                (Op::Within(a, i64::MIN, hi), Kind::Truth(on))
+            }
+            Word::Where(x) => match self.arg(x)? {
+                (Arg::Let(i), Kind::Truth(on)) => (Op::Where(i), Kind::Places(on)),
+                _ => return Err(format!("{} is no column of truths", shown(x))),
+            },
+            Word::At(x, p) => {
+                let ((a, on), (Arg::Let(i), Kind::Places(to))) = (self.long(x)?, self.arg(p)?) else { return Err(format!("{} has no places", shown(p))) };
+                if on != to {
+                    return Err(format!("{} and what {} points into are other rows", shown(x), shown(p)));
+                }
+                (Op::At(a, i), Kind::Long(i + 1))
+            }
+            Word::Least(x) => (Op::Told(self.stored(x)?.0), Kind::One),
+            Word::Most(x) => (Op::Told(self.stored(x)?.1), Kind::One),
+            Word::Plus(x, y) => {
+                let (a, b, kind) = self.pair(x, y)?;
+                (Op::Plus(a, b), kind)
+            }
+            Word::Minus(x, y) => {
+                let (a, b, kind) = self.pair(x, y)?;
+                (Op::Minus(a, b), kind)
+            }
+            Word::Times(x, y) => {
+                let (a, b, kind) = self.pair(x, y)?;
+                (Op::Times(a, b), kind)
+            }
+            Word::SumOf(x, g, n) => {
+                let ((a, on), (i, to, n)) = (self.long(x)?, self.cells(g, n)?);
+                if on != to {
+                    return Err(format!("{} and {} stand on other rows", shown(x), shown(g)));
+                }
+                (Op::SumOf(a, i, n), Kind::Whole)
+            }
+            Word::CountOf(g, n) => {
+                let (i, _, n) = self.cells(g, n)?;
+                (Op::CountOf(i, n), Kind::Whole)
+            }
+            Word::Total(x) => (Op::Total(self.long(x)?.0), Kind::Whole),
+            _ => return Err(format!("the word of let {} has no loop on block values", me)),
+        })
+    }
+}
+
+impl Settling<'_> {
+    fn lets(&mut self, steps: &[Step], ops: &mut Vec<Op>, before: bool) -> Result<(), String> {
+        for step in steps {
+            let Step::Let(name, word) = step else { return Err(String::from("a plan of block values is lets of one number and a pass of lets")) };
+            let (op, kind) = self.op(word).map_err(|why| format!("let {}: {}", name, why))?;
+            if before != (kind == Kind::One) {
+                return Err(format!("let {}: a number stands before the pass, and rows in it", name));
+            }
+            ops.push(op);
+            self.names.push(*name);
+            self.kinds.push(kind);
+        }
+        Ok(())
+    }
+}
+
+/// The plan's lets of one number and its pass, with their names looked up. No row is read.
+pub fn settled(plan: &'static Steps, files: &[File]) -> Result<Ready, String> {
+    let Some((Step::Pass(names, table, body), first)) = plan.steps.split_last() else { return Err(String::from("a plan of block values ends with a pass")) };
+    let mut s = Settling { table: *table, files, names: Vec::new(), kinds: Vec::new() };
+    let mut ops = Vec::new();
+    s.lets(first, &mut ops, true)?;
+    let before = ops.len();
+    s.lets(body.steps, &mut ops, false)?;
+    let mut give = Vec::new();
+    for x in plan.give {
+        let from = names.iter().position(|n| Of::Name(*n) == *x).map_or(*x, |i| body.give[i]);
+        let (Arg::Let(i), Kind::Whole | Kind::One) = s.arg(from)? else { return Err(format!("give {}: no total", shown(*x))) };
+        give.push(i);
+    }
+    Ok(Ready { names: s.names, before, ops, give })
+}
+
+/// Where residuals lie: as they are stored, in the room of a let, or as the products of two rooms, made only where they are added up.
+#[derive(Clone, Copy)]
+enum Lane<'a> {
+    Packed(&'a [u8], u32),
+    Bytes(usize),
+    Words(usize),
+    /// Words and bytes
+    Dot(usize, usize),
+}
+
+#[derive(Clone, Copy)]
+enum Form<'a> {
+    /// `b + s * r`, no residual r above `most`.
+    In { b: i64, s: i64, most: u64, lane: Lane<'a> },
+    /// The numbers of the rows left, side by side in a room, each in `lo ..= hi`.
+    Longs { room: usize, lo: i64, hi: i64 },
+    /// A truth holds on the rows left, and those are the places of its `where`.
+    Rows,
+    /// The same number in every row
+    One(i64),
+}
+
+#[derive(Clone, Copy)]
+struct Value<'a> {
+    /// Which mask has the rows left.
+    on: usize,
+    form: Form<'a>,
+}
+
+/// The rows left, how many, and their places once a loop has asked for them.
+struct Left {
+    mask: Mask,
+    z: usize,
+    listed: bool,
+    places: [u16; ROOM],
+}
+
+/// The rows of each cell of a group column, for the cells that have any in the block.
+struct Parts {
+    n: usize,
+    masks: [Mask; FEW],
+    many: [u64; FEW],
+    cell: [u64; FEW],
+}
+
+/// A thread's values of one block, a mask and the rooms a let, and what goes from block to block.
+pub struct Block<'a> {
+    cols: Vec<Coc<'a>>,
+    ops: &'a [Op],
+    before: usize,
+    vals: Vec<Value<'a>>,
+    left: Vec<Left>,
+    rooms: Vec<[i64; BLK]>,
+    bytes: Vec<[u8; BLK]>,
+    words: Vec<[u32; BLK]>,
+    parts: Vec<Parts>,
+    /// Whether the parts by let `i` are of this block.
+    listed: Vec<bool>,
+    totals: Vec<[i64; FEW]>,
+    /// The blocks in which a loop ran for the let, and the rows that were left for it.
+    looped: Vec<usize>,
+    rows: Vec<usize>,
+}
+
+/// The residuals of the numbers in `lo ..= hi`, where a block has any.
+pub fn residuals(b: i64, s: i64, most: u64, lo: i64, hi: i64) -> Option<(u64, u64)> {
+    if hi < b {
+        return None;
+    }
+    let from = if lo <= b { 0 } else { lo.wrapping_sub(b).cast_unsigned().div_ceil(s as u64) };
+    let to = (hi.wrapping_sub(b).cast_unsigned() / s as u64).min(most);
+    if from <= to { Some((from, to)) } else { None }
+}
+
+/// A block's base, step, greatest residual, bytes and width.
+pub fn stored<'a>(c: &Coc<'a>, b: usize) -> (i64, i64, u64, &'a [u8], u32) {
+    let (p, w) = c.packed(b, BLK);
+    let (base, s) = (c.meta.base[b], c.meta.step[b] as i64);
+    (base, s, c.meta.maxv[b].wrapping_sub(base).cast_unsigned() / s as u64, p, w as u32)
+}
+
+fn product(a: (i64, i64), b: (i64, i64)) -> Option<(i64, i64)> {
+    let all = [a.0.checked_mul(b.0)?, a.0.checked_mul(b.1)?, a.1.checked_mul(b.0)?, a.1.checked_mul(b.1)?];
+    let (mut lo, mut hi) = (all[0], all[0]);
+    for x in all {
+        lo = lo.min(x);
+        hi = hi.max(x);
+    }
+    Some((lo, hi))
+}
+
+/// The least and the greatest of `b + s * r`
+fn ends(b: i64, s: i64, most: u64) -> (i64, i64) {
+    let e = b + s * most as i64;
+    (b.min(e), b.max(e))
+}
+
+/// The room `i` to read and another, `to`, to write.
+fn two<T>(rooms: &mut [T], i: usize, to: usize) -> (&T, &mut T) {
+    if i < to {
+        let (a, b) = rooms.split_at_mut(to);
+        (&a[i], &mut b[0])
+    } else {
+        let (a, b) = rooms.split_at_mut(i);
+        (&b[0], &mut a[to])
+    }
+}
+
+impl<'a> Block<'a> {
+    fn new(ready: &'a Ready, files: &'a [File], before: &[i64]) -> Block<'a> {
+        let k = ready.ops.len();
+        let none = || Left { mask: [0; 16], z: 0, listed: false, places: [0; ROOM] };
+        Block {
+            cols: files.iter().map(|f| f.xs.coc()).collect(),
+            ops: ready.ops.as_slice(),
+            vals: (0..k).map(|i| Value { on: 0, form: if i < before.len() { Form::One(before[i]) } else { Form::Rows } }).collect(),
+            before: before.len(),
+            left: (0..k + 1).map(|_| none()).collect(),
+            rooms: vec![[0; BLK]; 3 * k],
+            bytes: vec![[0; BLK]; k + files.len()],
+            words: vec![[0; BLK]; k + files.len()],
+            parts: (0..k).map(|_| Parts { n: 0, masks: [[0; 16]; FEW], many: [0; FEW], cell: [0; FEW] }).collect(),
+            listed: vec![false; k],
+            totals: vec![[0; FEW]; k],
+            looped: vec![0; k],
+            rows: vec![0; k],
+        }
+    }
+
+    fn value(&self, x: Arg, b: usize) -> Value<'a> {
+        match x {
+            Arg::Let(i) => self.vals[i],
+            Arg::One(k) => Value { on: 0, form: Form::One(k) },
+            Arg::Col(i) => {
+                let (b, s, most, p, w) = stored(&self.cols[i], b);
+                Value { on: 0, form: Form::In { b, s, most, lane: Lane::Packed(p, w) } }
+            }
+        }
+    }
+
+    /// The numbers of the rows left of `v`, in room `to` unless they have one: which room, and the least and the greatest that they may be.
+    fn longs(&mut self, v: Value<'a>, to: usize) -> Result<(usize, i64, i64), String> {
+        match v.form {
+            Form::Longs { room, lo, hi } => Ok((room, lo, hi)),
+            Form::In { b, s, most, lane: Lane::Packed(p, w) } => {
+                let left = &mut self.left[v.on];
+                if !left.listed {
+                    lanes::places(&left.mask, &mut left.places);
+                    left.listed = true;
+                }
+                lanes::gather(p, w, b, s, &left.places[..left.z], &mut self.rooms[to]);
+                let (lo, hi) = ends(b, s, most);
+                Ok((to, lo, hi))
+            }
+            _ => Err(String::from("no loop moves these rows together")),
+        }
+    }
+
+    /// The numbers of `x` in a lane of their own, bytes where `byte` says so and else words, each as itself. A let keeps the lane, so that the next
+    /// word that needs it finds it made. Which room, and the greatest number.
+    fn widened(&mut self, x: Arg, v: Value<'a>, byte: bool) -> Result<(usize, u64), String> {
+        let Form::In { b, s, most, lane } = v.form else { return Err(String::from("no loop makes a lane of these rows")) };
+        let (lo, hi) = ends(b, s, most);
+        if lo < 0 || hi >= if byte { 1 << 8 } else { 1 << 32 } {
+            return Err(format!("{} to {} don't fit a lane", lo, hi));
+        }
+        let own = b == 0 && s == 1;
+        let to = match x {
+            Arg::Let(i) => i,
+            Arg::Col(i) => self.vals.len() + i,
+            Arg::One(_) => return Err(String::from("one number has no lane")),
+        };
+        let made = match lane {
+            Lane::Bytes(i) if byte && own => return Ok((i, most)),
+            Lane::Words(i) if !byte && own => return Ok((i, most)),
+            Lane::Packed(p, w) if byte && w <= 8 => {
+                lanes::bytes(p, w, b as u32, s as u32, &mut self.bytes[to]);
+                Lane::Bytes(to)
+            }
+            Lane::Packed(p, w) if !byte => {
+                lanes::words(p, w, b as u32, s as u32, &mut self.words[to]);
+                Lane::Words(to)
+            }
+            Lane::Dot(i, j) if !byte && own && i != to => {
+                let (xs, out) = two(&mut self.words, i, to);
+                lanes::times_words(xs, &self.bytes[j], out);
+                Lane::Words(to)
+            }
+            _ => return Err(String::from("no loop makes this lane of that one")),
+        };
+        if let Arg::Let(i) = x {
+            self.vals[i].form = Form::In { b: 0, s: 1, most: hi as u64, lane: made };
+        }
+        Ok((to, hi as u64))
+    }
+
+    /// The masks of the cells of let `g`, made once a block.
+    fn parted(&mut self, g: usize, n: Arg, b: usize) -> Result<(), String> {
+        if self.listed[g] {
+            return Ok(());
+        }
+        let Form::One(cells) = self.value(n, b).form else { return Err(String::from("the number of cells is no number")) };
+        let (room, most) = self.widened(Arg::Let(g), self.vals[g], true)?;
+        if cells > FEW as i64 || most as i64 >= cells {
+            return Err(format!("groups up to {} of {} cells: there is a loop for {} cells", most, cells, FEW));
+        }
+        let (on, p) = (&self.left[self.vals[g].on].mask, &mut self.parts[g]);
+        p.n = lanes::parts(&self.bytes[room], cells as u32, on, &mut p.masks, &mut p.many, &mut p.cell) as usize;
+        self.listed[g] = true;
+        Ok(())
+    }
+
+    /// `k + m * x`: the header alone changes.
+    fn moved(&self, v: Value<'a>, k: i64, m: i64) -> Result<Value<'a>, String> {
+        let Form::In { b, s, most, lane } = v.form else { return Err(String::from("no loop adds a number to rows that are moved together")) };
+        let shifted = |b: i64, s: i64| -> Option<(i64, i64)> {
+            let (b, s) = (b.checked_mul(m)?.checked_add(k)?, s.checked_mul(m)?);
+            s.checked_mul(i64::try_from(most).ok()?)?.checked_add(b)?;
+            Some((b, s))
+        };
+        let (b, s) = shifted(b, s).ok_or_else(|| String::from("a number may pass a long"))?;
+        Ok(Value { on: v.on, form: Form::In { b, s, most, lane } })
+    }
+
+    fn word(&mut self, k: usize, op: Op, b: usize) -> Result<Value<'a>, String> {
+        match op {
+            Op::Within(x, lo, hi) => {
+                let v = self.value(x, b);
+                let Form::In { b, s, most, lane: Lane::Packed(p, w) } = v.form else { return Err(String::from("no loop tests numbers that aren't as they are stored")) };
+                let (have, rest) = self.left.split_at_mut(k + 1);
+                let (on, out) = (&have[v.on], &mut rest[0]);
+                match residuals(b, s, most, lo, hi) {
+                    // The block's header answers for all its rows.
+                    Some((0, to)) if to == most => return Ok(Value { on: v.on, form: Form::Rows }),
+                    Some((from, to)) if on.z > 0 => {
+                        self.looped[k] += 1;
+                        self.rows[k] += on.z;
+                        out.z = lanes::within(p, w, from, to - from, &on.mask, &mut out.mask) as usize;
+                    }
+                    _ => {
+                        out.mask = [0; 16];
+                        out.z = 0;
+                    }
+                }
+                out.listed = false;
+                Ok(Value { on: k + 1, form: Form::Rows })
+            }
+            Op::Where(i) => Ok(self.vals[i]),
+            Op::At(x, i) => {
+                let v = self.value(x, b);
+                if let Form::Longs { .. } = v.form {
+                    return Err(String::from("no loop picks from numbers that are moved together"));
+                }
+                Ok(Value { on: self.vals[i].on, form: v.form })
+            }
+            Op::Told(_) => Err(String::from("a number of a file stands before the pass")),
+            Op::Plus(p, q) => {
+                let (x, y) = (self.value(p, b), self.value(q, b));
+                match (x.form, y.form) {
+                    (Form::One(a), _) => return self.moved(y, a, 1),
+                    (_, Form::One(a)) => return self.moved(x, a, 1),
+                    _ => {}
+                }
+                let ((i, a), (j, c)) = (self.widened(p, x, true)?, self.widened(q, y, true)?);
+                if a + c >= 256 {
+                    return Err(format!("sums up to {} don't fit a byte", a + c));
+                }
+                let (have, rest) = self.bytes.split_at_mut(k);
+                if i >= k || j >= k {
+                    return Err(String::from("no loop adds two stored columns"));
+                }
+                lanes::plus(&have[i], &have[j], &mut rest[0]);
+                Ok(Value { on: x.on, form: Form::In { b: 0, s: 1, most: a + c, lane: Lane::Bytes(k) } })
+            }
+            Op::Minus(x, y) => {
+                let (x, y) = (self.value(x, b), self.value(y, b));
+                match (x.form, y.form) {
+                    (Form::One(a), _) => self.moved(y, a, -1),
+                    (_, Form::One(a)) => self.moved(x, a.checked_neg().ok_or_else(|| String::from("a number may pass a long"))?, 1),
+                    _ => Err(String::from("no loop takes a column from another")),
+                }
+            }
+            Op::CountOf(g, n) => {
+                self.parted(g, n, b)?;
+                let (p, sums) = (&self.parts[g], &mut self.totals[k]);
+                for h in 0..p.n {
+                    sums[p.cell[h] as usize] += p.many[h] as i64;
+                }
+                Ok(Value { on: 0, form: Form::Rows })
+            }
+            Op::SumOf(x, g, n) => {
+                let v = self.value(x, b);
+                self.looped[k] += 1;
+                self.rows[k] += self.left[v.on].z;
+                self.parted(g, n, b)?;
+                self.sum_of(x, v, g, k).map_err(|why| format!("block {}: {}", b, why))?;
+                Ok(Value { on: 0, form: Form::Rows })
+            }
+            Op::Times(p, q) => {
+                let (x, y) = (self.value(p, b), self.value(q, b));
+                match (x.form, y.form) {
+                    (Form::One(a), _) => return self.moved(y, 0, a),
+                    (_, Form::One(a)) => return self.moved(x, 0, a),
+                    _ => {}
+                }
+                let z = self.left[x.on].z;
+                if z == 0 {
+                    return Ok(Value { on: x.on, form: Form::Longs { room: 3 * k, lo: 0, hi: 0 } });
+                }
+                self.looped[k] += 1;
+                self.rows[k] += z;
+                if z > THIN {
+                    let ((i, a), (j, c)) = (self.widened(p, x, false)?, self.widened(q, y, true)?);
+                    let most = a.checked_mul(c).filter(|m| c < 1 << 7 && *m < 1 << 53).ok_or_else(|| format!("block {}: no loop for products up to {} * {}", b, a, c))?;
+                    return Ok(Value { on: x.on, form: Form::In { b: 0, s: 1, most, lane: Lane::Dot(i, j) } });
+                }
+                let ((xs, a, c), (ys, d, e)) = (self.longs(x, 3 * k)?, self.longs(y, 3 * k + 1)?);
+                let Some((lo, hi)) = product((a, c), (d, e)) else { return Err(format!("block {}: a product may pass a long", b)) };
+                let (have, rest) = self.rooms.split_at_mut(3 * k + 2);
+                lanes::times(&have[xs][..z], &have[ys][..z], &mut rest[0]);
+                Ok(Value { on: x.on, form: Form::Longs { room: 3 * k + 2, lo, hi } })
+            }
+            Op::Total(x) => {
+                let v = self.value(x, b);
+                let z = self.left[v.on].z;
+                if z > 0 {
+                    self.looped[k] += 1;
+                    self.rows[k] += z;
+                    let (room, lo, hi) = self.longs(v, 3 * k)?;
+                    let long = lo.checked_mul(BLK as i64).is_some() && hi.checked_mul(BLK as i64).is_some();
+                    let sum = if long { self.totals[k][0].checked_add(lanes::sum(&self.rooms[room][..z])) } else { None };
+                    self.totals[k][0] = sum.ok_or_else(|| format!("block {}: the sum may pass a long", b))?;
+                }
+                Ok(v)
+            }
+        }
+    }
+
+    /// Adds the numbers of `v` to the sums `k` of their cells by `g`, four cells at a time: b for each row, and s times the residuals.
+    fn sum_of(&mut self, x: Arg, v: Value<'a>, g: usize, k: usize) -> Result<(), String> {
+        if let Form::In { b, s, most, lane: Lane::Packed(..) } = v.form {
+            let (lo, hi) = ends(b, s, most);
+            self.widened(x, v, lo >= 0 && hi < 1 << 8)?;
+        }
+        // A lane that was just made is what the let is now.
+        let v = if let Arg::Let(i) = x { self.vals[i] } else { v };
+        let Form::In { b, s, most, lane } = v.form else { return Err(String::from("no loop adds rows that are moved together to cells")) };
+        let (lo, hi) = ends(b, s, most);
+        if lo.checked_mul(BLK as i64).is_none() || hi.checked_mul(BLK as i64).is_none() {
+            return Err(String::from("a sum may pass a long"));
+        }
+        let (p, sums) = (&self.parts[g], &mut self.totals[k]);
+        let mut from = 0;
+        while from < p.n {
+            let (on, mut at) = (&p.masks[from..from + 4], [0u64; 4]);
+            match lane {
+                Lane::Bytes(i) => lanes::sum_bytes(&self.bytes[i], on, &mut at),
+                Lane::Words(i) if most < 1 << 26 => lanes::sum_near(&self.words[i], on, &mut at),
+                Lane::Words(i) => lanes::sum_words(&self.words[i], on, &mut at),
+                Lane::Dot(i, j) => lanes::sum_dots(&self.words[i], &self.bytes[j], on, &mut at),
+                Lane::Packed(..) => return Err(String::from("no loop adds up packed residuals")),
+            }
+            for h in from..p.n.min(from + 4) {
+                let c = p.cell[h] as usize;
+                let sum = sums[c].checked_add(b * p.many[h] as i64 + s * at[h - from] as i64);
+                sums[c] = sum.ok_or_else(|| String::from("a sum passes a long"))?;
+            }
+            from += 4;
+        }
+        Ok(())
+    }
+
+    fn block(&mut self, b: usize, n: usize) -> Result<(), String> {
+        let nb = (n - b * BLK).min(BLK);
+        let all = &mut self.left[0];
+        if all.z != nb {
+            all.z = nb;
+            all.listed = false;
+            for (i, w) in all.mask.iter_mut().enumerate() {
+                let rows = nb.saturating_sub(64 * i).min(64);
+                *w = if rows == 0 { 0 } else { !0 >> (64 - rows) };
+            }
+        }
+        let ops = self.ops;
+        for (k, op) in ops.iter().enumerate().skip(self.before) {
+            self.listed[k] = false;
+            self.vals[k] = self.word(k, *op, b)?;
+        }
+        Ok(())
+    }
+}
+
+/// Deals the blocks out, 64 at a time, to `threads` threads: what each has made of its own.
+pub fn dealt<S, N, F>(nblk: usize, threads: usize, new: N, work: F) -> Result<Vec<S>, String>
+where
+    S: Send + Drop,
+    N: Fn() -> S + Sync,
+    F: Fn(&mut S, usize, usize) -> Result<(), String> + Sync,
+{
+    let next = AtomicUsize::new(0);
+    let part = || -> Result<S, String> {
+        let mut s = new();
+        loop {
+            let b = next.fetch_add(64, Ordering::Relaxed);
+            if b >= nblk {
+                return Ok(s);
+            }
+            work(&mut s, b, nblk.min(b + 64))?;
+        }
+    };
+    if threads <= 1 {
+        return Ok(vec![part()?]);
+    }
+    thread::scope(|scope| {
+        let all: Vec<_> = (0..threads).map(|_| scope.spawn(&part)).collect();
+        let mut out = Vec::new();
+        for t in all {
+            out.push(t.join().map_err(|_| String::from("a thread stopped"))??);
+        }
+        Ok(out)
+    })
+}
+
+/// The lets before the pass, one number each.
+fn numbers(ready: &Ready) -> Result<Vec<i64>, String> {
+    let mut out: Vec<i64> = Vec::new();
+    for (k, op) in ready.ops[..ready.before].iter().enumerate() {
+        let one = |x: Arg| match x {
+            Arg::Let(i) => Ok(out[i]),
+            Arg::One(k) => Ok(k),
+            Arg::Col(_) => Err(format!("let {} reads rows before the pass", ready.names[k])),
+        };
+        let v = match *op {
+            Op::Told(x) => Some(x),
+            Op::Plus(x, y) => one(x)?.checked_add(one(y)?),
+            Op::Minus(x, y) => one(x)?.checked_sub(one(y)?),
+            Op::Times(x, y) => one(x)?.checked_mul(one(y)?),
+            _ => return Err(format!("let {} is no number", ready.names[k])),
+        };
+        out.push(v.ok_or_else(|| format!("let {} passes a long", ready.names[k]))?);
+    }
+    Ok(out)
+}
+
+/// What the plan gives: a number, or the totals of the cells. `said` gets a line a let: the blocks in which its loop ran, and the rows that were
+/// left for it.
+pub fn run(ready: &Ready, files: &[File], threads: usize, said: &mut String) -> Result<Vec<[i64; FEW]>, String> {
+    let before = numbers(ready)?;
+    let c = files[0].xs.coc();
+    let (n, nblk) = (c.meta.n, c.meta.nblk);
+    if let Some(f) = files.iter().find(|f| f.xs.coc().meta.n != n) {
+        return Err(format!("{} has {} rows, and {} {}", shown(f.of), f.xs.coc().meta.n, shown(files[0].of), n));
+    }
+    let parts = dealt(
+        nblk,
+        threads,
+        || Block::new(ready, files, &before),
+        |s, from, to| {
+            for b in from..to {
+                s.block(b, n)?;
+            }
+            Ok(())
+        },
+    )?;
+    said.clear();
+    for (k, name) in ready.names.iter().enumerate() {
+        let (mut looped, mut rows) = (0, 0);
+        for p in &parts {
+            looped += p.looped[k];
+            rows += p.rows[k];
+        }
+        if looped > 0 {
+            said.push_str(format!("{}: a loop in {} blocks, {} rows left for it\n", name, looped, rows).as_str());
+        }
+    }
+    let mut out = Vec::new();
+    for i in &ready.give {
+        let mut sums = [0i64; FEW];
+        if *i < ready.before {
+            sums[0] = before[*i];
+        }
+        for p in &parts {
+            for (s, x) in sums.iter_mut().zip(p.totals[*i].iter()) {
+                *s = s.checked_add(*x).ok_or_else(|| format!("{}: the sum passes a long", ready.names[*i]))?;
+            }
+        }
+        out.push(sums);
+    }
+    Ok(out)
+}
