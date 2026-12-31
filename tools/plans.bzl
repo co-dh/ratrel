@@ -73,7 +73,7 @@ _plans = rule(
 )
 
 def _plan_test_impl(ctx):
-    it = _step(ctx, ctx.attr.step, "-", ctx.attr.names, lambda file: file.short_path)
+    it = _step(ctx, "test", "-", ctx.attr.names, lambda file: file.short_path)
     script = ctx.actions.declare_file(ctx.label.name)
     words = [ctx.executable._script.short_path] + it.arguments
     ctx.actions.write(script, "#!/bin/sh\nexec %s\n" % " ".join(["'%s'" % word for word in words]), is_executable = True)
@@ -85,7 +85,6 @@ _plan_test = rule(
     test = True,
     attrs = _LOWERED | {
         "names": attr.string_list(mandatory = True, allow_empty = False),
-        "step": attr.string(mandatory = True, values = ["equal", "empty"]),
     },
 )
 
@@ -115,6 +114,6 @@ def rel_plans(name, queries):
         deps = ["//steps/plan:steps_plan"],
     )
 
-def plan_test(name, module, names, step = "equal", meaning = False):
-    """A test that every verdict of `names` is `equal`, or with `step = "empty"` that they are empty lists. The module is steps/lower's or steps/meaning's."""
-    _plan_test(name = name, names = names, step = step, elaborated = "//steps/lower:elaborated", **_lowered(module, _MEANING if meaning else _LOWER))
+def plan_test(name, module, names, meaning = False):
+    """A test that each of `names` passes, as steps/meaning's Judged has it. The module is steps/lower's or steps/meaning's."""
+    _plan_test(name = name, names = names, elaborated = "//steps/lower:elaborated", **_lowered(module, _MEANING if meaning else _LOWER))

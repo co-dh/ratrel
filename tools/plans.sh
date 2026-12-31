@@ -3,8 +3,8 @@
 #   elaborate  writes to the folder CACHE what antt has checked of the modules named, and of all that they import
 #   plan       writes the text of the plan N to OUT; a fault of the plan stops it, with the fault
 #   ends       writes to OUT what stands before the plans N,.. in their file, and to OUT.end what stands behind them, as Print.antt says
-#   equal      fails unless each name gives verdicts, and all of them are `equal`
-#   empty      fails unless each name gives an empty list
+#   test       fails unless each name passes
+# A plan and a test are a value of steps/meaning's Judged: `passes` with a text, or what is wrong.
 # Nothing here is trusted: a plan is a program's text, which Rattle checks against steps/plan's types when it compiles it.
 set -euo pipefail
 step=$1 antt=$PWD/$2 out=$PWD/$4 here=$PWD
@@ -48,41 +48,27 @@ find -L "$cache" -name '*.oantt' -exec ln -st "$work/cache" {} +
 computed() { # PROJECT FILE NAME
     (cd "$work/$1" && "$antt" nf "${limits[@]}" --whole "$2" "$3" 2> "$work/said") || { cat "$work/said" >&2; stop "$3 isn't computed"; }
 }
-# The same for a string, which is all that may be printed.
-text() { # PROJECT FILE NAME
-    computed "$@" > "$work/printed"
-    jq -ers 'if length == 1 and (.[0] | type) == "string" then .[0] else error("not one text") end' "$work/printed" || stop "$3 is no text"
+# The text of a string that antt printed, which JSON writes in the same way.
+text() { jq -ers 'if length == 1 and (.[0] | type) == "string" then .[0] else error("not one text") end' || stop "$1 is no text"; }
+passed() { # NAME
+    local found
+    found=$(computed "$library" "$specs/$module.antt" "$1")
+    [[ $found == "passes "* ]] || stop "$1: $found"
+    text "$1" <<< "${found#passes }"
 }
-# Whether that is the empty list, whose name antt writes with its module where the file doesn't import it.
-none() { [[ $1 =~ ^(std\.List\.)?\[\]$ ]]; }
 case $step in
-plan)
-    faults=$(computed "$library" "$specs/$module.antt" "f$names")
-    none "$faults" || stop "the plan of Q$names has faults: $faults"
-    text "$library" "$specs/$module.antt" "t$names" > "$out"
-    grep -q "^pub static p$names: Steps = " "$out" || stop "$(cat "$out")"
-    ;;
+plan) passed "t$names" > "$out" ;;
 ends)
     listed=$(printf '"p%s", ' "${names[@]}")
     printf 'from Prim.Native.String use String\nfrom %s.Print use file-ends\nfrom std.List use List, [], ◌∷◌\n\npub ends : String\nends = file-ends [ %s ]\n' \
         "$library" "${listed%, }" > "$work/listed/Lib.antt"
-    text "$library" "$specs/Print.antt" file-begins > "$out"
-    text listing "$work/listed/Lib.antt" ends > "$out.end"
+    computed "$library" "$specs/Print.antt" file-begins | text file-begins > "$out"
+    computed listing "$work/listed/Lib.antt" ends | text ends > "$out.end"
     ;;
-equal)
+test)
     for name in "${names[@]}"; do
-        found=$(computed "$library" "$specs/$module.antt" "$name")
-        # A verdict is a constructor, with what it holds behind it.
-        kinds=$(grep -oE '\b(equal|differs|fails|no-plan|no-rows)\b' <<< "$found" | sort -u) || stop "$name has no verdict: $found"
-        [[ $kinds == equal ]] || stop "$name: $found"
-        echo "$name: equal"
-    done
-    ;;
-empty)
-    for name in "${names[@]}"; do
-        found=$(computed "$library" "$specs/$module.antt" "$name")
-        none "$found" || stop "$name: $found"
-        echo "$name: none"
+        passed "$name" > /dev/null
+        echo "$name passes"
     done
     ;;
 *) stop "no such step" ;;
