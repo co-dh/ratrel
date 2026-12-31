@@ -89,7 +89,7 @@ from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
 # The kernels that only columns have.
-columns='Added, AddedReal, Alone, Among, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Total, Totals, When, Whole, Written'
+columns='Added, AddedReal, Alone, Among, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Covered, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Total, Totals, When, Whole, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Listing, Named, Ref, Tabled, blank, ends, mark, pieces, plain, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
@@ -266,7 +266,7 @@ piece_codecol() { # N ENTRY
     fi
     # The way that the plan names, and no other one behind it. One that keeps its pairs answers all others from these.
     local go="$rows.go(g, by)"
-    [[ -z ${ways_of[$1]:-} ]] || go="${looked_up[$1]%%$'\n'*}(&$rows, &how!(${ways_of[$1]}), g, by)"
+    [[ -z ${ways_of[$1]:-} ]] || go="${looked_up[$1]%%$'\n'*}(${itself[$1]:-&$rows}, &how!(${ways_of[$1]}), g, by)"
     [[ -z ${goes[$1]:-} || -n ${kept[$1]:-} ]] || chains=true chain="Ok(Some($go?))"
     [[ -z ${lies[$1]:-} || -n ${kept[$1]:-} ]] || table="lain(&$rows, by)" grid="Ok(Some($rows.lie(by)?))"
     ! stands "$1" "$2" || pairs="Ok(Some(stand(&$rows, by)?))"
@@ -453,7 +453,7 @@ opened_codecol() { # N ENTRY
         [[ -z ${kept[$1]:-} ]] || grids=2
         [[ $2 != Listing* && $chain == chain ]] || chains=$grids
         for it in run reads hull any core; do opened_calls "$at-$it" "${claims[$1]}"; done
-        [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; opened_calls "$name$tail-impl-Goes-for-W$1-a-go" "${claims[$1]}"; }
+        [[ -z ${goes[$1]:-} ]] || { opened "$name$tail-impl-Goes-for-W$1-a-go-returns" grind_qf; [[ -n ${itself[$1]:-} ]] || opened_calls "$name$tail-impl-Goes-for-W$1-a-go" "${claims[$1]}"; }
         [[ -z ${lies[$1]:-} ]] || { opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf; opened_calls "$name$tail-impl-Lies-for-W$1-a-lie" "${claims[$1]}"; }
         [[ -z ${laid[$1]:-} ]] || opened "$name$tail-impl-Lies-for-W$1-a-lie-returns" grind_qf
         # Such a drop is a goal only where the parts hold a value: a `Lit`'s, a text or a `Forked`'s type. It asks none of the facts at hand,
@@ -712,15 +712,15 @@ for word in "${programs[@]}"; do
     unset 'entries[0]'
     entries=("${entries[@]}")
     ((${#entries[@]})) || { echo "$specs.$name: antt nf printed no pieces: $listed" >&2; exit 1; }
-    root= text=() kept=() sure=() entire=() capped=() goes=() lies=() keyed=() laid=() ranked=() ways_of=() looked_up=() valued=() onward=() allowed=() claims=()
+    root= text=() kept=() sure=() entire=() capped=() goes=() lies=() keyed=() laid=() ranked=() ways_of=() looked_up=() itself=() valued=() onward=() allowed=() claims=()
     words_are=${unfolds[*]/#/ programs.}
     for entry in "${entries[@]}"; do
         # On columns the plan says before each piece how it answers.
         does=
         if [[ $machine == codecol ]]; then
             [[ ! $entry =~ \ \((Named|Tabled|Listing|Shared)\  ]] || does=${entry%%"${BASH_REMATCH[0]}"*} entry=${entry#"$does ("}
-            [[ $does =~ ^\((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (true|false)\ (apart|lie|laid|ranked)\ (true|false)\ (none|\(some\ \(looks-by\ (.*)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]} looks=${BASH_REMATCH[11]} holds_value=${BASH_REMATCH[12]} on_by=${BASH_REMATCH[13]} may=${BASH_REMATCH[14]} asks_of=${BASH_REMATCH[15]}
+            [[ $does =~ ^\((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (true|false)\ (apart|lie|laid|ranked)\ (true|false)\ (none|\(some\ \(looks-by\ (.*)\ (true|false)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"$ ]] || { echo "$specs.$name: no piece of a plan: $does $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]} asks_itself=${BASH_REMATCH[11]} looks=${BASH_REMATCH[12]} holds_value=${BASH_REMATCH[13]} on_by=${BASH_REMATCH[14]} may=${BASH_REMATCH[15]} asks_of=${BASH_REMATCH[16]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
@@ -738,6 +738,7 @@ for word in "${programs[@]}"; do
         fi
         [[ $machine == code || $held_as_set == false ]] || keyed[n]=1
         [[ $machine == code || -z $way ]] || ways_of[n]=$way looked_up[n]=${looks//\\n/$'\n'}
+        [[ $machine == code || $asks_itself != true ]] || itself[n]=self
         [[ $machine == code ]] || sure[n]=$holds onward[n]=${on_by//\\n/$'\n'} allowed[n]=$may claims[n]=${asks_of//\\n/$'\n'}
         [[ $machine == code || $holds_value == false ]] || valued[n]=1
         [[ $machine == code || $form == anew ]] || kept[n]="Kept<K$n>" entire[n]=$whole

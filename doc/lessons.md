@@ -2224,3 +2224,5 @@ table, one thread, proved builds, unless a line says otherwise.
   every part again. In Q1, whose sum has six columns, one goal that a value ends was 3.1 million characters long; 30 goals stayed open, and nobody saw it for half an hour, as Q18 with one column had passed.
   With `Lone<R, F, G>` and `LoneBoxed<R, F, G, H>` none is open. So before a second query gets a new type, run `.dev -- --only` on the largest piece that will have it (Q1's W173 for a sum) and look at the
   longest goal: if it is more than twice as long as before, change the type, and don't give the prover more time, threads or memory.
+- **What the price and the compiler ask of a plan has to be asked with the same terms** — the compiler numbers the tables of the schema's keys and of the program alike, but the price numbered those of the
+  program only. So no key was known there, no look-up by one had its way, and nobody saw it while a kernel could fall back. Q16's pass was in the program and not in its price: 140.8 M cycles for 45.9 M.
