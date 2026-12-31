@@ -88,14 +88,14 @@ from Rattle.rel.specs.Kernel.Exact use correlation, covariance, sample
 from Rattle.rel.specs.Kernel.Op use add, divide, facos, fabs, fasin, fatan, fcos, fexp, ffloor, flog, fneg, fround, fsin, fsqrt, ftan, greater, idiv, imod, lesser, mul, sub
 from RattleIeee.Float use binary32, binary64
 from Rattle.code.specs.Pieces use Atom, List, Multiset, NoType, NonEmpty, Pair, Set, Sum, Unit, Var, Vector'
-# The kernels that only columns have. Those of a refusal are only in a plan, as no program has them.
+# The kernels that only columns have.
 columns='Added, AddedReal, Alone, Among, AsWritten, Asof, Bar, Begins, Best, Boxed, Cases, Cells, Chained, Columns, Common, Count, Deals, Dealt, Edge, Either, Few, Filled, Filter, Firsts, Fixed, Forked, Free, Grouped, Having, Lists, Lone, Map, Masked, Matches, Null, Packs, Paired, Pays, Peak, Place, Placed, Products, Repeats, Reverse, Rises, Rolled, Runs, Sifted, Sorted, Sought, Strewn, Strews, Tallied, Tallies, Tally, Totals, When, Whole, Within, Written'
 constructors='App, Asc, At, Both, Call, Comp, Cons, Conv, Diff, Div, Dom, Elems, Est, Foldl, Foldr, Geq, Id, Join, Lam, Last, Lit, Loop, Loopr, Lt, Meet, Mem, Minus, Nu, Of, Outl, Outr, Over, Plus, Range, SplitAt, Tab, To'
 {
     printf '%s\nfrom Rattle.code.specs.Pieces use Entry, Asked, Fits, Item, Listing, Named, Ref, Tabled, blank, ends, item, listing, mark, named, pieces, plain, shared, tabled, Own, Shared, With, %s\nfrom Rattle.rel.specs.Values use Val\n' "$imports" "$constructors"
     case $machine in
     code) printf 'from Rattle.code.specs.General use generals\n' ;;
-    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use Step, anew, apart, kept, laid, lie, may, never, ranked, step, steps-of-plan, tabular, through\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Apart, Kernel, Loose, Refused, Shut, Single, Unlisted, way-of, %s\n' "$machine" "$machine" "$columns" ;;
+    codecol) printf 'from Rattle.%s.specs.Known use known, known-by, lists\nfrom Rattle.codecol.specs.Jobs use looks-by\nfrom Rattle.codecol.specs.Kept use Step, anew, apart, kept, laid, lie, may, never, ranked, step, steps-of-plan, tabular, through\nfrom Rattle.codecol.specs.Regroup use ready\nfrom Rattle.codecol.specs.Rowwise use stand\nfrom Rattle.rel.specs.Settled use Side, at-left, at-right, left-over, of-converse, settled\nfrom Rattle.relcol.specs.Needs use Takes, need, nothing, sides, whole as every\nfrom std.Option use Option\nfrom Rattle.%s.specs.Pieces use Kernel, way-of, %s\n' "$machine" "$machine" "$columns" ;;
     esac
     printf 'from std.Bool use false, true\nfrom std.List use List as Seq, [], ◌∷◌\nfrom std.Option use none, some\nuse Rattle.rel.specs.Typed as typed\n'
     [[ -z $specs ]] || printf 'use Rattle.%s.specs as specs\n' "$specs"
@@ -717,8 +717,8 @@ for word in "${programs[@]}"; do
         [[ ${BASH_REMATCH[4]} == false ]] || quotes=1
         # On columns the plan says before each piece how it answers.
         if [[ $machine == codecol ]]; then
-            [[ $entry =~ ^step\ \((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (through|may|never)\ (apart|lie|laid|ranked|tabular)\ (true|false)\ (none|\(some\ \(looks-by\ (.*)\ (true|false)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"\ \((.*)$ ]] || { echo "$specs.$name: no piece of a plan: $entry" >&2; exit 1; }
-            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]} asks_itself=${BASH_REMATCH[11]} looks=${BASH_REMATCH[12]} holds_value=${BASH_REMATCH[13]} on_by=${BASH_REMATCH[14]} may=${BASH_REMATCH[15]} asks_of=${BASH_REMATCH[16]} entry=${BASH_REMATCH[17]}
+            [[ $entry =~ ^step\ \((anew\ (true|false)|kept\ (true|false)\ (true|false))\)\ (true|false)\ (through|may|never)\ (apart|lie|laid|ranked|tabular)\ (true|false)\ (none|\(some\ \(looks-by\ (.*)\ (true|false)\ \"([^\"]*)\"\)\))\ (true|false)\ \"([^\"]*)\"\ \"([^\"]*)\"\ \"([^\"]*)\"\ (none|\(some\ \"([^\"]*)\"\))\ \((.*)$ ]] || { echo "$specs.$name: no piece of a plan: $entry" >&2; exit 1; }
+            form=${BASH_REMATCH[1]%% *} holds=${BASH_REMATCH[2]}${BASH_REMATCH[3]} whole=${BASH_REMATCH[4]} caps=${BASH_REMATCH[5]} on=${BASH_REMATCH[6]} under=${BASH_REMATCH[7]} held_as_set=${BASH_REMATCH[8]} way=${BASH_REMATCH[10]} asks_itself=${BASH_REMATCH[11]} looks=${BASH_REMATCH[12]} holds_value=${BASH_REMATCH[13]} on_by=${BASH_REMATCH[14]} may=${BASH_REMATCH[15]} asks_of=${BASH_REMATCH[16]} why=${BASH_REMATCH[18]} entry=${BASH_REMATCH[19]}
         fi
         # Rust and AnTT both read `[ 1, 2 ]`, so a list inside an entry is written so. The ` ∷` that is left ends the entry.
         while [[ $entry =~ \(([^\(\)]*)\ ∷\ \[\]\) ]]; do entry=${entry/"${BASH_REMATCH[0]}"/"[ ${BASH_REMATCH[1]// ∷ /, } ]"}; done
@@ -728,19 +728,7 @@ for word in "${programs[@]}"; do
         kind[n]=$is letters[n]=$table
         [[ $has_conses == false ]] || conses[n]=1
         [[ $tab == false ]] || tabs[n]=1
-        # A step of a plan that has no way, with what the plan says of it: `Why` of codecol/specs/Pieces.antt.
-        if [[ $entry =~ \(Own\ \(Refused\ \(?([A-Za-z]+)\ ?([0-9]*) ]]; then
-            case ${BASH_REMATCH[1]} in
-            Apart) why="no pass adds up this sum by key: its relation W${BASH_REMATCH[2]} neither stands on the rows of a table nor is written out" ;;
-            Single) why='no pass has a sum of all rows whose sums are tested' ;;
-            Shut) why='rows are to go on through it, and the plan names no way for that' ;;
-            Loose) why='its pairs are asked for, and the plan names no rows on which they stand' ;;
-            Unlisted) why='it is to be listed by what the files store of its blocks, and its kind has no such listing' ;;
-            *) why=${BASH_REMATCH[1]} ;;
-            esac
-            echo "$specs.$name: the ${is} W$n is refused: $why: $entry" >&2
-            exit 1
-        fi
+        [[ $machine == code || -z $why ]] || { echo "$specs.$name: the $is W$n is refused: $why: $entry" >&2; exit 1; }
         [[ $machine == code || $caps == false ]] || capped[n]=1
         [[ $machine == code || $on != through ]] || goes[n]=1
         [[ $machine == code || $on != never ]] || halts[n]=
