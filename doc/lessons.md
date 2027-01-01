@@ -29,7 +29,8 @@ What was learnt on the old TPC-H and frame programs, mostly why they are fast, s
 - A result that is worked out once behind a `&` is a `KeyedOnce` whose key is the input (`relcol::tab::Shelf`), because a
   contract sees its key, and so says what it holds, where it sees nothing of a `OnceCell`.
 - An answer that may be missing is an `Option` with `ensures { (at : _) → result ≡ Some at → … }`, because `None`
-  claims nothing and the caller falls back to the function that is proved for all.
+  claims nothing and the caller falls back to the function that is proved for all. A kernel's way of running is no such
+  answer: the plan names it, and a trait without `Option` holds it, because a silent second way makes the run differ from its plan.
 - Write the contracts of a draft before you extend it, also where all its answers are right: the 22 queries of TPC-H passed
   a chain that summed an image at two rows twice, where a set has it once, that lost an image of a key with two rows, and
   that took the ranks under two filters for one column. Keep a small program for each.
@@ -383,6 +384,14 @@ from Rattle.rel_laws.specs.Core.Cat.Ordered 𝒜.ordered use calc◌, ge_of_eq, 
   folder first and put it back.
 - Declare a new system call in `std` (`src/os/mapping.rt`) and use it from there, because Rattle accepts
   `#[system_call]` only in `core`, `alloc`, `os` and `std`.
+
+### Checks that exit with 0 and check nothing
+- Check a crate by `bazel run X.dev`, never by `bazel build X.dev`, because the build only writes the script that checks:
+  a hand-in with every `.dev` "green" had a crate with 8 open goals and 13 failed price tests.
+- A change of the way that a kernel runs has a told draft of all 22 beside its `.dev`, because a way that is missing for some
+  data shows only in a run: an order whose image holds a text had no bounds, and Q2 and Q21 stopped there.
+- When a new wrapper comes into the plan (`Lone`, `Among`), look through `tools/compile.sh` for every place that asks for
+  an older one by its name, because the script picks the proof of a goal by that name and leaves the new one without.
 
 ## Fast code
 - Derive what the query must read and in what order before trimming a profile, because a program can be quadratic with
@@ -1911,10 +1920,9 @@ table, one thread, proved builds, unless a line says otherwise.
   24.3 M now. The clock gave no gain: 75 ms for both on one thread, 23.2 against 37.0 on eight (scale 10, in memory, unproved with asm), so no choice at run time was built.
 - **Ask what a zero in a price means before you correct the factor beside it** — "one line for each order" was how the fault looked, but `landed` was multiplied by 0
   columns. The key alone had also counted as a condition: Q10's customers, which no condition reads, were priced as a set of all customers.
-- **`When` never comes back from the way that it chose** — when the choice moved from `grouped` into a tree, two paths were lost: a full thread hash
-  (524,288 cells, 1,049,586 keys) no longer went on to parts of the keys, and a least number by a rising key went to cells. A way that may give up
-  stands in `Otherwise (When q a General) b`. Nobody ran `//relcol_tests`, which showed both: a hand-in that touches `relcol` or `Plan/Ways.antt`
-  builds and runs `//relcol_tests:relcol_test` beside `//relcol`, `//codecol` and `//tpch/brackets:tpch_brackets`.
+- **`When` never comes back from the way that it chose, so each way has to answer for all rows it can be given** — when the choice moved from `grouped` into a tree, a full thread hash (524,288 cells, 1,049,586
+  keys) no longer went on to parts of the keys. `Otherwise` put a second way behind it at first; now `Strewn` goes on by parts itself, and `Otherwise` is gone. Nobody ran `//relcol_tests`, which showed the
+  fault: a hand-in that touches `relcol` or `Plan/Ways.antt` builds and runs `//relcol_tests:relcol_test` beside `//relcol`, `//codecol` and `//tpch/brackets:tpch_brackets`.
 - **Equal prices don't say that a rule is needless** — with `ties-rule` left out, no price record of the 22 changes, as Price doesn't see which rows a later sort column
   is looked up for. Two texts change, Q3 and Q21. Q3, scale 10, in memory: 14.2 to 86.1 ms on 8 threads, 51.8 to 166.5 on one; at scale 1 4.83 to 5.34 on one. Told, one
   run: the orders and customers of all 114,003 groups are looked up without the rule, those of 10 with it. Q21 doesn't move. The rule
@@ -2220,6 +2228,18 @@ table, one thread, proved builds, unless a line says otherwise.
   unpacked for less than a cycle a row, and a new byte of memory takes one (`units.clean`): the 6,001,215 lines asked for once whole and once for 2,603 rows take 2.6 M cycles, and kept 50 M.
 - **A run that isn't its plan says which way** — `made-again`: a kernel makes a result twice that the plan has once. `no-job`: the price leaves a step out. `idle-job`: the price has a step too many. Each
   asks for another repair, and one word for all three hid that.
+- **A way that gives up may read no row and still hides that the plan isn't what runs** — a condition of Q6 on 6,001,215 lines had no answer to `met` and none to `pairs` before `chain` ran, and `RanTest` had
+  Q6 among the runs that are their plan. A draft counts each `gave_up!` now, and the report names what ran instead.
+- **A way without an Option in its result can have no other one behind it** — `chain`, `met` and `pairs` may answer "none", so each caller needs a next one. `Goes` and `Lies` (codecol/src/goes.rt) are traits
+  that a piece has only where its parts have them: a plan that names a wrong way doesn't compile, and rows that it can't take are a `Failed::Missing` with the operator and the case.
+- **"No row is left" is an answer, not a reason to give up** — `added` said "none" both for a column that is looked up and for a sum of no row, so the program as it is written had to stand behind the pass.
+  It gives the number of keys now, one or none, and `chain::summed` proves what none means: no row is kept.
+- **Which pieces a run goes through is worked out before the values of the tables stand in them** — Q14 reads the ship date in two conditions, so that column was kept, and the search through the kept piece found
+  no way for its sums.
+- **A parameter that nobody reads any more is found where the answer became simpler, not where it was changed** — `by-key` stopped asking which fold it is, and five words of Known.antt still handed the fold on.
+  antt warns of an unused import, not of an unused argument: follow each argument to its last reader when a choice loses a case.
+- **A test that asks for no answer pins the old way** — `extremes_tests` wanted none for keys that rise, as "the program as it is written" had them. A test of a kernel compares its answer with a loop over the
+  rows, and which way ran stands in the told report.
 - **A wrapper names the parts that it holds, never a whole pass as one type parameter behind a trait** — `Lone<P: Sole>` stood around `Chained<R, F, G>`, so each goal of a piece spelled out every trait of
   every part again. In Q1, whose sum has six columns, one goal that a value ends was 3.1 million characters long; 30 goals stayed open, and nobody saw it for half an hour, as Q18 with one column had passed.
   With `Lone<R, F, G>` and `LoneBoxed<R, F, G, H>` none is open. So before a second query gets a new type, run `.dev -- --only` on the largest piece that will have it (Q1's W173 for a sum) and look at the
@@ -2228,3 +2248,8 @@ table, one thread, proved builds, unless a line says otherwise.
   program only. So no key was known there, no look-up by one had its way, and nobody saw it while a kernel could fall back. Q16's pass was in the program and not in its price: 140.8 M cycles for 45.9 M.
 - **A missing way stops the compiler with the piece and the condition** — `lone` left a sum without its pass as it was, so Q21's W428 ran "no answer, as written" and only reading its text showed it. It is
   `refused` in its step now, and `tools/compile.sh` stops and says "no pass adds up this sum by key: the relation of its keys neither stands on the rows of a table nor is written out".
+- **A set answers "is this key in it" and can't list its keys** — the rule that names a set put it in each place where the keys of a piece stood, also where a sum over one group lists them
+  (`codecol/onepass`), so the program didn't compile. None of the 22 has that shape; `//relcol_tests:relcol_test` showed it. `by-sets` of Kept.antt now goes down with the question whether the place asks or
+  lists. A rule that names a way is tried on a program outside the 22 before it is merged.
+- **Whether a value has one row at most is in the schema, not in the rows** — a look-up of a line's order by its `id` tried several shapes in turn. `ways-by` reads the keys of the schema and says `Unique`, and a
+  key that isn't unique is an error that names it.
