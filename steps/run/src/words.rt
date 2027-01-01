@@ -4,13 +4,15 @@
 #![dialect(Rust)]
 
 use crate::value::{all, ends, fits, key, keys, residuals, value, whole, Cells, Form, Grown, Lane, Names, Parts, Seats, Set, Value, FEW};
-use crate::{at, binds, packed, reads, shown, unpacked, said_by, Column, Cost, File, Line, Meter, Read, Turn};
+use crate::{at, binds, packed, reads, shown, texts, unpacked, said_by, Column, Cost, File, Line, Meter, Read, Turn};
 use rel::{said, Op, Verb};
 use relcol::calc::kept;
 use relcol::cells::{flip, plus, Added};
 use relcol::climb::Near;
 use relcol::fetch::numbers;
+use relcol::flow::{lying, ones};
 use relcol::nums::Stored;
+use relcol::picks::{meet, pairs, remain};
 use relcol::regs::times_32;
 use relcol::scatter::{digit, scatter};
 use relcol::strewn::Names as Met;
@@ -146,11 +148,32 @@ fn outside(c: Of, p: &[i64], i: usize, n: usize) -> String { format!("{} @ : pla
 
 fn longs<'a>(on: &Arc<Set>, xs: Vec<i64>) -> Value<'a> { value(on.clone(), Form::Longs(Arc::new(xs))) }
 
-/// The rows of `on` where `xs` holds, which has a truth for each.
-fn set(xs: &[bool], on: &Set) -> Arc<Set> {
-    let mut mask = vec![0; on.mask.len()];
-    let z = loops::spread(xs, &on.mask, &mut mask);
-    Arc::new(Set { mask, z })
+/// The rows of `on` whose bit is set in `bits`, which has one for each of them, side by side.
+fn set(bits: &[u64], on: &Set) -> Result<Arc<Set>, String> {
+    let mut mask = on.mask.clone();
+    if mask.len() > 1 << 57 {
+        return Err(format!("a set of rows in {} words, and the places of its rows have no room above 2^57", mask.len()));
+    }
+    remain(&mut mask, bits);
+    let z = ones(&mask);
+    Ok(Arc::new(Set { mask, z }))
+}
+
+/// A bit for each number: whether it lies in `lo ..= hi`.
+fn within(xs: &[i64], lo: i64, hi: i64) -> Vec<u64> {
+    let mut out = vec![0; xs.len().div_ceil(64)];
+    lying(lo, hi, xs, &mut out);
+    out
+}
+
+/// A bit for each row: whether `xs < ys`, or without `less` that it isn't.
+fn under(less: bool, xs: &[i64], ys: &[i64]) -> Result<Vec<u64>, String> {
+    if xs.len() != ys.len() {
+        return Err(format!("{} numbers are compared with {}", xs.len(), ys.len()));
+    }
+    let mut out = vec![0; xs.len().div_ceil(64)];
+    pairs(less, xs, ys, &mut out);
+    Ok(out)
 }
 
 fn both(a: &Set, b: &Set, without: bool) -> Arc<Set> {
@@ -167,12 +190,8 @@ fn beside(x: Of, a: &Set, y: Of, b: &Set) -> Result<(), String> {
     Err(format!("{} stands on {} rows, and {} on {}, which aren't the same", shown(x), a.z, shown(y), b.z))
 }
 
-/// The rows of `on` where `word` says so of its longs.
-fn holds<'a>(on: &Arc<Set>, word: &dyn Fn(&mut [bool])) -> Value<'a> {
-    let mut out = vec![false; on.z];
-    word(&mut out);
-    value(on.clone(), Form::Truth(set(&out, on)))
-}
+/// The truths of the rows of `on`, a bit for each, side by side.
+fn holds<'a>(on: &Arc<Set>, bits: &[u64]) -> Result<Value<'a>, String> { Ok(value(on.clone(), Form::Truth(set(bits, on)?))) }
 
 fn slots(n: usize) -> usize { (2 * n).max(2).next_power_of_two() }
 
@@ -800,7 +819,7 @@ impl<'a, 'b> Worker<'a, 'b> {
             }
         }
         let xs = self.longs(v)?;
-        let t = holds(on, &|out| loops::within(&xs, lo, hi, out));
+        let t = holds(on, &within(&xs, lo, hi))?;
         self.back(xs);
         Ok(t)
     }
@@ -816,7 +835,7 @@ impl<'a, 'b> Worker<'a, 'b> {
             _ => {}
         }
         let (xs, ys) = (self.longs(&x)?, self.longs(&y)?);
-        Ok(holds(&x.on, &|out| loops::less(&xs, &ys, out)))
+        holds(&x.on, &under(true, &xs, &ys)?)
     }
 
     fn same(&mut self, a: Arg, b: Arg) -> Result<Value<'a>, String> {
@@ -827,7 +846,13 @@ impl<'a, 'b> Worker<'a, 'b> {
             _ => {}
         }
         let (xs, ys) = (self.longs(&x)?, self.longs(&y)?);
-        Ok(holds(&x.on, &|out| loops::same(&xs, &ys, out)))
+        // Neither is below the other.
+        let (mut out, above) = (under(false, &xs, &ys)?, under(false, &ys, &xs)?);
+        if above.len() != out.len() {
+            return Err(format!("{} words of truths meet {}", out.len(), above.len()));
+        }
+        meet(&mut out, &above);
+        holds(&x.on, &out)
     }
 
     /// A word of rel's own on each row, which stops at a row that has no answer.
@@ -1061,9 +1086,7 @@ impl<'a, 'b> Worker<'a, 'b> {
             }
             let (out, none) = self.sought(t.look, l.keys, &cols, on.z)?;
             self.rows[self.k] += on.z;
-            let mut there = vec![false; on.z];
-            loops::within(&out, 0, none - 1, &mut there);
-            let left = set(&there, &on);
+            let left = set(&within(&out, 0, none - 1), &on)?;
             found.push((t.look, on, out));
             on = left;
         }
@@ -1247,7 +1270,7 @@ impl<'a, 'b> Worker<'a, 'b> {
             }
             Word::Like(x, ps) => {
                 let (on, ends, chars) = self.texts(x)?;
-                holds(&on, &|out| loops::like(&ends, &chars, ps, out))
+                holds(&on, &texts::like(&ends, &chars, ps)?)?
             }
             Word::Less(a, b) => self.less(a, b)?,
             Word::Same(a, b) => self.same(a, b)?,
@@ -1318,7 +1341,7 @@ impl<'a, 'b> Worker<'a, 'b> {
             }
             Word::In(d, ks) => {
                 let (on, out, none) = self.found(d, ks)?;
-                holds(&on, &|t| loops::within(&out, 0, none - 1, t))
+                holds(&on, &within(&out, 0, none - 1))?
             }
             Word::Runs(ks) => self.runs(ks)?,
             Word::Ids(ks, room) => self.ids(ks, room)?,
